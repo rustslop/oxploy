@@ -268,7 +268,7 @@ pub async fn clone_application(
         &state,
         TransferResourceKind::Application,
         &id,
-        body.map(|Json(b)| b).unwrap_or_default(),
+        body.map_or_default(|Json(b)| b),
     )
     .await
 }
@@ -285,7 +285,7 @@ pub async fn clone_compose(
         &state,
         TransferResourceKind::Compose,
         &id,
-        body.map(|Json(b)| b).unwrap_or_default(),
+        body.map_or_default(|Json(b)| b),
     )
     .await
 }
@@ -302,7 +302,7 @@ pub async fn clone_postgres(
         &state,
         TransferResourceKind::Postgres,
         &id,
-        body.map(|Json(b)| b).unwrap_or_default(),
+        body.map_or_default(|Json(b)| b),
     )
     .await
 }
@@ -319,7 +319,7 @@ pub async fn clone_mysql(
         &state,
         TransferResourceKind::Mysql,
         &id,
-        body.map(|Json(b)| b).unwrap_or_default(),
+        body.map_or_default(|Json(b)| b),
     )
     .await
 }
@@ -336,7 +336,7 @@ pub async fn clone_mariadb(
         &state,
         TransferResourceKind::Mariadb,
         &id,
-        body.map(|Json(b)| b).unwrap_or_default(),
+        body.map_or_default(|Json(b)| b),
     )
     .await
 }
@@ -353,7 +353,7 @@ pub async fn clone_mongo(
         &state,
         TransferResourceKind::Mongo,
         &id,
-        body.map(|Json(b)| b).unwrap_or_default(),
+        body.map_or_default(|Json(b)| b),
     )
     .await
 }
@@ -370,7 +370,7 @@ pub async fn clone_redis(
         &state,
         TransferResourceKind::Redis,
         &id,
-        body.map(|Json(b)| b).unwrap_or_default(),
+        body.map_or_default(|Json(b)| b),
     )
     .await
 }
@@ -387,7 +387,7 @@ pub async fn clone_libsql(
         &state,
         TransferResourceKind::Libsql,
         &id,
-        body.map(|Json(b)| b).unwrap_or_default(),
+        body.map_or_default(|Json(b)| b),
     )
     .await
 }
@@ -748,14 +748,12 @@ async fn clone_resource_impl(
     auth.require_permission(Action::Create, res_type)?;
 
     if let Some(ref env_id) = req.target_environment_id {
-        find_environment_by_id(&state.db, env_id)
-            .await?
-            .ok_or_else(|| {
-                super::field_validation_error(
-                    "target_environment_id",
-                    format!("environment {env_id} not found"),
-                )
-            })?;
+        find_environment_by_id(&state.db, env_id).await?.ok_or_else(|| {
+            super::field_validation_error(
+                "target_environment_id",
+                format!("environment {env_id} not found"),
+            )
+        })?;
     }
 
     let suffix: String =
@@ -779,9 +777,8 @@ async fn clone_resource_impl(
     .await?;
 
     let display_name = derive_clone_display_name(&source_name, req.name.as_deref());
-    let new_app_name =
-        derive_clone_app_name(&source_app_name, req.app_name.as_deref(), &suffix)
-            .map_err(|e| super::field_validation_error("app_name", e.to_string()))?;
+    let new_app_name = derive_clone_app_name(&source_app_name, req.app_name.as_deref(), &suffix)
+        .map_err(|e| super::field_validation_error("app_name", e.to_string()))?;
     let target_env_id = req.target_environment_id.unwrap_or(source_env_id);
     let same_server = canonical_server_id(source_server_id.as_deref()) == target_server_id;
 
@@ -804,16 +801,8 @@ async fn clone_resource_impl(
 
     // Copy mounts (rewriting named Docker volumes so the clone never shares live source data).
     // Domains are intentionally NOT copied so hostnames never conflict.
-    let mounts_copied = clone_mounts(
-        &tx,
-        kind,
-        id,
-        &new_id,
-        &source_app_name,
-        &new_app_name,
-        &suffix,
-    )
-    .await?;
+    let mounts_copied =
+        clone_mounts(&tx, kind, id, &new_id, &source_app_name, &new_app_name, &suffix).await?;
 
     if kind == TransferResourceKind::Application {
         clone_application_extras(&tx, id, &new_id, same_server).await?;
@@ -836,10 +825,8 @@ async fn clone_resource_impl(
 
     if req.copy_volume_data {
         let transfer_id = generate_id();
-        let log_path = format!(
-            "{}/transfers/{transfer_id}.log",
-            state.config.data_dir.trim_end_matches('/')
-        );
+        let log_path =
+            format!("{}/transfers/{transfer_id}.log", state.config.data_dir.trim_end_matches('/'));
         let now = OffsetDateTime::now_utc();
         resource_transfer::ActiveModel {
             transfer_id: Set(transfer_id.clone()),
@@ -971,10 +958,8 @@ async fn move_resource_impl(
     }
 
     let transfer_id = generate_id();
-    let log_path = format!(
-        "{}/transfers/{transfer_id}.log",
-        state.config.data_dir.trim_end_matches('/')
-    );
+    let log_path =
+        format!("{}/transfers/{transfer_id}.log", state.config.data_dir.trim_end_matches('/'));
     let now = OffsetDateTime::now_utc();
 
     let tx = state.db.begin().await?;
@@ -1129,11 +1114,12 @@ async fn clone_primary_row(
             m.refresh_token = None;
             m.environment_id = target_env_id.to_owned();
             m.server_id = target_server_id;
-            m.network_id = explicit_network_id.or_else(|| same_server.then(|| m.network_id).flatten());
-            if !same_server {
-                m.network_ids = None;
-            } else {
+            m.network_id =
+                explicit_network_id.or_else(|| same_server.then_some(m.network_id).flatten());
+            if same_server {
                 m.custom_container_name = None;
+            } else {
+                m.network_ids = None;
             }
             m.created_at = now.clone();
             m.updated_at = now;
@@ -1141,10 +1127,8 @@ async fn clone_primary_row(
             active.reset_all().insert(tx).await?;
         }
         TransferResourceKind::Compose => {
-            let mut m = compose::Entity::find_by_id(source_id.to_owned())
-                .one(tx)
-                .await?
-                .ok_or_else(nf)?;
+            let mut m =
+                compose::Entity::find_by_id(source_id.to_owned()).one(tx).await?.ok_or_else(nf)?;
             m.compose_id = new_id.to_owned();
             m.name = display_name.to_owned();
             m.app_name = new_app_name.to_owned();
@@ -1153,7 +1137,8 @@ async fn clone_primary_row(
             m.suffix = String::new();
             m.environment_id = target_env_id.to_owned();
             m.server_id = target_server_id;
-            m.network_id = explicit_network_id.or_else(|| same_server.then(|| m.network_id).flatten());
+            m.network_id =
+                explicit_network_id.or_else(|| same_server.then_some(m.network_id).flatten());
             if !same_server {
                 m.service_networks = None;
             }
@@ -1163,17 +1148,16 @@ async fn clone_primary_row(
             active.reset_all().insert(tx).await?;
         }
         TransferResourceKind::Postgres => {
-            let mut m = postgres::Entity::find_by_id(source_id.to_owned())
-                .one(tx)
-                .await?
-                .ok_or_else(nf)?;
+            let mut m =
+                postgres::Entity::find_by_id(source_id.to_owned()).one(tx).await?.ok_or_else(nf)?;
             m.postgres_id = new_id.to_owned();
             m.name = display_name.to_owned();
             m.app_name = new_app_name.to_owned();
             m.application_status = ApplicationStatus::Idle;
             m.environment_id = target_env_id.to_owned();
             m.server_id = target_server_id;
-            m.network_id = explicit_network_id.or_else(|| same_server.then(|| m.network_id).flatten());
+            m.network_id =
+                explicit_network_id.or_else(|| same_server.then_some(m.network_id).flatten());
             if same_server {
                 m.external_port = None;
             } else {
@@ -1184,17 +1168,16 @@ async fn clone_primary_row(
             active.reset_all().insert(tx).await?;
         }
         TransferResourceKind::Mysql => {
-            let mut m = mysql::Entity::find_by_id(source_id.to_owned())
-                .one(tx)
-                .await?
-                .ok_or_else(nf)?;
+            let mut m =
+                mysql::Entity::find_by_id(source_id.to_owned()).one(tx).await?.ok_or_else(nf)?;
             m.mysql_id = new_id.to_owned();
             m.name = display_name.to_owned();
             m.app_name = new_app_name.to_owned();
             m.application_status = ApplicationStatus::Idle;
             m.environment_id = target_env_id.to_owned();
             m.server_id = target_server_id;
-            m.network_id = explicit_network_id.or_else(|| same_server.then(|| m.network_id).flatten());
+            m.network_id =
+                explicit_network_id.or_else(|| same_server.then_some(m.network_id).flatten());
             if same_server {
                 m.external_port = None;
             } else {
@@ -1205,17 +1188,16 @@ async fn clone_primary_row(
             active.reset_all().insert(tx).await?;
         }
         TransferResourceKind::Mariadb => {
-            let mut m = mariadb::Entity::find_by_id(source_id.to_owned())
-                .one(tx)
-                .await?
-                .ok_or_else(nf)?;
+            let mut m =
+                mariadb::Entity::find_by_id(source_id.to_owned()).one(tx).await?.ok_or_else(nf)?;
             m.mariadb_id = new_id.to_owned();
             m.name = display_name.to_owned();
             m.app_name = new_app_name.to_owned();
             m.application_status = ApplicationStatus::Idle;
             m.environment_id = target_env_id.to_owned();
             m.server_id = target_server_id;
-            m.network_id = explicit_network_id.or_else(|| same_server.then(|| m.network_id).flatten());
+            m.network_id =
+                explicit_network_id.or_else(|| same_server.then_some(m.network_id).flatten());
             if same_server {
                 m.external_port = None;
             } else {
@@ -1226,17 +1208,16 @@ async fn clone_primary_row(
             active.reset_all().insert(tx).await?;
         }
         TransferResourceKind::Mongo => {
-            let mut m = mongo::Entity::find_by_id(source_id.to_owned())
-                .one(tx)
-                .await?
-                .ok_or_else(nf)?;
+            let mut m =
+                mongo::Entity::find_by_id(source_id.to_owned()).one(tx).await?.ok_or_else(nf)?;
             m.mongo_id = new_id.to_owned();
             m.name = display_name.to_owned();
             m.app_name = new_app_name.to_owned();
             m.application_status = ApplicationStatus::Idle;
             m.environment_id = target_env_id.to_owned();
             m.server_id = target_server_id;
-            m.network_id = explicit_network_id.or_else(|| same_server.then(|| m.network_id).flatten());
+            m.network_id =
+                explicit_network_id.or_else(|| same_server.then_some(m.network_id).flatten());
             if same_server {
                 m.external_port = None;
             } else {
@@ -1247,17 +1228,16 @@ async fn clone_primary_row(
             active.reset_all().insert(tx).await?;
         }
         TransferResourceKind::Redis => {
-            let mut m = redis::Entity::find_by_id(source_id.to_owned())
-                .one(tx)
-                .await?
-                .ok_or_else(nf)?;
+            let mut m =
+                redis::Entity::find_by_id(source_id.to_owned()).one(tx).await?.ok_or_else(nf)?;
             m.redis_id = new_id.to_owned();
             m.name = display_name.to_owned();
             m.app_name = new_app_name.to_owned();
             m.application_status = ApplicationStatus::Idle;
             m.environment_id = target_env_id.to_owned();
             m.server_id = target_server_id;
-            m.network_id = explicit_network_id.or_else(|| same_server.then(|| m.network_id).flatten());
+            m.network_id =
+                explicit_network_id.or_else(|| same_server.then_some(m.network_id).flatten());
             if same_server {
                 m.external_port = None;
             } else {
@@ -1268,17 +1248,16 @@ async fn clone_primary_row(
             active.reset_all().insert(tx).await?;
         }
         TransferResourceKind::Libsql => {
-            let mut m = libsql::Entity::find_by_id(source_id.to_owned())
-                .one(tx)
-                .await?
-                .ok_or_else(nf)?;
+            let mut m =
+                libsql::Entity::find_by_id(source_id.to_owned()).one(tx).await?.ok_or_else(nf)?;
             m.libsql_id = new_id.to_owned();
             m.name = display_name.to_owned();
             m.app_name = new_app_name.to_owned();
             m.application_status = ApplicationStatus::Idle;
             m.environment_id = target_env_id.to_owned();
             m.server_id = target_server_id;
-            m.network_id = explicit_network_id.or_else(|| same_server.then(|| m.network_id).flatten());
+            m.network_id =
+                explicit_network_id.or_else(|| same_server.then_some(m.network_id).flatten());
             if same_server {
                 m.external_port = None;
                 m.external_grpc_port = None;
@@ -1364,10 +1343,8 @@ async fn clone_application_extras(
 
     // Ports are copied only across servers to avoid host published_port collisions.
     if !same_server {
-        let ports = port::Entity::find()
-            .filter(port::Column::ApplicationId.eq(source_id))
-            .all(tx)
-            .await?;
+        let ports =
+            port::Entity::find().filter(port::Column::ApplicationId.eq(source_id)).all(tx).await?;
         for mut p in ports {
             p.port_id = generate_id();
             p.application_id = new_id.to_owned();
@@ -1400,10 +1377,8 @@ async fn clone_application_extras(
         active.reset_all().insert(tx).await?;
     }
 
-    let patches = patch::Entity::find()
-        .filter(patch::Column::ApplicationId.eq(source_id))
-        .all(tx)
-        .await?;
+    let patches =
+        patch::Entity::find().filter(patch::Column::ApplicationId.eq(source_id)).all(tx).await?;
     for mut p in patches {
         p.patch_id = generate_id();
         p.application_id = Some(new_id.to_owned());
@@ -1422,10 +1397,8 @@ async fn clone_compose_patches(
     new_id: &str,
 ) -> Result<(), ApiError> {
     let now = now_rfc3339();
-    let patches = patch::Entity::find()
-        .filter(patch::Column::ComposeId.eq(source_id))
-        .all(tx)
-        .await?;
+    let patches =
+        patch::Entity::find().filter(patch::Column::ComposeId.eq(source_id)).all(tx).await?;
     for mut p in patches {
         p.patch_id = generate_id();
         p.compose_id = Some(new_id.to_owned());

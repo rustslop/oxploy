@@ -1195,9 +1195,12 @@ async fn run_compose_deploy_inner(
     // 6. Domain label injection + service networks + target network (RUN-024).
     let domains = load_compose_domains(db, &job.compose_id).await?;
     let service_networks = resolve_service_networks(db, &compose.service_networks).await?;
-    let target_network =
-        resolve_target_network_for_server(db, compose.network_id.as_deref(), server_ctx.server_id())
-            .await?;
+    let target_network = resolve_target_network_for_server(
+        db,
+        compose.network_id.as_deref(),
+        server_ctx.server_id(),
+    )
+    .await?;
     crate::compose_builder::add_domains_to_compose(
         &mut spec,
         &job.app_name,

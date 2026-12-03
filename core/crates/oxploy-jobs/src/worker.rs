@@ -196,9 +196,7 @@ impl QueueDispatcher {
                     .map_err(|e| {
                         JobError::Other(format!("invalid resource_transfer payload: {e}"))
                     })?;
-                Ok(output(
-                    Box::pin(transfer::run_resource_transfer(db, payload, cancel)).await?,
-                )?)
+                Ok(output(Box::pin(transfer::run_resource_transfer(db, payload, cancel)).await?)?)
             }
         }
     }

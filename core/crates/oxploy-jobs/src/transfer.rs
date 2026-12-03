@@ -176,7 +176,16 @@ pub async fn run_resource_transfer(
             Box::pin(run_clone_transfer(db, &transfer, kind, cancel, &log_path)).await
         }
         TransferOperation::Move => {
-            Box::pin(run_move_transfer(db, &transfer, kind, start_phase, &job.data_dir, cancel, &log_path)).await
+            Box::pin(run_move_transfer(
+                db,
+                &transfer,
+                kind,
+                start_phase,
+                &job.data_dir,
+                cancel,
+                &log_path,
+            ))
+            .await
         }
     };
 
@@ -186,8 +195,9 @@ pub async fn run_resource_transfer(
         } else {
             TransferStatus::Failed
         };
-        let _ = fail_resource_transfer(db, &transfer.transfer_id, status.as_str(), &err.to_string())
-            .await;
+        let _ =
+            fail_resource_transfer(db, &transfer.transfer_id, status.as_str(), &err.to_string())
+                .await;
         append_log(&log_path, &format!("Transfer {}: {err}", status.as_str())).await;
     }
 
@@ -281,14 +291,14 @@ async fn run_clone_transfer(
         let source_ctx = ServerContext::resolve(db, transfer.source_server_id.as_deref())
             .await
             .map_err(JobError::Infra)?;
-        let target_ctx = match ServerContext::resolve(db, transfer.target_server_id.as_deref()).await
-        {
-            Ok(ctx) => ctx,
-            Err(e) => {
-                source_ctx.close().await;
-                return Err(JobError::Infra(e));
-            }
-        };
+        let target_ctx =
+            match ServerContext::resolve(db, transfer.target_server_id.as_deref()).await {
+                Ok(ctx) => ctx,
+                Err(e) => {
+                    source_ctx.close().await;
+                    return Err(JobError::Infra(e));
+                }
+            };
 
         let same_server = canonical_server_id(transfer.source_server_id.as_deref())
             == canonical_server_id(transfer.target_server_id.as_deref());
@@ -327,11 +337,8 @@ async fn run_clone_transfer(
     set_resource_transfer_status(db, &transfer.transfer_id, TransferStatus::Completed.as_str())
         .await
         .map_err(JobError::Database)?;
-    append_log(
-        log_path,
-        &format!("Clone completed ({} volume(s)/path(s) copied)", copied.len()),
-    )
-    .await;
+    append_log(log_path, &format!("Clone completed ({} volume(s)/path(s) copied)", copied.len()))
+        .await;
 
     Ok(ResourceTransferResult {
         transfer_id: transfer.transfer_id.clone(),
@@ -393,7 +400,8 @@ async fn run_move_transfer(
                 .await
                 .map_err(JobError::Database)?;
                 append_log(log_path, "Stopping workload on source server...").await;
-                let was_running = stop_source_workload(&source_ctx, &resource, log_path).await?;
+                let was_running =
+                    Box::pin(stop_source_workload(&source_ctx, &resource, log_path)).await?;
                 stopped_source = was_running || start_phase != TransferPhase::Pending;
 
                 // 2. Copy named volumes and bind mounts via streaming tar over SSH with checksums.
@@ -406,15 +414,9 @@ async fn run_move_transfer(
                 .await
                 .map_err(JobError::Database)?;
                 if transfer.copy_volumes {
-                    let items = discover_copy_items(
-                        db,
-                        &source_ctx,
-                        &resource,
-                        None,
-                        true,
-                        log_path,
-                    )
-                    .await?;
+                    let items =
+                        discover_copy_items(db, &source_ctx, &resource, None, true, log_path)
+                            .await?;
                     append_log(
                         log_path,
                         &format!("Found {} volume(s)/bind mount(s) to transfer", items.len()),
@@ -907,10 +909,9 @@ async fn restart_source_workload(
                 }
             }
         }
-        kind if kind.is_database() => docker
-            .start_container_by_name(&resource.app_name)
-            .await
-            .map_err(|e| e.to_string()),
+        kind if kind.is_database() => {
+            docker.start_container_by_name(&resource.app_name).await.map_err(|e| e.to_string())
+        }
         _ => Ok(()),
     };
 
@@ -929,8 +930,11 @@ async fn cleanup_failed_target(
     data_dir: &str,
     log_path: &Option<String>,
 ) {
-    append_log(log_path, "Cleaning up unverified target workload (keeping copied volumes for resume)...")
-        .await;
+    append_log(
+        log_path,
+        "Cleaning up unverified target workload (keeping copied volumes for resume)...",
+    )
+    .await;
     remove_workload_containers_and_files(target_ctx, resource, data_dir).await;
 }
 
@@ -958,7 +962,10 @@ async fn remove_source_workload(
                         warn!(volume = %rec.source, error = %e, "failed to remove source volume");
                         append_log(
                             log_path,
-                            &format!("Warning: could not remove source volume '{}': {e}", rec.source),
+                            &format!(
+                                "Warning: could not remove source volume '{}': {e}",
+                                rec.source
+                            ),
                         )
                         .await;
                     }
@@ -986,7 +993,8 @@ async fn remove_workload_containers_and_files(
                     }
                 }
                 RuntimeTarget::Standalone => {
-                    if let Ok(ids) = list_standalone_app_container_ids(docker, &resource.app_name).await
+                    if let Ok(ids) =
+                        list_standalone_app_container_ids(docker, &resource.app_name).await
                     {
                         for id in ids {
                             let _ = docker.remove_container(&id, true).await;
@@ -1064,9 +1072,9 @@ async fn start_target_workload(
                 .await
                 .map_err(JobError::Database)?
                 .ok_or_else(|| JobError::NotFound {
-                    resource_type: "application".to_owned(),
-                    id: resource.id.clone(),
-                })?;
+                resource_type: "application".to_owned(),
+                id: resource.id.clone(),
+            })?;
             let deployment = create_deployment(
                 db,
                 format!("Move to {}", transfer.target_server_id.as_deref().unwrap_or("local")),
@@ -1246,9 +1254,9 @@ async fn check_target_ready(
                     .list_tasks(Some(service_task_filter(&svc)))
                     .await
                     .map_err(|e| format!("failed to list tasks: {e}"))?;
-                let running = tasks.iter().any(|t| {
-                    t.status.as_ref().and_then(|s| s.state) == Some(TaskState::RUNNING)
-                });
+                let running = tasks
+                    .iter()
+                    .any(|t| t.status.as_ref().and_then(|s| s.state) == Some(TaskState::RUNNING));
                 Ok(running)
             }
             RuntimeTarget::Standalone => {
@@ -1274,10 +1282,9 @@ async fn check_target_ready(
                         .list_tasks(Some(service_task_filter(&svc_name)))
                         .await
                         .map_err(|e| format!("failed to list stack tasks: {e}"))?;
-                    if !tasks
-                        .iter()
-                        .any(|t| t.status.as_ref().and_then(|s| s.state) == Some(TaskState::RUNNING))
-                    {
+                    if !tasks.iter().any(|t| {
+                        t.status.as_ref().and_then(|s| s.state) == Some(TaskState::RUNNING)
+                    }) {
                         return Ok(false);
                     }
                 }
@@ -1290,7 +1297,7 @@ async fn check_target_ready(
             }
         }
         kind if kind.is_database() => {
-            check_containers_ready(docker, &[resource.app_name.clone()]).await
+            check_containers_ready(docker, std::slice::from_ref(&resource.app_name)).await
         }
         _ => Err(format!("unsupported resource kind {}", resource.kind)),
     }
@@ -1340,9 +1347,12 @@ async fn switch_resource_server_pointer(
     resource: &ResourceDescriptor,
 ) -> JobResult<()> {
     let target_server_id = canonical_server_id(transfer.target_server_id.as_deref());
-    let kept_network_id =
-        filter_network_id_for_server(db, resource.network_id.as_deref(), target_server_id.as_deref())
-            .await?;
+    let kept_network_id = filter_network_id_for_server(
+        db,
+        resource.network_id.as_deref(),
+        target_server_id.as_deref(),
+    )
+    .await?;
     let kept_network_ids =
         filter_network_ids_for_server(db, &resource.network_ids, target_server_id.as_deref())
             .await?;
@@ -1497,10 +1507,8 @@ async fn load_resource_descriptor(
     kind: TransferResourceKind,
     id: &str,
 ) -> JobResult<ResourceDescriptor> {
-    let not_found = || JobError::NotFound {
-        resource_type: kind.as_str().to_owned(),
-        id: id.to_owned(),
-    };
+    let not_found =
+        || JobError::NotFound { resource_type: kind.as_str().to_owned(), id: id.to_owned() };
     match kind {
         TransferResourceKind::Application => {
             let row = find_application_by_id(db, id)
@@ -1715,13 +1723,14 @@ async fn build_application_deploy_job(
         SourceType::Dockerfile => ("dockerfile", None, None, None, app.build_path.clone()),
     };
 
-    let mut gitea_url = None;
-    if source_type == "gitea"
+    let gitea_url = if source_type == "gitea"
         && let Some(ref gitea_id) = app.gitea_id
         && let Ok(Some(g)) = gitea::Entity::find_by_id(gitea_id).one(db).await
     {
-        gitea_url = Some(g.gitea_url);
-    }
+        Some(g.gitea_url)
+    } else {
+        None
+    };
 
     DeployJob {
         deployment_id,
@@ -1772,10 +1781,8 @@ async fn filter_network_id_for_server(
     let Some(id) = network_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    let Some(row) = network::Entity::find_by_id(id.to_owned())
-        .one(db)
-        .await
-        .map_err(JobError::Database)?
+    let Some(row) =
+        network::Entity::find_by_id(id.to_owned()).one(db).await.map_err(JobError::Database)?
     else {
         return Ok(None);
     };
@@ -1897,9 +1904,9 @@ async fn list_compose_container_ids(
     Ok(containers
         .into_iter()
         .filter(|c| {
-            !c.labels
+            c.labels
                 .as_ref()
-                .is_some_and(|l| l.get("com.docker.compose.oneoff").is_some_and(|v| v == "True"))
+                .is_none_or(|l| l.get("com.docker.compose.oneoff").is_none_or(|v| v != "True"))
         })
         .filter_map(|c| c.id)
         .collect())
@@ -1917,11 +1924,8 @@ async fn list_stack_services(
         .filter_map(|s| {
             let spec = s.spec?;
             let name = spec.name?;
-            let replicas = spec
-                .mode
-                .and_then(|m| m.replicated)
-                .and_then(|r| r.replicas)
-                .unwrap_or(1);
+            let replicas =
+                spec.mode.and_then(|m| m.replicated).and_then(|r| r.replicas).unwrap_or(1);
             Some((name, replicas))
         })
         .collect())

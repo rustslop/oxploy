@@ -2642,12 +2642,27 @@ pub fn build_service_spec(
     container_labels.insert("com.oxploy.app-name".to_owned(), ctx.app_name.to_owned());
     container_labels.insert("com.oxploy.deployment-id".to_owned(), ctx.deployment_id.to_owned());
 
+    let parsed_command = ctx
+        .command
+        .or(app.command.as_deref())
+        .and_then(|c| oxploy_domain::command::parse_command(c).ok())
+        .filter(|v| !v.is_empty());
+    let parsed_args = ctx.args.map_or_else(
+        || {
+            app.args
+                .as_ref()
+                .and_then(|v| oxploy_domain::command::parse_args_json(v).ok())
+                .filter(|v| !v.is_empty())
+        },
+        |raw| oxploy_domain::command::parse_args_str(raw).ok().filter(|v| !v.is_empty()),
+    );
+
     let container_spec = TaskSpecContainerSpec {
         image: Some(ctx.image_tag.to_owned()),
         env: Some(env_list),
         labels: Some(container_labels),
-        command: ctx.command.map(|c| vec![c.to_owned()]),
-        args: ctx.args.and_then(|a| serde_json::from_str(a).ok()),
+        command: parsed_command,
+        args: parsed_args,
         mounts: (!mounts.is_empty()).then_some(mounts),
         stop_grace_period: app.stop_grace_period_swarm.filter(|&ns| ns >= 0),
         health_check: build_health_check(app.health_check_swarm.as_ref()),
@@ -2693,6 +2708,19 @@ async fn create_or_update_swarm_service(
     ports: Vec<EndpointPortConfig>,
     registry_auth: Option<bollard::auth::DockerCredentials>,
 ) -> JobResult<()> {
+    let effective_command = job.command.as_deref().or(app.command.as_deref());
+    if let Some(raw_cmd) = effective_command {
+        oxploy_domain::command::parse_command(raw_cmd)
+            .map_err(|e| JobError::DeployFailed(format!("invalid application command: {e}")))?;
+    }
+    if let Some(raw_args) = job.args.as_deref() {
+        oxploy_domain::command::parse_args_str(raw_args)
+            .map_err(|e| JobError::DeployFailed(format!("invalid application args: {e}")))?;
+    } else if let Some(ref val_args) = app.args {
+        oxploy_domain::command::parse_args_json(val_args)
+            .map_err(|e| JobError::DeployFailed(format!("invalid application args: {e}")))?;
+    }
+
     let ctx = ServiceSpecContext {
         service_name,
         app_name,

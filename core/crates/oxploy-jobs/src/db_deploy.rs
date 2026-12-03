@@ -109,6 +109,23 @@ fn build_db_resources(
     }
 }
 
+fn parse_db_command_and_args(
+    command: Option<&str>,
+    args: Option<&serde_json::Value>,
+) -> JobResult<(Vec<String>, Vec<String>)> {
+    let entrypoint = match command.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => oxploy_domain::command::parse_command(raw)
+            .map_err(|e| JobError::DeployFailed(format!("invalid database command: {e}")))?,
+        None => Vec::new(),
+    };
+    let cmd = match args {
+        Some(raw) => oxploy_domain::command::parse_args_json(raw)
+            .map_err(|e| JobError::DeployFailed(format!("invalid database args: {e}")))?,
+        None => Vec::new(),
+    };
+    Ok((entrypoint, cmd))
+}
+
 struct ContainerSpec<'a> {
     app_name: &'a str,
     docker_image: &'a str,
@@ -116,6 +133,7 @@ struct ContainerSpec<'a> {
     labels: HashMap<String, String>,
     binds: Vec<String>,
     port_bindings: Vec<(u16, u16, &'static str)>,
+    entrypoint: Vec<String>,
     cmd: Vec<String>,
     resources: ContainerResourceLimits,
 }
@@ -132,6 +150,7 @@ async fn pull_and_start_container(docker: &DockerClient, spec: ContainerSpec<'_>
         port_bindings: spec.port_bindings.clone(),
         network: Some(oxploy_domain::compose::OXPLOY_NETWORK),
         restart_policy: None,
+        entrypoint: spec.entrypoint.clone(),
         cmd: spec.cmd.clone(),
         resources: spec.resources.clone(),
     };
@@ -151,6 +170,7 @@ async fn pull_and_start_container(docker: &DockerClient, spec: ContainerSpec<'_>
                     port_bindings: spec.port_bindings,
                     network: Some(oxploy_domain::compose::OXPLOY_NETWORK),
                     restart_policy: None,
+                    entrypoint: spec.entrypoint,
                     cmd: spec.cmd,
                     resources: spec.resources,
                 })
@@ -197,6 +217,14 @@ async fn deploy_postgres(
         .and_then(|p| u16::try_from(p).ok())
         .map_or_default(|p| vec![(p, 5432, "tcp")]);
     let binds = vec![format!("{}-data:/var/lib/postgresql/data", item.app_name)];
+    let (entrypoint, cmd) =
+        match parse_db_command_and_args(item.command.as_deref(), item.args.as_ref()) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                let _ = update_postgres_status(db, id, ApplicationStatus::Error).await;
+                return Err(e);
+            }
+        };
 
     let res = pull_and_start_container(
         server_ctx.docker(),
@@ -207,7 +235,8 @@ async fn deploy_postgres(
             labels,
             binds,
             port_bindings,
-            cmd: Vec::new(),
+            entrypoint,
+            cmd,
             resources: build_db_resources(
                 item.cpu_limit.as_deref(),
                 item.memory_limit.as_deref(),
@@ -258,6 +287,14 @@ async fn deploy_mysql(
         .and_then(|p| u16::try_from(p).ok())
         .map_or_default(|p| vec![(p, 3306, "tcp")]);
     let binds = vec![format!("{}-data:/var/lib/mysql", item.app_name)];
+    let (entrypoint, cmd) =
+        match parse_db_command_and_args(item.command.as_deref(), item.args.as_ref()) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                let _ = update_mysql_status(db, id, ApplicationStatus::Error).await;
+                return Err(e);
+            }
+        };
 
     let res = pull_and_start_container(
         server_ctx.docker(),
@@ -268,7 +305,8 @@ async fn deploy_mysql(
             labels,
             binds,
             port_bindings,
-            cmd: Vec::new(),
+            entrypoint,
+            cmd,
             resources: build_db_resources(
                 item.cpu_limit.as_deref(),
                 item.memory_limit.as_deref(),
@@ -319,6 +357,14 @@ async fn deploy_mariadb(
         .and_then(|p| u16::try_from(p).ok())
         .map_or_default(|p| vec![(p, 3306, "tcp")]);
     let binds = vec![format!("{}-data:/var/lib/mysql", item.app_name)];
+    let (entrypoint, cmd) =
+        match parse_db_command_and_args(item.command.as_deref(), item.args.as_ref()) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                let _ = update_mariadb_status(db, id, ApplicationStatus::Error).await;
+                return Err(e);
+            }
+        };
 
     let res = pull_and_start_container(
         server_ctx.docker(),
@@ -329,7 +375,8 @@ async fn deploy_mariadb(
             labels,
             binds,
             port_bindings,
-            cmd: Vec::new(),
+            entrypoint,
+            cmd,
             resources: build_db_resources(
                 item.cpu_limit.as_deref(),
                 item.memory_limit.as_deref(),
@@ -378,6 +425,14 @@ async fn deploy_mongo(
         .and_then(|p| u16::try_from(p).ok())
         .map_or_default(|p| vec![(p, 27017, "tcp")]);
     let binds = vec![format!("{}-data:/data/db", item.app_name)];
+    let (entrypoint, cmd) =
+        match parse_db_command_and_args(item.command.as_deref(), item.args.as_ref()) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                let _ = update_mongo_status(db, id, ApplicationStatus::Error).await;
+                return Err(e);
+            }
+        };
 
     let res = pull_and_start_container(
         server_ctx.docker(),
@@ -388,7 +443,8 @@ async fn deploy_mongo(
             labels,
             binds,
             port_bindings,
-            cmd: Vec::new(),
+            entrypoint,
+            cmd,
             resources: build_db_resources(
                 item.cpu_limit.as_deref(),
                 item.memory_limit.as_deref(),
@@ -424,20 +480,25 @@ async fn deploy_redis(
     };
 
     let db_password = decrypt_secret(&item.database_password)?;
-    let mut cmd = vec!["redis-server".to_owned()];
-    if !db_password.is_empty() {
-        cmd.push("--requirepass".to_owned());
-        cmd.push(db_password.clone());
-    }
-    if let Some(ref extra_args) = item.args
-        && let Some(arr) = extra_args.as_array()
-    {
-        for v in arr {
-            if let Some(s) = v.as_str() {
-                cmd.push(s.to_owned());
+    let (entrypoint, extra_args) =
+        match parse_db_command_and_args(item.command.as_deref(), item.args.as_ref()) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                let _ = update_redis_status(db, id, ApplicationStatus::Error).await;
+                return Err(e);
             }
+        };
+    let cmd = if entrypoint.is_empty() {
+        let mut cmd = vec!["redis-server".to_owned()];
+        if !db_password.is_empty() {
+            cmd.push("--requirepass".to_owned());
+            cmd.push(db_password.clone());
         }
-    }
+        cmd.extend(extra_args);
+        cmd
+    } else {
+        extra_args
+    };
 
     let mut env = HashMap::new();
     env.insert("REDIS_PASSWORD".into(), db_password);
@@ -462,6 +523,7 @@ async fn deploy_redis(
             labels,
             binds,
             port_bindings,
+            entrypoint,
             cmd,
             resources: build_db_resources(
                 item.cpu_limit.as_deref(),
@@ -524,6 +586,13 @@ async fn deploy_libsql(
         .and_then(|p| u16::try_from(p).ok())
         .map_or_default(|p| vec![(p, 8080, "tcp")]);
     let binds = vec![format!("{}-data:/var/lib/sqld", item.app_name)];
+    let (entrypoint, cmd) = match parse_db_command_and_args(item.command.as_deref(), None) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            let _ = update_libsql_status(db, id, ApplicationStatus::Error).await;
+            return Err(e);
+        }
+    };
 
     let res = pull_and_start_container(
         server_ctx.docker(),
@@ -534,7 +603,8 @@ async fn deploy_libsql(
             labels,
             binds,
             port_bindings,
-            cmd: Vec::new(),
+            entrypoint,
+            cmd,
             resources: build_db_resources(
                 item.cpu_limit.as_deref(),
                 item.memory_limit.as_deref(),

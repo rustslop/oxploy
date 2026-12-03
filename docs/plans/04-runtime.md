@@ -31,7 +31,7 @@
 | RUN-017 | Stop grace period | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `stop_grace_period_swarm` is validated (`>= 0`, 422 otherwise) on save and applied to `TaskSpecContainerSpec.stop_grace_period` in `build_service_spec` (preserving `Some(0)`). Not yet verified: that is the final pass (D-21). | P04.S01 |
 | RUN-018 | Ulimits | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `ulimits_swarm` is validated with 422 on save and applied to `TaskSpecContainerSpec.ulimits` in `build_service_spec`. Not yet verified: that is the final pass (D-21). | P04.S01 |
 | RUN-019 | Endpoint spec override | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `endpoint_spec_swarm` is validated with 422 on save and overrides `ServiceSpec.endpoint_spec` in `build_service_spec`. Not yet verified: that is the final pass (D-21). | P04.S01 |
-| RUN-020 | Custom command and args | DC | 🟡 | `core/crates/oxploy-jobs/src/deploy.rs:2018` passes the whole string as one argument | P04.S02 |
+| RUN-020 | Custom command and args | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S02: POSIX shell-word parser (`oxploy_domain::command::parse_command`, `parse_args_json`, `parse_args_str`) validates application and database `command`/`args` with 422 on unbalanced quotes at save time and splits them for Swarm `build_service_spec` and all six database container deploys (`db_deploy.rs`). Not yet verified: that is the final pass (D-21). | P04.S02 |
 | RUN-021 | HTTP health checks: path, port, method, code, timing | C | ❌ | Coolify `health_check_*`; nothing here | P04.S03 |
 | RUN-022 | Standalone Docker runtime, no Swarm | C | ❌ | Deploys always call `create_service` | P04.S04 |
 | RUN-023 | Zero-downtime updates on plain Docker | C | ❌ | Needs health checks and label-based routing | P04.S04 |
@@ -70,6 +70,7 @@
 - **Acceptance:** `sh -c "echo hi && sleep 100"` runs as intended.
 - **Verify:** `cargo test -p oxploy-domain command_parse && just e2e app_custom_command`
 - **Size:** S
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first with unit tests in `oxploy-domain` (`command_parse`) covering quoting/escape edge cases and unbalanced-quote errors, 422 rejection on application and database save endpoints, and `just e2e app_custom_command` running `sh -c "echo hi && sleep 100"`.
 
 ### P04.S03 — HTTP health checks
 - **Features:** RUN-021, RUN-035

@@ -24,6 +24,7 @@
 //! - [`path`] - Safe filesystem path types
 //! - [`permissions`] - RBAC permission types
 //! - [`traefik`] - Traefik reverse-proxy configuration types
+//! - [`command`] - POSIX shell-word command and argument parsing
 //! - [`compose`] - Docker Compose parsing, suffix randomization, and validation
 //! - [`swarm`] - Docker Swarm service specification types
 //! - [`constants`] - Global platform constants
@@ -34,6 +35,7 @@
 
 pub mod build_type;
 pub mod cdn;
+pub mod command;
 pub mod compose;
 pub mod constants;
 pub mod entity;
@@ -56,6 +58,7 @@ pub mod watch_paths;
 // Re-export the most commonly used types at crate root
 pub use build_type::BuildType;
 pub use cdn::{CdnProvider, detect_cdn};
+pub use command::{CommandParseError, parse_args_json, parse_args_str, parse_command};
 pub use compose::{ComposeSpecification, parse_compose, serialize_compose};
 pub use constants::CLEANUP_CRON;
 pub use entity::{

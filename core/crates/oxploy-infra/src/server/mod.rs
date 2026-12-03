@@ -4,11 +4,17 @@
 
 pub mod context;
 pub mod provision;
+pub mod sysbox;
 pub mod volume_copy;
 
 pub use context::{
     DockerAuthSession, FileApi, LocalFileApi, RemoteFileApi, ServerContext, ServerExecutor,
     ServerFiles, build_and_target_servers_differ, is_local_server_id,
+    resolve_server_runtime_target,
+};
+pub use sysbox::{
+    SYSBOX_RUNTIME, SYSBOX_VERSION, SysboxInstallResult, SysboxStatus, check_sysbox_installed,
+    install_sysbox,
 };
 pub use volume_copy::{
     CopySource, CopyTarget, DEFAULT_VOLUME_HELPER_IMAGE, VolumeCopyOptions, VolumeCopyReport,

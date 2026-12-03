@@ -43,6 +43,10 @@ pub struct Model {
     pub instance_timezone: Option<String>,
     /// Global default maximum number of queued deployments per server (JOB-005).
     pub deployment_queue_limit: i32,
+    /// Explicit admin opt-in allowing privileged custom Docker run options such
+    /// as `--privileged`, `--device`, host namespaces, or dangerous capabilities
+    /// (RUN-026, P04.S06).
+    pub allow_privileged_container_options: bool,
 }
 
 /// This table relates to no other entity.

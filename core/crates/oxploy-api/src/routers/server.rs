@@ -30,6 +30,7 @@ pub struct ServerResponse {
     pub organization_id: String,
     pub jump_server_id: Option<String>,
     pub runtime_target: String,
+    pub sysbox_installed: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -53,6 +54,7 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
             organization_id: m.organization_id,
             jump_server_id: m.jump_server_id,
             runtime_target: m.runtime_target,
+            sysbox_installed: m.sysbox_installed,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -268,6 +270,59 @@ pub async fn update_server(
 
     validate_jump_server_id(&state.db, Some(&id), body.jump_server_id.as_deref()).await?;
     let runtime_target = validate_runtime_target(body.runtime_target.as_deref())?;
+
+    if runtime_target == Some(oxploy_domain::RuntimeTarget::Swarm) {
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        let allow_privileged =
+            oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|s| s.allow_privileged_container_options);
+        let apps = oxploy_infra::db::entities::application::Entity::find()
+            .filter(oxploy_infra::db::entities::application::Column::ServerId.eq(&id))
+            .all(&state.db)
+            .await?;
+        let mut conflicts = Vec::new();
+        for app in &apps {
+            let opts = oxploy_domain::container_options::AppContainerOptions {
+                limits_memory_swap: app.limits_memory_swap.as_deref(),
+                limits_memory_swappiness: app.limits_memory_swappiness,
+                limits_cpuset: app.limits_cpuset.as_deref(),
+                limits_cpu_shares: app.limits_cpu_shares,
+                custom_docker_run_options: app.custom_docker_run_options.as_deref(),
+                custom_labels: app.custom_labels.as_ref(),
+                custom_network_aliases: app.custom_network_aliases.as_ref(),
+                gpu_enabled: app.gpu_enabled,
+                gpu_driver: app.gpu_driver.as_deref(),
+                gpu_count: app.gpu_count.as_deref(),
+                gpu_device_ids: app.gpu_device_ids.as_ref(),
+                gpu_options: app.gpu_options.as_deref(),
+                container_runtime: app.container_runtime.as_deref(),
+                is_consistent_container_name_enabled: app.is_consistent_container_name_enabled,
+                custom_container_name: app.custom_container_name.as_deref(),
+            };
+            if let Err(errs) =
+                oxploy_domain::container_options::validate_container_options_for_runtime(
+                    oxploy_domain::RuntimeTarget::Swarm,
+                    &opts,
+                    allow_privileged,
+                )
+            {
+                let reasons =
+                    errs.into_iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ");
+                conflicts.push(format!("application '{}': {reasons}", app.app_name));
+            }
+        }
+        if !conflicts.is_empty() {
+            return Err(ApiError::Validation {
+                fields: std::collections::HashMap::from([(
+                    "runtime_target".to_owned(),
+                    conflicts,
+                )]),
+            });
+        }
+    }
 
     let mut active: oxploy_infra::db::entities::server::ActiveModel = existing.into();
     if let Some(name) = body.name {
@@ -1004,6 +1059,89 @@ pub async fn check_server_prerequisites(
     Ok(Json(report))
 }
 
+/// Check whether the Sysbox OCI runtime (`sysbox-runc`) is installed on a server (RUN-030).
+#[instrument(skip_all)]
+pub async fn sysbox_status(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+
+    let is_local = oxploy_infra::server::is_local_server_id(Some(&id));
+    let server_row = if is_local {
+        oxploy_infra::db::services::core::find_server_by_id(&state.db, &id).await?
+    } else {
+        Some(
+            oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+                .await?
+                .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?,
+        )
+    };
+
+    let ctx = state
+        .resolve_server(if is_local { None } else { Some(&id) })
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to connect to server {id}: {e}")))?;
+    let status = oxploy_infra::server::check_sysbox_installed(&ctx).await;
+    ctx.close().await;
+    let status = status
+        .map_err(|e| ApiError::Upstream(format!("failed to check Sysbox status on {id}: {e}")))?;
+
+    if let Some(row) = server_row
+        && row.sysbox_installed != status.installed
+    {
+        let mut active: oxploy_infra::db::entities::server::ActiveModel = row.into();
+        active.sysbox_installed = Set(status.installed);
+        let _ = oxploy_infra::db::services::core::update_server(&state.db, active).await;
+    }
+
+    Ok(Json(serde_json::json!({
+        "server_id": id,
+        "installed": status.installed,
+        "runtime": status.runtime,
+        "detected_runtimes": status.detected_runtimes,
+    })))
+}
+
+/// Install the pinned Sysbox OCI runtime (`sysbox-runc`) on a Debian/Ubuntu server (RUN-030).
+#[instrument(skip_all)]
+pub async fn install_sysbox(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<oxploy_infra::server::SysboxInstallResult>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+
+    let is_local = oxploy_infra::server::is_local_server_id(Some(&id));
+    let server_row = if is_local {
+        oxploy_infra::db::services::core::find_server_by_id(&state.db, &id).await?
+    } else {
+        Some(
+            oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+                .await?
+                .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?,
+        )
+    };
+
+    let ctx = state
+        .resolve_server(if is_local { None } else { Some(&id) })
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to connect to server {id}: {e}")))?;
+    let result = oxploy_infra::server::install_sysbox(&ctx).await;
+    ctx.close().await;
+    let result = result
+        .map_err(|e| ApiError::Upstream(format!("Sysbox installation failed on {id}: {e}")))?;
+
+    if let Some(row) = server_row {
+        let mut active: oxploy_infra::db::entities::server::ActiveModel = row.into();
+        active.sysbox_installed = Set(result.installed);
+        let _ = oxploy_infra::db::services::core::update_server(&state.db, active).await;
+    }
+
+    Ok(Json(result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1031,6 +1169,7 @@ mod tests {
             deployment_queue_limit: oxploy_jobs::concurrency::DEFAULT_DEPLOYMENT_QUEUE_LIMIT,
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
         }
     }
 
@@ -1415,6 +1554,7 @@ mod tests {
             organization_id: "org_prod".to_string(),
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
             created_at: "2025-06-15T10:30:00Z".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -1444,6 +1584,7 @@ mod tests {
             organization_id: String::new(),
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1473,6 +1614,7 @@ mod tests {
             organization_id: "org_rt".to_string(),
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
             created_at: "2024-01-01".to_string(),
             updated_at: "2024-12-31".to_string(),
         };
@@ -1496,6 +1638,7 @@ mod tests {
             organization_id: "org_1".to_string(),
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1528,6 +1671,7 @@ mod tests {
             organization_id: "org_1".to_string(),
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
             created_at: "2025-01-01".to_string(),
             updated_at: "2025-01-01".to_string(),
         };

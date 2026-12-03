@@ -462,6 +462,21 @@ pub async fn create_application(
         health_check_timeout: NotSet,
         health_check_retries: NotSet,
         health_check_start_period: NotSet,
+        limits_memory_swap: Set(None),
+        limits_memory_swappiness: Set(None),
+        limits_cpuset: Set(None),
+        limits_cpu_shares: Set(None),
+        custom_docker_run_options: Set(None),
+        custom_labels: Set(None),
+        custom_network_aliases: Set(None),
+        gpu_enabled: NotSet,
+        gpu_driver: Set(None),
+        gpu_count: Set(None),
+        gpu_device_ids: Set(None),
+        gpu_options: Set(None),
+        container_runtime: Set(None),
+        is_consistent_container_name_enabled: NotSet,
+        custom_container_name: Set(None),
     };
 
     model.insert(db).await
@@ -873,6 +888,7 @@ pub async fn create_server(
         deployment_queue_limit: Set(25),
         jump_server_id: Set(None),
         runtime_target: Set(oxploy_domain::RuntimeTarget::Swarm.as_str().to_owned()),
+        sysbox_installed: Set(false),
     };
 
     model.insert(db).await

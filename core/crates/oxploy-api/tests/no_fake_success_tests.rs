@@ -396,6 +396,7 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
         deployment_queue_limit: Set(25),
         jump_server_id: Set(None),
         runtime_target: Set("swarm".to_string()),
+        sysbox_installed: Set(false),
     };
     srv.insert(&state.db).await.unwrap();
 }

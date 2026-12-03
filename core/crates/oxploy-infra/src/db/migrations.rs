@@ -41,6 +41,7 @@ mod m20261203_000001_add_server_jump_server_id;
 mod m20261203_000002_add_application_health_check;
 mod m20261203_000003_add_server_runtime_target;
 mod m20261203_000004_add_resource_network_id;
+mod m20261203_000005_add_application_container_options;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -83,6 +84,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261203_000002_add_application_health_check::Migration),
             Box::new(m20261203_000003_add_server_runtime_target::Migration),
             Box::new(m20261203_000004_add_resource_network_id::Migration),
+            Box::new(m20261203_000005_add_application_container_options::Migration),
         ]
     }
 }

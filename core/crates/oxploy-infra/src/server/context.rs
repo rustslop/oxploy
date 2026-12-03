@@ -211,6 +211,35 @@ pub fn is_local_server_id(server_id: Option<&str>) -> bool {
     matches!(server_id, None | Some("" | "local"))
 }
 
+/// Resolve the [`RuntimeTarget`] configured for `server_id` without opening a
+/// Docker or SSH connection.
+///
+/// Mirrors [`ServerContext::resolve`]: local servers read
+/// `OXPLOY_RUNTIME_TARGET` (defaulting to [`RuntimeTarget::Swarm`]); remote
+/// servers read `server.runtime_target` from PostgreSQL.
+///
+/// # Errors
+///
+/// Returns [`sea_orm::DbErr`] if the database lookup fails.
+pub async fn resolve_server_runtime_target(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+) -> Result<RuntimeTarget, sea_orm::DbErr> {
+    if is_local_server_id(server_id) {
+        return Ok(std::env::var("OXPLOY_RUNTIME_TARGET")
+            .ok()
+            .and_then(|v| RuntimeTarget::parse(&v))
+            .unwrap_or(RuntimeTarget::Swarm));
+    }
+    let id = server_id.unwrap_or_default();
+    let target = server_entity::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .and_then(|s| RuntimeTarget::parse(&s.runtime_target))
+        .unwrap_or(RuntimeTarget::Swarm);
+    Ok(target)
+}
+
 /// Returns `true` when `build_server_id` selects a server distinct from `target_server_id`.
 ///
 /// An unset or empty `build_server_id` means "build on the target server" and returns `false`.

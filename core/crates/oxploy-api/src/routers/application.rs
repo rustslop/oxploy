@@ -74,6 +74,21 @@ pub struct ApplicationResponse {
     pub health_check_timeout: i32,
     pub health_check_retries: i32,
     pub health_check_start_period: i32,
+    pub limits_memory_swap: Option<String>,
+    pub limits_memory_swappiness: Option<i32>,
+    pub limits_cpuset: Option<String>,
+    pub limits_cpu_shares: Option<i32>,
+    pub custom_docker_run_options: Option<String>,
+    pub custom_labels: Option<serde_json::Value>,
+    pub custom_network_aliases: Option<serde_json::Value>,
+    pub gpu_enabled: bool,
+    pub gpu_driver: Option<String>,
+    pub gpu_count: Option<String>,
+    pub gpu_device_ids: Option<serde_json::Value>,
+    pub gpu_options: Option<String>,
+    pub container_runtime: Option<String>,
+    pub is_consistent_container_name_enabled: bool,
+    pub custom_container_name: Option<String>,
     pub cancel_superseded: String,
     pub created_at: String,
     pub updated_at: String,
@@ -135,6 +150,21 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             health_check_timeout: m.health_check_timeout,
             health_check_retries: m.health_check_retries,
             health_check_start_period: m.health_check_start_period,
+            limits_memory_swap: m.limits_memory_swap,
+            limits_memory_swappiness: m.limits_memory_swappiness,
+            limits_cpuset: m.limits_cpuset,
+            limits_cpu_shares: m.limits_cpu_shares,
+            custom_docker_run_options: m.custom_docker_run_options,
+            custom_labels: m.custom_labels,
+            custom_network_aliases: m.custom_network_aliases,
+            gpu_enabled: m.gpu_enabled,
+            gpu_driver: m.gpu_driver,
+            gpu_count: m.gpu_count,
+            gpu_device_ids: m.gpu_device_ids,
+            gpu_options: m.gpu_options,
+            container_runtime: m.container_runtime,
+            is_consistent_container_name_enabled: m.is_consistent_container_name_enabled,
+            custom_container_name: m.custom_container_name,
             cancel_superseded: m.cancel_superseded.to_string(),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
@@ -294,6 +324,36 @@ pub struct CreateApplicationRequest {
     pub health_check_retries: Option<i32>,
     #[garde(skip)]
     pub health_check_start_period: Option<i32>,
+    #[garde(skip)]
+    pub limits_memory_swap: Option<String>,
+    #[garde(skip)]
+    pub limits_memory_swappiness: Option<i32>,
+    #[garde(skip)]
+    pub limits_cpuset: Option<String>,
+    #[garde(skip)]
+    pub limits_cpu_shares: Option<i32>,
+    #[garde(skip)]
+    pub custom_docker_run_options: Option<String>,
+    #[garde(skip)]
+    pub custom_labels: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub custom_network_aliases: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub gpu_enabled: Option<bool>,
+    #[garde(skip)]
+    pub gpu_driver: Option<String>,
+    #[garde(skip)]
+    pub gpu_count: Option<String>,
+    #[garde(skip)]
+    pub gpu_device_ids: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub gpu_options: Option<String>,
+    #[garde(skip)]
+    pub container_runtime: Option<String>,
+    #[garde(skip)]
+    pub is_consistent_container_name_enabled: Option<bool>,
+    #[garde(skip)]
+    pub custom_container_name: Option<String>,
 }
 
 /// Validate that a registry is configured whenever `build_server_id` and
@@ -584,6 +644,361 @@ fn apply_health_check_update(
     }
 }
 
+fn deserialize_nullable_i32<'de, D>(deserializer: D) -> Result<Option<Option<i32>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<i32>::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_nullable_json<'de, D>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde_json::Value::deserialize(deserializer).map(Some)
+}
+
+struct ContainerOptionsPatch {
+    limits_memory_swap: Option<Option<String>>,
+    limits_memory_swappiness: Option<Option<i32>>,
+    limits_cpuset: Option<Option<String>>,
+    limits_cpu_shares: Option<Option<i32>>,
+    custom_docker_run_options: Option<Option<String>>,
+    custom_labels: Option<serde_json::Value>,
+    custom_network_aliases: Option<serde_json::Value>,
+    gpu_enabled: Option<bool>,
+    gpu_driver: Option<Option<String>>,
+    gpu_count: Option<Option<String>>,
+    gpu_device_ids: Option<serde_json::Value>,
+    gpu_options: Option<Option<String>>,
+    container_runtime: Option<Option<String>>,
+    is_consistent_container_name_enabled: Option<bool>,
+    custom_container_name: Option<Option<String>>,
+}
+
+struct ContainerOptionsBase {
+    limits_memory_swap: Option<String>,
+    limits_memory_swappiness: Option<i32>,
+    limits_cpuset: Option<String>,
+    limits_cpu_shares: Option<i32>,
+    custom_docker_run_options: Option<String>,
+    custom_labels: Option<serde_json::Value>,
+    custom_network_aliases: Option<serde_json::Value>,
+    gpu_enabled: bool,
+    gpu_driver: Option<String>,
+    gpu_count: Option<String>,
+    gpu_device_ids: Option<serde_json::Value>,
+    gpu_options: Option<String>,
+    container_runtime: Option<String>,
+    is_consistent_container_name_enabled: bool,
+    custom_container_name: Option<String>,
+}
+
+impl ContainerOptionsBase {
+    fn empty() -> Self {
+        Self {
+            limits_memory_swap: None,
+            limits_memory_swappiness: None,
+            limits_cpuset: None,
+            limits_cpu_shares: None,
+            custom_docker_run_options: None,
+            custom_labels: None,
+            custom_network_aliases: None,
+            gpu_enabled: false,
+            gpu_driver: None,
+            gpu_count: None,
+            gpu_device_ids: None,
+            gpu_options: None,
+            container_runtime: None,
+            is_consistent_container_name_enabled: false,
+            custom_container_name: None,
+        }
+    }
+
+    fn from_model(m: &oxploy_infra::db::entities::application::Model) -> Self {
+        Self {
+            limits_memory_swap: m.limits_memory_swap.clone(),
+            limits_memory_swappiness: m.limits_memory_swappiness,
+            limits_cpuset: m.limits_cpuset.clone(),
+            limits_cpu_shares: m.limits_cpu_shares,
+            custom_docker_run_options: m.custom_docker_run_options.clone(),
+            custom_labels: m.custom_labels.clone(),
+            custom_network_aliases: m.custom_network_aliases.clone(),
+            gpu_enabled: m.gpu_enabled,
+            gpu_driver: m.gpu_driver.clone(),
+            gpu_count: m.gpu_count.clone(),
+            gpu_device_ids: m.gpu_device_ids.clone(),
+            gpu_options: m.gpu_options.clone(),
+            container_runtime: m.container_runtime.clone(),
+            is_consistent_container_name_enabled: m.is_consistent_container_name_enabled,
+            custom_container_name: m.custom_container_name.clone(),
+        }
+    }
+}
+
+struct ValidatedContainerOptionsPatch {
+    limits_memory_swap: NullablePatch<String>,
+    limits_memory_swappiness: NullablePatch<i32>,
+    limits_cpuset: NullablePatch<String>,
+    limits_cpu_shares: NullablePatch<i32>,
+    custom_docker_run_options: NullablePatch<String>,
+    custom_labels: NullablePatch<serde_json::Value>,
+    custom_network_aliases: NullablePatch<serde_json::Value>,
+    gpu_enabled: Option<bool>,
+    gpu_driver: NullablePatch<String>,
+    gpu_count: NullablePatch<String>,
+    gpu_device_ids: NullablePatch<serde_json::Value>,
+    gpu_options: NullablePatch<String>,
+    container_runtime: NullablePatch<String>,
+    is_consistent_container_name_enabled: Option<bool>,
+    custom_container_name: NullablePatch<String>,
+}
+
+fn normalize_opt_string(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+async fn validate_container_options_patch(
+    db: &sea_orm::DatabaseConnection,
+    target_server_id: Option<&str>,
+    base: ContainerOptionsBase,
+    patch: ContainerOptionsPatch,
+) -> Result<ValidatedContainerOptionsPatch, ApiError> {
+    let runtime = oxploy_infra::server::resolve_server_runtime_target(db, target_server_id).await?;
+    let allow_privileged = oxploy_infra::db::services::core::find_web_server_settings(db, "default")
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|s| s.allow_privileged_container_options);
+
+    let mut eff = base;
+    let limits_memory_swap = match patch.limits_memory_swap {
+        Some(v) => {
+            let norm = normalize_opt_string(v);
+            eff.limits_memory_swap.clone_from(&norm);
+            NullablePatch::Set(norm)
+        }
+        None => NullablePatch::Unchanged,
+    };
+    let limits_memory_swappiness = match patch.limits_memory_swappiness {
+        Some(v) => {
+            eff.limits_memory_swappiness = v;
+            NullablePatch::Set(v)
+        }
+        None => NullablePatch::Unchanged,
+    };
+    let limits_cpuset = match patch.limits_cpuset {
+        Some(v) => {
+            let norm = normalize_opt_string(v);
+            eff.limits_cpuset.clone_from(&norm);
+            NullablePatch::Set(norm)
+        }
+        None => NullablePatch::Unchanged,
+    };
+    let limits_cpu_shares = match patch.limits_cpu_shares {
+        Some(v) => {
+            eff.limits_cpu_shares = v;
+            NullablePatch::Set(v)
+        }
+        None => NullablePatch::Unchanged,
+    };
+    let custom_docker_run_options = match patch.custom_docker_run_options {
+        Some(v) => {
+            let norm = normalize_opt_string(v);
+            eff.custom_docker_run_options.clone_from(&norm);
+            NullablePatch::Set(norm)
+        }
+        None => NullablePatch::Unchanged,
+    };
+    let custom_labels_present = patch.custom_labels.is_some();
+    if let Some(v) = patch.custom_labels {
+        eff.custom_labels = (!v.is_null()).then_some(v);
+    }
+    let custom_network_aliases_present = patch.custom_network_aliases.is_some();
+    if let Some(v) = patch.custom_network_aliases {
+        eff.custom_network_aliases = (!v.is_null()).then_some(v);
+    }
+    if let Some(v) = patch.gpu_enabled {
+        eff.gpu_enabled = v;
+    }
+    let gpu_driver = match patch.gpu_driver {
+        Some(v) => {
+            let norm = normalize_opt_string(v);
+            eff.gpu_driver.clone_from(&norm);
+            NullablePatch::Set(norm)
+        }
+        None => NullablePatch::Unchanged,
+    };
+    let gpu_count = match patch.gpu_count {
+        Some(v) => {
+            let norm = normalize_opt_string(v);
+            eff.gpu_count.clone_from(&norm);
+            NullablePatch::Set(norm)
+        }
+        None => NullablePatch::Unchanged,
+    };
+    let gpu_device_ids_present = patch.gpu_device_ids.is_some();
+    if let Some(v) = patch.gpu_device_ids {
+        eff.gpu_device_ids = (!v.is_null()).then_some(v);
+    }
+    let gpu_options = match patch.gpu_options {
+        Some(v) => {
+            let norm = normalize_opt_string(v);
+            eff.gpu_options.clone_from(&norm);
+            NullablePatch::Set(norm)
+        }
+        None => NullablePatch::Unchanged,
+    };
+    let container_runtime = match patch.container_runtime {
+        Some(v) => {
+            let norm = normalize_opt_string(v);
+            eff.container_runtime.clone_from(&norm);
+            NullablePatch::Set(norm)
+        }
+        None => NullablePatch::Unchanged,
+    };
+    if let Some(v) = patch.is_consistent_container_name_enabled {
+        eff.is_consistent_container_name_enabled = v;
+    }
+    let custom_container_name = match patch.custom_container_name {
+        Some(v) => {
+            let norm = normalize_opt_string(v);
+            eff.custom_container_name.clone_from(&norm);
+            NullablePatch::Set(norm)
+        }
+        None => NullablePatch::Unchanged,
+    };
+
+    let domain_opts = oxploy_domain::container_options::AppContainerOptions {
+        limits_memory_swap: eff.limits_memory_swap.as_deref(),
+        limits_memory_swappiness: eff.limits_memory_swappiness,
+        limits_cpuset: eff.limits_cpuset.as_deref(),
+        limits_cpu_shares: eff.limits_cpu_shares,
+        custom_docker_run_options: eff.custom_docker_run_options.as_deref(),
+        custom_labels: eff.custom_labels.as_ref(),
+        custom_network_aliases: eff.custom_network_aliases.as_ref(),
+        gpu_enabled: eff.gpu_enabled,
+        gpu_driver: eff.gpu_driver.as_deref(),
+        gpu_count: eff.gpu_count.as_deref(),
+        gpu_device_ids: eff.gpu_device_ids.as_ref(),
+        gpu_options: eff.gpu_options.as_deref(),
+        container_runtime: eff.container_runtime.as_deref(),
+        is_consistent_container_name_enabled: eff.is_consistent_container_name_enabled,
+        custom_container_name: eff.custom_container_name.as_deref(),
+    };
+
+    let validated = oxploy_domain::container_options::validate_container_options_for_runtime(
+        runtime,
+        &domain_opts,
+        allow_privileged,
+    )
+    .map_err(|errs| {
+        let mut fields: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for err in errs {
+            fields.entry(err.field.to_owned()).or_default().push(err.message);
+        }
+        ApiError::Validation { fields }
+    })?;
+
+    let custom_labels = if custom_labels_present {
+        NullablePatch::Set(
+            (!validated.custom_labels.is_empty()).then(|| serde_json::json!(validated.custom_labels)),
+        )
+    } else {
+        NullablePatch::Unchanged
+    };
+    let custom_network_aliases = if custom_network_aliases_present {
+        NullablePatch::Set(
+            (!validated.custom_network_aliases.is_empty())
+                .then(|| serde_json::json!(validated.custom_network_aliases)),
+        )
+    } else {
+        NullablePatch::Unchanged
+    };
+    let gpu_device_ids = if gpu_device_ids_present {
+        let parsed_ids = eff
+            .gpu_device_ids
+            .as_ref()
+            .and_then(|v| oxploy_domain::container_options::parse_gpu_device_ids(v).ok())
+            .unwrap_or_default();
+        NullablePatch::Set((!parsed_ids.is_empty()).then(|| serde_json::json!(parsed_ids)))
+    } else {
+        NullablePatch::Unchanged
+    };
+
+    Ok(ValidatedContainerOptionsPatch {
+        limits_memory_swap,
+        limits_memory_swappiness,
+        limits_cpuset,
+        limits_cpu_shares,
+        custom_docker_run_options,
+        custom_labels,
+        custom_network_aliases,
+        gpu_enabled: patch.gpu_enabled,
+        gpu_driver,
+        gpu_count,
+        gpu_device_ids,
+        gpu_options,
+        container_runtime,
+        is_consistent_container_name_enabled: patch.is_consistent_container_name_enabled,
+        custom_container_name,
+    })
+}
+
+fn apply_container_options_patch(
+    active: &mut oxploy_infra::db::entities::application::ActiveModel,
+    validated: ValidatedContainerOptionsPatch,
+) {
+    if let NullablePatch::Set(v) = validated.limits_memory_swap {
+        active.limits_memory_swap = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.limits_memory_swappiness {
+        active.limits_memory_swappiness = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.limits_cpuset {
+        active.limits_cpuset = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.limits_cpu_shares {
+        active.limits_cpu_shares = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.custom_docker_run_options {
+        active.custom_docker_run_options = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.custom_labels {
+        active.custom_labels = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.custom_network_aliases {
+        active.custom_network_aliases = Set(v);
+    }
+    if let Some(v) = validated.gpu_enabled {
+        active.gpu_enabled = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.gpu_driver {
+        active.gpu_driver = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.gpu_count {
+        active.gpu_count = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.gpu_device_ids {
+        active.gpu_device_ids = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.gpu_options {
+        active.gpu_options = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.container_runtime {
+        active.container_runtime = Set(v);
+    }
+    if let Some(v) = validated.is_consistent_container_name_enabled {
+        active.is_consistent_container_name_enabled = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.custom_container_name {
+        active.custom_container_name = Set(v);
+    }
+}
+
 /// Create a new application.
 #[instrument(skip_all)]
 pub async fn create_application(
@@ -644,6 +1059,29 @@ pub async fn create_application(
         body.registry_id.as_deref(),
         body.build_registry_id.as_deref(),
         body.registry_url.as_deref(),
+    )
+    .await?;
+    let validated_container_options = validate_container_options_patch(
+        &state.db,
+        resolved_server_id.as_deref(),
+        ContainerOptionsBase::empty(),
+        ContainerOptionsPatch {
+            limits_memory_swap: body.limits_memory_swap.map(Some),
+            limits_memory_swappiness: body.limits_memory_swappiness.map(Some),
+            limits_cpuset: body.limits_cpuset.map(Some),
+            limits_cpu_shares: body.limits_cpu_shares.map(Some),
+            custom_docker_run_options: body.custom_docker_run_options.map(Some),
+            custom_labels: body.custom_labels,
+            custom_network_aliases: body.custom_network_aliases,
+            gpu_enabled: body.gpu_enabled,
+            gpu_driver: body.gpu_driver.map(Some),
+            gpu_count: body.gpu_count.map(Some),
+            gpu_device_ids: body.gpu_device_ids,
+            gpu_options: body.gpu_options.map(Some),
+            container_runtime: body.container_runtime.map(Some),
+            is_consistent_container_name_enabled: body.is_consistent_container_name_enabled,
+            custom_container_name: body.custom_container_name.map(Some),
+        },
     )
     .await?;
     // Find the default environment for the project.
@@ -742,6 +1180,7 @@ pub async fn create_application(
         active.args = Set(args);
     }
     apply_health_check_update(&mut active, validated_health_check);
+    apply_container_options_patch(&mut active, validated_container_options);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(ApplicationResponse::from(updated)))
@@ -877,6 +1316,50 @@ pub struct UpdateApplicationRequest {
     pub health_check_retries: Option<i32>,
     #[garde(skip)]
     pub health_check_start_period: Option<i32>,
+    /// Remaining container options (P04.S06: RUN-008, RUN-026..RUN-031).
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub limits_memory_swap: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_i32")]
+    #[garde(skip)]
+    pub limits_memory_swappiness: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub limits_cpuset: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_i32")]
+    #[garde(skip)]
+    pub limits_cpu_shares: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub custom_docker_run_options: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_json")]
+    #[garde(skip)]
+    pub custom_labels: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "deserialize_nullable_json")]
+    #[garde(skip)]
+    pub custom_network_aliases: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub gpu_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub gpu_driver: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub gpu_count: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_json")]
+    #[garde(skip)]
+    pub gpu_device_ids: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub gpu_options: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub container_runtime: Option<Option<String>>,
+    #[garde(skip)]
+    pub is_consistent_container_name_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub custom_container_name: Option<Option<String>>,
     /// Which older deployments a new one cancels: `never`, `queued_only` or
     /// `queued_and_running` (JOB-008). Unknown values are rejected with 422.
     #[garde(skip)]
@@ -1047,6 +1530,30 @@ pub async fn update_application(
         },
     )?;
 
+    let validated_container_options = validate_container_options_patch(
+        &state.db,
+        resolved_server_id.as_deref(),
+        ContainerOptionsBase::from_model(&existing),
+        ContainerOptionsPatch {
+            limits_memory_swap: body.limits_memory_swap,
+            limits_memory_swappiness: body.limits_memory_swappiness,
+            limits_cpuset: body.limits_cpuset,
+            limits_cpu_shares: body.limits_cpu_shares,
+            custom_docker_run_options: body.custom_docker_run_options,
+            custom_labels: body.custom_labels,
+            custom_network_aliases: body.custom_network_aliases,
+            gpu_enabled: body.gpu_enabled,
+            gpu_driver: body.gpu_driver,
+            gpu_count: body.gpu_count,
+            gpu_device_ids: body.gpu_device_ids,
+            gpu_options: body.gpu_options,
+            container_runtime: body.container_runtime,
+            is_consistent_container_name_enabled: body.is_consistent_container_name_enabled,
+            custom_container_name: body.custom_container_name,
+        },
+    )
+    .await?;
+
     let existing_server_id = existing.server_id.clone();
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     if let Some(name) = body.name {
@@ -1214,6 +1721,7 @@ pub async fn update_application(
         active.cancel_superseded = Set(parse_cancel_superseded(&mode)?);
     }
     apply_health_check_update(&mut active, validated_health_check);
+    apply_container_options_patch(&mut active, validated_container_options);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(ApplicationResponse::from(updated)))
@@ -3024,6 +3532,21 @@ mod tests {
             health_check_timeout: 5,
             health_check_retries: 10,
             health_check_start_period: 5,
+            limits_memory_swap: None,
+            limits_memory_swappiness: None,
+            limits_cpuset: None,
+            limits_cpu_shares: None,
+            custom_docker_run_options: None,
+            custom_labels: None,
+            custom_network_aliases: None,
+            gpu_enabled: false,
+            gpu_driver: None,
+            gpu_count: None,
+            gpu_device_ids: None,
+            gpu_options: None,
+            container_runtime: None,
+            is_consistent_container_name_enabled: false,
+            custom_container_name: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -3096,6 +3619,21 @@ mod tests {
             health_check_timeout: 5,
             health_check_retries: 10,
             health_check_start_period: 5,
+            limits_memory_swap: None,
+            limits_memory_swappiness: None,
+            limits_cpuset: None,
+            limits_cpu_shares: None,
+            custom_docker_run_options: None,
+            custom_labels: None,
+            custom_network_aliases: None,
+            gpu_enabled: false,
+            gpu_driver: None,
+            gpu_count: None,
+            gpu_device_ids: None,
+            gpu_options: None,
+            container_runtime: None,
+            is_consistent_container_name_enabled: false,
+            custom_container_name: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
@@ -3159,6 +3697,21 @@ mod tests {
             health_check_timeout: 5,
             health_check_retries: 10,
             health_check_start_period: 5,
+            limits_memory_swap: None,
+            limits_memory_swappiness: None,
+            limits_cpuset: None,
+            limits_cpu_shares: None,
+            custom_docker_run_options: None,
+            custom_labels: None,
+            custom_network_aliases: None,
+            gpu_enabled: false,
+            gpu_driver: None,
+            gpu_count: None,
+            gpu_device_ids: None,
+            gpu_options: None,
+            container_runtime: None,
+            is_consistent_container_name_enabled: false,
+            custom_container_name: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -3230,6 +3783,21 @@ mod tests {
             health_check_timeout: 5,
             health_check_retries: 10,
             health_check_start_period: 5,
+            limits_memory_swap: None,
+            limits_memory_swappiness: None,
+            limits_cpuset: None,
+            limits_cpu_shares: None,
+            custom_docker_run_options: None,
+            custom_labels: None,
+            custom_network_aliases: None,
+            gpu_enabled: false,
+            gpu_driver: None,
+            gpu_count: None,
+            gpu_device_ids: None,
+            gpu_options: None,
+            container_runtime: None,
+            is_consistent_container_name_enabled: false,
+            custom_container_name: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -3928,6 +4496,21 @@ mod tests {
             health_check_timeout: 5,
             health_check_retries: 10,
             health_check_start_period: 5,
+            limits_memory_swap: None,
+            limits_memory_swappiness: None,
+            limits_cpuset: None,
+            limits_cpu_shares: None,
+            custom_docker_run_options: None,
+            custom_labels: None,
+            custom_network_aliases: None,
+            gpu_enabled: false,
+            gpu_driver: None,
+            gpu_count: None,
+            gpu_device_ids: None,
+            gpu_options: None,
+            container_runtime: None,
+            is_consistent_container_name_enabled: false,
+            custom_container_name: None,
             cancel_superseded: "never".to_string(),
             updated_at: String::new(),
         };
@@ -3996,6 +4579,21 @@ mod tests {
             health_check_timeout: 5,
             health_check_retries: 10,
             health_check_start_period: 5,
+            limits_memory_swap: None,
+            limits_memory_swappiness: None,
+            limits_cpuset: None,
+            limits_cpu_shares: None,
+            custom_docker_run_options: None,
+            custom_labels: None,
+            custom_network_aliases: None,
+            gpu_enabled: false,
+            gpu_driver: None,
+            gpu_count: None,
+            gpu_device_ids: None,
+            gpu_options: None,
+            container_runtime: None,
+            is_consistent_container_name_enabled: false,
+            custom_container_name: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };

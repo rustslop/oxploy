@@ -271,6 +271,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(server::get_deployment_queue_limit).patch(server::update_deployment_queue_limit),
         )
         .route("/servers/{id}/prerequisites", get(server::check_server_prerequisites))
+        .route("/servers/{id}/sysbox/status", get(server::sysbox_status))
+        .route("/servers/{id}/sysbox/install", post(server::install_sysbox))
         // Applications
         .route(
             "/applications",

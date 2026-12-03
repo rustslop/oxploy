@@ -32,7 +32,8 @@ use crate::job::{
 };
 use crate::queue::{JobHandler, JobOutput, Ran, Worker};
 use crate::{
-    JobError, JobResult, backup, cleanup, db_deploy, dependencies, deploy, restore, secrets, transfer,
+    JobError, JobResult, backup, cleanup, db_deploy, dependencies, deploy, restore, secrets,
+    transfer,
 };
 
 /// Default polling interval when the queue has no claimable jobs.
@@ -100,8 +101,10 @@ impl QueueDispatcher {
         job: &job::Model,
         cancel: &CancelScope,
     ) -> JobResult<JobOutput> {
-        let result = self.run_kind(db, job, cancel).await;
-        if result.is_ok() && let Err(e) = dependencies::continue_cascade(db, job).await {
+        let result = Box::pin(self.run_kind(db, job, cancel)).await;
+        if result.is_ok()
+            && let Err(e) = dependencies::continue_cascade(db, job).await
+        {
             dependencies::report_cascade_failure(job, &e);
         }
         result

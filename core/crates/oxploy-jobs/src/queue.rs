@@ -255,9 +255,11 @@ impl NewJob {
     }
 
     /// Carries the rest of a dependency cascade under `cascade`: the
-    /// services still to be deployed, in order, each once this job's own
-    /// deploy is healthy (APP-022). A worker that ends this job well queues
-    /// the first of them with what follows it.
+    /// services still to be deployed, in order.
+    ///
+    /// Each is deployed once this job's own deploy is healthy (APP-022). A
+    /// worker that ends this job well queues the first of them with what
+    /// follows it.
     #[must_use]
     pub fn with_cascade(mut self, cascade: &[ServiceRef]) -> Self {
         if let serde_json::Value::Object(payload) = &mut self.payload

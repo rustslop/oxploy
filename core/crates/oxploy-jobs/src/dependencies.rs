@@ -66,7 +66,10 @@ fn cascade_of(payload: &serde_json::Value) -> JobResult<Option<Vec<ServiceRef>>>
 /// claim the right to trigger the cascade only once every sibling server part
 /// is `Done`. Returns `false` while other parts are still running, failed, or
 /// already handled by a sibling. Single-server deployments always return `true`.
-async fn claim_cascade_gate(db: &DatabaseConnection, deployment_id: Option<&str>) -> JobResult<bool> {
+async fn claim_cascade_gate(
+    db: &DatabaseConnection,
+    deployment_id: Option<&str>,
+) -> JobResult<bool> {
     let Some(deployment_id) = deployment_id else {
         return Ok(true);
     };
@@ -91,7 +94,8 @@ async fn claim_cascade_gate(db: &DatabaseConnection, deployment_id: Option<&str>
         return Ok(false);
     }
     let parts = find_deployment_parts(&tx, &parent_id).await?;
-    let all_done = !parts.is_empty() && parts.iter().all(|p| p.status == Some(DeploymentStatus::Done));
+    let all_done =
+        !parts.is_empty() && parts.iter().all(|p| p.status == Some(DeploymentStatus::Done));
     if !all_done {
         tx.commit().await?;
         return Ok(false);
@@ -128,7 +132,9 @@ pub async fn continue_cascade(db: &DatabaseConnection, job: &job::Model) -> JobR
     let queued = queue_dependent(db, data_dir, next, rest, actor_of(job)).await;
     let line = match &queued {
         Ok((dep_id, job_id)) => {
-            format!("Queued {next}, which depends on this service: deployment {dep_id}, job {job_id}")
+            format!(
+                "Queued {next}, which depends on this service: deployment {dep_id}, job {job_id}"
+            )
         }
         Err(e) => {
             format!("The deploy of {next}, which depends on this service, was not queued: {e}")
@@ -157,9 +163,11 @@ fn actor_of(job: &job::Model) -> Actor {
 }
 
 /// Put a deploy of `service` on the queue with the rest of the cascade after
-/// it. Its deployment row, its status and its job are one transaction, as for
-/// a deploy started from the API: a job the queue refuses leaves no
-/// deployment row behind (JOB-022). Returns the deployment and the job.
+/// it.
+///
+/// Its deployment row, its status and its job are one transaction, as for a
+/// deploy started from the API: a job the queue refuses leaves no deployment
+/// row behind (JOB-022). Returns the deployment and the job.
 ///
 /// # Errors
 ///
@@ -177,12 +185,9 @@ pub async fn queue_dependent(
     match service.service_type {
         Kind::Application => queue_application(db, data_dir, service, rest, actor).await,
         Kind::Compose => queue_compose(db, data_dir, service, rest, actor).await,
-        Kind::Postgres
-        | Kind::Mysql
-        | Kind::Mariadb
-        | Kind::Mongo
-        | Kind::Redis
-        | Kind::Libsql => queue_database(db, data_dir, service, rest, actor).await,
+        Kind::Postgres | Kind::Mysql | Kind::Mariadb | Kind::Mongo | Kind::Redis | Kind::Libsql => {
+            queue_database(db, data_dir, service, rest, actor).await
+        }
     }
 }
 
@@ -265,8 +270,11 @@ async fn queue_compose(
     let compose = find_compose_by_id(db, &service.service_id)
         .await?
         .ok_or_else(|| missing("compose", &service.service_id))?;
-    let log_path =
-        format!("{}/deployments/compose-{}/log", data_dir.trim_end_matches('/'), compose.compose_id);
+    let log_path = format!(
+        "{}/deployments/compose-{}/log",
+        data_dir.trim_end_matches('/'),
+        compose.compose_id
+    );
 
     let tx = db.begin().await?;
     let deployment = create_deployment(
@@ -351,11 +359,8 @@ async fn queue_database(
     let (app_name, server_id) = database_row(db, service.service_type, &service.service_id)
         .await?
         .ok_or_else(|| missing(slug, &service.service_id))?;
-    let log_path = format!(
-        "{}/deployments/{slug}-{}/log",
-        data_dir.trim_end_matches('/'),
-        service.service_id
-    );
+    let log_path =
+        format!("{}/deployments/{slug}-{}/log", data_dir.trim_end_matches('/'), service.service_id);
     let database_type = crate::transfer::to_database_deploy_type(service.service_type)
         .ok_or_else(|| queued_message(service, "not a database"))?;
 

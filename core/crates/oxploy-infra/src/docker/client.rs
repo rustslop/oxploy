@@ -61,6 +61,8 @@ pub struct ContainerRunConfig<'a> {
     pub network: Option<&'a str>,
     /// Optional restart policy (`always`, `unless-stopped`, `on-failure`, `no`).
     pub restart_policy: Option<&'a str>,
+    /// Optional container entrypoint override.
+    pub entrypoint: Vec<String>,
     /// Optional container command override.
     pub cmd: Vec<String>,
     /// Optional CPU and memory limits/reservations.
@@ -483,6 +485,7 @@ impl DockerClient {
             port_bindings,
             network,
             restart_policy,
+            entrypoint: Vec::new(),
             cmd,
             resources: ContainerResourceLimits::default(),
         })
@@ -553,6 +556,7 @@ impl DockerClient {
             labels: Some(cfg.labels),
             exposed_ports: exposed_ports_vec,
             host_config: Some(host_config),
+            entrypoint: if cfg.entrypoint.is_empty() { None } else { Some(cfg.entrypoint) },
             cmd: if cfg.cmd.is_empty() { None } else { Some(cfg.cmd) },
             ..Default::default()
         };

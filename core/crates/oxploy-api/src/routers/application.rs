@@ -39,6 +39,8 @@ pub struct ApplicationResponse {
     pub registry_url: Option<String>,
     pub registry_id: Option<String>,
     pub build_registry_id: Option<String>,
+    pub command: Option<String>,
+    pub args: Option<serde_json::Value>,
     pub replicas: i32,
     pub cpu_limit: Option<String>,
     pub cpu_reservation: Option<String>,
@@ -83,6 +85,8 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             registry_url: m.registry_url,
             registry_id: m.registry_id,
             build_registry_id: m.build_registry_id,
+            command: m.command,
+            args: m.args,
             replicas: m.replicas,
             cpu_limit: m.cpu_limit,
             cpu_reservation: m.cpu_reservation,
@@ -223,6 +227,10 @@ pub struct CreateApplicationRequest {
     pub custom_git_url: Option<String>,
     #[garde(skip)]
     pub custom_git_branch: Option<String>,
+    #[garde(skip)]
+    pub command: Option<String>,
+    #[garde(skip)]
+    pub args: Option<serde_json::Value>,
 }
 
 /// Validate that a registry is configured whenever `build_server_id` and
@@ -292,6 +300,9 @@ pub async fn create_application(
     if let Some(ref source_type) = body.source_type {
         parse_source_type(source_type)?;
     }
+    let validated_command =
+        body.command.map(|raw| super::validate_command("command", raw)).transpose()?;
+    let validated_args = body.args.map(|raw| super::validate_args("args", raw)).transpose()?;
     validate_build_server_registry(
         &state.db,
         body.server_id.as_deref(),
@@ -387,6 +398,12 @@ pub async fn create_application(
     if let Some(branch) = body.custom_git_branch {
         active.custom_git_branch = Set(Some(branch));
     }
+    if let Some(cmd) = validated_command {
+        active.command = Set(cmd);
+    }
+    if let Some(args) = validated_args {
+        active.args = Set(args);
+    }
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(ApplicationResponse::from(updated)))
@@ -450,6 +467,12 @@ pub struct UpdateApplicationRequest {
     pub custom_git_url: Option<String>,
     #[garde(skip)]
     pub custom_git_branch: Option<String>,
+    /// Container command (entrypoint override, parsed with shell-word rules).
+    #[garde(skip)]
+    pub command: Option<String>,
+    /// Container arguments (shell-word string or JSON array of strings).
+    #[garde(skip)]
+    pub args: Option<serde_json::Value>,
     /// Resource limits and Swarm settings stored on the application entity.
     #[garde(skip)]
     pub replicas: Option<i32>,
@@ -657,6 +680,12 @@ pub async fn update_application(
     }
     if let Some(branch) = body.custom_git_branch {
         active.custom_git_branch = Set(Some(branch));
+    }
+    if let Some(command) = body.command {
+        active.command = Set(super::validate_command("command", command)?);
+    }
+    if let Some(args) = body.args {
+        active.args = Set(super::validate_args("args", args)?);
     }
     if let Some(replicas) = body.replicas {
         if replicas < 0 {
@@ -2442,6 +2471,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            command: None,
+            args: None,
             replicas: 1,
             cpu_limit: None,
             cpu_reservation: None,
@@ -2497,6 +2528,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            command: None,
+            args: None,
             replicas: 1,
             cpu_limit: None,
             cpu_reservation: None,
@@ -2543,6 +2576,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            command: None,
+            args: None,
             replicas: 1,
             cpu_limit: None,
             cpu_reservation: None,
@@ -2597,6 +2632,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            command: None,
+            args: None,
             replicas: 1,
             cpu_limit: None,
             cpu_reservation: None,
@@ -3278,6 +3315,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            command: None,
+            args: None,
             replicas: 1,
             cpu_limit: None,
             cpu_reservation: None,
@@ -3329,6 +3368,8 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            command: None,
+            args: None,
             replicas: 1,
             cpu_limit: None,
             cpu_reservation: None,

@@ -1322,6 +1322,38 @@ pub(crate) fn validate_swarm_json_field<T>(
     Ok(normalized)
 }
 
+/// Validate a shell-word container command string at save time (422 on
+/// unbalanced quotes or trailing backslash). Blank strings clear the stored
+/// value (`Ok(None)`).
+pub(crate) fn validate_command(
+    field: &str,
+    raw: String,
+) -> Result<Option<String>, crate::error::ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    oxploy_domain::command::parse_command(trimmed)
+        .map_err(|err| field_validation_error(field, err.to_string()))?;
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Validate and normalize a container `args` input at save time (422 on
+/// unbalanced quotes, trailing backslash, or non-string array items). Accepts
+/// either a shell-word string or a JSON array of strings; empty input clears
+/// the stored value (`Ok(None)`).
+pub(crate) fn validate_args(
+    field: &str,
+    raw: serde_json::Value,
+) -> Result<Option<serde_json::Value>, crate::error::ApiError> {
+    let parsed = oxploy_domain::command::parse_args_json(&raw)
+        .map_err(|err| field_validation_error(field, err.to_string()))?;
+    if parsed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::json!(parsed)))
+}
+
 #[cfg(test)]
 mod name_validation_tests {
     use super::validate_name_arg;

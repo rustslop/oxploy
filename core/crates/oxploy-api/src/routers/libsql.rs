@@ -31,6 +31,7 @@ pub struct LibsqlResponse {
     pub application_status: String,
     pub environment_id: String,
     pub server_id: Option<String>,
+    pub command: Option<String>,
     pub cpu_limit: Option<String>,
     pub cpu_reservation: Option<String>,
     pub memory_limit: Option<String>,
@@ -49,6 +50,7 @@ impl From<oxploy_infra::db::entities::libsql::Model> for LibsqlResponse {
             application_status: format!("{:?}", m.application_status).to_lowercase(),
             environment_id: m.environment_id,
             server_id: m.server_id,
+            command: m.command,
             cpu_limit: m.cpu_limit,
             cpu_reservation: m.cpu_reservation,
             memory_limit: m.memory_limit,
@@ -693,7 +695,7 @@ pub async fn update_libsql(
         active.description = sea_orm::Set(Some(v));
     }
     if let Some(v) = body.command {
-        active.command = sea_orm::Set(Some(v));
+        active.command = sea_orm::Set(super::validate_command("command", v)?);
     }
     if let Some(v) = body.memory_reservation {
         active.memory_reservation =
@@ -761,6 +763,7 @@ mod tests {
             application_status: "done".into(),
             environment_id: "env-01".into(),
             server_id: Some("srv-01".into()),
+            command: None,
             cpu_limit: None,
             cpu_reservation: None,
             memory_limit: None,
@@ -790,6 +793,7 @@ mod tests {
             application_status: "idle".into(),
             environment_id: "env-02".into(),
             server_id: None,
+            command: None,
             cpu_limit: None,
             cpu_reservation: None,
             memory_limit: None,

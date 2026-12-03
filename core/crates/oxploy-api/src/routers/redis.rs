@@ -31,6 +31,8 @@ pub struct RedisResponse {
     pub application_status: String,
     pub environment_id: String,
     pub server_id: Option<String>,
+    pub command: Option<String>,
+    pub args: Option<serde_json::Value>,
     pub cpu_limit: Option<String>,
     pub cpu_reservation: Option<String>,
     pub memory_limit: Option<String>,
@@ -49,6 +51,8 @@ impl From<oxploy_infra::db::entities::redis::Model> for RedisResponse {
             application_status: format!("{:?}", m.application_status).to_lowercase(),
             environment_id: m.environment_id,
             server_id: m.server_id,
+            command: m.command,
+            args: m.args,
             cpu_limit: m.cpu_limit,
             cpu_reservation: m.cpu_reservation,
             memory_limit: m.memory_limit,
@@ -600,10 +604,10 @@ pub struct UpdateRedisRequest {
     pub docker_image: Option<String>,
     /// Free-form description.
     pub description: Option<String>,
-    /// Container entrypoint override.
+    /// Container entrypoint override (parsed with shell-word rules).
     pub command: Option<String>,
-    /// Extra container args.
-    pub args: Option<Vec<String>>,
+    /// Extra container args (shell-word string or JSON array of strings).
+    pub args: Option<serde_json::Value>,
     /// Soft memory reservation (Docker format, e.g. "256m").
     pub memory_reservation: Option<String>,
     /// Hard memory limit (Docker format, e.g. "512m").
@@ -639,10 +643,10 @@ pub async fn update_redis(
         active.description = sea_orm::Set(Some(v));
     }
     if let Some(v) = body.command {
-        active.command = sea_orm::Set(Some(v));
+        active.command = sea_orm::Set(super::validate_command("command", v)?);
     }
     if let Some(v) = body.args {
-        active.args = sea_orm::Set(Some(serde_json::json!(v)));
+        active.args = sea_orm::Set(super::validate_args("args", v)?);
     }
     if let Some(v) = body.memory_reservation {
         active.memory_reservation =
@@ -673,12 +677,8 @@ fn redis_server_command(password: &str, extra_args: Option<&serde_json::Value>) 
         cmd.push("--requirepass".to_owned());
         cmd.push(password.to_owned());
     }
-    if let Some(arr) = extra_args.and_then(|v| v.as_array()) {
-        for v in arr {
-            if let Some(s) = v.as_str() {
-                cmd.push(s.to_owned());
-            }
-        }
+    if let Some(args) = extra_args.and_then(|v| oxploy_domain::command::parse_args_json(v).ok()) {
+        cmd.extend(args);
     }
     cmd
 }
@@ -719,6 +719,8 @@ mod tests {
             application_status: "done".into(),
             environment_id: "env-01".into(),
             server_id: Some("srv-01".into()),
+            command: None,
+            args: None,
             cpu_limit: None,
             cpu_reservation: None,
             memory_limit: None,
@@ -748,6 +750,8 @@ mod tests {
             application_status: "idle".into(),
             environment_id: "env-02".into(),
             server_id: None,
+            command: None,
+            args: None,
             cpu_limit: None,
             cpu_reservation: None,
             memory_limit: None,

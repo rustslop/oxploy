@@ -257,41 +257,27 @@ async fn notify_scheduler_refresh(state: &AppState) {
 }
 
 /// Response listing supported build types.
+///
+/// `unsupported` is always empty: every build type has a builder. It stays in
+/// the response for the clients that read it.
 #[derive(Debug, Serialize)]
 pub struct BuildTypesResponse {
     pub supported: Vec<String>,
     pub unsupported: Vec<String>,
 }
 
-/// List supported and unsupported build types.
+/// List the build types that have a builder.
 #[instrument(skip_all)]
 pub async fn list_build_types(auth: AuthUser) -> Result<Json<BuildTypesResponse>, ApiError> {
     use oxploy_domain::permissions::{Action, ResourceType};
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    use oxploy_domain::types::BuildType;
 
-    let all_types = [
-        BuildType::Dockerfile,
-        BuildType::Nixpacks,
-        BuildType::Static,
-        BuildType::Railpack,
-        BuildType::HerokuBuildpacks,
-        BuildType::PaketoBuildpacks,
-    ];
+    let supported = oxploy_jobs::build::supported_build_types()
+        .iter()
+        .map(|build_type| format!("{build_type:?}"))
+        .collect();
 
-    let mut supported = Vec::new();
-    let mut unsupported = Vec::new();
-
-    for bt in &all_types {
-        let name = format!("{bt:?}");
-        if oxploy_jobs::build::is_build_type_supported(bt) {
-            supported.push(name);
-        } else {
-            unsupported.push(name);
-        }
-    }
-
-    Ok(Json(BuildTypesResponse { supported, unsupported }))
+    Ok(Json(BuildTypesResponse { supported, unsupported: Vec::new() }))
 }
 
 // ---------------------------------------------------------------------------

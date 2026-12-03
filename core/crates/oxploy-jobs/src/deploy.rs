@@ -211,6 +211,9 @@ pub struct BuildContext {
     /// Railpack build uses. `None` leaves it to the builder, which matches
     /// the frontend to the CLI that wrote the plan.
     pub railpack_version: Option<String>,
+    /// The application's `herokuVersion`: which Heroku builder a Heroku
+    /// buildpack build uses. `None` is `heroku/builder:24`.
+    pub heroku_version: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -585,6 +588,7 @@ async fn run_application_deploy_with_contexts(
                 clean_cache: app.clean_cache.unwrap_or(false) || job.clean_cache.unwrap_or(false),
                 create_env_file: app.create_env_file,
                 railpack_version: app.railpack_version.clone(),
+                heroku_version: app.heroku_version.clone(),
             };
             let output =
                 build::dispatch_build(effective_build_ctx.docker(), &build_ctx, cancel).await?;

@@ -53,8 +53,8 @@ pub struct BuildOutput {
 ///
 /// # Errors
 ///
-/// Returns [`JobError::UnsupportedBuildType`] for the two buildpack variants,
-/// which are stubs until P05.S02.
+/// Returns [`JobError::UnsupportedBuildType`] for a build type that has no
+/// builder, which is none of the six today.
 /// Returns [`JobError::Cancelled`] when the job was asked to stop.
 /// Propagates Docker and IO errors from the concrete builder.
 #[instrument(skip(docker, ctx), fields(build_type = ?ctx.build_type, app_name = %ctx.app_name))]
@@ -68,8 +68,8 @@ pub async fn dispatch_build(
         BuildType::Nixpacks => build_nixpacks(docker, ctx, cancel).await,
         BuildType::Static => build_static(docker, ctx, cancel).await,
         BuildType::Railpack => build_railpack(docker, ctx, cancel).await,
-        BuildType::HerokuBuildpacks => build_heroku_buildpacks(ctx).await,
-        BuildType::PaketoBuildpacks => build_paketo_buildpacks(ctx).await,
+        BuildType::HerokuBuildpacks => build_heroku_buildpacks(docker, ctx, cancel).await,
+        BuildType::PaketoBuildpacks => build_paketo_buildpacks(docker, ctx, cancel).await,
         // The enum is non_exhaustive, so we need a fallback
         _ => Err(JobError::UnsupportedBuildType(format!("{:?}", ctx.build_type))),
     }
@@ -510,6 +510,7 @@ async fn build_nixpacks(
                 clean_cache: false,
                 create_env_file: false,
                 railpack_version: None,
+                heroku_version: None,
             };
             // Static phase uses the SAME docker client (and therefore the
             // same daemon / build server) as the nixpacks phase — errors
@@ -942,62 +943,191 @@ fn failure_detail(output: &Output) -> String {
     }
 }
 // ---------------------------------------------------------------------------
-// Heroku Buildpacks builder (stub)
+// Buildpack builders: Heroku and Paketo, both through `pack`
 // ---------------------------------------------------------------------------
 
-/// Build using Heroku buildpacks.
+/// The Paketo builder a Paketo build uses: the full one, which carries every
+/// language buildpack Paketo ships.
+const PAKETO_BUILDER: &str = "paketobuildpacks/builder-jammy-full";
+
+/// The Heroku builder used when the application names no `herokuVersion`.
+const DEFAULT_HEROKU_BUILDER: &str = "heroku/builder:24";
+
+/// Build with the Heroku builder through the `pack` CLI.
 ///
-/// Heroku buildpacks are not yet implemented. The deploy will fail with a
-/// clear error message asking the user to switch to Dockerfile or Nixpacks.
-#[instrument(skip(ctx), fields(app_name = %ctx.app_name))]
-async fn build_heroku_buildpacks(ctx: &BuildContext) -> Result<BuildOutput, JobError> {
-    let msg = format!(
-        "Heroku buildpack builds are not supported yet. Switch to Dockerfile or Nixpacks for app '{}'.",
-        ctx.app_name
-    );
-    warn!(msg);
-    Err(JobError::UnsupportedBuildType(msg))
+/// Which builder is [`heroku_builder`]'s choice: the application's
+/// `heroku_version`, and `heroku/builder:24` when it names none.
+///
+/// # Errors
+///
+/// What [`build_with_pack`] returns.
+#[instrument(skip(docker, ctx, cancel), fields(app_name = %ctx.app_name))]
+async fn build_heroku_buildpacks(
+    docker: &DockerClient,
+    ctx: &BuildContext,
+    cancel: &CancelScope,
+) -> Result<BuildOutput, JobError> {
+    let builder = heroku_builder(ctx.heroku_version.as_deref());
+    build_with_pack(docker, ctx, cancel, &builder).await
 }
 
-// ---------------------------------------------------------------------------
-// Paketo Buildpacks builder (stub)
-// ---------------------------------------------------------------------------
-
-/// Build using Paketo buildpacks.
+/// Build with the Paketo full builder ([`PAKETO_BUILDER`]) through the
+/// `pack` CLI.
 ///
-/// Paketo buildpacks are not yet implemented. The deploy will fail with a
-/// clear error message asking the user to switch to Dockerfile or Nixpacks.
-#[instrument(skip(ctx), fields(app_name = %ctx.app_name))]
-async fn build_paketo_buildpacks(ctx: &BuildContext) -> Result<BuildOutput, JobError> {
-    let msg = format!(
-        "Paketo buildpack builds are not supported yet. Switch to Dockerfile or Nixpacks for app '{}'.",
-        ctx.app_name
+/// # Errors
+///
+/// What [`build_with_pack`] returns.
+#[instrument(skip(docker, ctx, cancel), fields(app_name = %ctx.app_name))]
+async fn build_paketo_buildpacks(
+    docker: &DockerClient,
+    ctx: &BuildContext,
+    cancel: &CancelScope,
+) -> Result<BuildOutput, JobError> {
+    build_with_pack(docker, ctx, cancel, PAKETO_BUILDER).await
+}
+
+/// Build with the Cloud Native Buildpacks `pack` CLI and the builder
+/// `builder`: the one command both buildpack builders share.
+///
+/// The source is the build directory, and the result lands in the daemon's
+/// image store under the app's tag. Every environment variable and every
+/// build argument goes to the build as `--env NAME`, which is what a
+/// buildpack has in place of a build argument ([`pack_build_env`]). A
+/// buildpack takes nothing from a `.env` file in the source, so none is
+/// written: the values would only reach the image.
+///
+/// `pack build` runs through `cancel`, so a deploy asked to stop ends here
+/// with [`JobError::Cancelled`] and that process is killed.
+///
+/// # Errors
+///
+/// [`JobError::BuildFailed`] when `pack build` cannot run or fails,
+/// [`JobError::Cancelled`] when the job is asked to stop.
+async fn build_with_pack(
+    docker: &DockerClient,
+    ctx: &BuildContext,
+    cancel: &CancelScope,
+    builder: &str,
+) -> Result<BuildOutput, JobError> {
+    info!(
+        app_name = %ctx.app_name,
+        build_dir = %ctx.build_dir.display(),
+        builder,
+        "starting buildpack build"
     );
-    warn!(msg);
-    Err(JobError::UnsupportedBuildType(msg))
+
+    let env = pack_build_env(ctx);
+    let mut command = tokio::process::Command::new("pack");
+    // pack talks to the Docker daemon itself — export the client's
+    // DOCKER_HOST so the build runs against the same daemon (build server
+    // targeting, as the nixpacks builder does).
+    if let Some(host) = docker.cli_docker_host() {
+        command.env("DOCKER_HOST", host);
+    }
+    for (name, value) in &env {
+        command.env(name, value);
+    }
+    command
+        .args(pack_build_args(ctx, builder, &env))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = cancel.run(&mut command).await?;
+    log_command_output(ctx, &output).await;
+    if !output.status.success() {
+        return Err(JobError::BuildFailed(format!(
+            "pack build with {builder} failed ({}): {}",
+            output.status,
+            failure_detail(&output)
+        )));
+    }
+
+    info!(tag = %ctx.image_tag, builder, "buildpack build completed");
+
+    Ok(BuildOutput { image_tag: ctx.image_tag.clone(), size_bytes: None })
+}
+
+/// Build the `pack build` argument vector (pure).
+///
+/// Each variable goes in by name alone (`--env NAME`): `pack` reads the value
+/// from its own environment, so no value, and no secret among them, is on
+/// the command line for the process list to show.
+fn pack_build_args(ctx: &BuildContext, builder: &str, env: &[(String, String)]) -> Vec<String> {
+    let mut args = vec![
+        "build".to_owned(),
+        ctx.image_tag.clone(),
+        "--path".to_owned(),
+        ctx.build_dir.to_string_lossy().into_owned(),
+        "--builder".to_owned(),
+        builder.to_owned(),
+    ];
+
+    if ctx.clean_cache {
+        args.push("--clear-cache".to_owned());
+    }
+
+    for (name, _) in env {
+        args.push("--env".to_owned());
+        args.push(name.clone());
+    }
+
+    args
+}
+
+/// What the buildpacks see as their environment, by name: every environment
+/// variable, and every build argument over one of the same name.
+///
+/// A build argument is given for the build, so where both name one variable
+/// the build takes the argument's value.
+fn pack_build_env(ctx: &BuildContext) -> Vec<(String, String)> {
+    let mut env: HashMap<String, String> =
+        ctx.env_vars.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
+    env.extend(resolve_build_args(&ctx.build_args, &ctx.env_vars));
+    sorted_env(&env)
+}
+
+/// The Heroku builder image for an application's `heroku_version`: that
+/// version, as given, after `heroku/builder:`; [`DEFAULT_HEROKU_BUILDER`]
+/// when the application names none or only whitespace.
+fn heroku_builder(version: Option<&str>) -> String {
+    match version.map(str::trim).filter(|version| !version.is_empty()) {
+        Some(version) => format!("heroku/builder:{version}"),
+        None => DEFAULT_HEROKU_BUILDER.to_owned(),
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Check whether a build type is currently supported (has a working implementation).
+/// Check whether a build type has a working implementation.
 ///
-/// Used by the API to reject unsupported build types at request time rather
-/// than failing during deployment. The two unsupported types (Heroku
-/// Buildpacks, Paketo Buildpacks) are returned as `false`.
+/// Used by the API to tell the build types apart at request time rather than
+/// failing during deployment. Every type has a builder; a variant the enum
+/// gains later is `false` until it has one.
 #[must_use]
 pub fn is_build_type_supported(build_type: &BuildType) -> bool {
     matches!(
         build_type,
-        BuildType::Dockerfile | BuildType::Nixpacks | BuildType::Static | BuildType::Railpack
+        BuildType::Dockerfile
+            | BuildType::Nixpacks
+            | BuildType::Static
+            | BuildType::Railpack
+            | BuildType::HerokuBuildpacks
+            | BuildType::PaketoBuildpacks
     )
 }
 
 /// Return the list of all supported build types.
 #[must_use]
 pub fn supported_build_types() -> Vec<BuildType> {
-    vec![BuildType::Dockerfile, BuildType::Nixpacks, BuildType::Static, BuildType::Railpack]
+    vec![
+        BuildType::Dockerfile,
+        BuildType::Nixpacks,
+        BuildType::Static,
+        BuildType::Railpack,
+        BuildType::HerokuBuildpacks,
+        BuildType::PaketoBuildpacks,
+    ]
 }
 
 /// Resolve build arguments by merging explicit build_args with environment
@@ -1151,14 +1281,14 @@ mod tests {
         assert!(is_build_type_supported(&BuildType::Nixpacks));
         assert!(is_build_type_supported(&BuildType::Static));
         assert!(is_build_type_supported(&BuildType::Railpack));
-        assert!(!is_build_type_supported(&BuildType::HerokuBuildpacks));
-        assert!(!is_build_type_supported(&BuildType::PaketoBuildpacks));
+        assert!(is_build_type_supported(&BuildType::HerokuBuildpacks));
+        assert!(is_build_type_supported(&BuildType::PaketoBuildpacks));
     }
 
     #[test]
     fn test_supported_build_types_count() {
         let types = supported_build_types();
-        assert_eq!(types.len(), 4);
+        assert_eq!(types.len(), 6);
     }
 
     #[test]
@@ -1198,6 +1328,7 @@ mod tests {
             clean_cache: false,
             create_env_file: false,
             railpack_version: None,
+            heroku_version: None,
         }
     }
 

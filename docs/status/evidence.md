@@ -96,7 +96,7 @@ Found by reading the code, and not exercised live:
 | `apalis` was listed as the queue and no code used it. Removed in P02.S01, which built the `job` table instead (JOB-001, JOB-016) | `core/crates/oxploy-jobs/Cargo.toml` |
 | Whitelabel settings lived in memory only — fixed in P14.S09 (persisted in `web_server_settings.whitelabeling_config`); the license store was deleted and activation still answers 501 | `core/crates/oxploy-api/src/routers/whitelabel.rs`, `core/crates/oxploy-api/src/routers/license.rs:144` |
 | Stripe routes answered fake success; every one now answers 501 | `core/crates/oxploy-api/src/routers/billing.rs:22` |
-| Heroku and Paketo are error stubs (Railpack is built since P05.S01 and not yet verified) | `core/crates/oxploy-jobs/src/build.rs:953` |
+| Heroku and Paketo were error stubs; both are built through `pack` since P05.S02 and not yet verified | `core/crates/oxploy-jobs/src/build.rs:965` |
 | Caddy is only used during setup | `core/crates/oxploy-cli/src/setup.rs:23` |
 | Rollback rows are never created by deploys | `core/crates/oxploy-api/src/routers/rollbacks.rs:70` |
 | Vault providers can be stored, but nothing reads secrets at deploy | `core/crates/oxploy-domain/src/env.rs:44` |

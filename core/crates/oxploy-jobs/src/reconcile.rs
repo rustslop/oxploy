@@ -12,7 +12,9 @@
 //! channels.
 //!
 //! A resource with a deployment in progress is left alone: its status is the
-//! deployment's to write.
+//! deployment's to write. One whose containers are paused keeps `paused`
+//! (RUN-036): a paused container neither runs nor exits, so the poll leaves
+//! its status alone until something unpauses or replaces it.
 //!
 //! Restart limit: each resource's restarts are counted in `resource_status`.
 //! Once they reach `max_restart_count`, the poller stops the resource for
@@ -693,6 +695,7 @@ fn status_change(resource: &Resource, observed: LiveStatus) -> Option<Applicatio
         LiveStatus::Degraded => ApplicationStatus::Degraded,
         LiveStatus::Exited => ApplicationStatus::Exited,
         LiveStatus::Restarting => ApplicationStatus::Restarting,
+        LiveStatus::Paused => ApplicationStatus::Paused,
     })
 }
 
@@ -706,6 +709,7 @@ fn to_domain(status: ApplicationStatus) -> oxploy_domain::types::ApplicationStat
         ApplicationStatus::Degraded => Domain::Degraded,
         ApplicationStatus::Exited => Domain::Exited,
         ApplicationStatus::Restarting => Domain::Restarting,
+        ApplicationStatus::Paused => Domain::Paused,
     }
 }
 
@@ -719,6 +723,7 @@ const fn status_name(status: ApplicationStatus) -> &'static str {
         ApplicationStatus::Degraded => "degraded",
         ApplicationStatus::Exited => "exited",
         ApplicationStatus::Restarting => "restarting",
+        ApplicationStatus::Paused => "paused",
     }
 }
 
@@ -870,7 +875,8 @@ async fn seen_container(
         },
         Some(ContainerStateStatusEnum::RESTARTING) => ContainerObservation::Restarting,
         Some(ContainerStateStatusEnum::EXITED) => ContainerObservation::Exited,
-        // `created`, `paused`, `removing` and `dead`.
+        Some(ContainerStateStatusEnum::PAUSED) => ContainerObservation::Paused,
+        // `created`, `removing` and `dead`.
         Some(_) => ContainerObservation::Unresponsive,
         None => return Ok(None),
     };
@@ -1015,11 +1021,13 @@ async fn notify_status_change(
         LiveStatus::Degraded => "some of its containers do not run, or a running one is unhealthy",
         LiveStatus::Exited => "nothing of it runs any more",
         LiveStatus::Restarting => "Docker keeps restarting a container that crashes",
+        LiveStatus::Paused => "its containers are paused and serve nothing until they are unpaused",
     };
     let severity = match observed {
         LiveStatus::Running => Severity::Info,
         LiveStatus::Degraded => Severity::Warn,
         LiveStatus::Exited | LiveStatus::Restarting => Severity::Error,
+        LiveStatus::Paused => Severity::Warn,
     };
     let message = NotificationMessage::new(
         format!("{} {} is {}", resource.kind.label(), resource.name, now),

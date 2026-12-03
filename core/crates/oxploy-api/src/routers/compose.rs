@@ -920,6 +920,130 @@ pub async fn start(
     Ok(Json(serde_json::json!({"ok": true, "started": start_success})))
 }
 
+/// A pause or an unpause of a compose stack: the same request in two
+/// directions (RUN-036).
+#[derive(Debug, Clone, Copy)]
+enum PauseAction {
+    /// Freeze the containers where they are.
+    Pause,
+    /// Let the paused containers go on.
+    Unpause,
+}
+
+impl PauseAction {
+    /// The status the stack is left with, and the word for the containers the
+    /// request acts on.
+    const fn parts(self) -> (ApplicationStatus, &'static str) {
+        match self {
+            Self::Pause => (ApplicationStatus::Paused, "pause"),
+            Self::Unpause => (ApplicationStatus::Done, "unpause"),
+        }
+    }
+}
+
+/// Pause a compose stack: freeze its containers where they are (RUN-036).
+///
+/// Only the standalone runtime can. A Swarm server answers `422`, and so does
+/// a Swarm stack on any server, because a Swarm service has no paused state.
+/// Nothing running and nothing paused is a `404`; a stack paused already is
+/// left as it is.
+#[instrument(skip_all)]
+pub async fn pause(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    set_paused(auth, State(state), Path(id), PauseAction::Pause).await
+}
+
+/// Unpause a compose stack: let its paused containers go on (RUN-036).
+///
+/// A Swarm server and a Swarm stack answer `422`, as they do to a pause.
+#[instrument(skip_all)]
+pub async fn unpause(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    set_paused(auth, State(state), Path(id), PauseAction::Unpause).await
+}
+
+/// What [`pause`] and [`unpause`] do: `action` on the stack's containers on
+/// its server, then the status that goes with it.
+async fn set_paused(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    action: PauseAction,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
+    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+    let is_stack =
+        matches!(existing.compose_type, oxploy_infra::db::entities::enums::ComposeType::Stack);
+
+    let ctx =
+        oxploy_infra::server::ServerContext::resolve(&state.db, existing.server_id.as_deref())
+            .await?;
+    let result = match (ctx.runtime_target(), is_stack) {
+        (oxploy_domain::RuntimeTarget::Standalone, false) => {
+            switch_containers(&ctx, action, &existing.app_name).await
+        }
+        _ => Err(super::pause_not_on_swarm(action.parts().1)),
+    };
+    ctx.close().await;
+    result?;
+
+    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
+    active.compose_status = Set(action.parts().0);
+    oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// `action` on the containers of the compose project `app_name` on the
+/// standalone server `ctx` reaches. A one-off container (`docker compose
+/// run`) is not part of the stack and is left alone.
+async fn switch_containers(
+    ctx: &oxploy_infra::server::ServerContext,
+    action: PauseAction,
+    app_name: &str,
+) -> Result<(), ApiError> {
+    let containers = ctx
+        .docker()
+        .list_containers_by_label(&format!("com.docker.compose.project={app_name}"))
+        .await?;
+    let ids = containers
+        .into_iter()
+        .filter(|c| {
+            !c.labels.as_ref().is_some_and(|labels| {
+                labels.get("com.docker.compose.oneoff").is_some_and(|v| v == "True")
+            })
+        })
+        .filter_map(|c| c.id)
+        .collect::<Vec<_>>();
+    let (running, paused) = ctx.docker().running_and_paused(&ids).await?;
+    if running.is_empty() && paused.is_empty() {
+        return Err(ApiError::NotFound(format!(
+            "no container of compose {app_name} is running — deploy or start it first"
+        )));
+    }
+    let verb = action.parts().1;
+    let ids = match action {
+        PauseAction::Pause => running,
+        PauseAction::Unpause => paused,
+    };
+    for cid in &ids {
+        let result = match action {
+            PauseAction::Pause => ctx.docker().pause_container(cid).await,
+            PauseAction::Unpause => ctx.docker().unpause_container(cid).await,
+        };
+        result.map_err(|e| ApiError::Upstream(format!("failed to {verb} container {cid}: {e}")))?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Deploy Lifecycle
 // ---------------------------------------------------------------------------

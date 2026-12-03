@@ -679,6 +679,63 @@ impl DockerClient {
         self.docker.stop_container(id, Some(options)).await.map_err(InfraError::Docker)
     }
 
+    /// Freeze a running container's processes until it is unpaused (RUN-036).
+    #[instrument(skip(self))]
+    pub async fn pause_container(&self, id: &str) -> Result<(), InfraError> {
+        self.docker.pause_container(id).await.map_err(InfraError::Docker)
+    }
+
+    /// Let a paused container's processes go on where they stopped (RUN-036).
+    #[instrument(skip(self))]
+    pub async fn unpause_container(&self, id: &str) -> Result<(), InfraError> {
+        self.docker.unpause_container(id).await.map_err(InfraError::Docker)
+    }
+
+    /// Of the containers `ids`, those Docker says are `running` and those it
+    /// says are `paused`: the ones a pause can still take, and the ones an
+    /// unpause can let go (RUN-036). A container that is gone by the time it
+    /// is looked at is in neither.
+    #[instrument(skip_all)]
+    pub async fn running_and_paused(
+        &self,
+        ids: &[String],
+    ) -> Result<(Vec<String>, Vec<String>), InfraError> {
+        let mut running = Vec::new();
+        let mut paused = Vec::new();
+        for id in ids {
+            let info = match self.inspect_container(id).await {
+                Ok(info) => info,
+                Err(InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404,
+                    ..
+                })) => continue,
+                Err(e) => return Err(e),
+            };
+            match info.state.and_then(|state| state.status) {
+                Some(bollard::models::ContainerStateStatusEnum::RUNNING) => {
+                    running.push(id.clone());
+                }
+                Some(bollard::models::ContainerStateStatusEnum::PAUSED) => {
+                    paused.push(id.clone());
+                }
+                _ => {}
+            }
+        }
+        Ok((running, paused))
+    }
+
+    /// The containers that carry the label `key=value`, stopped ones included.
+    #[instrument(skip(self))]
+    pub async fn list_containers_by_label(
+        &self,
+        label: &str,
+    ) -> Result<Vec<bollard::models::ContainerSummary>, InfraError> {
+        let mut filters = HashMap::new();
+        filters.insert("label".to_owned(), vec![label.to_owned()]);
+        let options = ListContainersOptionsBuilder::default().all(true).filters(&filters).build();
+        self.docker.list_containers(Some(options)).await.map_err(InfraError::Docker)
+    }
+
     /// Restart a container.
     #[instrument(skip(self))]
     #[allow(clippy::cast_possible_truncation)]

@@ -2030,6 +2030,11 @@ enum Lifecycle {
     Reload,
     /// Remove it, as a delete does: nothing to remove is no failure.
     TearDown,
+    /// Freeze the standalone containers where they are. A Swarm service has
+    /// no paused state, so a Swarm server answers `422` (RUN-036).
+    Pause,
+    /// Let the paused standalone containers go on.
+    Unpause,
 }
 
 impl Lifecycle {
@@ -2041,6 +2046,8 @@ impl Lifecycle {
             Self::Start => ("start", "started"),
             Self::Reload => ("reload", "reloaded"),
             Self::TearDown => ("delete", "deleted"),
+            Self::Pause => ("pause", "paused"),
+            Self::Unpause => ("unpause", "unpaused"),
         }
     }
 }
@@ -2110,6 +2117,69 @@ async fn start_on(
             Ok(())
         }
     }
+}
+
+/// The application's standalone containers on the server `ctx` reaches, as
+/// those Docker says are `running` and those it says are `paused` (RUN-036).
+async fn standalone_app_state(
+    ctx: &oxploy_infra::server::ServerContext,
+    app_name: &str,
+) -> Result<(Vec<String>, Vec<String>), ApiError> {
+    let ids = list_standalone_app_containers(ctx.docker(), app_name)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list standalone containers: {e}")))?;
+    Ok(ctx.docker().running_and_paused(&ids).await?)
+}
+
+/// [`Lifecycle::Pause`] on the server `ctx` reaches: freeze the application's
+/// standalone containers. Nothing running and nothing paused is a `404`;
+/// containers paused already are left as they are, so a second pause changes
+/// nothing.
+async fn pause_on(
+    ctx: &oxploy_infra::server::ServerContext,
+    service_name: &str,
+    app_name: &str,
+) -> Result<(), ApiError> {
+    if ctx.runtime_target() != oxploy_domain::RuntimeTarget::Standalone {
+        return Err(super::pause_not_on_swarm("pause"));
+    }
+    let (running, paused) = standalone_app_state(ctx, app_name).await?;
+    if running.is_empty() && paused.is_empty() {
+        return Err(ApiError::NotFound(format!(
+            "standalone container for {service_name} is not running — start the application first"
+        )));
+    }
+    for cid in &running {
+        ctx.docker().pause_container(cid).await.map_err(|e| {
+            ApiError::Upstream(format!("failed to pause standalone container {cid}: {e}"))
+        })?;
+    }
+    Ok(())
+}
+
+/// [`Lifecycle::Unpause`] on the server `ctx` reaches: let the application's
+/// paused standalone containers go on. With nothing running and nothing
+/// paused there is nothing to resume, which is a `404`.
+async fn unpause_on(
+    ctx: &oxploy_infra::server::ServerContext,
+    service_name: &str,
+    app_name: &str,
+) -> Result<(), ApiError> {
+    if ctx.runtime_target() != oxploy_domain::RuntimeTarget::Standalone {
+        return Err(super::pause_not_on_swarm("unpause"));
+    }
+    let (running, paused) = standalone_app_state(ctx, app_name).await?;
+    if running.is_empty() && paused.is_empty() {
+        return Err(ApiError::NotFound(format!(
+            "standalone container for {service_name} is not running — start the application first"
+        )));
+    }
+    for cid in &paused {
+        ctx.docker().unpause_container(cid).await.map_err(|e| {
+            ApiError::Upstream(format!("failed to unpause standalone container {cid}: {e}"))
+        })?;
+    }
+    Ok(())
 }
 
 /// [`Lifecycle::Reload`] on the server `ctx` reaches.
@@ -2241,6 +2311,12 @@ async fn lifecycle_on_targets(
                     }
                     Lifecycle::TearDown => {
                         Box::pin(teardown_on(&ctx, &service_name, &app.app_name)).await
+                    }
+                    Lifecycle::Pause => {
+                        Box::pin(pause_on(&ctx, &service_name, &app.app_name)).await
+                    }
+                    Lifecycle::Unpause => {
+                        Box::pin(unpause_on(&ctx, &service_name, &app.app_name)).await
                     }
                 };
                 ctx.close().await;
@@ -2981,6 +3057,71 @@ pub async fn start(
     let scoped = scoped_targets(&state, &existing, scope.server_id.as_deref()).await?;
     let results = lifecycle_on_targets(&state, &existing, &scoped.targets, Lifecycle::Start).await;
     let outcomes = outcomes_or_failure(&state.db, Lifecycle::Start, results).await?;
+
+    if scoped.every {
+        use oxploy_infra::db::entities::enums::ApplicationStatus;
+        let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+        active.application_status = Set(ApplicationStatus::Running);
+        oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    }
+
+    Ok(Json(serde_json::json!({"ok": true, "servers": outcomes})))
+}
+
+/// Pause an application: freeze its standalone containers where they are, on
+/// every server it deploys to, or on the one `?server_id=` names (RUN-036).
+///
+/// A Swarm server cannot: it answers `422`, because a Swarm service has no
+/// paused state. The application is marked `paused` once it is paused on
+/// every server it deploys to; a server where pausing fails does not hide the
+/// others.
+#[instrument(skip_all)]
+pub async fn pause(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(scope): Query<ServerScope>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let scoped = scoped_targets(&state, &existing, scope.server_id.as_deref()).await?;
+    let results = lifecycle_on_targets(&state, &existing, &scoped.targets, Lifecycle::Pause).await;
+    let outcomes = outcomes_or_failure(&state.db, Lifecycle::Pause, results).await?;
+
+    if scoped.every {
+        use oxploy_infra::db::entities::enums::ApplicationStatus;
+        let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+        active.application_status = Set(ApplicationStatus::Paused);
+        oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    }
+
+    Ok(Json(serde_json::json!({"ok": true, "servers": outcomes})))
+}
+
+/// Unpause an application: let its paused standalone containers go on, on
+/// every server it deploys to, or on the one `?server_id=` names (RUN-036).
+///
+/// A Swarm server answers `422`, as it does to a pause. The application is
+/// marked `running` once it is unpaused on every server it deploys to.
+#[instrument(skip_all)]
+pub async fn unpause(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(scope): Query<ServerScope>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Application)?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let scoped = scoped_targets(&state, &existing, scope.server_id.as_deref()).await?;
+    let results =
+        lifecycle_on_targets(&state, &existing, &scoped.targets, Lifecycle::Unpause).await;
+    let outcomes = outcomes_or_failure(&state.db, Lifecycle::Unpause, results).await?;
 
     if scoped.every {
         use oxploy_infra::db::entities::enums::ApplicationStatus;

@@ -288,6 +288,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/deploy", post(application::deploy))
         .route("/applications/{id}/stop", post(application::stop))
         .route("/applications/{id}/start", post(application::start))
+        .route("/applications/{id}/pause", post(application::pause))
+        .route("/applications/{id}/unpause", post(application::unpause))
         .route("/applications/{id}/redeploy", post(application::redeploy))
         .route("/applications/{id}/reload", post(application::reload))
         // The servers an application deploys to (RUN-025): `DELETE
@@ -345,6 +347,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/deploy", post(compose::deploy))
         .route("/compose/{id}/stop", post(compose::stop))
         .route("/compose/{id}/start", post(compose::start))
+        .route("/compose/{id}/pause", post(compose::pause))
+        .route("/compose/{id}/unpause", post(compose::unpause))
         .route("/compose/{id}/redeploy", post(compose::redeploy))
         .route("/compose/{id}/cancel-deployment", post(compose::cancel_deployment))
         .route("/compose/{id}/clean-queues", post(compose::clean_queues))
@@ -400,6 +404,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/docker/containers/{id}/start", post(docker::start_container))
         .route("/docker/containers/{id}/stop", post(docker::stop_container))
         .route("/docker/containers/{id}/restart", post(docker::restart_container))
+        .route("/docker/containers/{id}/pause", post(docker::pause_container))
+        .route("/docker/containers/{id}/unpause", post(docker::unpause_container))
         .route("/docker/containers/{id}/kill", post(docker::kill_container))
         .route("/docker/images", get(docker::list_images))
         .route("/docker/networks", get(docker::list_networks))
@@ -1283,6 +1289,18 @@ pub(crate) fn field_validation_error(field: &str, message: String) -> crate::err
     crate::error::ApiError::Validation {
         fields: std::iter::once((field.to_owned(), vec![message])).collect(),
     }
+}
+
+/// The 422 that answers a pause or an unpause where Docker cannot keep it:
+/// a Swarm server, or a Swarm stack (RUN-036). `verb` is `pause` or `unpause`.
+pub(crate) fn pause_not_on_swarm(verb: &str) -> crate::error::ApiError {
+    field_validation_error(
+        "runtime_target",
+        format!(
+            "{}ing is not supported on Docker Swarm: a Swarm service has no paused state; switch the target server to the standalone runtime to {verb} it",
+            verb.to_ascii_lowercase()
+        ),
+    )
 }
 
 /// Validate a CPU limit or reservation string at save time (422 on invalid).

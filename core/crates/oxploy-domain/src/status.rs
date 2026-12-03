@@ -25,8 +25,11 @@ pub enum ContainerObservation {
     Restarting,
     /// It exited and nothing is restarting it.
     Exited,
+    /// It was paused and serves nothing until it is unpaused. It is not
+    /// exited: nothing restarts it, and it goes on where it left off.
+    Paused,
     /// It exists but serves nothing and is not exited either: `created`,
-    /// `paused`, `dead` or `removing`.
+    /// `dead` or `removing`.
     Unresponsive,
 }
 
@@ -43,6 +46,8 @@ pub enum LiveStatus {
     Exited,
     /// At least one container is being restarted after a crash.
     Restarting,
+    /// At least one container is paused, and none runs or restarts (RUN-036).
+    Paused,
 }
 
 impl LiveStatus {
@@ -54,6 +59,7 @@ impl LiveStatus {
             Self::Degraded => "degraded",
             Self::Exited => "exited",
             Self::Restarting => "restarting",
+            Self::Paused => "paused",
         }
     }
 }
@@ -62,9 +68,10 @@ impl LiveStatus {
 ///
 /// In order: a restarting container makes the resource `restarting`; a
 /// resource that is partly up, or up and unhealthy, is `degraded`; one that is
-/// wholly up is `running`; containers that neither run nor exited are
-/// `degraded` when there is nothing else; and otherwise it is `exited`, which
-/// is also what no container at all means.
+/// wholly up is `running`; with nothing running, a paused container makes it
+/// `paused`; containers that neither run nor exited make it `degraded` when
+/// there is nothing else; and otherwise it is `exited`, which is also what no
+/// container at all means.
 #[must_use]
 pub fn aggregate_containers(observations: &[ContainerObservation]) -> LiveStatus {
     let any = |f: fn(ContainerObservation) -> bool| observations.iter().copied().any(f);
@@ -78,6 +85,9 @@ pub fn aggregate_containers(observations: &[ContainerObservation]) -> LiveStatus
             .copied()
             .all(|o| matches!(o, ContainerObservation::Running { healthy: true }));
         return if all_healthy_running { LiveStatus::Running } else { LiveStatus::Degraded };
+    }
+    if any(|o| o == ContainerObservation::Paused) {
+        return LiveStatus::Paused;
     }
     if any(|o| o == ContainerObservation::Unresponsive) {
         return LiveStatus::Degraded;
@@ -110,7 +120,8 @@ pub fn aggregate_service(running: usize, desired: usize) -> LiveStatus {
 /// is up, like `running`. `idle` is a resource its user stopped, and it means
 /// nothing runs, like `exited`. `error` is a failed deployment: the row keeps
 /// it while nothing runs, so the failure stays visible, and loses it to what
-/// runs.
+/// runs. `paused` means there is a container to unpause, so the row loses it
+/// as soon as anything else is true of the containers.
 #[must_use]
 pub fn is_status_change(stored: ApplicationStatus, observed: LiveStatus) -> bool {
     let stored_up = matches!(stored, ApplicationStatus::Running | ApplicationStatus::Done);
@@ -123,5 +134,6 @@ pub fn is_status_change(stored: ApplicationStatus, observed: LiveStatus) -> bool
         LiveStatus::Exited => !stored_down,
         LiveStatus::Degraded => stored != ApplicationStatus::Degraded,
         LiveStatus::Restarting => stored != ApplicationStatus::Restarting,
+        LiveStatus::Paused => stored != ApplicationStatus::Paused,
     }
 }

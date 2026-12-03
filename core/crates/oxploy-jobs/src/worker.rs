@@ -28,10 +28,10 @@ use tracing::{error, info, warn};
 use crate::cancel::CancelScope;
 use crate::job::{
     BackupJob, CleanupJob, ComposeDeployJob, DatabaseDeployJob, DatabaseRestoreType, DeployJob,
-    RestoreJob, VolumeRestoreJob, WebServerRestoreJob,
+    ResourceTransferJob, RestoreJob, VolumeRestoreJob, WebServerRestoreJob,
 };
 use crate::queue::{JobHandler, JobOutput, Ran, Worker};
-use crate::{JobError, JobResult, backup, cleanup, db_deploy, deploy, restore, secrets};
+use crate::{JobError, JobResult, backup, cleanup, db_deploy, deploy, restore, secrets, transfer};
 
 /// Default polling interval when the queue has no claimable jobs.
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -190,6 +190,15 @@ impl QueueDispatcher {
                 let payload: CleanupJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid cleanup payload: {e}")))?;
                 Ok(output(cleanup::run_cleanup(db, &self.docker, payload).await?)?)
+            }
+            JobKind::ResourceTransfer => {
+                let payload: ResourceTransferJob = serde_json::from_value(job.payload.clone())
+                    .map_err(|e| {
+                        JobError::Other(format!("invalid resource_transfer payload: {e}"))
+                    })?;
+                Ok(output(
+                    Box::pin(transfer::run_resource_transfer(db, payload, cancel)).await?,
+                )?)
             }
         }
     }

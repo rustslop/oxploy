@@ -230,6 +230,7 @@ pub async fn sweep(db: &DatabaseConnection) -> Result<Recovered, QueueError> {
     if let Err(e) = remove_unheld_clones(db).await {
         error!(error = %e, "what the deploys no worker runs left under the temp dir could not be looked for; it is looked for again");
     }
+    crate::transfer::recover_interrupted_transfers(db, &recovered.failed).await;
     notify_failed(db, &recovered.failed).await;
     Ok(recovered)
 }
@@ -449,7 +450,11 @@ fn failure_notice(failed: &job::Model) -> Option<(NotificationEvent, Notificatio
         JobKind::Restore => (NotificationEvent::DatabaseBackup, "database restore"),
         JobKind::VolumeRestore => (NotificationEvent::VolumeBackup, "volume restore"),
         JobKind::WebServerRestore => (NotificationEvent::ServerBackup, "web server restore"),
-        JobKind::Deploy | JobKind::ComposeDeploy | JobKind::DatabaseDeploy | JobKind::Cleanup => {
+        JobKind::Deploy
+        | JobKind::ComposeDeploy
+        | JobKind::DatabaseDeploy
+        | JobKind::Cleanup
+        | JobKind::ResourceTransfer => {
             return None;
         }
     };

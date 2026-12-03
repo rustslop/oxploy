@@ -870,9 +870,14 @@ async fn run_application_deploy_with_contexts(
     };
     // A job that is one server's part of a deploy to several servers takes
     // the network chosen for that server; any other the application's own.
-    let target_network =
-        resolve_target_network(db, job.network_id.as_deref().or(app.network_id.as_deref())).await?;
-    let extra_network_names = resolve_network_id_list(db, &app.network_ids).await?;
+    let target_network = resolve_target_network_for_server(
+        db,
+        job.network_id.as_deref().or(app.network_id.as_deref()),
+        server_ctx.server_id(),
+    )
+    .await?;
+    let extra_network_names =
+        resolve_network_id_list(db, &app.network_ids, server_ctx.server_id()).await?;
     let network_attachments = resolve_network_attachments_for_target(
         &target_network.name,
         &extra_network_names,
@@ -1190,7 +1195,9 @@ async fn run_compose_deploy_inner(
     // 6. Domain label injection + service networks + target network (RUN-024).
     let domains = load_compose_domains(db, &job.compose_id).await?;
     let service_networks = resolve_service_networks(db, &compose.service_networks).await?;
-    let target_network = resolve_target_network(db, compose.network_id.as_deref()).await?;
+    let target_network =
+        resolve_target_network_for_server(db, compose.network_id.as_deref(), server_ctx.server_id())
+            .await?;
     crate::compose_builder::add_domains_to_compose(
         &mut spec,
         &job.app_name,
@@ -2082,22 +2089,31 @@ pub(crate) struct ResolvedTargetNetwork {
 /// When `network_id` is set, loads the row from the `network` table and fails
 /// loudly if the row is missing (never silently falling back to `oxploy-network`,
 /// which would break network isolation).
-pub(crate) async fn resolve_target_network(
+/// Resolve the deploy target network scoped to `target_server_id`.
+///
+/// When a resource moves between servers before its database `server_id`
+/// pointer switches (P05.S09), its stored `network_id` may still belong to the
+/// source server; in that case this falls back to the default `oxploy-network`
+/// on the target server instead of attaching a network owned by another host.
+pub(crate) async fn resolve_target_network_for_server(
     db: &DatabaseConnection,
     network_id: Option<&str>,
+    target_server_id: Option<&str>,
 ) -> JobResult<ResolvedTargetNetwork> {
     use oxploy_infra::db::entities::enums::NetworkDriver;
     use oxploy_infra::db::entities::network;
     use sea_orm::EntityTrait;
 
+    let default_net = || ResolvedTargetNetwork {
+        name: oxploy_domain::compose::OXPLOY_NETWORK.to_owned(),
+        driver: None,
+        internal: false,
+        attachable: true,
+        is_custom: false,
+    };
+
     let Some(id) = network_id.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(ResolvedTargetNetwork {
-            name: oxploy_domain::compose::OXPLOY_NETWORK.to_owned(),
-            driver: None,
-            internal: false,
-            attachable: true,
-            is_custom: false,
-        });
+        return Ok(default_net());
     };
 
     let row = network::Entity::find_by_id(id.to_owned())
@@ -2105,6 +2121,12 @@ pub(crate) async fn resolve_target_network(
         .await
         .map_err(JobError::Database)?
         .ok_or_else(|| JobError::DeployFailed(format!("target network {id} not found")))?;
+
+    if oxploy_domain::transfer::canonical_server_id(row.server_id.as_deref())
+        != oxploy_domain::transfer::canonical_server_id(target_server_id)
+    {
+        return Ok(default_net());
+    }
 
     let driver = match row.driver {
         NetworkDriver::Overlay => "overlay",
@@ -2121,10 +2143,12 @@ pub(crate) async fn resolve_target_network(
 }
 
 /// Resolve a `network_ids` jsonb array of managed network IDs (or legacy raw
-/// network names) into Docker network names.
+/// network names) into Docker network names, dropping managed networks scoped
+/// to a different server than `target_server_id`.
 async fn resolve_network_id_list(
     db: &DatabaseConnection,
     network_ids: &Option<serde_json::Value>,
+    target_server_id: Option<&str>,
 ) -> JobResult<Vec<String>> {
     use oxploy_infra::db::entities::network;
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -2148,9 +2172,19 @@ async fn resolve_network_id_list(
         .await
         .map_err(JobError::Database)?;
 
+    let target_canon = oxploy_domain::transfer::canonical_server_id(target_server_id);
     Ok(raw
         .into_iter()
-        .map(|entry| rows.iter().find(|r| r.network_id == entry).map_or(entry, |r| r.name.clone()))
+        .filter_map(|entry| match rows.iter().find(|r| r.network_id == entry) {
+            Some(r)
+                if oxploy_domain::transfer::canonical_server_id(r.server_id.as_deref())
+                    == target_canon =>
+            {
+                Some(r.name.clone())
+            }
+            Some(_) => None,
+            None => Some(entry),
+        })
         .collect())
 }
 

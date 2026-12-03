@@ -18,8 +18,8 @@ use crate::db::entities::{
     ai, backup, certificate, custom_notification, deployment, destination, discord, domain,
     email_notification, git_provider, gotify, lark, libsql, mariadb, mattermost, mongo, mount,
     mysql, notification, ntfy, organization, patch, port, postgres, preview_deployment,
-    project_tag, pushover, redirect, redis, registry, resend, rollback, schedule, security, slack,
-    ssh_key, tag, teams, telegram, volume_backup, web_server_settings,
+    project_tag, pushover, redirect, redis, registry, resend, resource_transfer, rollback, schedule,
+    security, slack, ssh_key, tag, teams, telegram, volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {
@@ -2779,4 +2779,135 @@ pub async fn link_notification_channel(
         NotificationType::Teams => active.teams_id = Set(Some(channel_id.to_string())),
     }
     active.update(db).await
+}
+
+// ===========================================================================
+// Resource transfers: clones and server moves (P05.S09)
+// ===========================================================================
+
+/// Create the checkpoint row of a transfer.
+#[instrument(skip_all)]
+pub async fn create_resource_transfer(
+    db: &DatabaseConnection,
+    transfer: resource_transfer::ActiveModel,
+) -> Result<resource_transfer::Model, DbErr> {
+    transfer.insert(db).await
+}
+
+#[instrument(skip(db), fields(transfer_id = %id))]
+pub async fn find_resource_transfer_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<resource_transfer::Model>, DbErr> {
+    resource_transfer::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// The transfers of one resource, newest first.
+pub async fn find_resource_transfers_by_source(
+    db: &DatabaseConnection,
+    resource_type: &str,
+    source_id: &str,
+) -> Result<Vec<resource_transfer::Model>, DbErr> {
+    resource_transfer::Entity::find()
+        .filter(resource_transfer::Column::ResourceType.eq(resource_type))
+        .filter(resource_transfer::Column::SourceId.eq(source_id))
+        .order_by_desc(resource_transfer::Column::CreatedAt)
+        .all(db)
+        .await
+}
+
+/// Every transfer still queued or running, newest first.
+pub async fn find_active_resource_transfers(
+    db: &DatabaseConnection,
+) -> Result<Vec<resource_transfer::Model>, DbErr> {
+    resource_transfer::Entity::find()
+        .filter(resource_transfer::Column::Status.is_in(["queued", "running"]))
+        .order_by_desc(resource_transfer::Column::CreatedAt)
+        .all(db)
+        .await
+}
+
+/// The one transfer of a resource that is queued or running, if there is one.
+pub async fn find_active_resource_transfer_for(
+    db: &DatabaseConnection,
+    resource_type: &str,
+    source_id: &str,
+) -> Result<Option<resource_transfer::Model>, DbErr> {
+    resource_transfer::Entity::find()
+        .filter(resource_transfer::Column::ResourceType.eq(resource_type))
+        .filter(resource_transfer::Column::SourceId.eq(source_id))
+        .filter(resource_transfer::Column::Status.is_in(["queued", "running"]))
+        .one(db)
+        .await
+}
+
+/// Move a transfer to `phase`, stamping `updated_at`.
+#[instrument(skip(db), fields(transfer_id = %id, phase = %phase))]
+pub async fn set_resource_transfer_phase(
+    db: &DatabaseConnection,
+    id: &str,
+    phase: &str,
+) -> Result<(), DbErr> {
+    use sea_orm::sea_query::Expr;
+    resource_transfer::Entity::update_many()
+        .col_expr(resource_transfer::Column::Phase, Expr::value(phase.to_owned()))
+        .col_expr(resource_transfer::Column::UpdatedAt, Expr::current_timestamp().into())
+        .filter(resource_transfer::Column::TransferId.eq(id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Set a transfer's status and clear its error, stamping `updated_at`.
+#[instrument(skip(db), fields(transfer_id = %id, status = %status))]
+pub async fn set_resource_transfer_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: &str,
+) -> Result<(), DbErr> {
+    use sea_orm::sea_query::Expr;
+    resource_transfer::Entity::update_many()
+        .col_expr(resource_transfer::Column::Status, Expr::value(status.to_owned()))
+        .col_expr(resource_transfer::Column::Error, Expr::cust("NULL"))
+        .col_expr(resource_transfer::Column::UpdatedAt, Expr::current_timestamp().into())
+        .filter(resource_transfer::Column::TransferId.eq(id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Set a transfer's status and the reason it stopped, stamping `updated_at`.
+#[instrument(skip(db), fields(transfer_id = %id, status = %status))]
+pub async fn fail_resource_transfer(
+    db: &DatabaseConnection,
+    id: &str,
+    status: &str,
+    error: &str,
+) -> Result<(), DbErr> {
+    use sea_orm::sea_query::Expr;
+    resource_transfer::Entity::update_many()
+        .col_expr(resource_transfer::Column::Status, Expr::value(status.to_owned()))
+        .col_expr(resource_transfer::Column::Error, Expr::value(error.to_owned()))
+        .col_expr(resource_transfer::Column::UpdatedAt, Expr::current_timestamp().into())
+        .filter(resource_transfer::Column::TransferId.eq(id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Record what has been copied so far, stamping `updated_at`.
+pub async fn set_resource_transfer_copied_volumes(
+    db: &DatabaseConnection,
+    id: &str,
+    copied: &[oxploy_domain::transfer::CopiedVolumeRecord],
+) -> Result<(), DbErr> {
+    use sea_orm::sea_query::Expr;
+    let encoded = serde_json::to_value(copied).map_err(|e| DbErr::Json(e.to_string()))?;
+    resource_transfer::Entity::update_many()
+        .col_expr(resource_transfer::Column::CopiedVolumes, Expr::value(encoded))
+        .col_expr(resource_transfer::Column::UpdatedAt, Expr::current_timestamp().into())
+        .filter(resource_transfer::Column::TransferId.eq(id))
+        .exec(db)
+        .await?;
+    Ok(())
 }

@@ -968,10 +968,8 @@ pub(crate) async fn recreate_traefik_container(
         // networks so apps deployed on custom networks stay reachable (RUN-024).
         use oxploy_infra::db::entities::network;
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-        if let Ok(rows) = network::Entity::find()
-            .filter(network::Column::ServerId.is_null())
-            .all(&state.db)
-            .await
+        if let Ok(rows) =
+            network::Entity::find().filter(network::Column::ServerId.is_null()).all(&state.db).await
         {
             for row in rows {
                 if row.name != oxploy_domain::compose::OXPLOY_NETWORK {

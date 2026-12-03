@@ -43,13 +43,15 @@
 | PRV-001 | Preview deploy per pull request | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1242`; webhook trigger at `core/crates/oxploy-api/src/routers/git_provider.rs:441` | — |
 | PRV-002 | Preview domain, env, build args | DC | ✅ | `preview_*` columns are read by the preview path | — |
 | PRV-003 | PR status comment | DC | ✅ | `core/crates/oxploy-api/src/routers/github.rs:274` | — |
-| PRV-004 | Tear down on PR close | DC | 🟡 | Delete route exists; close-event cleanup needs proof | P05.S06 |
+| PRV-004 | Tear down on PR close | DC | 🟡 | Delete route exists; close-event cleanup needs proof. Found in P04.S10: on Standalone that route removes only a container named `{app}-preview-{id}` that no preview deploy creates (`core/crates/oxploy-api/src/routers/preview_deployment.rs`), while the deploy names it `oxploy-{app_name}-{deployment}` (`core/crates/oxploy-jobs/src/deploy.rs`), so the preview's container stays | P05.S06 |
 | PRV-005 | Redeploy a preview | D | ❌ | Upstream `previewDeployment.redeploy`; no route | P05.S06 |
 | PRV-006 | Preview limit | D | 🟡 | `preview_limit` column exists; enforcement unproven | P05.S06 |
 | PRV-007 | Only collaborators can trigger | DC | 🟡 | `preview_require_collaborator_permissions` column; needs a test | P05.S06 |
 | PRV-008 | Preview URL template | C | ❌ | Coolify `preview_url_template` | P05.S06 |
 | PRV-009 | Public PR deployments toggle | C | ❌ | Coolify `is_pr_deployments_public_enabled` | P05.S06 |
 | PRV-010 | Manual preview deploy from the API | C | 🟡 | `POST /applications/{id}/preview-deploy` exists; no PR-number input | P05.S06 |
+| PRV-011 | A new push to a pull request rebuilds its preview | O | ❌ | Found in P04.S10: every preview deploy inserts a new `preview_deployment` row (`core/crates/oxploy-api/src/routers/git_provider.rs`, `core/crates/oxploy-api/src/routers/preview_deployment.rs`) with the subdomain the PR number always gives, and `app_name` is unique (`m20250511_000005_create_service_tables.rs`), so a `synchronize` webhook and a second manual deploy of the same PR fail on that key and queue nothing | P05.S17 |
+| PRV-012 | A preview's deployment row names its preview | O | ❌ | Found in P04.S10: `new_deployment` (`core/crates/oxploy-infra/src/db/services/core.rs`) leaves `isPreviewDeployment` and `previewDeploymentId` empty and no caller sets them, so `GET /deployments/type/preview` is always empty, and the status poller counts the parent application as deploying while a preview deploys | P05.S17 |
 
 ### Sources
 
@@ -236,4 +238,13 @@
 - **Do:** Audit 3, 2026-12-02 (APP-023 has the measurements). `stop` and `start` answered 500 at the first failure of the daemon on the service that was not a 404 or a 503, and logged nothing; a 500 seen once on the Docker test bed could not be said what it was. Both handlers go through `scale`: three tries at most, only while the tries together take under ten seconds, a 404 or 503 believed at once, the last failure still the answer, and every failure in the log with the daemon's words. The proof of the failure path is against a daemon standing in on a local port, because a real one does not fail on the service on demand; `test_application_stop_and_start` and the smoke's lifecycle section are the proof on the real one. Done, 2026-12-02 (APP-023 has the lines): red first against the stand-in, green through the cargo wrapper, `just e2e smoke` passing on a fresh VM of the Docker test bed with `stop scales to zero` and `start restores service` among its passes, and the application tests passing in that VM, where the daemon is the real one.
 - **Acceptance:** Against a daemon that fails once on the service, `POST /applications/{id}/stop` and `POST /applications/{id}/start` answer 200 and the daemon was asked again; against one that goes on failing they answer 500 after three tries, and the log says what the daemon said; a 404 or a 503 is asked once and answered 200. On the Docker test bed `just e2e smoke` passes, with `stop scales to zero` and `start restores service` among its passes.
 - **Verify:** `cd core && cargo test -p oxploy-api --test api_project_tests stop` with `OXPLOY_TEST_DATABASE_URL` set, then `just e2e smoke` on the Docker test bed
+- **Size:** S
+
+### P05.S17 — A preview deploy keeps its records straight
+- **Features:** PRV-011, PRV-012
+- **Depends on:** P10.S02
+- **Files:** `core/crates/oxploy-api/src/routers/git_provider.rs`, `core/crates/oxploy-api/src/routers/preview_deployment.rs`, `core/crates/oxploy-infra/src/db/services/core.rs`, `core/crates/oxploy-infra/src/db/services/infra.rs`
+- **Do:** Found in P04.S10; the rows have the evidence. Reuse the `preview_deployment` row of a pull request instead of inserting a second one with the same `app_name`: write its branch and title again, set its status back to `idle`, and let the new deploy supersede the one running. Write `isPreviewDeployment` and `previewDeploymentId` on the deployment row of a preview deploy.
+- **Acceptance:** A PR opened, then pushed to again, rebuilds one preview under the same id and subdomain and the webhook answers 200 both times; `GET /deployments/type/preview` lists that deploy.
+- **Verify:** `just e2e preview_lifecycle`
 - **Size:** S

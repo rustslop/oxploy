@@ -5,11 +5,12 @@
 
 use sea_orm::entity::prelude::*;
 
-/// The restart tracking of one application, compose or database.
+/// The restart tracking of one application, compose, database or preview
+/// deployment.
 ///
-/// The key is the resource's kind (`application`, `compose`, `postgres`, ...)
-/// and its id. A resource has a row only once it has restarted or been
-/// stopped by the restart limit.
+/// The key is the resource's kind (`application`, `compose`, `postgres`,
+/// `preview_deployment`, ...) and its id. A resource has a row only once it
+/// has restarted or been stopped by the restart limit.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "resource_status")]
 pub struct Model {

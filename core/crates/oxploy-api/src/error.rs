@@ -26,6 +26,8 @@ pub enum ApiError {
     NotFound(String),
     /// 409 Conflict.
     Conflict(String),
+    /// 413 Payload Too Large.
+    PayloadTooLarge(String),
     /// 422 Validation Error.
     Validation {
         /// Field-level errors.
@@ -75,6 +77,12 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden(d) => (StatusCode::FORBIDDEN, "Forbidden", d.as_str(), "FORBIDDEN"),
             ApiError::NotFound(d) => (StatusCode::NOT_FOUND, "Not Found", d.as_str(), "NOT_FOUND"),
             ApiError::Conflict(d) => (StatusCode::CONFLICT, "Conflict", d.as_str(), "CONFLICT"),
+            ApiError::PayloadTooLarge(d) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Payload Too Large",
+                d.as_str(),
+                "PAYLOAD_TOO_LARGE",
+            ),
             ApiError::Validation { .. } => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Validation Error",

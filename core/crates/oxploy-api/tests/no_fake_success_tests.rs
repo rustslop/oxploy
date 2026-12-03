@@ -156,17 +156,19 @@ async fn no_fake_success_restore_with_logs_returns_501() {
 }
 
 /// `drop-deployment` accepted a build path it stored but never used, and
-/// answered success. It must say 501 until the real feature exists.
+/// answered success. `POST /applications/{id}/upload` replaced it (SRC-006):
+/// a request that carries no archive must be refused, never answered with a
+/// deploy it did not start.
 #[tokio::test]
-async fn no_fake_success_drop_deployment_returns_501() {
+async fn no_fake_success_upload_without_an_archive_is_refused() {
     if skip_without_database().await {
         return;
     }
     let state = state().await;
-    let (status, body) = call(&state, "POST", "/applications/any-id/drop-deployment").await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    let (status, body) = call(&state, "POST", "/applications/any-id/upload").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     let detail = body["detail"].as_str().unwrap_or_default();
-    assert!(!detail.is_empty(), "the 501 must carry a clear message: {body}");
+    assert!(!detail.is_empty(), "the 400 must carry a clear message: {body}");
 }
 
 /// `POST /settings/gpu/setup` answered `200 "GPU passthrough configured"`

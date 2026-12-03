@@ -329,7 +329,6 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(application::read_traefik_config).put(application::update_traefik_config),
         )
         .route("/applications/{id}/monitoring", get(application::read_app_monitoring))
-        .route("/applications/{id}/drop-deployment", post(application::drop_deployment))
         .route("/applications/{id}/logs", get(application::read_logs))
         .route("/applications/{id}/move", post(application::move_application))
         // One-click nginx demo (apps-builds task 12)
@@ -989,6 +988,17 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             Router::new()
                 .route("/docker/containers/{id}/upload", post(docker::upload_file_to_container))
                 .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
+                .with_state(state.clone()),
+        )
+        // An application's zip upload (SRC-006): the `max_upload_size_mb`
+        // setting refuses the bytes as they arrive, so the route's own limit
+        // only needs to sit above the largest value that setting accepts.
+        .merge(
+            Router::new()
+                .route("/applications/{id}/upload", post(application::upload))
+                .layer(DefaultBodyLimit::max(
+                    (oxploy_infra::upload::MAX_UPLOAD_SIZE_MB_CAP as usize + 16) * 1024 * 1024,
+                ))
                 .with_state(state.clone()),
         )
         // Public CI deploy-by-token (apps-builds task 7): the opaque

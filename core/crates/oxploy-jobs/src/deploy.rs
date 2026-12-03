@@ -578,6 +578,21 @@ async fn run_application_deploy_with_contexts(
                 )
                 .await;
                 (build_dir, BuildType::Dockerfile, Some("Dockerfile".to_owned()), None, None)
+            } else if source_type == "drop" {
+                let build_dir = prepare_uploaded_source(&job, cancel).await?;
+                cancel.check()?;
+                append_log(
+                    &Some(job.log_path.clone()),
+                    &format!("Extracted uploaded archive to {}", build_dir.display()),
+                )
+                .await;
+                (
+                    build_dir,
+                    job.build_type,
+                    job.dockerfile.clone(),
+                    app.docker_context_path.clone(),
+                    None,
+                )
             } else {
                 // For git/github/gitlab/bitbucket/gitea sources: clone + build
                 let prepared = clone_and_prepare(&job, ssh_key_path, cancel).await?;
@@ -2352,6 +2367,42 @@ async fn prepare_inline_dockerfile(
     cancel.temp_dir(build_dir.clone());
 
     tokio::fs::write(build_dir.join("Dockerfile"), content).await.map_err(JobError::Io)?;
+    Ok(build_dir)
+}
+
+/// Extract the archive uploaded for the application (SRC-006) into a fresh
+/// deployment-scoped temp directory, so it builds with no Git clone. Every
+/// entry passes the upload checks again as it is extracted.
+async fn prepare_uploaded_source(
+    job: &DeployJob,
+    cancel: &crate::cancel::CancelScope,
+) -> JobResult<PathBuf> {
+    let archive = oxploy_infra::upload::stored_upload_path(&job.data_dir, &job.application_id)
+        .map_err(|e| JobError::BuildFailed(format!("uploaded archive has no usable path: {e}")))?;
+
+    let build_dir = build_dir_for(&job.deployment_id);
+    if build_dir.exists() {
+        tokio::fs::remove_dir_all(&build_dir).await.map_err(JobError::Io)?;
+    }
+    tokio::fs::create_dir_all(&build_dir).await.map_err(JobError::Io)?;
+    // Removed by the worker when the deploy ends, however it ends.
+    cancel.temp_dir(build_dir.clone());
+
+    let file = tokio::fs::File::open(&archive).await.map_err(|_| {
+        JobError::BuildFailed(format!(
+            "application {} builds from an uploaded archive, but none is stored; upload one with POST /applications/{{id}}/upload",
+            job.app_name
+        ))
+    })?;
+    let extract_dir = build_dir.clone();
+    let file = file.into_std().await;
+    // Extraction runs in a blocking thread; it is waited for, so the
+    // directory it writes is complete when it is removed.
+    tokio::task::spawn_blocking(move || oxploy_infra::upload::extract_archive(file, &extract_dir))
+        .await
+        .map_err(|e| JobError::Other(format!("extract task join error: {e}")))?
+        .map_err(|e| JobError::BuildFailed(format!("uploaded archive rejected: {e}")))?;
+
     Ok(build_dir)
 }
 

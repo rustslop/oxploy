@@ -62,7 +62,7 @@
 | SRC-003 | GitHub, GitLab, Gitea, Bitbucket | DC | ✅ | Clone with provider token; `save-*-provider` routes | — |
 | SRC-004 | Docker image | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1918`; live | — |
 | SRC-005 | Inline Dockerfile | C | 🟡 | Implemented in the commit of P05.S03 on 2026-12-03: added `SourceType::Dockerfile`, `dockerfile_content` column and API fields (plus `POST /applications/{id}/save-dockerfile-provider`), and `prepare_inline_dockerfile` (`core/crates/oxploy-jobs/src/deploy.rs`) writes the Dockerfile to a deployment temp dir and builds with no Git clone. Not yet verified: that is the final pass (D-21). | P05.S03 |
-| SRC-006 | Zip upload ("drop") | D | ❌ | `core/crates/oxploy-api/src/routers/application.rs:1637` takes a path, not an upload | P05.S04 |
+| SRC-006 | Zip upload ("drop") | D | 🟡 | Implemented in the commit of P05.S04 on 2026-12-03: `POST /applications/{id}/upload` (`core/crates/oxploy-api/src/routers/application.rs`, `upload`) takes a multipart zip, cuts it off at the `max_upload_size_mb` setting (default 500, forward migration `m20261203_000010`) and refuses an archive whose entries escape, are symlinks or other special files, hold a null byte, are encrypted or use a method this build cannot decode (`core/crates/oxploy-infra/src/upload.rs`, carrying the 33 traversal, zip-slip, symlink and null-byte cases taken from `implementation`), then stores it under `data_dir/uploads/{id}.zip`, makes the application a `drop` source and queues the normal deploy, whose job extracts the archive into `oxploy-build-{deployment}` and builds it; the old `drop-deployment` route is gone. Not yet verified: that is the final pass (D-21). | P05.S04 |
 | SRC-007 | Git submodules | DC | ✅ | `core/crates/oxploy-infra/src/git/mod.rs:8` | — |
 | SRC-008 | Git LFS | C | ❌ | No LFS handling in the clone path | P05.S05 |
 | SRC-009 | Shallow clone | C | ❌ | No depth option | P05.S05 |
@@ -140,6 +140,7 @@
 - **Acceptance:** A zip deploys. Tests reject `../` entries, symlinks that escape, and oversize uploads.
 - **Verify:** `cargo test -p oxploy-infra upload_ && just e2e app_zip_upload`
 - **Size:** M
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first that the Verify filter `upload_` names no test yet: the taken cases are `validate_*` and `sanitize_*` under `upload::tests`, so the Acceptance tests (`../` entries, symlinks that escape, oversize uploads) and the `app_zip_upload` scenario are still to be written.
 
 ### P05.S05 — Git options
 - **Features:** SRC-002, SRC-008, SRC-009, SRC-010

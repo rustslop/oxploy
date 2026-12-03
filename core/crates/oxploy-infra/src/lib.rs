@@ -18,3 +18,4 @@ pub mod process;
 pub mod s3;
 pub mod server;
 pub mod ssh;
+pub mod upload;

@@ -26,15 +26,15 @@ use tracing::{debug, info, instrument, warn};
 
 use bollard::models::{
     EndpointPortConfig, EndpointPortConfigProtocolEnum, EndpointPortConfigPublishModeEnum,
-    EndpointSpec, EndpointSpecModeEnum, HealthConfig, Limit, Mount, MountTypeEnum,
-    NetworkAttachmentConfig, Platform, ResourceObject, ResourcesUlimits, ServiceSpec,
-    ServiceSpecMode, ServiceSpecModeReplicated, ServiceSpecModeReplicatedJob,
+    EndpointSpec, EndpointSpecModeEnum, HealthConfig, HealthStatusEnum, Limit, Mount,
+    MountTypeEnum, NetworkAttachmentConfig, Platform, ResourceObject, ResourcesUlimits,
+    ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated, ServiceSpecModeReplicatedJob,
     ServiceSpecRollbackConfig, ServiceSpecRollbackConfigFailureActionEnum,
     ServiceSpecRollbackConfigOrderEnum, ServiceSpecUpdateConfig,
-    ServiceSpecUpdateConfigFailureActionEnum, ServiceSpecUpdateConfigOrderEnum, TaskSpec,
-    TaskSpecContainerSpec, TaskSpecPlacement, TaskSpecPlacementPreferences,
-    TaskSpecPlacementSpread, TaskSpecResources, TaskSpecRestartPolicy,
-    TaskSpecRestartPolicyConditionEnum,
+    ServiceSpecUpdateConfigFailureActionEnum, ServiceSpecUpdateConfigOrderEnum,
+    ServiceUpdateStatusStateEnum, Task, TaskSpec, TaskSpecContainerSpec, TaskSpecPlacement,
+    TaskSpecPlacementPreferences, TaskSpecPlacementSpread, TaskSpecResources,
+    TaskSpecRestartPolicy, TaskSpecRestartPolicyConditionEnum, TaskState,
 };
 use oxploy_domain::compose::{
     ComposeSpecification, apply_suffix, parse_compose, randomize::generate_random_suffix,
@@ -589,7 +589,7 @@ async fn run_application_deploy_with_contexts(
     let published_ports = resolve_endpoint_ports(db, &job.application_id).await?;
     let swarm_registry_auth =
         registry_auth.filter(|ra| ra.is_valid()).map(RegistryAuth::to_auth_config);
-    create_or_update_swarm_service(
+    let deploy_outcome = create_or_update_swarm_service(
         docker,
         app,
         &service_name,
@@ -597,11 +597,23 @@ async fn run_application_deploy_with_contexts(
         env_vars,
         &job.app_name,
         job.replicas,
+        internal_port,
         &job,
         resolve_network_attachments(&app.network_ids, &job.app_name),
         mounts,
         published_ports,
         swarm_registry_auth,
+    )
+    .await?;
+
+    // 5b. Wait for Swarm service tasks to reach running (and healthy when
+    // configured) and stay stable before reporting `done` (RUN-021, RUN-035).
+    wait_for_swarm_service_ready(
+        docker,
+        &service_name,
+        &job.deployment_id,
+        &deploy_outcome,
+        &job.log_path,
     )
     .await?;
 
@@ -2347,6 +2359,8 @@ pub struct ServiceSpecContext<'a> {
     pub command: Option<&'a str>,
     /// Optional JSON-encoded args array from the deploy job or application.
     pub args: Option<&'a str>,
+    /// Resolved internal container port (used as HTTP health check port fallback).
+    pub internal_port: Option<i32>,
 }
 
 fn build_resources(app: &oxploy_infra::db::entities::application::Model) -> TaskSpecResources {
@@ -2392,6 +2406,33 @@ fn build_resources(app: &oxploy_infra::db::entities::application::Model) -> Task
     }
 }
 
+fn app_health_check_config(
+    app: &oxploy_infra::db::entities::application::Model,
+) -> oxploy_domain::health_check::AppHealthCheckConfig {
+    use oxploy_domain::health_check::{AppHealthCheckConfig, HealthCheckType as DomainHcType};
+    use oxploy_infra::db::entities::enums::HealthCheckType as EntityHcType;
+
+    AppHealthCheckConfig {
+        enabled: app.health_check_enabled,
+        check_type: match app.health_check_type {
+            EntityHcType::Http => DomainHcType::Http,
+            EntityHcType::Cmd => DomainHcType::Cmd,
+        },
+        command: app.health_check_command.clone(),
+        method: app.health_check_method.clone(),
+        scheme: app.health_check_scheme.clone(),
+        host: app.health_check_host.clone(),
+        port: app.health_check_port,
+        path: app.health_check_path.clone(),
+        return_code: app.health_check_return_code,
+        response_text: app.health_check_response_text.clone(),
+        interval: app.health_check_interval,
+        timeout: app.health_check_timeout,
+        retries: app.health_check_retries,
+        start_period: app.health_check_start_period,
+    }
+}
+
 fn build_health_check(raw: Option<&serde_json::Value>) -> Option<HealthConfig> {
     let hc = raw.and_then(|v| oxploy_domain::swarm::parse_health_check_swarm(v).ok())?;
     Some(HealthConfig {
@@ -2402,6 +2443,26 @@ fn build_health_check(raw: Option<&serde_json::Value>) -> Option<HealthConfig> {
         start_period: hc.start_period,
         start_interval: hc.start_interval,
     })
+}
+
+fn build_effective_health_check(
+    app: &oxploy_infra::db::entities::application::Model,
+    fallback_port: Option<i32>,
+) -> Option<HealthConfig> {
+    if app.health_check_enabled {
+        let cfg = app_health_check_config(app);
+        if let Some(generated) = oxploy_domain::health_check::generate_health_check(&cfg, fallback_port) {
+            return Some(HealthConfig {
+                test: Some(generated.test),
+                interval: Some(generated.interval_ns),
+                timeout: Some(generated.timeout_ns),
+                retries: Some(generated.retries),
+                start_period: Some(generated.start_period_ns),
+                start_interval: None,
+            });
+        }
+    }
+    build_health_check(app.health_check_swarm.as_ref())
 }
 
 fn build_ulimits(raw: Option<&serde_json::Value>) -> Option<Vec<ResourcesUlimits>> {
@@ -2466,7 +2527,10 @@ fn build_placement(raw: Option<&serde_json::Value>) -> Option<TaskSpecPlacement>
     })
 }
 
-fn build_update_config(raw: Option<&serde_json::Value>) -> ServiceSpecUpdateConfig {
+fn build_update_config(
+    raw: Option<&serde_json::Value>,
+    health_check: Option<&oxploy_domain::health_check::AppHealthCheckConfig>,
+) -> ServiceSpecUpdateConfig {
     if let Some(cfg) = raw.and_then(|v| oxploy_domain::swarm::parse_update_config_swarm(v).ok()) {
         let failure_action = cfg.failure_action.as_deref().and_then(|a| match a {
             "continue" => Some(ServiceSpecUpdateConfigFailureActionEnum::CONTINUE),
@@ -2488,6 +2552,16 @@ fn build_update_config(raw: Option<&serde_json::Value>) -> ServiceSpecUpdateConf
             order,
         };
     }
+    if let Some(hc) = health_check.filter(|c| c.enabled) {
+        return ServiceSpecUpdateConfig {
+            parallelism: Some(1),
+            delay: Some(0),
+            failure_action: Some(ServiceSpecUpdateConfigFailureActionEnum::ROLLBACK),
+            monitor: Some(oxploy_domain::health_check::swarm_update_monitor_ns(hc)),
+            max_failure_ratio: Some(0.0),
+            order: Some(ServiceSpecUpdateConfigOrderEnum::START_FIRST),
+        };
+    }
     ServiceSpecUpdateConfig {
         parallelism: Some(1),
         delay: Some(0),
@@ -2498,26 +2572,41 @@ fn build_update_config(raw: Option<&serde_json::Value>) -> ServiceSpecUpdateConf
     }
 }
 
-fn build_rollback_config(raw: Option<&serde_json::Value>) -> Option<ServiceSpecRollbackConfig> {
-    let cfg = raw.and_then(|v| oxploy_domain::swarm::parse_rollback_config_swarm(v).ok())?;
-    let failure_action = cfg.failure_action.as_deref().and_then(|a| match a {
-        "continue" => Some(ServiceSpecRollbackConfigFailureActionEnum::CONTINUE),
-        "pause" => Some(ServiceSpecRollbackConfigFailureActionEnum::PAUSE),
-        _ => None,
-    });
-    let order = cfg.order.as_deref().and_then(|o| match o {
-        "stop-first" => Some(ServiceSpecRollbackConfigOrderEnum::STOP_FIRST),
-        "start-first" => Some(ServiceSpecRollbackConfigOrderEnum::START_FIRST),
-        _ => None,
-    });
-    Some(ServiceSpecRollbackConfig {
-        parallelism: cfg.parallelism,
-        delay: cfg.delay,
-        failure_action,
-        monitor: cfg.monitor,
-        max_failure_ratio: cfg.max_failure_ratio,
-        order,
-    })
+fn build_rollback_config(
+    raw: Option<&serde_json::Value>,
+    health_check_enabled: bool,
+) -> Option<ServiceSpecRollbackConfig> {
+    if let Some(cfg) = raw.and_then(|v| oxploy_domain::swarm::parse_rollback_config_swarm(v).ok()) {
+        let failure_action = cfg.failure_action.as_deref().and_then(|a| match a {
+            "continue" => Some(ServiceSpecRollbackConfigFailureActionEnum::CONTINUE),
+            "pause" => Some(ServiceSpecRollbackConfigFailureActionEnum::PAUSE),
+            _ => None,
+        });
+        let order = cfg.order.as_deref().and_then(|o| match o {
+            "stop-first" => Some(ServiceSpecRollbackConfigOrderEnum::STOP_FIRST),
+            "start-first" => Some(ServiceSpecRollbackConfigOrderEnum::START_FIRST),
+            _ => None,
+        });
+        return Some(ServiceSpecRollbackConfig {
+            parallelism: cfg.parallelism,
+            delay: cfg.delay,
+            failure_action,
+            monitor: cfg.monitor,
+            max_failure_ratio: cfg.max_failure_ratio,
+            order,
+        });
+    }
+    if health_check_enabled {
+        return Some(ServiceSpecRollbackConfig {
+            parallelism: Some(1),
+            delay: Some(0),
+            failure_action: Some(ServiceSpecRollbackConfigFailureActionEnum::PAUSE),
+            monitor: Some(oxploy_domain::health_check::DEFAULT_SWARM_MONITOR_NS),
+            max_failure_ratio: Some(0.0),
+            order: Some(ServiceSpecRollbackConfigOrderEnum::START_FIRST),
+        });
+    }
+    None
 }
 
 fn build_service_mode(raw: Option<&serde_json::Value>, default_replicas: i32) -> ServiceSpecMode {
@@ -2657,6 +2746,11 @@ pub fn build_service_spec(
         |raw| oxploy_domain::command::parse_args_str(raw).ok().filter(|v| !v.is_empty()),
     );
 
+    let hc_fallback_port = ctx
+        .internal_port
+        .or_else(|| ports.first().and_then(|p| p.target_port).and_then(|p| i32::try_from(p).ok()));
+    let hc_config = app_health_check_config(app);
+
     let container_spec = TaskSpecContainerSpec {
         image: Some(ctx.image_tag.to_owned()),
         env: Some(env_list),
@@ -2665,7 +2759,7 @@ pub fn build_service_spec(
         args: parsed_args,
         mounts: (!mounts.is_empty()).then_some(mounts),
         stop_grace_period: app.stop_grace_period_swarm.filter(|&ns| ns >= 0),
-        health_check: build_health_check(app.health_check_swarm.as_ref()),
+        health_check: build_effective_health_check(app, hc_fallback_port),
         ulimits: build_ulimits(app.ulimits_swarm.as_ref()),
         ..Default::default()
     };
@@ -2684,11 +2778,30 @@ pub fn build_service_spec(
         labels: user_labels,
         mode: Some(build_service_mode(app.mode_swarm.as_ref(), ctx.replicas)),
         task_template: Some(task_spec),
-        update_config: Some(build_update_config(app.update_config_swarm.as_ref())),
-        rollback_config: build_rollback_config(app.rollback_config_swarm.as_ref()),
+        update_config: Some(build_update_config(
+            app.update_config_swarm.as_ref(),
+            Some(&hc_config),
+        )),
+        rollback_config: build_rollback_config(
+            app.rollback_config_swarm.as_ref(),
+            app.health_check_enabled,
+        ),
         endpoint_spec: build_endpoint_spec(app.endpoint_spec_swarm.as_ref(), ports),
         ..Default::default()
     }
+}
+
+/// Summary of the Swarm create/update call needed by [`wait_for_swarm_service_ready`].
+#[derive(Debug)]
+struct SwarmDeployOutcome {
+    is_update: bool,
+    prev_update_started_at: Option<String>,
+    has_health_check: bool,
+    desired_replicas: u64,
+    is_job_mode: bool,
+    is_global_mode: bool,
+    monitor_secs: u64,
+    readiness_timeout_secs: u64,
 }
 
 /// Create or update a Docker Swarm service with zero-downtime rolling update.
@@ -2702,12 +2815,13 @@ async fn create_or_update_swarm_service(
     env_vars: &HashMap<String, String>,
     app_name: &str,
     replicas: i32,
+    internal_port: Option<i32>,
     job: &DeployJob,
     networks: Vec<NetworkAttachmentConfig>,
     mounts: Vec<Mount>,
     ports: Vec<EndpointPortConfig>,
     registry_auth: Option<bollard::auth::DockerCredentials>,
-) -> JobResult<()> {
+) -> JobResult<SwarmDeployOutcome> {
     let effective_command = job.command.as_deref().or(app.command.as_deref());
     if let Some(raw_cmd) = effective_command {
         oxploy_domain::command::parse_command(raw_cmd)
@@ -2720,6 +2834,11 @@ async fn create_or_update_swarm_service(
         oxploy_domain::command::parse_args_json(val_args)
             .map_err(|e| JobError::DeployFailed(format!("invalid application args: {e}")))?;
     }
+    if app.health_check_enabled {
+        let hc_cfg = app_health_check_config(app);
+        oxploy_domain::health_check::validate_health_check_config(&hc_cfg)
+            .map_err(|e| JobError::DeployFailed(format!("invalid application health check: {e}")))?;
+    }
 
     let ctx = ServiceSpecContext {
         service_name,
@@ -2730,20 +2849,69 @@ async fn create_or_update_swarm_service(
         replicas,
         command: job.command.as_deref(),
         args: job.args.as_deref(),
+        internal_port,
     };
     let spec = build_service_spec(app, mounts, ports, networks, &ctx);
 
+    let hc_ref = spec
+        .task_template
+        .as_ref()
+        .and_then(|t| t.container_spec.as_ref())
+        .and_then(|c| c.health_check.as_ref());
+    let has_health_check = hc_ref.is_some();
+    let readiness_timeout_secs = match hc_ref {
+        Some(hc) => oxploy_domain::health_check::deploy_readiness_timeout_secs(
+            hc.interval,
+            hc.timeout,
+            hc.retries,
+            hc.start_period,
+        ),
+        None => oxploy_domain::health_check::MIN_DEPLOY_READINESS_TIMEOUT_SECS,
+    };
+    let monitor_secs = spec
+        .update_config
+        .as_ref()
+        .and_then(|u| u.monitor)
+        .and_then(|ns| u64::try_from(ns.max(0) / 1_000_000_000).ok())
+        .unwrap_or(0);
+    let is_job_mode =
+        spec.mode.as_ref().is_some_and(|m| m.replicated_job.is_some() || m.global_job.is_some());
+    let is_global_mode = spec.mode.as_ref().is_some_and(|m| m.global.is_some());
+    let desired_replicas = if is_global_mode {
+        1
+    } else if is_job_mode {
+        spec.mode
+            .as_ref()
+            .and_then(|m| m.replicated_job.as_ref())
+            .and_then(|rj| rj.total_completions)
+            .and_then(|n| u64::try_from(n.max(0)).ok())
+            .unwrap_or(1)
+    } else {
+        spec.mode
+            .as_ref()
+            .and_then(|m| m.replicated.as_ref())
+            .and_then(|r| r.replicas)
+            .and_then(|n| u64::try_from(n.max(0)).ok())
+            .unwrap_or(0)
+    };
+
     // Check if the service already exists
-    match docker.inspect_service(service_name).await {
+    let (is_update, prev_update_started_at) = match docker.inspect_service(service_name).await {
         Ok(existing) => {
             // Service exists: update it with the new spec
             let version = existing.version.and_then(|v| v.index).unwrap_or(0) as u64;
+            let prev_started = existing
+                .update_status
+                .as_ref()
+                .and_then(|u| u.started_at.as_ref())
+                .map(ToString::to_string);
             info!(
                 service = %service_name,
                 version,
                 "updating existing Swarm service"
             );
             docker.update_service_with_auth(service_name, spec, version, registry_auth).await?;
+            (true, prev_started)
         }
         Err(InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
             status_code: 404,
@@ -2752,11 +2920,499 @@ async fn create_or_update_swarm_service(
             // Service does not exist: create it
             info!(service = %service_name, "creating new Swarm service");
             docker.create_service_with_auth(spec, registry_auth).await?;
+            (false, None)
         }
         Err(e) => return Err(JobError::Infra(e)),
+    };
+
+    Ok(SwarmDeployOutcome {
+        is_update,
+        prev_update_started_at,
+        has_health_check,
+        desired_replicas,
+        is_job_mode,
+        is_global_mode,
+        monitor_secs,
+        readiness_timeout_secs,
+    })
+}
+
+/// Polling interval while waiting for Swarm tasks to reach running/healthy.
+const SWARM_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long desired tasks must stay `RUNNING` continuously before reporting `done`.
+const TASK_STABILITY_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long to wait for Swarm to transition `update_status` after a task fails during update.
+const UPDATE_FAILURE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long to wait for Swarm's automatic rollback to finish once started.
+const ROLLBACK_SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Number of container/service log lines captured on deployment failure.
+const FAILURE_LOG_TAIL_LINES: u64 = 50;
+
+/// Maximum bytes of container log tail embedded into `deployment.error_message`.
+const ERROR_MESSAGE_LOG_LIMIT: usize = 2048;
+
+fn task_belongs_to_deployment(task: &Task, deployment_id: &str) -> bool {
+    task.spec
+        .as_ref()
+        .and_then(|s| s.container_spec.as_ref())
+        .and_then(|c| c.labels.as_ref())
+        .and_then(|l| l.get("com.oxploy.deployment-id"))
+        .is_some_and(|id| id == deployment_id)
+}
+
+fn is_task_failed(task: &Task, is_job_mode: bool) -> bool {
+    match task.status.as_ref().and_then(|s| s.state) {
+        Some(TaskState::FAILED | TaskState::REJECTED) => true,
+        Some(TaskState::COMPLETE) => !is_job_mode,
+        _ => false,
+    }
+}
+
+/// Trim a log string to its last `max_bytes` bytes on a UTF-8 char boundary.
+fn tail_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let start = text.ceil_char_boundary(text.len().saturating_sub(max_bytes));
+    &text[start..]
+}
+
+/// Collect exit code, task error, health check output, and log tail for a
+/// failed Swarm deploy, append them to the deployment log, and return a
+/// formatted summary suitable for `deployment.error_message`.
+#[instrument(skip(docker, tasks), fields(service_name = %service_name))]
+async fn collect_failure_diagnostics(
+    docker: &DockerClient,
+    service_name: &str,
+    tasks: &[Task],
+    reason: &str,
+    log_path: &str,
+) -> String {
+    let representative = tasks
+        .iter()
+        .find(|t| {
+            matches!(
+                t.status.as_ref().and_then(|s| s.state),
+                Some(TaskState::FAILED | TaskState::REJECTED | TaskState::COMPLETE)
+            ) && t
+                .status
+                .as_ref()
+                .and_then(|s| s.container_status.as_ref())
+                .and_then(|c| c.container_id.as_deref())
+                .is_some_and(|id| !id.is_empty())
+        })
+        .or_else(|| {
+            tasks.iter().find(|t| {
+                matches!(
+                    t.status.as_ref().and_then(|s| s.state),
+                    Some(TaskState::FAILED | TaskState::REJECTED | TaskState::COMPLETE)
+                )
+            })
+        })
+        .or_else(|| tasks.first());
+
+    let task_state = representative
+        .and_then(|t| t.status.as_ref())
+        .and_then(|s| s.state)
+        .map(|s| s.to_string());
+    let task_err = representative
+        .and_then(|t| t.status.as_ref())
+        .and_then(|s| s.err.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    let task_msg = representative
+        .and_then(|t| t.status.as_ref())
+        .and_then(|s| s.message.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    let container_id = representative
+        .and_then(|t| t.status.as_ref())
+        .and_then(|s| s.container_status.as_ref())
+        .and_then(|c| c.container_id.as_deref())
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    let mut exit_code = representative
+        .and_then(|t| t.status.as_ref())
+        .and_then(|s| s.container_status.as_ref())
+        .and_then(|c| c.exit_code);
+    let mut health_output: Option<String> = None;
+    let mut log_tail: Option<String> = None;
+
+    if let Some(ref cid) = container_id {
+        if let Ok(inspect) = docker.inspect_container(cid).await
+            && let Some(state) = inspect.state
+        {
+            if exit_code.is_none() {
+                exit_code = state.exit_code;
+            }
+            if let Some(health) = state.health
+                && let Some(last) = health.log.and_then(|mut l| l.pop())
+            {
+                let hc_code = last.exit_code.map_or_else(String::new, |c| format!("exit {c}: "));
+                let hc_out = last.output.unwrap_or_default();
+                let trimmed = hc_out.trim();
+                if !trimmed.is_empty() || !hc_code.is_empty() {
+                    health_output = Some(format!("{hc_code}{trimmed}"));
+                }
+            }
+        }
+        if let Ok(tail) = docker.container_log_tail(cid, FAILURE_LOG_TAIL_LINES).await
+            && !tail.trim().is_empty()
+        {
+            log_tail = Some(tail);
+        }
     }
 
-    Ok(())
+    if log_tail.is_none()
+        && let Ok(tail) = docker.service_log_tail(service_name, FAILURE_LOG_TAIL_LINES).await
+        && !tail.trim().is_empty()
+    {
+        log_tail = Some(tail);
+    }
+
+    let log_opt = Some(log_path.to_owned());
+    append_log(&log_opt, &format!("Service readiness failed: {reason}")).await;
+    if let Some(ref st) = task_state {
+        append_log(&log_opt, &format!("Task state: {st}")).await;
+    }
+    if let Some(code) = exit_code {
+        append_log(&log_opt, &format!("Container exit code: {code}")).await;
+    }
+    if let Some(ref err) = task_err {
+        append_log(&log_opt, &format!("Task error: {err}")).await;
+    } else if let Some(ref msg) = task_msg {
+        append_log(&log_opt, &format!("Task message: {msg}")).await;
+    }
+    if let Some(ref hc) = health_output {
+        append_log(&log_opt, &format!("Health check output: {hc}")).await;
+    }
+    if let Some(ref tail) = log_tail {
+        append_log(&log_opt, "--- Container log tail ---").await;
+        append_log(&log_opt, tail.trim_end()).await;
+        append_log(&log_opt, "--- End container log tail ---").await;
+    }
+
+    let mut summary = reason.to_owned();
+    if let Some(code) = exit_code {
+        summary.push_str(&format!("; exit_code={code}"));
+    }
+    if let Some(ref err) = task_err {
+        summary.push_str(&format!("; task_error={err}"));
+    }
+    if let Some(ref hc) = health_output {
+        summary.push_str(&format!("; health_check={}", tail_bytes(hc, 512)));
+    }
+    if let Some(ref tail) = log_tail {
+        let excerpt = tail_bytes(tail.trim(), ERROR_MESSAGE_LOG_LIMIT);
+        summary.push_str(&format!("\n--- container log tail ---\n{excerpt}"));
+    }
+    summary
+}
+
+/// Wait for a Swarm service create or rolling update to reach a stable running
+/// (and healthy, when configured) state before reporting the deployment `done`.
+///
+/// - On updates, monitors `Service.UpdateStatus`: if Swarm pauses or rolls back
+///   a failing new version, waits for rollback completion and returns an error
+///   with the failed container's exit code and log tail while the old version
+///   keeps serving.
+/// - On initial creates (and even without a health check), waits for the
+///   desired tasks for this deployment to reach `TaskState::RUNNING` and stay
+///   running continuously for [`TASK_STABILITY_WINDOW`]. Any container that
+///   exits immediately or fails its health check fails the deployment with its
+///   exit code and log tail.
+#[instrument(skip(docker, outcome), fields(service_name = %service_name, deployment_id = %deployment_id))]
+async fn wait_for_swarm_service_ready(
+    docker: &DockerClient,
+    service_name: &str,
+    deployment_id: &str,
+    outcome: &SwarmDeployOutcome,
+    log_path: &str,
+) -> JobResult<()> {
+    use std::time::{Duration, Instant};
+
+    if outcome.desired_replicas == 0 && !outcome.is_global_mode && !outcome.is_job_mode {
+        append_log(
+            &Some(log_path.to_owned()),
+            &format!("Service {service_name} scaled to 0 replicas; skipping readiness wait"),
+        )
+        .await;
+        return Ok(());
+    }
+
+    let log_opt = Some(log_path.to_owned());
+    append_log(
+        &log_opt,
+        &format!(
+            "Waiting for Swarm service {service_name} to become ready (timeout: {}s, health_check: {})",
+            outcome.readiness_timeout_secs, outcome.has_health_check
+        ),
+    )
+    .await;
+
+    let deadline = Instant::now() + Duration::from_secs(outcome.readiness_timeout_secs);
+    let mut stable_since: Option<(Instant, Vec<String>)> = None;
+    let mut update_seen_active = false;
+    let mut first_task_failure_at: Option<Instant> = None;
+    let mut rollback_wait_started_at: Option<Instant> = None;
+
+    let mut task_filter = HashMap::new();
+    task_filter.insert("service".to_owned(), vec![service_name.to_owned()]);
+
+    loop {
+        let svc = docker.inspect_service(service_name).await.map_err(JobError::Infra)?;
+        let tasks = docker.list_tasks(Some(task_filter.clone())).await.map_err(JobError::Infra)?;
+
+        let deploy_tasks: Vec<Task> =
+            tasks.iter().filter(|t| task_belongs_to_deployment(t, deployment_id)).cloned().collect();
+
+        let update_state = svc.update_status.as_ref().and_then(|u| u.state);
+        let cur_update_started = svc
+            .update_status
+            .as_ref()
+            .and_then(|u| u.started_at.as_ref())
+            .map(ToString::to_string);
+
+        if outcome.is_update
+            && (!deploy_tasks.is_empty()
+                || cur_update_started != outcome.prev_update_started_at
+                || update_state == Some(ServiceUpdateStatusStateEnum::UPDATING))
+        {
+            update_seen_active = true;
+        }
+
+        // 1. Check Swarm rolling-update failure states.
+        if outcome.is_update && update_seen_active {
+            match update_state {
+                Some(ServiceUpdateStatusStateEnum::ROLLBACK_STARTED) => {
+                    let started = *rollback_wait_started_at.get_or_insert_with(|| {
+                        Instant::now()
+                    });
+                    if started.elapsed() < SWARM_POLL_INTERVAL {
+                        append_log(
+                            &log_opt,
+                            "Swarm update failed; waiting for automatic rollback to previous version",
+                        )
+                        .await;
+                    }
+                    if started.elapsed() >= ROLLBACK_SETTLE_TIMEOUT {
+                        let diag = collect_failure_diagnostics(
+                            docker,
+                            service_name,
+                            &deploy_tasks,
+                            "Swarm update failed and rollback did not settle in time",
+                            log_path,
+                        )
+                        .await;
+                        return Err(JobError::DeployFailed(diag));
+                    }
+                    tokio::time::sleep(SWARM_POLL_INTERVAL).await;
+                    continue;
+                }
+                Some(ServiceUpdateStatusStateEnum::ROLLBACK_COMPLETED) => {
+                    let msg = svc
+                        .update_status
+                        .as_ref()
+                        .and_then(|u| u.message.as_deref())
+                        .unwrap_or("update rolled back to previous version");
+                    let reason =
+                        format!("Swarm update failed and rolled back to previous version ({msg})");
+                    let diag = collect_failure_diagnostics(
+                        docker,
+                        service_name,
+                        &deploy_tasks,
+                        &reason,
+                        log_path,
+                    )
+                    .await;
+                    return Err(JobError::DeployFailed(diag));
+                }
+                Some(
+                    ServiceUpdateStatusStateEnum::PAUSED
+                    | ServiceUpdateStatusStateEnum::ROLLBACK_PAUSED,
+                ) => {
+                    let msg = svc
+                        .update_status
+                        .as_ref()
+                        .and_then(|u| u.message.as_deref())
+                        .unwrap_or("update paused after task failure");
+                    let reason = format!("Swarm update failed ({msg})");
+                    let diag = collect_failure_diagnostics(
+                        docker,
+                        service_name,
+                        &deploy_tasks,
+                        &reason,
+                        log_path,
+                    )
+                    .await;
+                    return Err(JobError::DeployFailed(diag));
+                }
+                _ => {}
+            }
+        }
+
+        // 2. Check for tasks belonging to this deployment that failed or exited prematurely.
+        let failed_tasks: Vec<Task> = deploy_tasks
+            .iter()
+            .filter(|t| is_task_failed(t, outcome.is_job_mode))
+            .cloned()
+            .collect();
+
+        if !failed_tasks.is_empty() {
+            stable_since = None;
+            if outcome.is_update {
+                // Give Swarm's updater a short window to transition into ROLLBACK/PAUSED
+                // so the previous version is cleanly restored before returning error.
+                let first = *first_task_failure_at.get_or_insert_with(Instant::now);
+                if first.elapsed() >= UPDATE_FAILURE_GRACE {
+                    let diag = collect_failure_diagnostics(
+                        docker,
+                        service_name,
+                        &failed_tasks,
+                        "new deployment task failed or exited prematurely during Swarm update",
+                        log_path,
+                    )
+                    .await;
+                    return Err(JobError::DeployFailed(diag));
+                }
+            } else {
+                let diag = collect_failure_diagnostics(
+                    docker,
+                    service_name,
+                    &failed_tasks,
+                    "container exited or failed health check during startup",
+                    log_path,
+                )
+                .await;
+                return Err(JobError::DeployFailed(diag));
+            }
+        }
+
+        // 3. Job-mode services complete when tasks reach `COMPLETE`.
+        if outcome.is_job_mode {
+            let completed = deploy_tasks
+                .iter()
+                .filter(|t| t.status.as_ref().and_then(|s| s.state) == Some(TaskState::COMPLETE))
+                .count() as u64;
+            if completed >= outcome.desired_replicas.max(1) && failed_tasks.is_empty() {
+                append_log(
+                    &log_opt,
+                    &format!("Swarm job service {service_name} completed ({completed} task(s))"),
+                )
+                .await;
+                return Ok(());
+            }
+        } else {
+            // 4. Replicated / Global services: require desired running tasks to be healthy
+            //    and remain continuously running with the same task IDs for TASK_STABILITY_WINDOW.
+            let running_tasks: Vec<&Task> = deploy_tasks
+                .iter()
+                .filter(|t| {
+                    t.status.as_ref().and_then(|s| s.state) == Some(TaskState::RUNNING)
+                        && t.desired_state == Some(TaskState::RUNNING)
+                })
+                .collect();
+
+            let mut running_ids: Vec<String> =
+                running_tasks.iter().filter_map(|t| t.id.clone()).collect();
+            running_ids.sort();
+
+            let mut all_healthy = true;
+            if outcome.has_health_check && !running_tasks.is_empty() {
+                for task in &running_tasks {
+                    if let Some(cid) = task
+                        .status
+                        .as_ref()
+                        .and_then(|s| s.container_status.as_ref())
+                        .and_then(|c| c.container_id.as_deref())
+                        .filter(|id| !id.is_empty())
+                        && let Ok(inspect) = docker.inspect_container(cid).await
+                        && let Some(status) = inspect
+                            .state
+                            .and_then(|s| s.health)
+                            .and_then(|h| h.status)
+                        && matches!(
+                            status,
+                            HealthStatusEnum::STARTING | HealthStatusEnum::UNHEALTHY
+                        )
+                    {
+                        all_healthy = false;
+                        break;
+                    }
+                }
+            }
+
+            let needed = if outcome.is_global_mode { 1 } else { outcome.desired_replicas.max(1) };
+            let met_replicas =
+                (running_tasks.len() as u64) >= needed && all_healthy && failed_tasks.is_empty();
+
+            if met_replicas {
+                match &stable_since {
+                    Some((_, prev_ids)) if prev_ids == &running_ids => {}
+                    _ => {
+                        stable_since = Some((Instant::now(), running_ids.clone()));
+                    }
+                }
+
+                let stable_elapsed = stable_since
+                    .as_ref()
+                    .is_some_and(|(since, _)| since.elapsed() >= TASK_STABILITY_WINDOW);
+
+                let ready = if outcome.is_update {
+                    if update_seen_active
+                        && update_state == Some(ServiceUpdateStatusStateEnum::COMPLETED)
+                    {
+                        outcome.monitor_secs >= TASK_STABILITY_WINDOW.as_secs() || stable_elapsed
+                    } else if update_state.is_none() {
+                        stable_elapsed
+                    } else {
+                        false
+                    }
+                } else {
+                    stable_elapsed
+                };
+
+                if ready {
+                    append_log(
+                        &log_opt,
+                        &format!(
+                            "Swarm service {service_name} is ready ({}/{} task(s) running)",
+                            running_tasks.len(),
+                            needed
+                        ),
+                    )
+                    .await;
+                    return Ok(());
+                }
+            } else {
+                stable_since = None;
+            }
+        }
+
+        // 5. Timeout check.
+        if Instant::now() >= deadline {
+            let diag_tasks = if deploy_tasks.is_empty() { &tasks } else { &deploy_tasks };
+            let reason = format!(
+                "timed out after {}s waiting for Swarm service {service_name} tasks to become ready",
+                outcome.readiness_timeout_secs
+            );
+            let diag = collect_failure_diagnostics(
+                docker,
+                service_name,
+                diag_tasks,
+                &reason,
+                log_path,
+            )
+            .await;
+            return Err(JobError::DeployFailed(diag));
+        }
+
+        tokio::time::sleep(SWARM_POLL_INTERVAL).await;
+    }
 }
 
 // ---------------------------------------------------------------------------

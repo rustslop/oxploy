@@ -30,6 +30,38 @@ const EXEC_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 /// How often the daemon is asked whether an exec has ended.
 const EXEC_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// Maximum time spent draining a non-following log tail stream.
+const LOG_TAIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+async fn collect_log_tail<S>(stream: S, max_bytes: usize) -> Result<String, InfraError>
+where
+    S: Stream<Item = Result<LogOutput, bollard::errors::Error>>,
+{
+    use futures_util::StreamExt;
+
+    let fut = async {
+        tokio::pin!(stream);
+        let mut out = String::new();
+        while let Some(item) = stream.next().await {
+            let chunk = item.map_err(InfraError::Docker)?;
+            let text = chunk.to_string();
+            if out.len().saturating_add(text.len()) > max_bytes {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let cutoff = text.floor_char_boundary(remaining);
+                out.push_str(&text[..cutoff]);
+                break;
+            }
+            out.push_str(&text);
+        }
+        Ok(out)
+    };
+
+    match tokio::time::timeout(LOG_TAIL_TIMEOUT, fut).await {
+        Ok(res) => res,
+        Err(_) => Err(InfraError::OperationFailed("timed out collecting container logs".into())),
+    }
+}
+
 /// CPU and memory limits/reservations applied to a standalone Docker container's
 /// `HostConfig`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -446,6 +478,32 @@ impl DockerClient {
             builder = builder.since(ts_i32);
         }
         self.docker.logs(id, Some(builder.build()))
+    }
+
+    /// Collect up to `tail` recent log lines (bounded at 16 KiB and 5 s) from a
+    /// container's stdout and stderr.
+    #[instrument(skip(self))]
+    pub async fn container_log_tail(&self, id: &str, tail: u64) -> Result<String, InfraError> {
+        let stream = self.container_logs_once(id, tail, None);
+        collect_log_tail(stream, 16 * 1024).await
+    }
+
+    /// Collect up to `tail` recent log lines (bounded at 16 KiB and 5 s) from a
+    /// Swarm service's stdout and stderr.
+    #[instrument(skip(self))]
+    pub async fn service_log_tail(
+        &self,
+        service_id: &str,
+        tail: u64,
+    ) -> Result<String, InfraError> {
+        let options = LogsOptionsBuilder::default()
+            .stdout(true)
+            .stderr(true)
+            .tail(&tail.to_string())
+            .follow(false)
+            .build();
+        let stream = self.docker.service_logs(service_id, Some(options));
+        collect_log_tail(stream, 16 * 1024).await
     }
 
     /// Create and start a container.

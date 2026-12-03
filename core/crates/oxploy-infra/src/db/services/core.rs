@@ -446,6 +446,21 @@ pub async fn create_application(
         detach_default_network: Set(false),
         // The column's default (`never`).
         cancel_superseded: NotSet,
+        // Health check defaults come from the schema (`health_check_enabled = false`, etc.).
+        health_check_enabled: NotSet,
+        health_check_type: NotSet,
+        health_check_command: Set(None),
+        health_check_method: NotSet,
+        health_check_scheme: NotSet,
+        health_check_host: NotSet,
+        health_check_port: Set(None),
+        health_check_path: NotSet,
+        health_check_return_code: NotSet,
+        health_check_response_text: Set(None),
+        health_check_interval: NotSet,
+        health_check_timeout: NotSet,
+        health_check_retries: NotSet,
+        health_check_start_period: NotSet,
     };
 
     model.insert(db).await

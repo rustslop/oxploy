@@ -5,7 +5,8 @@
 use sea_orm::entity::prelude::*;
 
 use super::enums::{
-    ApplicationStatus, BuildType, CancelSuperseded, CertificateType, SourceType, TriggerType,
+    ApplicationStatus, BuildType, CancelSuperseded, CertificateType, HealthCheckType, SourceType,
+    TriggerType,
 };
 
 /// Application (service) model.
@@ -133,6 +134,21 @@ pub struct Model {
     pub detach_default_network: bool,
     /// Which older deployments a new one cancels (JOB-008).
     pub cancel_superseded: CancelSuperseded,
+    /// Structured container health check settings (RUN-021).
+    pub health_check_enabled: bool,
+    pub health_check_type: HealthCheckType,
+    pub health_check_command: Option<String>,
+    pub health_check_method: String,
+    pub health_check_scheme: String,
+    pub health_check_host: String,
+    pub health_check_port: Option<i32>,
+    pub health_check_path: String,
+    pub health_check_return_code: i32,
+    pub health_check_response_text: Option<String>,
+    pub health_check_interval: i32,
+    pub health_check_timeout: i32,
+    pub health_check_retries: i32,
+    pub health_check_start_period: i32,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

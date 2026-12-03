@@ -1152,7 +1152,38 @@ pub async fn find_patches_by_application(
     db: &DatabaseConnection,
     app_id: &str,
 ) -> Result<Vec<patch::Model>, DbErr> {
-    patch::Entity::find().filter(patch::Column::ApplicationId.eq(app_id)).all(db).await
+    patch::Entity::find()
+        .filter(patch::Column::ApplicationId.eq(app_id))
+        .order_by_asc(patch::Column::FilePath)
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(compose_id = %compose_id))]
+pub async fn find_patches_by_compose(
+    db: &DatabaseConnection,
+    compose_id: &str,
+) -> Result<Vec<patch::Model>, DbErr> {
+    patch::Entity::find()
+        .filter(patch::Column::ComposeId.eq(compose_id))
+        .order_by_asc(patch::Column::FilePath)
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(entity_id = %entity_id, is_compose, file_path = %file_path))]
+pub async fn find_patch_by_entity_and_file_path(
+    db: &DatabaseConnection,
+    entity_id: &str,
+    is_compose: bool,
+    file_path: &str,
+) -> Result<Option<patch::Model>, DbErr> {
+    let col = if is_compose { patch::Column::ComposeId } else { patch::Column::ApplicationId };
+    patch::Entity::find()
+        .filter(col.eq(entity_id))
+        .filter(patch::Column::FilePath.eq(file_path))
+        .one(db)
+        .await
 }
 
 /// List all patches (unfiltered).

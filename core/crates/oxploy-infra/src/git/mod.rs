@@ -9,4 +9,9 @@ pub use operations::{
     clone_repo_with_options, clone_repository, commit, current_branch_name, list_branches,
     open_repo, pull, push, update_submodules,
 };
-pub use patch::{apply_patches, apply_patches_for_compose, list_repo_files, read_repo_file};
+pub use patch::{
+    PatchEntityKind, RepoDirectoryEntry, apply_patches, apply_patches_for_compose,
+    contain_repo_dir_path, contain_repo_file_path, list_repo_directory, list_repo_files,
+    normalize_patch_file_path, normalize_repo_dir_path, patch_repo_code_dir, patch_repo_entity_dir,
+    patch_repos_root, read_repo_file, read_repo_file_contained,
+};

@@ -3,19 +3,31 @@
 //! Maps to: dokploy/apps/dokploy/server/api/routers/patch.ts
 
 #![allow(missing_docs)]
+use std::collections::HashSet;
+use std::path::{Path as FsPath, PathBuf};
+
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::{
     Json,
+    body::Bytes,
     extract::{Path, Query, State},
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::Set;
+use oxploy_infra::db::entities::enums::{PatchType, SourceType, SourceTypeCompose};
+use oxploy_infra::db::entities::{application, bitbucket, compose, gitea, gitlab};
+use oxploy_infra::error::InfraError;
+use oxploy_infra::git::{
+    CloneOptions, CloneResult, GitAuth, PatchEntityKind, RepoDirectoryEntry, clone_repository,
+    contain_repo_file_path, list_repo_directory, normalize_patch_file_path, patch_repo_code_dir,
+    patch_repo_entity_dir, patch_repos_root, read_repo_file_contained,
+};
+use sea_orm::{EntityTrait, Set};
 use serde::{Deserialize, Serialize};
-use tracing::{info, instrument};
+use tracing::{info, instrument, warn};
 
 /// Response for patch resources.
 #[derive(Debug, Serialize)]
@@ -79,27 +91,16 @@ pub struct CreatePatchRequest {
     pub compose_id: Option<String>,
 }
 
-/// Validate a patch `file_path` at the handler boundary (J-29/J-30, run 6).
+/// Validate and normalize a patch `file_path` at the handler boundary.
 ///
-/// NUL bytes previously failed inside Postgres with a 500 (create) and
-/// dot-only paths resolved to the repo root itself, which the apply step then
-/// tried to write as a directory (500). Both are client errors.
-fn validate_patch_file_path(file_path: &str) -> Result<(), ApiError> {
-    if file_path.contains('\0') {
-        return Err(ApiError::BadRequest("patch file_path must not contain NUL bytes".to_owned()));
-    }
-    // `Path` normalizes `.` components away except a leading one, so a
-    // dot-only path ("." / "./" / "./.") has no Normal component and names
-    // the repo root directory instead of a file.
-    let names_a_file = std::path::Path::new(file_path)
-        .components()
-        .any(|c| matches!(c, std::path::Component::Normal(_)));
-    if !names_a_file {
-        return Err(ApiError::BadRequest(format!(
-            "patch file_path '{file_path}' does not name a file"
-        )));
-    }
-    Ok(())
+/// Rejects NUL bytes, path traversal (`..`), absolute paths, backslashes,
+/// `.git` paths, and dot-only paths (`.`, `./`), returning HTTP 400.
+fn validate_patch_file_path(file_path: &str) -> Result<String, ApiError> {
+    normalize_patch_file_path(file_path).map_err(|_| {
+        ApiError::BadRequest(format!(
+            "invalid patch file_path '{file_path}': path must stay inside the repository and name a file"
+        ))
+    })
 }
 
 /// Create a new patch.
@@ -111,8 +112,7 @@ pub async fn create_patch(
 ) -> Result<Json<PatchResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
-    validate_patch_file_path(&body.file_path)?;
-    use oxploy_infra::db::entities::enums::PatchType;
+    let file_path = validate_patch_file_path(&body.file_path)?;
 
     let patch_type = match body.patch_type.as_str() {
         "update" => PatchType::Update,
@@ -123,7 +123,7 @@ pub async fn create_patch(
     let patch = oxploy_infra::db::services::infra::create_patch(
         &state.db,
         patch_type,
-        body.file_path,
+        file_path,
         body.content,
         body.enabled.unwrap_or(true),
         body.application_id,
@@ -197,7 +197,6 @@ pub async fn update_patch(
         active.enabled = Set(enabled);
     }
     if let Some(patch_type) = body.patch_type {
-        use oxploy_infra::db::entities::enums::PatchType;
         let pt = match patch_type.as_str() {
             "update" => PatchType::Update,
             "delete" => PatchType::Delete,
@@ -205,6 +204,7 @@ pub async fn update_patch(
         };
         active.patch_type = Set(pt);
     }
+    active.updated_at = Set(Some(chrono::Utc::now().to_rfc3339()));
 
     let updated = oxploy_infra::db::services::infra::update_patch(&state.db, active).await?;
     Ok(Json(PatchResponse::from(updated)))
@@ -247,45 +247,13 @@ pub async fn apply_single_patch(
         return Err(ApiError::BadRequest(format!("patch {id} is disabled")));
     }
 
-    // Determine the target directory from the associated entity.
-    // The patch repo path mirrors Dokploy's: {data_dir}/patch-repos/{type}/{appName}/code
-    let (repo_path, entity_kind) = if let Some(ref app_id) = patch.application_id {
-        let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, app_id)
-            .await?
-            .ok_or_else(|| ApiError::NotFound(format!("application {app_id} not found")))?;
-        let base = std::path::PathBuf::from(&state.config.data_dir)
-            .join("patch-repos")
-            .join("application");
-        let path = base.join(&app.app_name).join("code");
-        (path, "application")
-    } else if let Some(ref compose_id) = patch.compose_id {
-        let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, compose_id)
-            .await?
-            .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
-        let base =
-            std::path::PathBuf::from(&state.config.data_dir).join("patch-repos").join("compose");
-        let path = base.join(&compose.app_name).join("code");
-        (path, "compose")
-    } else {
-        return Err(ApiError::BadRequest(
-            "patch must be associated with an application or compose".to_owned(),
-        ));
-    };
+    let target_entity = resolve_target_from_patch(&state.db, &patch).await?;
+    let entity_kind = target_entity.kind().as_str();
+    let repo_path = target_entity.code_dir(&state.config.data_dir)?;
 
-    // Containment (OxployPath pattern): the patch file path is
-    // attacker-controlled (patch record content) and is used for arbitrary
-    // file writes/deletes — resolve it through OxployPath so anything
-    // escaping the repo root (`..`, absolute, null bytes) is rejected.
-    // validate_patch_file_path first so NUL/dot-only paths stored before the
-    // create-time validation (J-29/J-30) fail with 400 instead of a 500 from
-    // Postgres/tokio.
-    validate_patch_file_path(&patch.file_path)?;
-    let contained = oxploy_domain::path::OxployPath::new(&repo_path)
-        .and_then(|root| root.resolve(&patch.file_path))
+    let (_normalized, target) = contain_repo_file_path(&repo_path, &patch.file_path)
         .map_err(|e| ApiError::BadRequest(format!("invalid patch file path: {e}")))?;
-    let target = contained;
 
-    use oxploy_infra::db::entities::enums::PatchType;
     match patch.patch_type {
         PatchType::Create | PatchType::Update => {
             if let Some(parent) = target.parent() {
@@ -329,6 +297,1261 @@ pub async fn apply_single_patch(
         patch_type: format!("{:?}", patch.patch_type).to_lowercase(),
         message: format!("patch applied successfully to {entity_kind}"),
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Entity target resolution and git clone spec helpers (P05.S10)
+// ---------------------------------------------------------------------------
+
+enum PatchTarget {
+    Application(Box<application::Model>),
+    Compose(Box<compose::Model>),
+}
+
+impl PatchTarget {
+    fn entity_id(&self) -> &str {
+        match self {
+            Self::Application(app) => &app.application_id,
+            Self::Compose(comp) => &comp.compose_id,
+        }
+    }
+
+    const fn kind(&self) -> PatchEntityKind {
+        match self {
+            Self::Application(_) => PatchEntityKind::Application,
+            Self::Compose(_) => PatchEntityKind::Compose,
+        }
+    }
+
+    fn app_name(&self) -> &str {
+        match self {
+            Self::Application(app) => &app.app_name,
+            Self::Compose(comp) => &comp.app_name,
+        }
+    }
+
+    const fn is_compose(&self) -> bool {
+        matches!(self, Self::Compose(_))
+    }
+
+    fn entity_dir(&self, data_dir: &str) -> Result<PathBuf, ApiError> {
+        patch_repo_entity_dir(data_dir, self.kind(), self.app_name())
+            .map_err(|e| ApiError::BadRequest(format!("invalid patch repository path: {e}")))
+    }
+
+    fn code_dir(&self, data_dir: &str) -> Result<PathBuf, ApiError> {
+        patch_repo_code_dir(data_dir, self.kind(), self.app_name())
+            .map_err(|e| ApiError::BadRequest(format!("invalid patch repository path: {e}")))
+    }
+}
+
+async fn resolve_target_from_patch(
+    db: &sea_orm::DatabaseConnection,
+    patch: &oxploy_infra::db::entities::patch::Model,
+) -> Result<PatchTarget, ApiError> {
+    if let Some(ref app_id) = patch.application_id {
+        resolve_application_target(db, app_id).await
+    } else if let Some(ref compose_id) = patch.compose_id {
+        resolve_compose_target(db, compose_id).await
+    } else {
+        Err(ApiError::BadRequest(
+            "patch must be associated with an application or compose".to_owned(),
+        ))
+    }
+}
+
+async fn resolve_application_target(
+    db: &sea_orm::DatabaseConnection,
+    app_id: &str,
+) -> Result<PatchTarget, ApiError> {
+    let app = oxploy_infra::db::services::core::find_application_by_id(db, app_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {app_id} not found")))?;
+    Ok(PatchTarget::Application(Box::new(app)))
+}
+
+async fn resolve_compose_target(
+    db: &sea_orm::DatabaseConnection,
+    compose_id: &str,
+) -> Result<PatchTarget, ApiError> {
+    let comp = oxploy_infra::db::services::core::find_compose_by_id(db, compose_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
+    Ok(PatchTarget::Compose(Box::new(comp)))
+}
+
+/// Resolve an ID from `/patches/{id}/...`: accepts either an existing patch ID
+/// (resolving its owning application or compose), an application ID, or a
+/// compose ID.
+async fn resolve_any_target(
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+) -> Result<PatchTarget, ApiError> {
+    if let Some(patch) = oxploy_infra::db::services::infra::find_patch_by_id(db, id).await? {
+        return resolve_target_from_patch(db, &patch).await;
+    }
+    if let Some(app) = oxploy_infra::db::services::core::find_application_by_id(db, id).await? {
+        return Ok(PatchTarget::Application(Box::new(app)));
+    }
+    if let Some(comp) = oxploy_infra::db::services::core::find_compose_by_id(db, id).await? {
+        return Ok(PatchTarget::Compose(Box::new(comp)));
+    }
+    Err(ApiError::NotFound(format!("patch, application, or compose {id} not found")))
+}
+
+struct PatchCloneSpec {
+    repo_url: String,
+    auth: GitAuth,
+    options: CloneOptions,
+}
+
+fn is_direct_git_url(url: &str) -> bool {
+    url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("git@")
+        || url.starts_with("ssh://")
+        || url.starts_with("file://")
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+async fn load_ssh_key_content(
+    db: &sea_orm::DatabaseConnection,
+    ssh_key_id: Option<&str>,
+) -> Result<Option<String>, ApiError> {
+    let Some(key_id) = non_empty(ssh_key_id) else {
+        return Ok(None);
+    };
+    let key = oxploy_infra::db::services::infra::find_ssh_key_by_id(db, key_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("ssh key {key_id} not found")))?;
+    Ok(Some(key.private_key))
+}
+
+async fn resolve_gitlab_auth_and_url(
+    db: &sea_orm::DatabaseConnection,
+    gitlab_id: Option<&str>,
+    owner: Option<&str>,
+    repo: Option<&str>,
+    entity_label: &str,
+) -> Result<(String, GitAuth), ApiError> {
+    let provider = match non_empty(gitlab_id) {
+        Some(id) => gitlab::Entity::find_by_id(id.to_owned()).one(db).await?,
+        None => None,
+    };
+    let base = provider
+        .as_ref()
+        .and_then(|p| non_empty(p.gitlab_internal_url.as_deref()).or(Some(&p.gitlab_url)))
+        .unwrap_or("https://gitlab.com")
+        .trim_end_matches('/');
+    let owner =
+        owner.ok_or_else(|| ApiError::BadRequest(format!("gitlab {entity_label} has no owner")))?;
+    let repo = repo
+        .ok_or_else(|| ApiError::BadRequest(format!("gitlab {entity_label} has no repository")))?;
+    let url = format!("{base}/{owner}/{repo}.git");
+    let password = provider.and_then(|p| p.access_token).filter(|t| !t.is_empty());
+    let username =
+        password.as_ref().map(|_| "oauth2".to_owned()).or_else(|| Some(owner.to_owned()));
+    let auth = GitAuth { ssh_key_path: None, ssh_key_content: None, username, password };
+    Ok((url, auth))
+}
+
+async fn resolve_gitea_auth_and_url(
+    db: &sea_orm::DatabaseConnection,
+    gitea_id: Option<&str>,
+    fallback_base: Option<&str>,
+    owner: Option<&str>,
+    repo: Option<&str>,
+    entity_label: &str,
+) -> Result<(String, GitAuth), ApiError> {
+    let provider = match non_empty(gitea_id) {
+        Some(id) => gitea::Entity::find_by_id(id.to_owned()).one(db).await?,
+        None => None,
+    };
+    let base = provider
+        .as_ref()
+        .and_then(|p| non_empty(p.gitea_internal_url.as_deref()).or(Some(&p.gitea_url)))
+        .or_else(|| non_empty(fallback_base))
+        .unwrap_or("https://gitea.example.com")
+        .trim_end_matches('/');
+    let owner =
+        owner.ok_or_else(|| ApiError::BadRequest(format!("gitea {entity_label} has no owner")))?;
+    let repo = repo
+        .ok_or_else(|| ApiError::BadRequest(format!("gitea {entity_label} has no repository")))?;
+    let url = format!("{base}/{owner}/{repo}.git");
+    let password = provider.and_then(|p| p.access_token).filter(|t| !t.is_empty());
+    let auth = GitAuth {
+        ssh_key_path: None,
+        ssh_key_content: None,
+        username: Some(owner.to_owned()),
+        password,
+    };
+    Ok((url, auth))
+}
+
+async fn resolve_bitbucket_auth_and_url(
+    db: &sea_orm::DatabaseConnection,
+    bitbucket_id: Option<&str>,
+    owner: Option<&str>,
+    repo: Option<&str>,
+    entity_label: &str,
+) -> Result<(String, GitAuth), ApiError> {
+    let provider = match non_empty(bitbucket_id) {
+        Some(id) => bitbucket::Entity::find_by_id(id.to_owned()).one(db).await?,
+        None => None,
+    };
+    let owner = owner
+        .ok_or_else(|| ApiError::BadRequest(format!("bitbucket {entity_label} has no owner")))?;
+    let repo = repo.ok_or_else(|| {
+        ApiError::BadRequest(format!("bitbucket {entity_label} has no repository"))
+    })?;
+    let username = provider
+        .as_ref()
+        .and_then(|p| p.bitbucket_username.clone())
+        .or_else(|| Some(owner.to_owned()));
+    let password = provider.and_then(|p| p.app_password.or(p.api_token)).filter(|t| !t.is_empty());
+    let auth = GitAuth { ssh_key_path: None, ssh_key_content: None, username, password };
+    Ok((format!("https://bitbucket.org/{owner}/{repo}.git"), auth))
+}
+
+fn resolve_github_auth_and_url(
+    owner: Option<&str>,
+    repo: Option<&str>,
+    entity_label: &str,
+) -> Result<(String, GitAuth), ApiError> {
+    let owner =
+        owner.ok_or_else(|| ApiError::BadRequest(format!("github {entity_label} has no owner")))?;
+    let repo = repo
+        .ok_or_else(|| ApiError::BadRequest(format!("github {entity_label} has no repository")))?;
+    let auth = GitAuth {
+        ssh_key_path: None,
+        ssh_key_content: None,
+        username: Some(owner.to_owned()),
+        password: None,
+    };
+    Ok((format!("https://github.com/{owner}/{repo}.git"), auth))
+}
+
+async fn resolve_app_clone_spec(
+    db: &sea_orm::DatabaseConnection,
+    app: &application::Model,
+) -> Result<PatchCloneSpec, ApiError> {
+    let (repo_url, branch, auth) = match app.source_type {
+        SourceType::Git => {
+            let url = non_empty(app.custom_git_url.as_deref())
+                .or_else(|| non_empty(app.repository.as_deref()).filter(|u| is_direct_git_url(u)))
+                .ok_or_else(|| {
+                    ApiError::BadRequest(
+                        "application has no git URL configured; set custom_git_url".to_owned(),
+                    )
+                })?
+                .to_owned();
+            let ssh_key_content =
+                load_ssh_key_content(db, app.custom_git_ssh_key_id.as_deref()).await?;
+            let branch = non_empty(app.custom_git_branch.as_deref())
+                .or_else(|| non_empty(app.branch.as_deref()))
+                .map(str::to_owned);
+            let auth = GitAuth {
+                ssh_key_path: None,
+                ssh_key_content,
+                username: app.owner.clone(),
+                password: None,
+            };
+            (url, branch, auth)
+        }
+        SourceType::Github => {
+            let (url, auth) = resolve_github_auth_and_url(
+                non_empty(app.owner.as_deref()),
+                non_empty(app.repository.as_deref()),
+                "application",
+            )?;
+            (url, non_empty(app.branch.as_deref()).map(str::to_owned), auth)
+        }
+        SourceType::Gitlab => {
+            let owner = non_empty(app.gitlab_path_namespace.as_deref())
+                .or_else(|| non_empty(app.gitlab_owner.as_deref()))
+                .or_else(|| non_empty(app.owner.as_deref()));
+            let repo = non_empty(app.gitlab_repository.as_deref())
+                .or_else(|| non_empty(app.repository.as_deref()));
+            let (url, auth) = resolve_gitlab_auth_and_url(
+                db,
+                app.gitlab_id.as_deref(),
+                owner,
+                repo,
+                "application",
+            )
+            .await?;
+            let branch = non_empty(app.gitlab_branch.as_deref())
+                .or_else(|| non_empty(app.branch.as_deref()))
+                .map(str::to_owned);
+            (url, branch, auth)
+        }
+        SourceType::Gitea => {
+            let owner =
+                non_empty(app.gitea_owner.as_deref()).or_else(|| non_empty(app.owner.as_deref()));
+            let repo = non_empty(app.gitea_repository.as_deref())
+                .or_else(|| non_empty(app.repository.as_deref()));
+            let (url, auth) = resolve_gitea_auth_and_url(
+                db,
+                app.gitea_id.as_deref(),
+                app.custom_git_url.as_deref(),
+                owner,
+                repo,
+                "application",
+            )
+            .await?;
+            let branch = non_empty(app.gitea_branch.as_deref())
+                .or_else(|| non_empty(app.branch.as_deref()))
+                .map(str::to_owned);
+            (url, branch, auth)
+        }
+        SourceType::Bitbucket => {
+            let owner = non_empty(app.bitbucket_owner.as_deref())
+                .or_else(|| non_empty(app.owner.as_deref()));
+            let repo = non_empty(app.bitbucket_repository_slug.as_deref())
+                .or_else(|| non_empty(app.bitbucket_repository.as_deref()))
+                .or_else(|| non_empty(app.repository.as_deref()));
+            let (url, auth) = resolve_bitbucket_auth_and_url(
+                db,
+                app.bitbucket_id.as_deref(),
+                owner,
+                repo,
+                "application",
+            )
+            .await?;
+            let branch = non_empty(app.bitbucket_branch.as_deref())
+                .or_else(|| non_empty(app.branch.as_deref()))
+                .map(str::to_owned);
+            (url, branch, auth)
+        }
+        SourceType::Docker | SourceType::Drop | SourceType::Dockerfile => {
+            return Err(ApiError::BadRequest(format!(
+                "patch repository is only supported for git-backed applications (source_type is {:?})",
+                app.source_type
+            )));
+        }
+    };
+
+    let options = CloneOptions {
+        branch,
+        enable_submodules: app.enable_submodules,
+        shallow: app.git_shallow_clone_enabled,
+        git_lfs_enabled: app.git_lfs_enabled,
+        commit_sha: app.git_commit_sha.clone(),
+    };
+
+    Ok(PatchCloneSpec { repo_url, auth, options })
+}
+
+async fn resolve_compose_clone_spec(
+    db: &sea_orm::DatabaseConnection,
+    comp: &compose::Model,
+) -> Result<PatchCloneSpec, ApiError> {
+    let (repo_url, branch, auth) = match comp.source_type {
+        SourceTypeCompose::Git => {
+            let url = non_empty(comp.custom_git_url.as_deref())
+                .ok_or_else(|| {
+                    ApiError::BadRequest(
+                        "compose service has no git URL configured; set custom_git_url".to_owned(),
+                    )
+                })?
+                .to_owned();
+            let ssh_key_content =
+                load_ssh_key_content(db, comp.custom_git_ssh_key_id.as_deref()).await?;
+            let branch = non_empty(comp.custom_git_branch.as_deref())
+                .or_else(|| non_empty(comp.branch.as_deref()))
+                .map(str::to_owned);
+            let auth = GitAuth {
+                ssh_key_path: None,
+                ssh_key_content,
+                username: comp.owner.clone(),
+                password: None,
+            };
+            (url, branch, auth)
+        }
+        SourceTypeCompose::Github => {
+            let (url, auth) = resolve_github_auth_and_url(
+                non_empty(comp.owner.as_deref()),
+                non_empty(comp.repository.as_deref()),
+                "compose",
+            )?;
+            (url, non_empty(comp.branch.as_deref()).map(str::to_owned), auth)
+        }
+        SourceTypeCompose::Gitlab => {
+            let owner = non_empty(comp.gitlab_path_namespace.as_deref())
+                .or_else(|| non_empty(comp.gitlab_owner.as_deref()))
+                .or_else(|| non_empty(comp.owner.as_deref()));
+            let repo = non_empty(comp.gitlab_repository.as_deref())
+                .or_else(|| non_empty(comp.repository.as_deref()));
+            let (url, auth) =
+                resolve_gitlab_auth_and_url(db, comp.gitlab_id.as_deref(), owner, repo, "compose")
+                    .await?;
+            let branch = non_empty(comp.gitlab_branch.as_deref())
+                .or_else(|| non_empty(comp.branch.as_deref()))
+                .map(str::to_owned);
+            (url, branch, auth)
+        }
+        SourceTypeCompose::Gitea => {
+            let owner =
+                non_empty(comp.gitea_owner.as_deref()).or_else(|| non_empty(comp.owner.as_deref()));
+            let repo = non_empty(comp.gitea_repository.as_deref())
+                .or_else(|| non_empty(comp.repository.as_deref()));
+            let (url, auth) = resolve_gitea_auth_and_url(
+                db,
+                comp.gitea_id.as_deref(),
+                comp.custom_git_url.as_deref(),
+                owner,
+                repo,
+                "compose",
+            )
+            .await?;
+            let branch = non_empty(comp.gitea_branch.as_deref())
+                .or_else(|| non_empty(comp.branch.as_deref()))
+                .map(str::to_owned);
+            (url, branch, auth)
+        }
+        SourceTypeCompose::Bitbucket => {
+            let owner = non_empty(comp.bitbucket_owner.as_deref())
+                .or_else(|| non_empty(comp.owner.as_deref()));
+            let repo = non_empty(comp.bitbucket_repository_slug.as_deref())
+                .or_else(|| non_empty(comp.bitbucket_repository.as_deref()))
+                .or_else(|| non_empty(comp.repository.as_deref()));
+            let (url, auth) = resolve_bitbucket_auth_and_url(
+                db,
+                comp.bitbucket_id.as_deref(),
+                owner,
+                repo,
+                "compose",
+            )
+            .await?;
+            let branch = non_empty(comp.bitbucket_branch.as_deref())
+                .or_else(|| non_empty(comp.branch.as_deref()))
+                .map(str::to_owned);
+            (url, branch, auth)
+        }
+        SourceTypeCompose::Raw => {
+            return Err(ApiError::BadRequest(
+                "patch repository is only supported for git-backed compose services".to_owned(),
+            ));
+        }
+    };
+
+    let options = CloneOptions {
+        branch,
+        enable_submodules: comp.enable_submodules,
+        shallow: true,
+        git_lfs_enabled: false,
+        commit_sha: None,
+    };
+
+    Ok(PatchCloneSpec { repo_url, auth, options })
+}
+
+async fn clone_working_copy(
+    entity_dir: &FsPath,
+    code_dir: &FsPath,
+    spec: PatchCloneSpec,
+) -> Result<CloneResult, ApiError> {
+    tokio::fs::create_dir_all(entity_dir)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to create patch repo parent dir: {e}")))?;
+
+    let staging_dir = entity_dir.join(format!(".staging-{}", ulid::Ulid::new()));
+    let staging_clone = staging_dir.clone();
+
+    let clone_res = tokio::task::spawn_blocking(move || {
+        clone_repository(&spec.repo_url, &staging_clone, &spec.auth, &spec.options)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(format!("patch repo clone task failed: {e}")))?;
+
+    let clone_result = match clone_res {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+            return Err(ApiError::Upstream(format!("failed to clone patch repository: {err}")));
+        }
+    };
+
+    // Swap the freshly cloned staging directory into `code_dir`, keeping any
+    // previous working copy intact if the clone above failed.
+    let backup_dir = entity_dir.join(format!(".previous-{}", ulid::Ulid::new()));
+    let had_existing = code_dir.exists();
+    if had_existing {
+        tokio::fs::rename(code_dir, &backup_dir).await.map_err(|e| {
+            ApiError::Internal(format!("failed to rotate existing patch repo: {e}"))
+        })?;
+    }
+    if let Err(e) = tokio::fs::rename(&staging_dir, code_dir).await {
+        if had_existing {
+            let _ = tokio::fs::rename(&backup_dir, code_dir).await;
+        }
+        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+        return Err(ApiError::Internal(format!("failed to activate patch repo: {e}")));
+    }
+    if had_existing {
+        let _ = tokio::fs::remove_dir_all(&backup_dir).await;
+    }
+
+    Ok(clone_result)
+}
+
+// ---------------------------------------------------------------------------
+// Patch editor routes: list by entity, toggle, ensure-repo, browse, read,
+// save-file, mark-deletion, clean-repos (P05.S10, APP-015)
+// ---------------------------------------------------------------------------
+
+/// List all patches belonging to an application.
+#[instrument(skip(auth, state), fields(application_id = %id))]
+pub async fn list_application_patches(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<PatchResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let _target = resolve_application_target(&state.db, &id).await?;
+    let patches =
+        oxploy_infra::db::services::infra::find_patches_by_application(&state.db, &id).await?;
+    Ok(Json(patches.into_iter().map(PatchResponse::from).collect()))
+}
+
+/// List all patches belonging to a compose service.
+#[instrument(skip(auth, state), fields(compose_id = %id))]
+pub async fn list_compose_patches(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<PatchResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let _target = resolve_compose_target(&state.db, &id).await?;
+    let patches =
+        oxploy_infra::db::services::infra::find_patches_by_compose(&state.db, &id).await?;
+    Ok(Json(patches.into_iter().map(PatchResponse::from).collect()))
+}
+
+/// Optional request body for toggling a patch's enabled state.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TogglePatchRequest {
+    /// Explicit target state. Omit (or send an empty body) to invert the current value.
+    pub enabled: Option<bool>,
+}
+
+/// Toggle (or explicitly set) a patch's `enabled` state.
+#[instrument(skip(auth, state, body), fields(patch_id = %id))]
+pub async fn toggle_patch_enabled(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+
+    let req: TogglePatchRequest = if body.is_empty() {
+        TogglePatchRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| ApiError::BadRequest(format!("invalid toggle payload: {e}")))?
+    };
+
+    let patch = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
+
+    let next_enabled = req.enabled.unwrap_or(!patch.enabled);
+    let mut active: oxploy_infra::db::entities::patch::ActiveModel = patch.into();
+    active.enabled = Set(next_enabled);
+    active.updated_at = Set(Some(chrono::Utc::now().to_rfc3339()));
+    let updated = oxploy_infra::db::services::infra::update_patch(&state.db, active).await?;
+
+    info!(patch_id = %id, enabled = next_enabled, "toggled patch enabled state");
+    Ok(Json(PatchResponse::from(updated)))
+}
+
+/// Response returned after cloning or refreshing a patch working copy.
+#[derive(Debug, Serialize)]
+pub struct EnsureRepoResponse {
+    pub ok: bool,
+    pub entity_id: String,
+    pub entity_type: String,
+    pub branch: String,
+    pub commit_sha: Option<String>,
+}
+
+async fn ensure_repo_for_target(
+    state: &AppState,
+    target: PatchTarget,
+) -> Result<Json<EnsureRepoResponse>, ApiError> {
+    let spec = match &target {
+        PatchTarget::Application(app) => resolve_app_clone_spec(&state.db, app).await?,
+        PatchTarget::Compose(comp) => resolve_compose_clone_spec(&state.db, comp).await?,
+    };
+    let entity_dir = target.entity_dir(&state.config.data_dir)?;
+    let code_dir = target.code_dir(&state.config.data_dir)?;
+
+    let clone_result = clone_working_copy(&entity_dir, &code_dir, spec).await?;
+
+    info!(
+        entity_id = %target.entity_id(),
+        entity_type = target.kind().as_str(),
+        branch = %clone_result.default_branch,
+        commit_sha = ?clone_result.commit_sha,
+        "ensured patch working copy"
+    );
+
+    Ok(Json(EnsureRepoResponse {
+        ok: true,
+        entity_id: target.entity_id().to_owned(),
+        entity_type: target.kind().as_str().to_owned(),
+        branch: clone_result.default_branch,
+        commit_sha: clone_result.commit_sha,
+    }))
+}
+
+/// Clone or refresh the working copy for an application's patch editor.
+#[instrument(skip(auth, state), fields(application_id = %id))]
+pub async fn ensure_application_repo(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<EnsureRepoResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let target = resolve_application_target(&state.db, &id).await?;
+    ensure_repo_for_target(&state, target).await
+}
+
+/// Clone or refresh the working copy for a compose service's patch editor.
+#[instrument(skip(auth, state), fields(compose_id = %id))]
+pub async fn ensure_compose_repo(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<EnsureRepoResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let target = resolve_compose_target(&state.db, &id).await?;
+    ensure_repo_for_target(&state, target).await
+}
+
+/// Clone or refresh the working copy addressed by patch, application, or compose ID.
+#[instrument(skip(auth, state), fields(id = %id))]
+pub async fn ensure_repo(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<EnsureRepoResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let target = resolve_any_target(&state.db, &id).await?;
+    ensure_repo_for_target(&state, target).await
+}
+
+/// Query parameters for browsing directories in a patch working copy.
+#[derive(Debug, Deserialize)]
+pub struct RepoDirectoriesQuery {
+    pub path: Option<String>,
+    pub recursive: Option<bool>,
+}
+
+/// Response for browsing a patch working copy directory.
+#[derive(Debug, Serialize)]
+pub struct RepoDirectoriesResponse {
+    pub path: String,
+    pub entries: Vec<RepoDirectoryEntry>,
+}
+
+async fn read_repo_directories_for_target(
+    state: &AppState,
+    target: PatchTarget,
+    query: RepoDirectoriesQuery,
+) -> Result<Json<RepoDirectoriesResponse>, ApiError> {
+    let code_dir = target.code_dir(&state.config.data_dir)?;
+    let sub_path = query.path;
+    let recursive = query.recursive.unwrap_or(false);
+
+    // Validate containment before checking repo existence so traversal always answers 400.
+    let normalized = oxploy_infra::git::normalize_repo_dir_path(sub_path.as_deref())
+        .map_err(|e| ApiError::BadRequest(format!("invalid directory path: {e}")))?;
+
+    if !code_dir.is_dir() {
+        return Err(ApiError::NotFound(
+            "patch repository has not been initialized; call ensure-repo first".to_owned(),
+        ));
+    }
+
+    let check_sub = if normalized.is_empty() { None } else { Some(normalized) };
+    let joined = tokio::task::spawn_blocking(move || {
+        list_repo_directory(&code_dir, check_sub.as_deref(), recursive)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(format!("directory listing task failed: {e}")))?;
+
+    match joined {
+        Ok((path, entries)) => Ok(Json(RepoDirectoriesResponse { path, entries })),
+        Err(InfraError::InvalidPath(p)) => {
+            Err(ApiError::BadRequest(format!("invalid directory path: {}", p.display())))
+        }
+        Err(InfraError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(ApiError::NotFound("directory not found in patch repository".to_owned()))
+        }
+        Err(e) => Err(ApiError::Internal(format!("failed to list patch repo directory: {e}"))),
+    }
+}
+
+/// Browse directories in an application's patch working copy.
+#[instrument(skip(auth, state), fields(application_id = %id))]
+pub async fn read_application_repo_directories(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<RepoDirectoriesQuery>,
+) -> Result<Json<RepoDirectoriesResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let target = resolve_application_target(&state.db, &id).await?;
+    read_repo_directories_for_target(&state, target, query).await
+}
+
+/// Browse directories in a compose service's patch working copy.
+#[instrument(skip(auth, state), fields(compose_id = %id))]
+pub async fn read_compose_repo_directories(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<RepoDirectoriesQuery>,
+) -> Result<Json<RepoDirectoriesResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let target = resolve_compose_target(&state.db, &id).await?;
+    read_repo_directories_for_target(&state, target, query).await
+}
+
+/// Browse directories in a patch working copy addressed by patch, application, or compose ID.
+#[instrument(skip(auth, state), fields(id = %id))]
+pub async fn read_repo_directories(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<RepoDirectoriesQuery>,
+) -> Result<Json<RepoDirectoriesResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let target = resolve_any_target(&state.db, &id).await?;
+    read_repo_directories_for_target(&state, target, query).await
+}
+
+/// Query parameters for reading a file from a patch working copy.
+#[derive(Debug, Deserialize)]
+pub struct RepoFileQuery {
+    pub path: String,
+    pub raw: Option<bool>,
+}
+
+/// Response for reading a file from a patch working copy.
+#[derive(Debug, Serialize)]
+pub struct RepoFileResponse {
+    pub path: String,
+    pub content: String,
+    pub patched: bool,
+    pub patch_id: Option<String>,
+    pub patch_type: Option<String>,
+}
+
+async fn read_repo_file_for_target(
+    state: &AppState,
+    target: PatchTarget,
+    query: RepoFileQuery,
+) -> Result<Json<RepoFileResponse>, ApiError> {
+    let code_dir = target.code_dir(&state.config.data_dir)?;
+    let (normalized, _contained) = contain_repo_file_path(&code_dir, &query.path)
+        .map_err(|e| ApiError::BadRequest(format!("invalid file path: {e}")))?;
+
+    let existing_patch = if query.raw.unwrap_or(false) {
+        None
+    } else {
+        oxploy_infra::db::services::infra::find_patch_by_entity_and_file_path(
+            &state.db,
+            target.entity_id(),
+            target.is_compose(),
+            &normalized,
+        )
+        .await?
+    };
+
+    if let Some(ref patch) = existing_patch
+        && !matches!(patch.patch_type, PatchType::Delete)
+    {
+        return Ok(Json(RepoFileResponse {
+            path: normalized,
+            content: patch.content.clone(),
+            patched: true,
+            patch_id: Some(patch.patch_id.clone()),
+            patch_type: Some(format!("{:?}", patch.patch_type).to_lowercase()),
+        }));
+    }
+
+    if !code_dir.is_dir() {
+        if let Some(patch) = existing_patch {
+            return Ok(Json(RepoFileResponse {
+                path: normalized,
+                content: String::new(),
+                patched: true,
+                patch_id: Some(patch.patch_id),
+                patch_type: Some(format!("{:?}", patch.patch_type).to_lowercase()),
+            }));
+        }
+        return Err(ApiError::NotFound(
+            "patch repository has not been initialized; call ensure-repo first".to_owned(),
+        ));
+    }
+
+    let path_for_read = normalized.clone();
+    let read_res =
+        tokio::task::spawn_blocking(move || read_repo_file_contained(&code_dir, &path_for_read))
+            .await
+            .map_err(|e| ApiError::Internal(format!("file read task failed: {e}")))?;
+
+    match read_res {
+        Ok(Some((path, content))) => Ok(Json(RepoFileResponse {
+            path,
+            content,
+            patched: existing_patch.is_some(),
+            patch_id: existing_patch.as_ref().map(|p| p.patch_id.clone()),
+            patch_type: existing_patch
+                .as_ref()
+                .map(|p| format!("{:?}", p.patch_type).to_lowercase()),
+        })),
+        Ok(None) => {
+            if let Some(patch) = existing_patch {
+                return Ok(Json(RepoFileResponse {
+                    path: normalized,
+                    content: String::new(),
+                    patched: true,
+                    patch_id: Some(patch.patch_id),
+                    patch_type: Some(format!("{:?}", patch.patch_type).to_lowercase()),
+                }));
+            }
+            Err(ApiError::NotFound(format!("file {normalized} not found in patch repository")))
+        }
+        Err(InfraError::InvalidPath(p)) => {
+            Err(ApiError::BadRequest(format!("invalid file path: {}", p.display())))
+        }
+        Err(InfraError::OperationFailed(msg)) => Err(ApiError::BadRequest(msg)),
+        Err(e) => Err(ApiError::Internal(format!("failed to read patch repo file: {e}"))),
+    }
+}
+
+/// Read a file from an application's patch working copy.
+#[instrument(skip(auth, state), fields(application_id = %id))]
+pub async fn read_application_repo_file(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<RepoFileQuery>,
+) -> Result<Json<RepoFileResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let target = resolve_application_target(&state.db, &id).await?;
+    read_repo_file_for_target(&state, target, query).await
+}
+
+/// Read a file from a compose service's patch working copy.
+#[instrument(skip(auth, state), fields(compose_id = %id))]
+pub async fn read_compose_repo_file(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<RepoFileQuery>,
+) -> Result<Json<RepoFileResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let target = resolve_compose_target(&state.db, &id).await?;
+    read_repo_file_for_target(&state, target, query).await
+}
+
+/// Read a file from a patch working copy addressed by patch, application, or compose ID.
+#[instrument(skip(auth, state), fields(id = %id))]
+pub async fn read_repo_file(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<RepoFileQuery>,
+) -> Result<Json<RepoFileResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let target = resolve_any_target(&state.db, &id).await?;
+    read_repo_file_for_target(&state, target, query).await
+}
+
+/// Request body for saving an edited file as a patch.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct SaveFileAsPatchRequest {
+    #[garde(length(min = 1, max = 500))]
+    pub file_path: String,
+    #[garde(skip)]
+    pub content: String,
+    #[garde(skip)]
+    pub patch_type: Option<String>,
+}
+
+async fn save_file_as_patch_for_target(
+    state: &AppState,
+    target: PatchTarget,
+    body: SaveFileAsPatchRequest,
+) -> Result<Json<PatchResponse>, ApiError> {
+    body.validate()?;
+
+    let code_dir = target.code_dir(&state.config.data_dir)?;
+    let (normalized, resolved_file) = contain_repo_file_path(&code_dir, &body.file_path)
+        .map_err(|e| ApiError::BadRequest(format!("invalid file path: {e}")))?;
+
+    let patch_type = match body.patch_type.as_deref() {
+        Some("create") => PatchType::Create,
+        Some("update") => PatchType::Update,
+        Some(other) => {
+            return Err(ApiError::BadRequest(format!(
+                "invalid patch_type '{other}': expected 'create' or 'update'"
+            )));
+        }
+        None => {
+            if code_dir.is_dir() && !resolved_file.exists() {
+                PatchType::Create
+            } else {
+                PatchType::Update
+            }
+        }
+    };
+
+    // Keep the working copy synchronized when it is already materialized on disk.
+    if code_dir.is_dir() {
+        if let Some(parent) = resolved_file.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to create dirs: {e}")))?;
+        }
+        tokio::fs::write(&resolved_file, &body.content)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to write working copy file: {e}")))?;
+    }
+
+    let existing = oxploy_infra::db::services::infra::find_patch_by_entity_and_file_path(
+        &state.db,
+        target.entity_id(),
+        target.is_compose(),
+        &normalized,
+    )
+    .await?;
+
+    let saved = if let Some(existing_patch) = existing {
+        let mut active: oxploy_infra::db::entities::patch::ActiveModel = existing_patch.into();
+        active.patch_type = Set(patch_type);
+        active.content = Set(body.content);
+        active.updated_at = Set(Some(chrono::Utc::now().to_rfc3339()));
+        oxploy_infra::db::services::infra::update_patch(&state.db, active).await?
+    } else {
+        let (application_id, compose_id) = match target {
+            PatchTarget::Application(ref app) => (Some(app.application_id.clone()), None),
+            PatchTarget::Compose(ref comp) => (None, Some(comp.compose_id.clone())),
+        };
+        oxploy_infra::db::services::infra::create_patch(
+            &state.db,
+            patch_type,
+            normalized.clone(),
+            body.content,
+            true,
+            application_id,
+            compose_id,
+        )
+        .await?
+    };
+
+    info!(
+        patch_id = %saved.patch_id,
+        entity_id = %target.entity_id(),
+        entity_type = target.kind().as_str(),
+        file_path = %normalized,
+        "saved file as patch"
+    );
+
+    Ok(Json(PatchResponse::from(saved)))
+}
+
+/// Save an edited file as a patch on an application.
+#[instrument(skip(auth, state, body), fields(application_id = %id))]
+pub async fn save_application_file_as_patch(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveFileAsPatchRequest>,
+) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let target = resolve_application_target(&state.db, &id).await?;
+    save_file_as_patch_for_target(&state, target, body).await
+}
+
+/// Save an edited file as a patch on a compose service.
+#[instrument(skip(auth, state, body), fields(compose_id = %id))]
+pub async fn save_compose_file_as_patch(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveFileAsPatchRequest>,
+) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let target = resolve_compose_target(&state.db, &id).await?;
+    save_file_as_patch_for_target(&state, target, body).await
+}
+
+/// Save an edited file as a patch addressed by patch, application, or compose ID.
+#[instrument(skip(auth, state, body), fields(id = %id))]
+pub async fn save_file_as_patch(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveFileAsPatchRequest>,
+) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let target = resolve_any_target(&state.db, &id).await?;
+    save_file_as_patch_for_target(&state, target, body).await
+}
+
+/// Request body for marking a file for deletion as a patch.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct MarkFileForDeletionRequest {
+    #[garde(length(min = 1, max = 500))]
+    pub file_path: String,
+}
+
+async fn mark_file_for_deletion_for_target(
+    state: &AppState,
+    target: PatchTarget,
+    body: MarkFileForDeletionRequest,
+) -> Result<Json<PatchResponse>, ApiError> {
+    body.validate()?;
+
+    let code_dir = target.code_dir(&state.config.data_dir)?;
+    let (normalized, _resolved) = contain_repo_file_path(&code_dir, &body.file_path)
+        .map_err(|e| ApiError::BadRequest(format!("invalid file path: {e}")))?;
+
+    let existing = oxploy_infra::db::services::infra::find_patch_by_entity_and_file_path(
+        &state.db,
+        target.entity_id(),
+        target.is_compose(),
+        &normalized,
+    )
+    .await?;
+
+    let saved = if let Some(existing_patch) = existing {
+        let mut active: oxploy_infra::db::entities::patch::ActiveModel = existing_patch.into();
+        active.patch_type = Set(PatchType::Delete);
+        active.content = Set(String::new());
+        active.updated_at = Set(Some(chrono::Utc::now().to_rfc3339()));
+        oxploy_infra::db::services::infra::update_patch(&state.db, active).await?
+    } else {
+        let (application_id, compose_id) = match target {
+            PatchTarget::Application(ref app) => (Some(app.application_id.clone()), None),
+            PatchTarget::Compose(ref comp) => (None, Some(comp.compose_id.clone())),
+        };
+        oxploy_infra::db::services::infra::create_patch(
+            &state.db,
+            PatchType::Delete,
+            normalized.clone(),
+            String::new(),
+            true,
+            application_id,
+            compose_id,
+        )
+        .await?
+    };
+
+    info!(
+        patch_id = %saved.patch_id,
+        entity_id = %target.entity_id(),
+        entity_type = target.kind().as_str(),
+        file_path = %normalized,
+        "marked file for deletion"
+    );
+
+    Ok(Json(PatchResponse::from(saved)))
+}
+
+/// Mark a file for deletion on an application.
+#[instrument(skip(auth, state, body), fields(application_id = %id))]
+pub async fn mark_application_file_for_deletion(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MarkFileForDeletionRequest>,
+) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let target = resolve_application_target(&state.db, &id).await?;
+    mark_file_for_deletion_for_target(&state, target, body).await
+}
+
+/// Mark a file for deletion on a compose service.
+#[instrument(skip(auth, state, body), fields(compose_id = %id))]
+pub async fn mark_compose_file_for_deletion(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MarkFileForDeletionRequest>,
+) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let target = resolve_compose_target(&state.db, &id).await?;
+    mark_file_for_deletion_for_target(&state, target, body).await
+}
+
+/// Mark a file for deletion addressed by patch, application, or compose ID.
+#[instrument(skip(auth, state, body), fields(id = %id))]
+pub async fn mark_file_for_deletion(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MarkFileForDeletionRequest>,
+) -> Result<Json<PatchResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let target = resolve_any_target(&state.db, &id).await?;
+    mark_file_for_deletion_for_target(&state, target, body).await
+}
+
+/// Optional request body for cleaning patch working copies.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanPatchReposRequest {
+    /// When true, remove only working copies whose owning application or compose
+    /// no longer exists in the database. Defaults to false (clean all).
+    pub orphaned_only: Option<bool>,
+    /// Clean only a specific application's working copy.
+    pub application_id: Option<String>,
+    /// Clean only a specific compose service's working copy.
+    pub compose_id: Option<String>,
+}
+
+/// Response for cleaning patch working copies.
+#[derive(Debug, Serialize)]
+pub struct CleanPatchReposResponse {
+    pub ok: bool,
+    pub cleaned: usize,
+}
+
+async fn clean_kind_dir(
+    kind_dir: &FsPath,
+    keep_names: Option<&HashSet<String>>,
+) -> Result<usize, ApiError> {
+    if !kind_dir.is_dir() {
+        return Ok(0);
+    }
+    let mut cleaned = 0usize;
+    let mut entries = tokio::fs::read_dir(kind_dir)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to read patch repo dir: {e}")))?;
+
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to read patch repo entry: {e}")))?
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if keep_names.is_some_and(|keep| keep.contains(&name)) {
+            continue;
+        }
+        let path = entry.path();
+        let is_dir = entry.file_type().await.is_ok_and(|t| t.is_dir());
+        let removed = if is_dir {
+            tokio::fs::remove_dir_all(&path).await
+        } else {
+            tokio::fs::remove_file(&path).await
+        };
+        match removed {
+            Ok(()) => {
+                cleaned += 1;
+                info!(path = %path.display(), "cleaned patch working copy");
+            }
+            Err(e) => {
+                warn!(path = %path.display(), error = %e, "failed to clean patch working copy");
+            }
+        }
+    }
+
+    Ok(cleaned)
+}
+
+/// Clean cached patch working copies from disk (admin only).
+///
+/// Database patch records are preserved; the next `ensure-repo` call will
+/// re-clone fresh working copies on demand.
+#[instrument(skip_all)]
+pub async fn clean_patch_repos(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    body: Bytes,
+) -> Result<Json<CleanPatchReposResponse>, ApiError> {
+    auth.require_admin()?;
+
+    let req: CleanPatchReposRequest = if body.is_empty() {
+        CleanPatchReposRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| ApiError::BadRequest(format!("invalid clean-repos payload: {e}")))?
+    };
+
+    if req.application_id.is_some() && req.compose_id.is_some() {
+        return Err(ApiError::BadRequest(
+            "provide at most one of application_id or compose_id".to_owned(),
+        ));
+    }
+
+    if let Some(ref app_id) = req.application_id {
+        let target = resolve_application_target(&state.db, app_id).await?;
+        let dir = target.entity_dir(&state.config.data_dir)?;
+        let cleaned = if dir.exists() {
+            tokio::fs::remove_dir_all(&dir)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to clean patch repo: {e}")))?;
+            1
+        } else {
+            0
+        };
+        return Ok(Json(CleanPatchReposResponse { ok: true, cleaned }));
+    }
+
+    if let Some(ref compose_id) = req.compose_id {
+        let target = resolve_compose_target(&state.db, compose_id).await?;
+        let dir = target.entity_dir(&state.config.data_dir)?;
+        let cleaned = if dir.exists() {
+            tokio::fs::remove_dir_all(&dir)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to clean patch repo: {e}")))?;
+            1
+        } else {
+            0
+        };
+        return Ok(Json(CleanPatchReposResponse { ok: true, cleaned }));
+    }
+
+    let root = patch_repos_root(&state.config.data_dir)
+        .map_err(|e| ApiError::Internal(format!("invalid patch-repos root: {e}")))?;
+    let orphaned_only = req.orphaned_only.unwrap_or(false);
+
+    let (keep_apps, keep_composes) = if orphaned_only {
+        let apps: HashSet<String> = application::Entity::find()
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .map(|a| a.app_name)
+            .collect();
+        let composes: HashSet<String> =
+            compose::Entity::find().all(&state.db).await?.into_iter().map(|c| c.app_name).collect();
+        (Some(apps), Some(composes))
+    } else {
+        (None, None)
+    };
+
+    let mut cleaned = 0usize;
+    cleaned +=
+        clean_kind_dir(&root.join(PatchEntityKind::Application.as_str()), keep_apps.as_ref())
+            .await?;
+    cleaned +=
+        clean_kind_dir(&root.join(PatchEntityKind::Compose.as_str()), keep_composes.as_ref())
+            .await?;
+
+    Ok(Json(CleanPatchReposResponse { ok: true, cleaned }))
 }
 
 #[cfg(test)]

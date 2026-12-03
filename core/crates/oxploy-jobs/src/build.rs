@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use futures::StreamExt;
+use sha2::{Digest, Sha256};
 use tracing::{info, instrument, warn};
 
 use oxploy_domain::types::BuildType;
@@ -17,8 +18,11 @@ use oxploy_infra::docker::registry_auth::normalize_registry_address;
 
 use crate::JobError;
 use crate::cancel::CancelScope;
+use crate::deploy::append_log;
 use crate::deploy::{BuildContext, RegistryAuth};
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
 
 // ---------------------------------------------------------------------------
 // Build result
@@ -49,7 +53,8 @@ pub struct BuildOutput {
 ///
 /// # Errors
 ///
-/// Returns [`JobError::UnsupportedBuildType`] for buildpack/stub variants.
+/// Returns [`JobError::UnsupportedBuildType`] for the two buildpack variants,
+/// which are stubs until P05.S02.
 /// Returns [`JobError::Cancelled`] when the job was asked to stop.
 /// Propagates Docker and IO errors from the concrete builder.
 #[instrument(skip(docker, ctx), fields(build_type = ?ctx.build_type, app_name = %ctx.app_name))]
@@ -62,7 +67,7 @@ pub async fn dispatch_build(
         BuildType::Dockerfile => build_dockerfile(docker, ctx, cancel).await,
         BuildType::Nixpacks => build_nixpacks(docker, ctx, cancel).await,
         BuildType::Static => build_static(docker, ctx, cancel).await,
-        BuildType::Railpack => build_railpack(ctx).await,
+        BuildType::Railpack => build_railpack(docker, ctx, cancel).await,
         BuildType::HerokuBuildpacks => build_heroku_buildpacks(ctx).await,
         BuildType::PaketoBuildpacks => build_paketo_buildpacks(ctx).await,
         // The enum is non_exhaustive, so we need a fallback
@@ -504,6 +509,7 @@ async fn build_nixpacks(
                 is_static_spa: ctx.is_static_spa,
                 clean_cache: false,
                 create_env_file: false,
+                railpack_version: None,
             };
             // Static phase uses the SAME docker client (and therefore the
             // same daemon / build server) as the nixpacks phase — errors
@@ -635,24 +641,306 @@ CMD ["nginx", "-g", "daemon off;"]
 }
 
 // ---------------------------------------------------------------------------
-// Railpack builder (stub)
+// Railpack builder
 // ---------------------------------------------------------------------------
 
-/// Build using Railpack (external binary).
+/// The BuildKit frontend image that turns a Railpack plan into an image.
+const RAILPACK_FRONTEND_IMAGE: &str = "ghcr.io/railwayapp/railpack-frontend";
+
+/// What `railpack prepare` writes: the plan the frontend builds from, and
+/// what it found while reading the source.
+const RAILPACK_PLAN_FILE: &str = "railpack-plan.json";
+const RAILPACK_INFO_FILE: &str = "railpack-info.json";
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// The RAM a host needs to build with Railpack. Pier documents 4 GB as the
+/// floor of its Railpack builds: below it a build is likely to be
+/// OOM-killed, itself or something else on the host.
+const RAILPACK_MIN_HOST_MEMORY_BYTES: u64 = 4 * GIB;
+
+/// Build with Railpack in the two steps its guide for platforms prescribes:
+/// `railpack prepare` reads the source and writes a build plan, then
+/// BuildKit runs that plan through the Railpack frontend image, and the
+/// result is loaded into the daemon's image store under the app's tag.
 ///
-/// Railpack is not yet implemented. The deploy will fail with a clear error
-/// message asking the user to switch to Dockerfile or Nixpacks.
-#[instrument(skip(ctx), fields(app_name = %ctx.app_name))]
-async fn build_railpack(ctx: &BuildContext) -> Result<BuildOutput, JobError> {
-    let msg = format!(
-        "Railpack builds are not supported yet. Switch to Dockerfile or Nixpacks for app '{}'. \
-         See https://github.com/oxploy/oxploy/issues for updates.",
-        ctx.app_name
+/// The plan and the info file are written outside the build context, so
+/// neither is copied into the image. Which frontend builds is
+/// [`railpack_frontend_image`]'s choice: the application's
+/// `railpackVersion` when it names one, and otherwise the release of the
+/// CLI that wrote the plan, as Railpack recommends. The CLI is the one
+/// pinned in the image; no version of it is downloaded per application.
+///
+/// Each environment variable goes to `prepare` as `--env`, which is how the
+/// plan learns the settings it resolves with and comes to name the variables
+/// its commands need, and to the build as a build secret, which is the only
+/// way the frontend passes a value in. A variable with no value is not made
+/// a build secret.
+///
+/// `railpack prepare` runs through `cancel`, so a deploy asked to stop ends
+/// here with [`JobError::Cancelled`] and that process is killed.
+///
+/// # Errors
+///
+/// [`JobError::BuildFailed`] when `railpack prepare` or the build fails,
+/// [`JobError::Io`] when the plan's directory cannot be made, and
+/// [`JobError::Cancelled`] when the job is asked to stop.
+#[instrument(skip(docker, ctx, cancel), fields(app_name = %ctx.app_name))]
+async fn build_railpack(
+    docker: &DockerClient,
+    ctx: &BuildContext,
+    cancel: &CancelScope,
+) -> Result<BuildOutput, JobError> {
+    info!(
+        app_name = %ctx.app_name,
+        build_dir = %ctx.build_dir.display(),
+        "starting Railpack build"
     );
-    warn!(msg);
-    Err(JobError::UnsupportedBuildType(msg))
+
+    warn_when_build_host_is_small(docker, ctx).await;
+
+    let plan_dir = railpack_plan_dir(ctx, cancel).await?;
+    let plan_path = plan_dir.join(RAILPACK_PLAN_FILE);
+    let info_path = plan_dir.join(RAILPACK_INFO_FILE);
+
+    let mut command = tokio::process::Command::new("railpack");
+    command
+        .args(railpack_prepare_args(ctx, &plan_path, &info_path))
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = cancel.run(&mut command).await?;
+    log_command_output(ctx, &output).await;
+    if !output.status.success() {
+        return Err(JobError::BuildFailed(format!(
+            "railpack prepare failed ({}): {}",
+            output.status,
+            failure_detail(&output)
+        )));
+    }
+
+    let frontend = railpack_frontend_image(ctx, &info_path).await;
+    // A cache key never used before leaves the mount caches (package
+    // managers, apt) alone for a build that is to use no cache.
+    let cache_key = ctx.clean_cache.then(|| uuid::Uuid::new_v4().to_string());
+    let secrets = build_secrets(&ctx.env_vars);
+    let args = railpack_build_args(ctx, &plan_path, &frontend, cache_key.as_deref(), &secrets);
+
+    info!(tag = %ctx.image_tag, %frontend, "building the Railpack plan");
+    let output = run_docker_build_command(docker, None, &args, &secrets, cancel).await?;
+    log_command_output(ctx, &output).await;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(JobError::BuildFailed(format!("railpack build failed: {stderr}")));
+    }
+
+    info!(tag = %ctx.image_tag, "Railpack build completed");
+
+    Ok(BuildOutput { image_tag: ctx.image_tag.clone(), size_bytes: None })
 }
 
+/// Build the `railpack prepare` argument vector (pure).
+///
+/// The environment goes in sorted, so the same environment reads the same
+/// way each time, and every variable goes in as `NAME=value`: the CLI reads a
+/// bare `NAME` as a request for its own process environment, which is the
+/// server's and not the application's.
+fn railpack_prepare_args(ctx: &BuildContext, plan_path: &Path, info_path: &Path) -> Vec<String> {
+    let mut args = vec![
+        "prepare".to_owned(),
+        ctx.build_dir.to_string_lossy().into_owned(),
+        "--plan-out".to_owned(),
+        plan_path.to_string_lossy().into_owned(),
+        "--info-out".to_owned(),
+        info_path.to_string_lossy().into_owned(),
+    ];
+    for (name, value) in sorted_env(&ctx.env_vars) {
+        args.push("--env".to_owned());
+        args.push(format!("{name}={value}"));
+    }
+    args
+}
+
+/// Build the `docker buildx build` argument vector that runs a Railpack plan
+/// (pure).
+///
+/// The frontend is chosen with the `BUILDKIT_SYNTAX` build argument, which
+/// BuildKit reads when the file it builds from names none itself, and a
+/// plan is plain JSON. `--load` puts the result in the daemon's image store,
+/// as the `docker build` of a Dockerfile does.
+fn railpack_build_args(
+    ctx: &BuildContext,
+    plan_path: &Path,
+    frontend: &str,
+    cache_key: Option<&str>,
+    secrets: &[(String, String)],
+) -> Vec<String> {
+    let mut args = vec![
+        "buildx".to_owned(),
+        "build".to_owned(),
+        "--load".to_owned(),
+        "-t".to_owned(),
+        ctx.image_tag.clone(),
+        "--build-arg".to_owned(),
+        format!("BUILDKIT_SYNTAX={frontend}"),
+        "-f".to_owned(),
+        plan_path.to_string_lossy().into_owned(),
+        "--build-arg".to_owned(),
+        format!("secrets-hash={}", secrets_hash(&ctx.env_vars)),
+    ];
+
+    if let Some(cache_key) = cache_key {
+        args.push("--build-arg".to_owned());
+        args.push(format!("cache-key={cache_key}"));
+        // The mount caches aside, every layer is built again.
+        args.push("--no-cache".to_owned());
+    }
+
+    // The frontend mounts each variable the plan names as an environment
+    // variable of the build's commands, and only finds it under its own name.
+    for (name, _) in secrets {
+        args.push("--secret".to_owned());
+        args.push(format!("id={name},env={name}"));
+    }
+
+    args.push(ctx.build_dir.to_string_lossy().into_owned());
+    args
+}
+
+/// Which Railpack frontend builds the plan: the application's
+/// `railpackVersion` when it has one, and otherwise the release of the CLI
+/// that wrote the plan. With neither, the image's `latest`, which is what
+/// Railpack's guide names.
+async fn railpack_frontend_image(ctx: &BuildContext, info_path: &Path) -> String {
+    let version = match ctx.railpack_version.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(version) => Some(version.trim_start_matches('v').to_owned()),
+        None => planned_with_version(info_path).await,
+    };
+    version.map_or_else(
+        || RAILPACK_FRONTEND_IMAGE.to_owned(),
+        |version| format!("{RAILPACK_FRONTEND_IMAGE}:v{version}"),
+    )
+}
+
+/// The Railpack release that wrote the plan, read from the `railpackVersion`
+/// of the info file: `None` when there is none to read, or when it is not a
+/// release version (a build from source says `dev`).
+async fn planned_with_version(info_path: &Path) -> Option<String> {
+    let info = match tokio::fs::read(info_path).await {
+        Ok(info) => info,
+        Err(e) => {
+            warn!(path = %info_path.display(), error = %e, "railpack prepare wrote no info file");
+            return None;
+        }
+    };
+    let info = match serde_json::from_slice::<serde_json::Value>(&info) {
+        Ok(info) => info,
+        Err(e) => {
+            warn!(path = %info_path.display(), error = %e, "the railpack info file could not be read");
+            return None;
+        }
+    };
+    info.get("railpackVersion")?
+        .as_str()
+        .filter(|version| version.starts_with(|c: char| c.is_ascii_digit()))
+        .map(str::to_owned)
+}
+
+/// An empty directory of the deploy's own under the temp dir, for
+/// `railpack prepare` to write into.
+///
+/// What a run of this deploy before left goes first, so the plan is always
+/// the one just written. The directory is registered with `cancel`, which
+/// removes it when the deploy ends, however it ends; and because its name
+/// carries the deployment, [`recovery::remove_unheld_clones`](crate::recovery::remove_unheld_clones)
+/// removes the one a worker that died left.
+async fn railpack_plan_dir(ctx: &BuildContext, cancel: &CancelScope) -> Result<PathBuf, JobError> {
+    let dir = crate::deploy::railpack_dir_for(&ctx.deployment_id);
+    cancel.temp_dir(dir.clone());
+    if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
+        match e.kind() {
+            std::io::ErrorKind::NotFound => {}
+            // A file at the path: `remove_dir_all` takes a directory or a symlink.
+            std::io::ErrorKind::NotADirectory => {
+                tokio::fs::remove_file(&dir).await.map_err(JobError::Io)?;
+            }
+            _ => return Err(JobError::Io(e)),
+        }
+    }
+    tokio::fs::DirBuilder::new().mode(0o700).create(&dir).await.map_err(JobError::Io)?;
+    Ok(dir)
+}
+
+/// The environment as build secrets, by name: every variable with a value.
+fn build_secrets(env_vars: &HashMap<String, String>) -> Vec<(String, String)> {
+    sorted_env(env_vars).into_iter().filter(|(_, value)| !value.is_empty()).collect()
+}
+
+/// The environment as `NAME=value` pairs, by name.
+fn sorted_env(env_vars: &HashMap<String, String>) -> Vec<(String, String)> {
+    let mut pairs: Vec<_> =
+        env_vars.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
+    pairs.sort();
+    pairs
+}
+
+/// What the frontend is given as `secrets-hash`: it mounts the value into
+/// every step that uses a secret, so a change to any of them builds those
+/// steps again rather than answering from the cache.
+fn secrets_hash(env_vars: &HashMap<String, String>) -> String {
+    let mut hasher = Sha256::new();
+    for (name, value) in sorted_env(env_vars) {
+        hasher.update(name.as_bytes());
+        hasher.update(b"=");
+        hasher.update(value.as_bytes());
+        hasher.update(b"\n");
+    }
+    let mut hex = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Say in the deploy log when the host that runs the build has less RAM than
+/// Railpack needs ([`RAILPACK_MIN_HOST_MEMORY_BYTES`]).
+///
+/// That host is the one the build daemon runs on, which is not this server
+/// when the application builds elsewhere, so its memory is what the daemon
+/// says of it. A daemon that cannot be asked says nothing here: its build
+/// fails on its own, with its own reason. Nothing fails here otherwise: a
+/// build on a small host is the user's call, and this says what Pier
+/// documents about it.
+async fn warn_when_build_host_is_small(docker: &DockerClient, ctx: &BuildContext) {
+    let Ok(total) = docker.host_memory_bytes().await else {
+        return;
+    };
+    if total == 0 || total >= RAILPACK_MIN_HOST_MEMORY_BYTES {
+        return;
+    }
+    // Whole gibibytes and tenths of one, in integers: the total is below
+    // four, so both are small and exact.
+    let whole = total / GIB;
+    let tenths = (total % GIB) * 10 / GIB;
+    let warning = format!(
+        "WARNING: the host this build runs on has {whole}.{tenths} GiB of RAM, under the 4 GB a \
+         Railpack build needs. It may be killed for want of memory, or kill something else on \
+         the host. A Dockerfile build needs far less."
+    );
+    warn!(app_name = %ctx.app_name, host_memory_bytes = total, "{warning}");
+    append_log(&ctx.log_path, &warning).await;
+}
+
+/// What a failed command said: its stderr, or its stdout when that is empty
+/// (`railpack prepare` reports on both).
+fn failure_detail(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if stderr.is_empty() {
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    } else {
+        stderr
+    }
+}
 // ---------------------------------------------------------------------------
 // Heroku Buildpacks builder (stub)
 // ---------------------------------------------------------------------------
@@ -696,17 +984,20 @@ async fn build_paketo_buildpacks(ctx: &BuildContext) -> Result<BuildOutput, JobE
 /// Check whether a build type is currently supported (has a working implementation).
 ///
 /// Used by the API to reject unsupported build types at request time rather
-/// than failing during deployment. The three unsupported types (Railpack,
-/// Heroku Buildpacks, Paketo Buildpacks) are returned as `false`.
+/// than failing during deployment. The two unsupported types (Heroku
+/// Buildpacks, Paketo Buildpacks) are returned as `false`.
 #[must_use]
 pub fn is_build_type_supported(build_type: &BuildType) -> bool {
-    matches!(build_type, BuildType::Dockerfile | BuildType::Nixpacks | BuildType::Static)
+    matches!(
+        build_type,
+        BuildType::Dockerfile | BuildType::Nixpacks | BuildType::Static | BuildType::Railpack
+    )
 }
 
 /// Return the list of all supported build types.
 #[must_use]
 pub fn supported_build_types() -> Vec<BuildType> {
-    vec![BuildType::Dockerfile, BuildType::Nixpacks, BuildType::Static]
+    vec![BuildType::Dockerfile, BuildType::Nixpacks, BuildType::Static, BuildType::Railpack]
 }
 
 /// Resolve build arguments by merging explicit build_args with environment
@@ -859,7 +1150,7 @@ mod tests {
         assert!(is_build_type_supported(&BuildType::Dockerfile));
         assert!(is_build_type_supported(&BuildType::Nixpacks));
         assert!(is_build_type_supported(&BuildType::Static));
-        assert!(!is_build_type_supported(&BuildType::Railpack));
+        assert!(is_build_type_supported(&BuildType::Railpack));
         assert!(!is_build_type_supported(&BuildType::HerokuBuildpacks));
         assert!(!is_build_type_supported(&BuildType::PaketoBuildpacks));
     }
@@ -867,7 +1158,7 @@ mod tests {
     #[test]
     fn test_supported_build_types_count() {
         let types = supported_build_types();
-        assert_eq!(types.len(), 3);
+        assert_eq!(types.len(), 4);
     }
 
     #[test]
@@ -906,6 +1197,7 @@ mod tests {
             is_static_spa: false,
             clean_cache: false,
             create_env_file: false,
+            railpack_version: None,
         }
     }
 

@@ -11,6 +11,8 @@
 #   buildx      — upstream checksums.txt of the v0.38.2 release
 #   nixpacks    — computed over the TLS download from github.com (upstream
 #                 publishes no checksums)
+#   railpack    — upstream checksums.txt of the v0.45.0 release, and the
+#                 same digests over the TLS download from github.com
 #   bun         — upstream SHASUMS256.txt of the bun-v1.3.14 release
 ARG DOCKER_CLI_VERSION=28.5.2
 ARG DOCKER_CLI_SHA_AMD64=ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d
@@ -24,6 +26,9 @@ ARG DOCKER_BUILDX_SHA_ARM64=46c0f334772de3cb0b341cc415caf7339fb5cfc8b8438ebcb5a1
 ARG NIXPACKS_VERSION=1.41.0
 ARG NIXPACKS_SHA_AMD64=0f55de7874507b9cf7502113120bd96f2ab6979f78d10eaf2eb2ade9207b3af6
 ARG NIXPACKS_SHA_ARM64=912bd02dd2bb6f9c3a9ed965fe8a68b4aa318dc7a2546e2eca6f2806a894ba39
+ARG RAILPACK_VERSION=0.45.0
+ARG RAILPACK_SHA_AMD64=532518acd96b20b2589c91f64e55864a2db1920731b92baa78db3f23e5055fa2
+ARG RAILPACK_SHA_ARM64=83648f113ad80d698c2074adbd3bc1766e5482f1a0ce95bb9b0ea5a54d56aa4d
 ARG BUN_VERSION=1.3.14
 ARG BUN_SHA_AMD64=951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f
 ARG BUN_SHA_ARM64=a27ffb63a8310375836e0d6f668ae17fa8d8d18b88c37c821c65331973a19a3b
@@ -148,12 +153,15 @@ ARG DOCKER_BUILDX_SHA_ARM64
 ARG NIXPACKS_VERSION
 ARG NIXPACKS_SHA_AMD64
 ARG NIXPACKS_SHA_ARM64
+ARG RAILPACK_VERSION
+ARG RAILPACK_SHA_AMD64
+ARG RAILPACK_SHA_ARM64
 
 # Base runtime deps:
 #   tini     — init process for zombie reaping (HEALTHCHECK children etc.)
 #   git-lfs  — LFS repos cloned by build jobs
 #   curl     — HEALTHCHECK + entrypoint probes
-# (upstream Dockerfile parity; railpack/pack follow when B1 lands)
+# (upstream Dockerfile parity; pack follows with the buildpacks, P05.S02)
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl tini git-lfs \
     && rm -rf /var/lib/apt/lists/* \
@@ -202,6 +210,22 @@ RUN set -eux; \
     tar -xzf /tmp/nixpacks.tar.gz -C /usr/local/bin nixpacks; \
     chmod +x /usr/local/bin/nixpacks; \
     nixpacks --version
+
+# Railpack CLI (builder used by jobs::build, P05.S01), pinned by version and
+# sha256 the same way. Its arm64 Linux asset is named `arm64-unknown-linux-musl`
+# upstream, unlike nixpacks' `aarch64-unknown-linux-musl`.
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) RAILPACK_SHA="${RAILPACK_SHA_AMD64}";  RAILPACK_TARGET=x86_64-unknown-linux-musl ;; \
+      arm64) RAILPACK_SHA="${RAILPACK_SHA_ARM64}";  RAILPACK_TARGET=arm64-unknown-linux-musl ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/railwayapp/railpack/releases/download/v${RAILPACK_VERSION}/railpack-v${RAILPACK_VERSION}-${RAILPACK_TARGET}.tar.gz" -o /tmp/railpack.tar.gz; \
+    echo "${RAILPACK_SHA}  /tmp/railpack.tar.gz" > /tmp/railpack.tar.gz.sha256; \
+    sha256sum -c /tmp/railpack.tar.gz.sha256; \
+    tar -xzf /tmp/railpack.tar.gz -C /usr/local/bin railpack; \
+    chmod +x /usr/local/bin/railpack; \
+    railpack --version
 
 COPY --from=builder /build/target/release/oxploy /usr/local/bin/oxploy
 COPY core/entrypoint.sh /usr/local/bin/entrypoint.sh

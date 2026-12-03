@@ -2254,6 +2254,17 @@ impl DockerClient {
         self.docker.version().await.map_err(InfraError::Docker)
     }
 
+    /// Total memory of the host the daemon runs on, in bytes, as the daemon
+    /// reports it: `0` when it reports none.
+    #[instrument(skip(self))]
+    pub async fn host_memory_bytes(&self) -> Result<u64, InfraError> {
+        self.docker
+            .info()
+            .await
+            .map(|info| u64::try_from(info.mem_total.unwrap_or(0)).unwrap_or(0))
+            .map_err(InfraError::Docker)
+    }
+
     /// Collect a bounded window of Docker daemon events.
     ///
     /// Maps to upstream docker `getEvents` (tRPC subscription). Oxploy has a

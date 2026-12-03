@@ -123,7 +123,7 @@ impl RegistryAuth {
 /// Creates the log file's parent directories on demand so that every deploy
 /// has a readable log even when the per-app directory does not exist yet
 /// (wiring-fixes task 13).
-async fn append_log(log_path: &Option<String>, line: &str) {
+pub(crate) async fn append_log(log_path: &Option<String>, line: &str) {
     if let Some(path) = log_path {
         use tokio::io::AsyncWriteExt;
         if path.is_empty() {
@@ -207,6 +207,10 @@ pub struct BuildContext {
     /// Whether to write a `.env` file into the build context
     /// (`createEnvFile`, apps-builds task 5).
     pub create_env_file: bool,
+    /// The application's `railpackVersion`: which Railpack build frontend a
+    /// Railpack build uses. `None` leaves it to the builder, which matches
+    /// the frontend to the CLI that wrote the plan.
+    pub railpack_version: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -580,6 +584,7 @@ async fn run_application_deploy_with_contexts(
                 is_static_spa: app.is_static_spa.unwrap_or(false),
                 clean_cache: app.clean_cache.unwrap_or(false) || job.clean_cache.unwrap_or(false),
                 create_env_file: app.create_env_file,
+                railpack_version: app.railpack_version.clone(),
             };
             let output =
                 build::dispatch_build(effective_build_ctx.docker(), &build_ctx, cancel).await?;
@@ -2231,6 +2236,18 @@ pub(crate) const REGISTRY_DIR_PREFIX: &str = "oxploy-registry-";
 /// directory of its own under the temp dir.
 pub(crate) fn registry_dir_for(deployment_id: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{REGISTRY_DIR_PREFIX}{deployment_id}"))
+}
+
+/// The start of the name of the directory a deploy keeps the plan that
+/// `railpack prepare` writes, under the temp dir.
+/// [`recovery::remove_unheld_clones`](crate::recovery::remove_unheld_clones)
+/// finds by it the plans of the deploys no worker runs.
+pub(crate) const RAILPACK_DIR_PREFIX: &str = "oxploy-railpack-";
+
+/// Where the Railpack plan of the deploy `deployment_id` is kept: a
+/// directory of its own under the temp dir.
+pub(crate) fn railpack_dir_for(deployment_id: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("{RAILPACK_DIR_PREFIX}{deployment_id}"))
 }
 
 /// Clone the application's git repository and return the build directory path.

@@ -28,8 +28,8 @@
 //! worker that died removes nothing, so what its deploy left under the temp
 //! dir stays there until the job's end is read there: once no job that names
 //! the deployment is held, its clone goes (JOB-026), and so go the file its
-//! private git key was written to and the directory of its registry login
-//! (JOB-029).
+//! private git key was written to, the directory of its registry login
+//! (JOB-029), and the directory of its Railpack plan.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -47,7 +47,9 @@ use sea_orm::{
 use time::OffsetDateTime;
 use tracing::{error, info, instrument, warn};
 
-use crate::deploy::{BUILD_DIR_PREFIX, GIT_KEY_FILE_PREFIX, REGISTRY_DIR_PREFIX};
+use crate::deploy::{
+    BUILD_DIR_PREFIX, GIT_KEY_FILE_PREFIX, RAILPACK_DIR_PREFIX, REGISTRY_DIR_PREFIX,
+};
 use crate::queue::{self, Holder, QueueError};
 
 /// How old the heartbeat of a held job must be for its worker to count as
@@ -235,10 +237,11 @@ pub async fn sweep(db: &DatabaseConnection) -> Result<Recovered, QueueError> {
 /// (JOB-026, JOB-029).
 ///
 /// Each entry under the temp dir whose name is [`BUILD_DIR_PREFIX`],
-/// [`GIT_KEY_FILE_PREFIX`] or [`REGISTRY_DIR_PREFIX`] followed by a deployment
-/// id was made by the deploy of that id: the clone of its repository, the
-/// file its private git key was written to, and the directory of its registry
-/// login. The worker that ran it removes each when the job ends under it
+/// [`GIT_KEY_FILE_PREFIX`], [`REGISTRY_DIR_PREFIX`] or
+/// [`RAILPACK_DIR_PREFIX`] followed by a deployment id was made by the deploy
+/// of that id: the clone of its repository, the file its private git key was
+/// written to, the directory of its registry login, and the directory of its
+/// Railpack plan. The worker that ran it removes each when the job ends under it
 /// ([`CancelScope::cleanup`](crate::cancel::CancelScope::cleanup)). A worker
 /// that died removes nothing, and only a new run of its job cleared what it
 /// found. So, for each deployment, the jobs whose payload names it are read
@@ -298,14 +301,17 @@ enum Leftover {
     GitKey,
     /// The directory its registry login is kept in.
     RegistryLogin,
+    /// The directory the plan `railpack prepare` writes is kept in.
+    RailpackPlan,
 }
 
 impl Leftover {
     /// Each kind, with the start of the name it has under the temp dir.
-    const NAMED: [(Self, &str); 3] = [
+    const NAMED: [(Self, &str); 4] = [
         (Self::Clone, BUILD_DIR_PREFIX),
         (Self::GitKey, GIT_KEY_FILE_PREFIX),
         (Self::RegistryLogin, REGISTRY_DIR_PREFIX),
+        (Self::RailpackPlan, RAILPACK_DIR_PREFIX),
     ];
 
     /// The kind of what a deploy left under the name `name`, and the
@@ -328,6 +334,7 @@ impl Leftover {
             Self::Clone => "clone",
             Self::GitKey => "git key",
             Self::RegistryLogin => "registry login",
+            Self::RailpackPlan => "railpack plan",
         }
     }
 
@@ -354,9 +361,9 @@ impl Leftover {
 /// What the deploys left under the temp dir, by the deployment id its name
 /// carries.
 ///
-/// Only what a deploy makes counts: a directory for a clone and a registry
-/// login, and a file for a git key. A symlink, or anything else of such a
-/// name, was not made by a deploy, and is left alone.
+/// Only what a deploy makes counts: a directory for a clone, a registry
+/// login or a Railpack plan, and a file for a git key. A symlink, or anything
+/// else of such a name, was not made by a deploy, and is left alone.
 async fn leftovers() -> BTreeMap<String, Vec<(Leftover, PathBuf)>> {
     let temp = std::env::temp_dir();
     let mut found = BTreeMap::new();

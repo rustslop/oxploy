@@ -505,6 +505,8 @@ pub async fn create_notification(
         server_backup: Set(true),
         docker_cleanup: Set(true),
         server_threshold: Set(true),
+        container_status_changed: Set(true),
+        restart_limit_reached: Set(true),
         notification_type: Set(notification_type),
         created_at: Set(now_rfc3339()),
         updated_at: Set(now_rfc3339()),
@@ -1187,6 +1189,7 @@ pub async fn create_web_server_settings(
         instance_timezone: Set(None),
         deployment_queue_limit: Set(25),
         allow_privileged_container_options: Set(false),
+        max_restart_count: Set(oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT),
     };
     model.insert(db).await
 }

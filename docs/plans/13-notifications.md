@@ -18,8 +18,8 @@
 | NTF-006 | Events: deploy success, build failure | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:220`; live, reached a webhook | — |
 | NTF-007 | Events: database, volume, server backups | DC | ✅ | `core/crates/oxploy-jobs/src/backup.rs:118`; database event live | — |
 | NTF-008 | Events: Docker cleanup, server restart, threshold | DC | ✅ | `core/crates/oxploy-jobs/src/cleanup.rs:103`, `core/crates/oxploy-cli/src/serve.rs:205`, `core/crates/oxploy-jobs/src/monitoring.rs:98` | — |
-| NTF-009 | Event: container status changed | C | ❌ | Coolify `Application/StatusChanged`; emitted by P04.S08 | P13.S01 |
-| NTF-010 | Event: restart limit reached | C | ❌ | Coolify `RestartLimitReached`; emitted by P04.S08 | P13.S01 |
+| NTF-009 | Event: container status changed | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S08: `NotificationEvent::ContainerStatusChanged` with its `container_status_changed` flag, sent by the status poller (`core/crates/oxploy-jobs/src/reconcile.rs`) on each status change. Still open in P13.S01: the message builder per type and the test per channel format. Not yet verified: that is the final pass (D-21). | P13.S01 |
+| NTF-010 | Event: restart limit reached | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S08: `NotificationEvent::RestartLimitReached` with its `restart_limit_reached` flag, sent once by the status poller when it stops a resource at `max_restart_count`. Still open in P13.S01: the message builder per type and the test per channel format. Not yet verified: that is the final pass (D-21). | P13.S01 |
 | NTF-011 | Events: backup failed and missing | C | ❌ | Coolify `BackupFailed`, `BackupMissing`; emitted by P08.S04 | P13.S01 |
 | NTF-012 | Events: server unreachable, recovered | C | ❌ | Coolify `Unreachable`, `Reachable`; emitted by P11.S05 | P13.S01 |
 | NTF-013 | Event: high disk usage | C | ❌ | Coolify `HighDiskUsage`; emitted by P11.S05 | P13.S01 |

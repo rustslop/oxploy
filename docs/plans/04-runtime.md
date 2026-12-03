@@ -43,12 +43,13 @@
 | RUN-029 | GPU access | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S06: added per-app `gpu_enabled`, `gpu_driver`, `gpu_count`, `gpu_device_ids`, and `gpu_options` columns, Standalone `HostConfig.device_requests` + NVIDIA env wiring, and Swarm `GenericResources` reservations (with 422 for Swarm-unsupported GPU options); `POST /settings/gpu/setup` continues to answer `501` while `GET /settings/gpu/status` runs the real `nvidia-smi` probe. Not yet verified: that is the final pass (D-21). | P04.S06 |
 | RUN-030 | Sysbox runtime | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S06: added `oxploy_infra::server::sysbox` (`GET /servers/{id}/sysbox/status`, `POST /servers/{id}/sysbox/install` over `ServerContext`, `server.sysbox_installed`) and per-app `container_runtime` applied to Standalone `HostConfig.runtime` with 422 rejection on Swarm. Not yet verified: that is the final pass (D-21). | P04.S06 |
 | RUN-031 | Stable container names | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S06: added `is_consistent_container_name_enabled` and `custom_container_name` on `application`, applying stable container naming (stopping old containers before replacement) on Standalone in `deploy.rs` and returning 422 on Swarm. Not yet verified: that is the final pass (D-21). | P04.S06 |
-| RUN-032 | Live status reconciliation | C | ❌ | Status is written by deploy jobs only, so a crashed container still reads "running" | P04.S08 |
-| RUN-033 | Restart-loop detection | C | ❌ | Coolify `RestartCountTracker` and `max_restart_count` | P04.S08 |
+| RUN-032 | Live status reconciliation | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S08: a scheduler poll (`core/crates/oxploy-jobs/src/reconcile.rs`, every 30 s) groups applications, compose and databases by server, polls only the servers that have any through `ServerContext`, and writes `running`, `degraded`, `exited` or `restarting` to the status column when its meaning changes, leaving resources with a deployment in progress alone and sending the `container_status_changed` event. Not yet verified: that is the final pass (D-21). | P04.S08 |
+| RUN-033 | Restart-loop detection | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S08: restarts are counted per resource in `resource_status` (Docker's `RestartCount` on Standalone, new failed tasks on Swarm); at `web_server_settings.max_restart_count` (default 5, `0` turns it off) the poller takes the restart policy off the containers or scales the service to zero, writes `exited`, and sends the `restart_limit_reached` event once. Not yet verified: that is the final pass (D-21). | P04.S08 |
 | RUN-034 | Mark running manually | D | ✅ | `POST /applications/{id}/mark-running` | — |
 | RUN-035 | Deployment success means the container is running | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S03: `wait_for_swarm_service_ready` (`core/crates/oxploy-jobs/src/deploy.rs`) monitors Swarm `update_status` and deployment-labelled tasks until desired replicas stay `RUNNING` continuously for 5 s before reporting `done`, failing with exit code, health check output, and container/service log tail on crash or rollback. Not yet verified: that is the final pass (D-21). | P04.S03 |
 | RUN-036 | Pause and unpause containers and stacks | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/deployment.rs`, `ref/komodo/client/core/rs/src/api/execute/stack.rs`. `unpause` only appears in a watcher today: `core/crates/oxploy-monitoring/src/container_watcher.rs` | P04.S09 |
 | RUN-037 | Saved CPU and memory limits are returned by the API | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `ApplicationResponse` (`core/crates/oxploy-api/src/routers/application.rs`) now returns `cpu_limit`, `cpu_reservation`, `memory_limit`, `memory_reservation`, `replicas`, and all 11 `*_swarm` columns; all six database responses also return their resource limits. Not yet verified: that is the final pass (D-21). | P04.S01 |
+| RUN-038 | Live status of preview deployments | C | ❌ | The poller of P04.S08 reads applications, compose and databases; a preview's `preview_status` is still written by its deploy only | P04.S10 |
 
 ## Steps
 
@@ -130,6 +131,7 @@
 - **Acceptance:** `docker kill` on an app's container flips its status within 60 seconds. A crash-looping app stops and sends one notification.
 - **Verify:** `just e2e status_reconcile restart_loop`
 - **Size:** M
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first with the two scenarios, which the runner does not have yet, on Swarm and on Standalone: `docker kill` flips a status when the container stays down (restart policy `no`, or `max_restart_count` reached; a container Docker restarts by itself stays `running` and only raises its restart count), and a crash-looping app ends `exited`, stopped, with one notification.
 
 ### P04.S09 — Pause and unpause
 - **Features:** RUN-036
@@ -137,4 +139,12 @@
 - **Do:** Add pause and unpause for apps, compose stacks and single containers on Standalone. On Swarm, return `422` with a clear message, because Swarm has no paused service state.
 - **Acceptance:** A paused app stops answering and resumes when unpaused. Status shows `paused`. A Swarm app gets `422`.
 - **Verify:** `just e2e pause_unpause`
+- **Size:** S
+
+### P04.S10 — Status of preview deployments
+- **Features:** RUN-038
+- **Depends on:** P04.S08
+- **Do:** Reconcile `preview_deployment.preview_status` the way P04.S08 reconciles an application: find the preview's containers by its `app_name` label, leave a preview whose deployment is in progress alone, and apply the restart limit to it.
+- **Acceptance:** `docker kill` on a preview's container flips its status within 60 seconds.
+- **Verify:** `just e2e status_reconcile`
 - **Size:** S

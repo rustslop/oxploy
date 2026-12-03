@@ -28,6 +28,13 @@ pub enum ApplicationStatus {
     Done,
     /// The last deployment failed.
     Error,
+    /// Some containers run and others do not, or a running container is
+    /// unhealthy (RUN-032).
+    Degraded,
+    /// Nothing runs, and it was not the user who stopped it (RUN-032).
+    Exited,
+    /// A container is being restarted after a crash (RUN-032).
+    Restarting,
 }
 
 /// Type of compose file orchestration.

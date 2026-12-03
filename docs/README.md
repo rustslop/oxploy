@@ -23,9 +23,9 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 586 | 170 | 109 | 307 | 29% |
+| **All reference features** | 587 | 170 | 113 | 304 | 29% |
 | Dokploy | 302 | 168 | 85 | 49 | 56% |
-| Coolify | 330 | 118 | 79 | 133 | 36% |
+| Coolify | 331 | 118 | 83 | 130 | 36% |
 | Komodo | 79 | 27 | 5 | 47 | 34% |
 | Pier | 107 | 56 | 9 | 42 | 52% |
 | Temps | 128 | 34 | 6 | 88 | 27% |
@@ -42,7 +42,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P01 | [Test harness](plans/01-test-harness.md) | 20 | 27 | 17 | 6 | 4 | 63% | 17 | P00 |
 | P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 4 | 29 | 0 | 12% | 36 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 18 | 0 | 10% | 35 | P00, P01, P02 |
-| P04 | [Runtime targets and container settings](plans/04-runtime.md) | 9 | 37 | 7 | 27 | 3 | 19% | 50 | P00, P01, P02, P03 |
+| P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 38 | 7 | 29 | 2 | 18% | 51 | P00, P01, P02, P03 |
 | P05 | [Applications and builds](plans/05-applications.md) | 16 | 69 | 29 | 8 | 32 | 42% | 66 | P00, P01, P02, P03, P04, P10 |
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 8 | 35 | 16 | 3 | 16 | 46% | 22 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 7 | 33 | 12 | 3 | 18 | 36% | 48 | P00, P01, P02, P03, P04, P09 |
@@ -51,7 +51,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 5 | 21 | 7 | 5 | 9 | 33% | 9 | P00, P01 |
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 13 | 55 | 19 | 3 | 33 | 35% | 67 | P00, P01, P02, P03, P13 |
 | P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 7 | 23 | 8 | 1 | 14 | 35% | 29 | P00, P01, P02, P03, P13 |
-| P13 | [Notifications](plans/13-notifications.md) | 4 | 31 | 11 | 1 | 19 | 35% | 8 | P00, P01, P02 |
+| P13 | [Notifications](plans/13-notifications.md) | 4 | 31 | 11 | 3 | 17 | 35% | 8 | P00, P01, P02 |
 | P14 | [Identity and access](plans/14-identity-access.md) | 11 | 39 | 18 | 3 | 18 | 46% | 42 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 7 | 22 | 7 | 4 | 11 | 32% | 29 | P00, P01, P02, P03 |
 | P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 8 | 26 | 14 | 4 | 8 | 54% | 43 | P00, P01, P02, P03, P08, P14 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 645 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 646 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

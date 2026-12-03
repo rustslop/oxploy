@@ -1,0 +1,1061 @@
+//! Live status reconciliation (RUN-032, RUN-033, P04.S08).
+//!
+//! Maps to: coolify/app/Actions/Docker/GetContainersStatus.php,
+//!           coolify/app/Services/RestartCountTracker.php
+//!
+//! Every [`POLL_INTERVAL`] the scheduler runs [`Reconciler::run_pass`]. The
+//! pass reads every application, compose and database once, groups them by
+//! the server they run on, and polls only the servers that have something.
+//! On a server it asks Docker what became of each resource's containers or
+//! Swarm tasks and, when that means something else than the status the row
+//! stores ([`is_status_change`]), writes the new status and tells the
+//! channels.
+//!
+//! A resource with a deployment in progress is left alone: its status is the
+//! deployment's to write.
+//!
+//! Restart limit: each resource's restarts are counted in `resource_status`.
+//! Once they reach `max_restart_count`, the poller stops the resource for
+//! good (the restart policy is taken off its containers, or its Swarm
+//! service is scaled to zero), writes `exited`, and tells the channels once.
+//! A later poll that still finds it running stops it again without a
+//! notification. The count starts again with a new generation of containers
+//! or service version, so a deploy or a start is never stopped for the
+//! restarts of the one before.
+
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use bollard::models::{
+    ContainerStateStatusEnum, ContainerSummary, ContainerUpdateBody, HealthStatusEnum,
+    RestartPolicy, RestartPolicyNameEnum, Task, TaskState,
+};
+use bollard::query_parameters::ListContainersOptionsBuilder;
+use oxploy_domain::RuntimeTarget;
+use oxploy_domain::status::{
+    ContainerObservation, LiveStatus, aggregate_containers, aggregate_service, is_status_change,
+};
+use oxploy_infra::db::entities::enums::{
+    ApplicationStatus, ComposeType, DeploymentStatus, ServerStatus,
+};
+use oxploy_infra::db::entities::resource_status;
+use oxploy_infra::db::entities::{
+    application, compose, deployment, libsql, mariadb, mongo, mysql, postgres, redis, server,
+};
+use oxploy_infra::db::services::core::find_application_servers;
+use oxploy_infra::docker::{DockerClient, swarm_service_name};
+use oxploy_infra::error::InfraError;
+use oxploy_infra::server::ServerContext;
+use oxploy_notifications::{NotificationEvent, NotificationMessage, Severity};
+use sea_orm::entity::prelude::TimeDateTimeWithTimeZone;
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, QueryFilter,
+    QuerySelect, TransactionTrait,
+};
+use tokio::sync::Mutex;
+use tracing::{debug, info, instrument, warn};
+
+use crate::{JobResult, notify_event};
+
+/// How often the servers are polled.
+pub const POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long one server gets in a pass. A server that does not answer is
+/// left to the next pass, and does not hold up the others.
+const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The kinds of resource whose status is polled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResourceKind {
+    /// An application.
+    Application,
+    /// A compose stack.
+    Compose,
+    /// A managed PostgreSQL.
+    Postgres,
+    /// A managed MySQL.
+    Mysql,
+    /// A managed MariaDB.
+    Mariadb,
+    /// A managed MongoDB.
+    Mongo,
+    /// A managed Redis.
+    Redis,
+    /// A managed LibSQL.
+    Libsql,
+}
+
+impl ResourceKind {
+    /// The name the `resource_status` key and a notification's fields carry.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Application => "application",
+            Self::Compose => "compose",
+            Self::Postgres => "postgres",
+            Self::Mysql => "mysql",
+            Self::Mariadb => "mariadb",
+            Self::Mongo => "mongo",
+            Self::Redis => "redis",
+            Self::Libsql => "libsql",
+        }
+    }
+
+    /// What a notification calls it.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Application => "Application",
+            Self::Compose => "Compose",
+            Self::Postgres => "PostgreSQL",
+            Self::Mysql => "MySQL",
+            Self::Mariadb => "MariaDB",
+            Self::Mongo => "MongoDB",
+            Self::Redis => "Redis",
+            Self::Libsql => "LibSQL",
+        }
+    }
+}
+
+/// One resource as a pass loads it.
+#[derive(Debug, Clone)]
+struct Resource {
+    kind: ResourceKind,
+    id: String,
+    name: String,
+    status: ApplicationStatus,
+    /// The `app_name`: the label value of its Standalone containers, and what
+    /// its Swarm service is named after.
+    app_name: String,
+    compose_type: Option<ComposeType>,
+}
+
+/// The columns a pass reads of a resource table.
+#[derive(Debug, FromQueryResult)]
+struct Row {
+    id: String,
+    name: String,
+    app_name: String,
+    status: ApplicationStatus,
+    server_id: Option<String>,
+    /// Only a compose row has this column.
+    compose_type: Option<ComposeType>,
+}
+
+/// A resource id, which may be absent on a deployment row.
+#[derive(Debug, FromQueryResult)]
+struct IdRow {
+    id: Option<String>,
+}
+
+/// A server and whether it is active.
+#[derive(Debug, FromQueryResult)]
+struct ServerRow {
+    id: String,
+    active: bool,
+}
+
+/// A container the poller saw, on the server `server_id`.
+#[derive(Debug, Clone)]
+struct SeenContainer {
+    server_id: Option<String>,
+    id: String,
+    observation: ContainerObservation,
+    /// Docker's own count of the container's restarts.
+    restart_count: i64,
+}
+
+/// A Swarm service the poller saw, on the server `server_id`.
+#[derive(Debug, Clone)]
+struct SeenService {
+    server_id: Option<String>,
+    name: String,
+    /// The tasks of the service that run, and those it wants.
+    running: usize,
+    desired: usize,
+    /// The service's version index: what tells one generation of tasks from
+    /// the next.
+    versions: Vec<String>,
+    /// The ids of the service's tasks that failed, of which Swarm keeps a
+    /// short history.
+    failed: HashSet<String>,
+}
+
+/// Everything the poller saw of one resource.
+#[derive(Debug, Default)]
+struct Seen {
+    containers: Vec<SeenContainer>,
+    services: Vec<SeenService>,
+}
+
+impl Seen {
+    /// The resource's live status.
+    fn status(&self) -> LiveStatus {
+        if !self.services.is_empty() {
+            let running = self.services.iter().map(|s| s.running).sum();
+            let desired = self.services.iter().map(|s| s.desired).sum();
+            return aggregate_service(running, desired);
+        }
+        aggregate_containers(&self.containers.iter().map(|c| c.observation).collect::<Vec<_>>())
+    }
+
+    /// What tells one generation of the resource's containers or tasks from
+    /// the next.
+    fn generation(&self) -> String {
+        let mut parts: Vec<String> = self
+            .services
+            .iter()
+            .flat_map(|s| s.versions.iter().cloned())
+            .chain(self.containers.iter().map(|c| c.id.clone()))
+            .collect();
+        parts.sort();
+        parts.join(",")
+    }
+
+    /// Whether anything of it still runs.
+    fn anything_alive(&self) -> bool {
+        self.containers.iter().any(|c| c.observation != ContainerObservation::Exited)
+            || self.services.iter().any(|s| s.running > 0)
+    }
+}
+
+/// The restart tracking of one resource as this pass leaves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Tracking {
+    restart_count: i32,
+    restart_limit_reached: bool,
+    last_restart_at: Option<TimeDateTimeWithTimeZone>,
+    generation: String,
+}
+
+/// The failed tasks the pass before already counted, per Swarm service: the
+/// key is the server the service is on and the service's name.
+type SeenFailures = HashMap<(Option<String>, String), HashSet<String>>;
+
+/// What the poller keeps in memory between two passes.
+#[derive(Debug, Default)]
+pub struct Reconciler {
+    /// Set while a pass runs, so that passes never pile up on a slow server.
+    running: AtomicBool,
+    /// Per Swarm service, the failed tasks the pass before already counted.
+    seen_failures: Mutex<SeenFailures>,
+}
+
+impl Reconciler {
+    /// A poller with nothing remembered yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Poll every server that has resources, and bring their statuses up to
+    /// date.
+    #[instrument(skip_all)]
+    pub async fn run_pass(&self, db: &DatabaseConnection) {
+        if self.running.swap(true, Ordering::SeqCst) {
+            debug!("status poll: the pass before has not finished, skipping");
+            return;
+        }
+        let _guard = ReleaseOnDrop(&self.running);
+
+        let resources = match load_resources(db).await {
+            Ok(r) => r,
+            Err(e) => {
+                warn!(error = %e, "status poll: the resources could not be read");
+                return;
+            }
+        };
+        let busy = Busy::load(db).await;
+        let max_restart = max_restart_count(db).await;
+
+        for (server_id, resources) in resources {
+            let server = server_id.as_deref();
+            if busy.server(server) {
+                continue;
+            }
+            let pass = reconcile_server(self, db, server, resources, &busy, max_restart);
+            if tokio::time::timeout(SERVER_TIMEOUT, pass).await.is_err() {
+                warn!(server = ?server, "status poll: the server did not answer in time");
+            }
+        }
+    }
+
+    /// Forget the failed tasks counted for the Swarm service `name`: the
+    /// resource is mid-deployment, and the tasks its deploy fails must not
+    /// count as restarts.
+    async fn forget_service(&self, name: &str) {
+        self.seen_failures.lock().await.retain(|(_, service), _| service != name);
+    }
+
+    /// The failed tasks of the services in `seen` that no pass counted yet.
+    /// The first pass that sees a service counts nothing: it cannot tell its
+    /// old failures from new ones.
+    async fn new_failures(&self, seen: &Seen) -> usize {
+        let mut seen_before = self.seen_failures.lock().await;
+        seen.services
+            .iter()
+            .map(|service| {
+                let key = (service.server_id.clone(), service.name.clone());
+                match seen_before.entry(key) {
+                    Entry::Occupied(mut previous) => {
+                        let fresh = service.failed.difference(previous.get()).count();
+                        previous.insert(service.failed.clone());
+                        fresh
+                    }
+                    Entry::Vacant(vacant) => {
+                        vacant.insert(service.failed.clone());
+                        0
+                    }
+                }
+            })
+            .sum()
+    }
+}
+
+/// Puts the flag back when the pass ends, however it ends.
+struct ReleaseOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for ReleaseOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The resources that must not be touched this pass.
+struct Busy {
+    applications: HashSet<String>,
+    composes: HashSet<String>,
+    /// The remote servers that are not active or no longer exist.
+    servers: HashSet<String>,
+}
+
+impl Busy {
+    /// Applications and composes with a deployment in progress, and the
+    /// remote servers that are not active. A read that fails counts nothing
+    /// as busy: a status written a moment early is better than a poll that
+    /// updates nothing.
+    async fn load(db: &DatabaseConnection) -> Self {
+        let running = deployment::Column::Status.eq(DeploymentStatus::Running);
+        let applications = deployment::Entity::find()
+            .select_only()
+            .column_as(deployment::Column::ApplicationId, "id")
+            .filter(deployment::Column::ApplicationId.is_not_null())
+            .filter(running.clone())
+            .into_model::<IdRow>()
+            .all(db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| row.id)
+            .collect();
+        let composes = deployment::Entity::find()
+            .select_only()
+            .column_as(deployment::Column::ComposeId, "id")
+            .filter(deployment::Column::ComposeId.is_not_null())
+            .filter(running)
+            .into_model::<IdRow>()
+            .all(db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| row.id)
+            .collect();
+        let servers = server::Entity::find()
+            .select_only()
+            .column_as(server::Column::ServerId, "id")
+            .column_as(server::Column::ServerStatus.eq(ServerStatus::Active), "active")
+            .into_model::<ServerRow>()
+            .all(db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| !row.active)
+            .map(|row| row.id)
+            .collect();
+        Self { applications, composes, servers }
+    }
+
+    fn resource(&self, resource: &Resource) -> bool {
+        match resource.kind {
+            ResourceKind::Application => self.applications.contains(&resource.id),
+            ResourceKind::Compose => self.composes.contains(&resource.id),
+            // A database is `running` from the moment its deploy starts until
+            // it ends, and nothing else writes that status.
+            _ => resource.status == ApplicationStatus::Running,
+        }
+    }
+
+    /// The local server is always polled; a remote one only while it is
+    /// active and still exists.
+    fn server(&self, server_id: Option<&str>) -> bool {
+        server_id.is_some_and(|id| self.servers.contains(id))
+    }
+}
+
+/// Every application, compose and database, by the server it runs on
+/// (`None` is the server Oxploy itself runs on).
+async fn load_resources(
+    db: &DatabaseConnection,
+) -> JobResult<HashMap<Option<String>, Vec<Resource>>> {
+    let mut by_server: HashMap<Option<String>, Vec<Resource>> = HashMap::new();
+
+    // Compose rows carry their type, which says whether a stack is polled
+    // as services or as containers.
+    let composes: Vec<Row> = compose::Entity::find()
+        .select_only()
+        .columns([compose::Column::Name, compose::Column::AppName])
+        .column_as(compose::Column::ComposeId, "id")
+        .column_as(compose::Column::ComposeStatus, "status")
+        .column_as(compose::Column::ServerId, "server_id")
+        .column_as(compose::Column::ComposeType, "compose_type")
+        .into_model::<Row>()
+        .all(db)
+        .await?;
+    for row in composes {
+        push(&mut by_server, row, ResourceKind::Compose);
+    }
+
+    macro_rules! load {
+        ($entity:ident, $id:ident, $status:ident, $kind:ident) => {{
+            let rows: Vec<Row> = $entity::Entity::find()
+                .select_only()
+                .columns([$entity::Column::Name, $entity::Column::AppName])
+                .column_as($entity::Column::$id, "id")
+                .column_as($entity::Column::$status, "status")
+                .column_as($entity::Column::ServerId, "server_id")
+                .into_model::<Row>()
+                .all(db)
+                .await?;
+            for row in rows {
+                push(&mut by_server, row, ResourceKind::$kind);
+            }
+        }};
+    }
+    load!(application, ApplicationId, ApplicationStatus, Application);
+    load!(postgres, PostgresId, ApplicationStatus, Postgres);
+    load!(mysql, MysqlId, ApplicationStatus, Mysql);
+    load!(mariadb, MariadbId, ApplicationStatus, Mariadb);
+    load!(mongo, MongoId, ApplicationStatus, Mongo);
+    load!(redis, RedisId, ApplicationStatus, Redis);
+    load!(libsql, LibsqlId, ApplicationStatus, Libsql);
+    Ok(by_server)
+}
+
+/// File one resource under the server it runs on.
+fn push(by_server: &mut HashMap<Option<String>, Vec<Resource>>, row: Row, kind: ResourceKind) {
+    by_server.entry(row.server_id).or_default().push(Resource {
+        kind,
+        id: row.id,
+        name: row.name,
+        status: row.status,
+        app_name: row.app_name,
+        compose_type: row.compose_type,
+    });
+}
+
+/// `web_server_settings.max_restart_count`, the default when there is no row.
+async fn max_restart_count(db: &DatabaseConnection) -> i32 {
+    oxploy_infra::db::services::core::find_web_server_settings(db, "default")
+        .await
+        .ok()
+        .flatten()
+        .map_or(oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT, |s| s.max_restart_count)
+}
+
+/// Poll every resource on one server.
+async fn reconcile_server(
+    poller: &Reconciler,
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    resources: Vec<Resource>,
+    busy: &Busy,
+    max_restart: i32,
+) {
+    let ctx = match ServerContext::resolve(db, server_id).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            warn!(server = ?server_id, error = %e, "status poll: the server could not be reached");
+            return;
+        }
+    };
+    let mut changed = 0usize;
+    for resource in &resources {
+        if busy.resource(resource) {
+            if resource.kind == ResourceKind::Application {
+                poller.forget_service(&swarm_service_name(&resource.app_name)).await;
+            }
+            continue;
+        }
+        match reconcile_resource(poller, db, &ctx, resource, max_restart).await {
+            Ok(true) => changed += 1,
+            Ok(false) => {}
+            Err(e) => {
+                warn!(
+                    resource_type = resource.kind.as_str(),
+                    resource_id = %resource.id,
+                    error = %e,
+                    "status poll: the resource could not be polled"
+                );
+            }
+        }
+    }
+    if changed > 0 {
+        info!(server = ?server_id, changed, "status poll updated statuses");
+    }
+}
+
+/// Bring one resource's status up to date. `true` when its status changed.
+#[instrument(skip_all, fields(resource_type = resource.kind.as_str(), resource_id = %resource.id))]
+async fn reconcile_resource(
+    poller: &Reconciler,
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    resource: &Resource,
+    max_restart: i32,
+) -> JobResult<bool> {
+    let mut seen = Seen::default();
+    observe_on(ctx, resource, &mut seen).await?;
+    // An application deployed to several servers runs on each of them
+    // (RUN-025), and its status is the sum of what runs there.
+    if resource.kind == ResourceKind::Application {
+        for extra in find_application_servers(db, &resource.id).await? {
+            if Some(extra.server_id.as_str()) == ctx.server_id() {
+                continue;
+            }
+            match ServerContext::resolve(db, Some(&extra.server_id)).await {
+                Ok(extra_ctx) => observe_on(&extra_ctx, resource, &mut seen).await?,
+                Err(e) => {
+                    warn!(server = %extra.server_id, error = %e, "status poll: server skipped");
+                }
+            }
+        }
+    }
+    let observed = seen.status();
+
+    let key = (resource.kind.as_str().to_owned(), resource.id.clone());
+    let previous = resource_status::Entity::find_by_id(key).one(db).await?;
+    let new_failures = poller.new_failures(&seen).await;
+    let mut tracking = next_tracking(previous.as_ref(), &seen, new_failures, observed);
+
+    let limit_reached = max_restart > 0 && tracking.restart_count >= max_restart;
+    let mut status = None;
+    let mut stop = false;
+    let mut notify_limit = false;
+    let mut notify_status = false;
+    if limit_reached {
+        if tracking.restart_limit_reached {
+            // Told of once already. Stop it again while something still
+            // runs: an earlier stop can fail or come too late.
+            stop = seen.anything_alive();
+        } else {
+            tracking.restart_limit_reached = true;
+            stop = true;
+            notify_limit = true;
+        }
+        if stop {
+            status = Some(ApplicationStatus::Exited);
+        }
+    } else if let Some(change) = status_change(resource, observed) {
+        status = Some(change);
+        notify_status = true;
+    }
+
+    let tracking_changed = previous.as_ref().is_none_or(|p| !same_tracking(p, &tracking));
+    if status.is_some() || tracking_changed {
+        let tx = db.begin().await?;
+        if let Some(status) = status {
+            write_status(&tx, resource.kind, &resource.id, status).await?;
+        }
+        save_tracking(&tx, previous.as_ref(), resource.kind, &resource.id, &tracking).await?;
+        tx.commit().await?;
+    }
+
+    if stop {
+        stop_resource(db, &seen).await;
+    }
+    if notify_limit {
+        notify_limit_reached(db, resource, &tracking, max_restart).await;
+    } else if notify_status && let Some(status) = status {
+        notify_status_change(db, resource, observed, status).await;
+    }
+    Ok(status.is_some())
+}
+
+/// What becomes of the resource's restart tracking after this poll.
+fn next_tracking(
+    previous: Option<&resource_status::Model>,
+    seen: &Seen,
+    new_failures: usize,
+    observed: LiveStatus,
+) -> Tracking {
+    let generation = seen.generation();
+    let mut tracking = Tracking {
+        restart_count: 0,
+        restart_limit_reached: false,
+        last_restart_at: None,
+        generation: generation.clone(),
+    };
+    if let Some(previous) = previous
+        && previous.generation.as_deref() == Some(generation.as_str())
+    {
+        tracking.restart_count = previous.restart_count;
+        tracking.restart_limit_reached = previous.restart_limit_reached;
+        tracking.last_restart_at = previous.last_restart_at;
+    }
+    // Stopped by the limit and running all the same: it was deployed or
+    // started again, and starts over.
+    if observed == LiveStatus::Running && tracking.restart_limit_reached {
+        return Tracking {
+            restart_count: 0,
+            restart_limit_reached: false,
+            last_restart_at: None,
+            generation,
+        };
+    }
+    let now = TimeDateTimeWithTimeZone::now_utc();
+    if seen.services.is_empty() {
+        // Plain containers: Docker counts each one's restarts, and starts
+        // over when it makes a new container.
+        let docker_count = seen.containers.iter().map(|c| c.restart_count).max().unwrap_or(0);
+        if docker_count > i64::from(tracking.restart_count) {
+            tracking.restart_count = i32::try_from(docker_count).unwrap_or(i32::MAX);
+            tracking.last_restart_at = Some(now);
+        }
+    } else if new_failures > 0 {
+        tracking.restart_count =
+            tracking.restart_count.saturating_add(i32::try_from(new_failures).unwrap_or(i32::MAX));
+        tracking.last_restart_at = Some(now);
+    }
+    tracking
+}
+
+fn same_tracking(previous: &resource_status::Model, tracking: &Tracking) -> bool {
+    previous.restart_count == tracking.restart_count
+        && previous.restart_limit_reached == tracking.restart_limit_reached
+        && previous.last_restart_at == tracking.last_restart_at
+        && previous.generation.as_deref() == Some(tracking.generation.as_str())
+}
+
+/// Keep the tracking in `resource_status`, or drop the row when there is
+/// nothing left to remember.
+async fn save_tracking(
+    tx: &sea_orm::DatabaseTransaction,
+    previous: Option<&resource_status::Model>,
+    kind: ResourceKind,
+    id: &str,
+    tracking: &Tracking,
+) -> JobResult<()> {
+    let empty = tracking.restart_count == 0
+        && !tracking.restart_limit_reached
+        && tracking.last_restart_at.is_none();
+    if empty {
+        if let Some(previous) = previous {
+            resource_status::Entity::delete_by_id((
+                previous.resource_type.clone(),
+                previous.resource_id.clone(),
+            ))
+            .exec(tx)
+            .await?;
+        }
+        return Ok(());
+    }
+    let active = resource_status::ActiveModel {
+        resource_type: sea_orm::Set(kind.as_str().to_owned()),
+        resource_id: sea_orm::Set(id.to_owned()),
+        restart_count: sea_orm::Set(tracking.restart_count),
+        restart_limit_reached: sea_orm::Set(tracking.restart_limit_reached),
+        last_restart_at: sea_orm::Set(tracking.last_restart_at),
+        generation: sea_orm::Set(Some(tracking.generation.clone())),
+    };
+    if previous.is_some() {
+        active.update(tx).await?;
+    } else {
+        active.insert(tx).await?;
+    }
+    Ok(())
+}
+
+/// The status to write when the poll found a change, or `None`.
+fn status_change(resource: &Resource, observed: LiveStatus) -> Option<ApplicationStatus> {
+    if !is_status_change(to_domain(resource.status), observed) {
+        return None;
+    }
+    Some(match observed {
+        // A database is `running` while it deploys; `done` is what its start
+        // writes, and what keeps it polled.
+        LiveStatus::Running
+            if !matches!(resource.kind, ResourceKind::Application | ResourceKind::Compose) =>
+        {
+            ApplicationStatus::Done
+        }
+        LiveStatus::Running => ApplicationStatus::Running,
+        LiveStatus::Degraded => ApplicationStatus::Degraded,
+        LiveStatus::Exited => ApplicationStatus::Exited,
+        LiveStatus::Restarting => ApplicationStatus::Restarting,
+    })
+}
+
+fn to_domain(status: ApplicationStatus) -> oxploy_domain::types::ApplicationStatus {
+    use oxploy_domain::types::ApplicationStatus as Domain;
+    match status {
+        ApplicationStatus::Idle => Domain::Idle,
+        ApplicationStatus::Running => Domain::Running,
+        ApplicationStatus::Done => Domain::Done,
+        ApplicationStatus::Error => Domain::Error,
+        ApplicationStatus::Degraded => Domain::Degraded,
+        ApplicationStatus::Exited => Domain::Exited,
+        ApplicationStatus::Restarting => Domain::Restarting,
+    }
+}
+
+/// The name the status column stores.
+const fn status_name(status: ApplicationStatus) -> &'static str {
+    match status {
+        ApplicationStatus::Idle => "idle",
+        ApplicationStatus::Running => "running",
+        ApplicationStatus::Done => "done",
+        ApplicationStatus::Error => "error",
+        ApplicationStatus::Degraded => "degraded",
+        ApplicationStatus::Exited => "exited",
+        ApplicationStatus::Restarting => "restarting",
+    }
+}
+
+/// Write `status` to the resource's own status column.
+async fn write_status(
+    tx: &sea_orm::DatabaseTransaction,
+    kind: ResourceKind,
+    id: &str,
+    status: ApplicationStatus,
+) -> JobResult<()> {
+    macro_rules! set {
+        ($entity:ident, $pk:ident, $col:ident) => {
+            $entity::Entity::update_many()
+                .col_expr($entity::Column::$col, Expr::value(status))
+                .filter($entity::Column::$pk.eq(id))
+                .exec(tx)
+                .await?
+        };
+    }
+    match kind {
+        ResourceKind::Application => {
+            set!(application, ApplicationId, ApplicationStatus);
+        }
+        ResourceKind::Compose => {
+            set!(compose, ComposeId, ComposeStatus);
+        }
+        ResourceKind::Postgres => {
+            set!(postgres, PostgresId, ApplicationStatus);
+        }
+        ResourceKind::Mysql => {
+            set!(mysql, MysqlId, ApplicationStatus);
+        }
+        ResourceKind::Mariadb => {
+            set!(mariadb, MariadbId, ApplicationStatus);
+        }
+        ResourceKind::Mongo => {
+            set!(mongo, MongoId, ApplicationStatus);
+        }
+        ResourceKind::Redis => {
+            set!(redis, RedisId, ApplicationStatus);
+        }
+        ResourceKind::Libsql => {
+            set!(libsql, LibsqlId, ApplicationStatus);
+        }
+    }
+    Ok(())
+}
+
+/// Look at one resource on the server `ctx` reaches.
+async fn observe_on(ctx: &ServerContext, resource: &Resource, seen: &mut Seen) -> JobResult<()> {
+    let docker = ctx.docker();
+    let server_id = ctx.server_id().map(str::to_owned);
+    let stack = resource.compose_type == Some(ComposeType::Stack);
+    match (resource.kind, ctx.runtime_target()) {
+        (ResourceKind::Application, RuntimeTarget::Swarm) => {
+            let name = swarm_service_name(&resource.app_name);
+            if let Some(service) = observe_service(docker, &name).await? {
+                seen.services.push(SeenService {
+                    server_id,
+                    name,
+                    running: service.running,
+                    desired: service.desired,
+                    versions: service.versions,
+                    failed: service.failed,
+                });
+            }
+        }
+        (ResourceKind::Compose, RuntimeTarget::Swarm) if stack => {
+            // A stack is a set of services, which may run on any node.
+            let mut filters = HashMap::new();
+            filters.insert(
+                "label".to_owned(),
+                vec![format!("com.docker.stack.namespace={}", resource.app_name)],
+            );
+            for service in docker.list_services(Some(filters)).await? {
+                let Some(name) = service.spec.and_then(|spec| spec.name) else {
+                    continue;
+                };
+                if let Some(service) = observe_service(docker, &name).await? {
+                    seen.services.push(SeenService {
+                        server_id: server_id.clone(),
+                        name,
+                        running: service.running,
+                        desired: service.desired,
+                        versions: service.versions,
+                        failed: service.failed,
+                    });
+                }
+            }
+        }
+        _ => {
+            for summary in list_labeled(docker, &container_label(resource)).await? {
+                if let Some(container) =
+                    seen_container(server_id.as_deref(), docker, &summary).await?
+                {
+                    seen.containers.push(container);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The label filter that finds a resource's plain containers.
+fn container_label(resource: &Resource) -> String {
+    match resource.kind {
+        ResourceKind::Application => format!("com.oxploy.app-name={}", resource.app_name),
+        ResourceKind::Compose => format!("com.docker.compose.project={}", resource.app_name),
+        _ => format!("com.oxploy.serviceId={}", resource.id),
+    }
+}
+
+async fn list_labeled(docker: &DockerClient, label: &str) -> JobResult<Vec<ContainerSummary>> {
+    let mut filters = HashMap::new();
+    filters.insert("label".to_owned(), vec![label.to_owned()]);
+    let options = ListContainersOptionsBuilder::default().all(true).filters(&filters).build();
+    let containers =
+        docker.bollard().list_containers(Some(options)).await.map_err(InfraError::Docker)?;
+    Ok(containers)
+}
+
+/// One container as the poller sees it, or `None` when it is already gone or
+/// is a compose one-off, which is not part of the resource.
+async fn seen_container(
+    server_id: Option<&str>,
+    docker: &DockerClient,
+    summary: &ContainerSummary,
+) -> JobResult<Option<SeenContainer>> {
+    let Some(id) = summary.id.as_deref() else {
+        return Ok(None);
+    };
+    let oneoff = summary
+        .labels
+        .as_ref()
+        .is_some_and(|labels| labels.get("com.docker.compose.oneoff").is_some_and(|v| v == "True"));
+    if oneoff {
+        return Ok(None);
+    }
+    let info = docker.inspect_container(id).await?;
+    let Some(state) = info.state else {
+        return Ok(None);
+    };
+    let observation = match state.status {
+        Some(ContainerStateStatusEnum::RUNNING) => ContainerObservation::Running {
+            healthy: !matches!(
+                state.health.as_ref().and_then(|h| h.status),
+                Some(HealthStatusEnum::UNHEALTHY)
+            ),
+        },
+        Some(ContainerStateStatusEnum::RESTARTING) => ContainerObservation::Restarting,
+        Some(ContainerStateStatusEnum::EXITED) => ContainerObservation::Exited,
+        // `created`, `paused`, `removing` and `dead`.
+        Some(_) => ContainerObservation::Unresponsive,
+        None => return Ok(None),
+    };
+    Ok(Some(SeenContainer {
+        server_id: server_id.map(str::to_owned),
+        id: id.to_owned(),
+        observation,
+        restart_count: info.restart_count.unwrap_or(0),
+    }))
+}
+
+/// What one Swarm service looked like.
+#[derive(Debug, Clone, Default)]
+struct ServiceObservation {
+    running: usize,
+    desired: usize,
+    /// The service's version index: what tells one generation of tasks from
+    /// the next.
+    versions: Vec<String>,
+    /// The ids of the service's tasks that failed, of which Swarm keeps a
+    /// short history.
+    failed: HashSet<String>,
+}
+
+/// One Swarm service: running and desired tasks, its version index, and the
+/// ids of its failed tasks. `None` when there is no such service.
+async fn observe_service(
+    docker: &DockerClient,
+    name: &str,
+) -> JobResult<Option<ServiceObservation>> {
+    let service = match docker.inspect_service(name).await {
+        Ok(service) => service,
+        Err(InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404,
+            ..
+        })) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut filters = HashMap::new();
+    filters.insert("service".to_owned(), vec![name.to_owned()]);
+    let tasks = docker.list_tasks(Some(filters)).await?;
+
+    let live = |task: &Task| task.desired_state == Some(TaskState::RUNNING);
+    let state = |task: &Task| task.status.as_ref().and_then(|s| s.state);
+    let replicated = service
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.mode.as_ref())
+        .and_then(|mode| mode.replicated.as_ref())
+        .and_then(|replicated| replicated.replicas);
+    // Global: one task per node.
+    let global = tasks.iter().filter(|task| live(task)).count();
+    let desired =
+        replicated.map_or(global, |replicas| usize::try_from(replicas.max(0)).unwrap_or(0));
+    Ok(Some(ServiceObservation {
+        running: tasks
+            .iter()
+            .filter(|task| live(task) && state(task) == Some(TaskState::RUNNING))
+            .count(),
+        desired,
+        versions: service
+            .version
+            .and_then(|version| version.index)
+            .map_or_else(Vec::new, |index| vec![format!("{name}:{index}")]),
+        failed: tasks
+            .iter()
+            .filter(|task| matches!(state(task), Some(TaskState::FAILED | TaskState::REJECTED)))
+            .filter_map(|task| task.id.clone())
+            .collect(),
+    }))
+}
+
+/// Stop a resource so that nothing restarts it: its containers lose their
+/// restart policy and are stopped, and its Swarm services are scaled to
+/// zero.
+async fn stop_resource(db: &DatabaseConnection, seen: &Seen) {
+    let mut contexts: HashMap<Option<String>, Option<ServerContext>> = HashMap::new();
+    for container in &seen.containers {
+        let Some(ctx) = context_for(db, &mut contexts, container.server_id.as_deref()).await else {
+            continue;
+        };
+        let update = ContainerUpdateBody {
+            restart_policy: Some(RestartPolicy {
+                name: Some(RestartPolicyNameEnum::NO),
+                maximum_retry_count: None,
+            }),
+            ..Default::default()
+        };
+        if let Err(e) = ctx.docker().bollard().update_container(&container.id, update).await {
+            warn!(
+                container = %container.id,
+                error = %e,
+                "restart limit: the restart policy could not be taken off"
+            );
+        }
+        if let Err(e) = ctx.docker().stop_container(&container.id, Some(10)).await {
+            warn!(container = %container.id, error = %e, "restart limit: the container could not be stopped");
+        }
+    }
+    for service in &seen.services {
+        let Some(ctx) = context_for(db, &mut contexts, service.server_id.as_deref()).await else {
+            continue;
+        };
+        if let Err(e) = ctx.docker().scale_service(&service.name, 0).await {
+            warn!(service = %service.name, error = %e, "restart limit: the service could not be scaled to zero");
+        }
+    }
+}
+
+/// The context of `server_id`, resolved once per stop. `None` when the
+/// server cannot be reached.
+async fn context_for(
+    db: &DatabaseConnection,
+    contexts: &mut HashMap<Option<String>, Option<ServerContext>>,
+    server_id: Option<&str>,
+) -> Option<ServerContext> {
+    let key = server_id.map(str::to_owned);
+    if !contexts.contains_key(&key) {
+        let resolved = match ServerContext::resolve(db, server_id).await {
+            Ok(ctx) => Some(ctx),
+            Err(e) => {
+                warn!(server = ?server_id, error = %e, "restart limit: the server could not be reached");
+                None
+            }
+        };
+        contexts.insert(key.clone(), resolved);
+    }
+    contexts.get(&key).cloned().flatten()
+}
+
+/// Tell the channels that a resource's status changed.
+async fn notify_status_change(
+    db: &DatabaseConnection,
+    resource: &Resource,
+    observed: LiveStatus,
+    status: ApplicationStatus,
+) {
+    let was = status_name(resource.status);
+    let now = status_name(status);
+    let why = match observed {
+        LiveStatus::Running => "everything of it runs again",
+        LiveStatus::Degraded => "some of its containers do not run, or a running one is unhealthy",
+        LiveStatus::Exited => "nothing of it runs any more",
+        LiveStatus::Restarting => "Docker keeps restarting a container that crashes",
+    };
+    let severity = match observed {
+        LiveStatus::Running => Severity::Info,
+        LiveStatus::Degraded => Severity::Warn,
+        LiveStatus::Exited | LiveStatus::Restarting => Severity::Error,
+    };
+    let message = NotificationMessage::new(
+        format!("{} {} is {}", resource.kind.label(), resource.name, now),
+        format!("{} {} is {} (it was {}): {why}.", resource.kind.label(), resource.name, now, was),
+    )
+    .severity(severity)
+    .field("resource_type", resource.kind.as_str())
+    .field("resource_id", resource.id.as_str())
+    .field("status", now)
+    .field("previous_status", was)
+    .field("event", NotificationEvent::ContainerStatusChanged.as_str());
+    notify_event(db, NotificationEvent::ContainerStatusChanged, message).await;
+}
+
+/// Tell the channels, once, that a resource was stopped by the restart limit.
+async fn notify_limit_reached(
+    db: &DatabaseConnection,
+    resource: &Resource,
+    tracking: &Tracking,
+    max_restart: i32,
+) {
+    let message = NotificationMessage::new(
+        format!("{} {} stopped: restart limit reached", resource.kind.label(), resource.name),
+        format!(
+            "{} {} restarted {} times on its own, which is the limit of {max_restart}. Its \
+             automatic restarts are off; deploy or start it to run it again.",
+            resource.kind.label(),
+            resource.name,
+            tracking.restart_count,
+        ),
+    )
+    .severity(Severity::Error)
+    .field("resource_type", resource.kind.as_str())
+    .field("resource_id", resource.id.as_str())
+    .field("restart_count", tracking.restart_count.to_string())
+    .field("max_restart_count", max_restart.to_string())
+    .field("event", NotificationEvent::RestartLimitReached.as_str());
+    notify_event(db, NotificationEvent::RestartLimitReached, message).await;
+}

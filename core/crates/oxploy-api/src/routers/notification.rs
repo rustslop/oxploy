@@ -46,6 +46,10 @@ pub struct NotificationResponse {
     pub server_backup: bool,
     pub docker_cleanup: bool,
     pub server_threshold: bool,
+    /// A resource's live status changed (RUN-032).
+    pub container_status_changed: bool,
+    /// A resource was stopped because it reached the restart limit (RUN-033).
+    pub restart_limit_reached: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -66,6 +70,8 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             server_backup: m.server_backup,
             docker_cleanup: m.docker_cleanup,
             server_threshold: m.server_threshold,
+            container_status_changed: m.container_status_changed,
+            restart_limit_reached: m.restart_limit_reached,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -149,6 +155,12 @@ pub struct CreateNotificationRequest {
     #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub server_threshold: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    pub container_status_changed: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    pub restart_limit_reached: bool,
 }
 
 /// New channels get every event. A channel that silently receives nothing is a
@@ -177,6 +189,10 @@ pub struct EventFlags {
     pub docker_cleanup: Option<bool>,
     /// Server threshold crossed.
     pub server_threshold: Option<bool>,
+    /// A resource's live status changed (RUN-032).
+    pub container_status_changed: Option<bool>,
+    /// A resource was stopped by the restart limit (RUN-033).
+    pub restart_limit_reached: Option<bool>,
 }
 
 /// Apply the event choices a channel was created with.
@@ -212,6 +228,12 @@ async fn apply_event_flags(
     }
     if let Some(v) = events.server_threshold {
         active.server_threshold = sea_orm::Set(v);
+    }
+    if let Some(v) = events.container_status_changed {
+        active.container_status_changed = sea_orm::Set(v);
+    }
+    if let Some(v) = events.restart_limit_reached {
+        active.restart_limit_reached = sea_orm::Set(v);
     }
     Ok(sea_orm::ActiveModelTrait::update(active, &state.db).await?)
 }
@@ -272,6 +294,8 @@ pub async fn create_notification(
             server_backup: Set(body.server_backup),
             docker_cleanup: Set(body.docker_cleanup),
             server_threshold: Set(body.server_threshold),
+            container_status_changed: Set(body.container_status_changed),
+            restart_limit_reached: Set(body.restart_limit_reached),
             notification_type: Set(notification_type),
             created_at: Set(now.clone()),
             updated_at: Set(now),
@@ -326,6 +350,8 @@ pub struct UpdateNotificationRequest {
     pub server_backup: Option<bool>,
     pub docker_cleanup: Option<bool>,
     pub server_threshold: Option<bool>,
+    pub container_status_changed: Option<bool>,
+    pub restart_limit_reached: Option<bool>,
 }
 
 /// Update a notification by ID.
@@ -371,6 +397,12 @@ pub async fn update_notification(
     }
     if let Some(server_threshold) = body.server_threshold {
         active.server_threshold = Set(server_threshold);
+    }
+    if let Some(container_status_changed) = body.container_status_changed {
+        active.container_status_changed = Set(container_status_changed);
+    }
+    if let Some(restart_limit_reached) = body.restart_limit_reached {
+        active.restart_limit_reached = Set(restart_limit_reached);
     }
 
     let updated = oxploy_infra::db::services::infra::update_notification(&state.db, active).await?;
@@ -636,7 +668,8 @@ pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiE
         "events": [
             "app_build_error", "database_backup", "volume_backup",
             "server_threshold", "docker_cleanup", "build_success",
-            "server_backup", "server_restart"
+            "server_backup", "server_restart", "container_status_changed",
+            "restart_limit_reached"
         ]
     })))
 }
@@ -2284,6 +2317,8 @@ mod tests {
             server_backup: false,
             docker_cleanup: true,
             server_threshold: false,
+            container_status_changed: false,
+            restart_limit_reached: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
         };
@@ -2323,6 +2358,8 @@ mod tests {
             server_backup: false,
             docker_cleanup: false,
             server_threshold: false,
+            container_status_changed: false,
+            restart_limit_reached: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };

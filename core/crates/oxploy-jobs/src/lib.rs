@@ -4,6 +4,7 @@
 
 pub mod backup;
 pub mod build;
+pub mod build_resource;
 pub mod cancel;
 pub mod catchup;
 pub mod cleanup;

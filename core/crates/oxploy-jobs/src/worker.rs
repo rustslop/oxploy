@@ -27,13 +27,13 @@ use tracing::{error, info, warn};
 
 use crate::cancel::CancelScope;
 use crate::job::{
-    BackupJob, CleanupJob, ComposeDeployJob, DatabaseDeployJob, DatabaseRestoreType, DeployJob,
-    ResourceTransferJob, RestoreJob, VolumeRestoreJob, WebServerRestoreJob,
+    BackupJob, BuildJob, CleanupJob, ComposeDeployJob, DatabaseDeployJob, DatabaseRestoreType,
+    DeployJob, ResourceTransferJob, RestoreJob, VolumeRestoreJob, WebServerRestoreJob,
 };
 use crate::queue::{JobHandler, JobOutput, Ran, Worker};
 use crate::{
-    JobError, JobResult, backup, cleanup, db_deploy, dependencies, deploy, restore, secrets,
-    transfer,
+    JobError, JobResult, backup, build_resource, cleanup, db_deploy, dependencies, deploy, restore,
+    secrets, transfer,
 };
 
 /// Default polling interval when the queue has no claimable jobs.
@@ -219,6 +219,13 @@ impl QueueDispatcher {
                         JobError::Other(format!("invalid resource_transfer payload: {e}"))
                     })?;
                 Ok(output(Box::pin(transfer::run_resource_transfer(db, payload, cancel)).await?)?)
+            }
+            JobKind::Build => {
+                let payload: BuildJob = serde_json::from_value(job.payload.clone())
+                    .map_err(|e| JobError::Other(format!("invalid build payload: {e}")))?;
+                Ok(output(
+                    Box::pin(build_resource::run_build(db, &job.id, payload, cancel)).await?,
+                )?)
             }
         }
     }

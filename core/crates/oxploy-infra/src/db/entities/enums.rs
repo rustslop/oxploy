@@ -404,6 +404,9 @@ pub enum JobKind {
     /// `oxploy_jobs::job::ResourceTransferJob`.
     #[sea_orm(string_value = "resource_transfer")]
     ResourceTransfer,
+    /// A run of a `build` resource: `oxploy_jobs::job::BuildJob`.
+    #[sea_orm(string_value = "build")]
+    Build,
 }
 
 impl JobKind {
@@ -420,6 +423,7 @@ impl JobKind {
             Self::WebServerRestore => "web_server_restore",
             Self::Cleanup => "cleanup",
             Self::ResourceTransfer => "resource_transfer",
+            Self::Build => "build",
         }
     }
 }

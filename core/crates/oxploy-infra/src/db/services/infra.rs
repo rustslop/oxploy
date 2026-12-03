@@ -2949,3 +2949,40 @@ pub async fn set_resource_transfer_copied_volumes(
         .await?;
     Ok(())
 }
+
+// ===========================================================================
+// Builds as a resource (P05.S13)
+// ===========================================================================
+
+/// The build with that id.
+#[instrument(skip(db), fields(build_id = %id))]
+pub async fn find_build_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<crate::db::entities::build::Model>, DbErr> {
+    crate::db::entities::build::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// Every build, by name; only those of `environment_id` when it is given.
+pub async fn find_builds(
+    db: &DatabaseConnection,
+    environment_id: Option<&str>,
+) -> Result<Vec<crate::db::entities::build::Model>, DbErr> {
+    use sea_orm::QueryOrder;
+
+    let mut query = crate::db::entities::build::Entity::find();
+    if let Some(environment_id) = environment_id {
+        query = query.filter(crate::db::entities::build::Column::EnvironmentId.eq(environment_id));
+    }
+    query.order_by_asc(crate::db::entities::build::Column::Name).all(db).await
+}
+
+/// How many applications follow the build, deploying its newest version.
+pub async fn count_build_followers(db: &DatabaseConnection, build_id: &str) -> Result<u64, DbErr> {
+    use sea_orm::PaginatorTrait;
+
+    crate::db::entities::application::Entity::find()
+        .filter(crate::db::entities::application::Column::BuildId.eq(build_id))
+        .count(db)
+        .await
+}

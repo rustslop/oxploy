@@ -134,6 +134,9 @@ pub struct ApplicationResponse {
     pub image_update_mode: String,
     /// The digest of the image tag as the last check saw it (APP-020).
     pub image_digest: Option<String>,
+    /// The build this application follows (BLD-021): its deploys take the
+    /// build's newest version and build nothing.
+    pub build_id: Option<String>,
     pub cancel_superseded: String,
     pub created_at: String,
     pub updated_at: String,
@@ -239,6 +242,7 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             post_deploy_container: m.post_deploy_container,
             image_update_mode: m.image_update_mode,
             image_digest: m.image_digest,
+            build_id: m.build_id,
             cancel_superseded: m.cancel_superseded.to_string(),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
@@ -467,6 +471,9 @@ pub struct CreateApplicationRequest {
     pub rollback_active: Option<bool>,
     #[garde(skip)]
     pub rollback_registry_id: Option<String>,
+    /// The build this application follows (BLD-021), when it follows one.
+    #[garde(skip)]
+    pub build_id: Option<String>,
     #[garde(skip)]
     pub build_secrets: Option<String>,
     #[garde(skip)]
@@ -603,6 +610,25 @@ async fn validate_rollback_registry_id(
             fields: std::collections::HashMap::from([(
                 "rollback_registry_id".to_owned(),
                 vec![format!("registry {reg_id} not found")],
+            )]),
+        });
+    }
+    Ok(())
+}
+
+/// Validate that `build_id`, when provided and non-empty, names a build that
+/// exists, else 422.
+async fn validate_build_id(
+    db: &sea_orm::DatabaseConnection,
+    build_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(id) = build_id.map(str::trim).filter(|s| !s.is_empty())
+        && oxploy_infra::db::services::infra::find_build_by_id(db, id).await?.is_none()
+    {
+        return Err(ApiError::Validation {
+            fields: std::collections::HashMap::from([(
+                "build_id".to_owned(),
+                vec![format!("build {id} not found")],
             )]),
         });
     }
@@ -1792,6 +1818,11 @@ pub async fn create_application(
         validate_rollback_registry_id(&state.db, normalized.as_deref()).await?;
         active.rollback_registry_id = Set(normalized);
     }
+    if let Some(build_id) = body.build_id {
+        let normalized = crate::routers::proxy_sync::non_empty(build_id);
+        validate_build_id(&state.db, normalized.as_deref()).await?;
+        active.build_id = Set(normalized);
+    }
     if let Some(build_secrets) = body.build_secrets {
         active.build_secrets = Set(Some(build_secrets));
     }
@@ -1895,6 +1926,10 @@ pub struct UpdateApplicationRequest {
     #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
     #[garde(skip)]
     pub rollback_registry_id: Option<Option<String>>,
+    /// The build this application follows (BLD-021); `null` stops following.
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub build_id: Option<Option<String>>,
     /// Container command (entrypoint override, parsed with shell-word rules).
     #[garde(skip)]
     pub command: Option<String>,
@@ -2380,6 +2415,11 @@ pub async fn update_application(
         let normalized = rollback_registry_id.and_then(crate::routers::proxy_sync::non_empty);
         validate_rollback_registry_id(&state.db, normalized.as_deref()).await?;
         active.rollback_registry_id = Set(normalized);
+    }
+    if let Some(build_id) = body.build_id {
+        let normalized = build_id.and_then(crate::routers::proxy_sync::non_empty);
+        validate_build_id(&state.db, normalized.as_deref()).await?;
+        active.build_id = Set(normalized);
     }
     if let Some(build_secrets) = body.build_secrets {
         active.build_secrets = Set(Some(build_secrets));
@@ -5396,6 +5436,7 @@ mod tests {
             post_deploy_container: None,
             image_update_mode: "off".to_string(),
             image_digest: None,
+            build_id: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -5504,6 +5545,7 @@ mod tests {
             post_deploy_container: None,
             image_update_mode: "off".to_string(),
             image_digest: None,
+            build_id: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
@@ -5603,6 +5645,7 @@ mod tests {
             post_deploy_container: None,
             image_update_mode: "off".to_string(),
             image_digest: None,
+            build_id: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -5710,6 +5753,7 @@ mod tests {
             post_deploy_container: None,
             image_update_mode: "off".to_string(),
             image_digest: None,
+            build_id: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -6444,6 +6488,7 @@ mod tests {
             post_deploy_container: None,
             image_update_mode: "off".to_string(),
             image_digest: None,
+            build_id: None,
             cancel_superseded: "never".to_string(),
             updated_at: String::new(),
         };
@@ -6548,6 +6593,7 @@ mod tests {
             post_deploy_container: None,
             image_update_mode: "off".to_string(),
             image_digest: None,
+            build_id: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };

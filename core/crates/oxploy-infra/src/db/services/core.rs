@@ -503,6 +503,7 @@ pub async fn create_application(
         post_deploy_container: Set(None),
         image_update_mode: Set("off".to_owned()),
         image_digest: Set(None),
+        build_id: Set(None),
     };
 
     model.insert(db).await

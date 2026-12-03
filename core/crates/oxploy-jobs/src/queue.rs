@@ -212,6 +212,7 @@ fn target_of(kind: JobKind, payload: &serde_json::Value) -> Option<String> {
             let head = text(payload, "operation").unwrap_or("transfer");
             named(head, app_name.or_else(|| text(payload, "transfer_id")))
         }
+        JobKind::Build => named("build", text(payload, "build_name")),
     }
 }
 
@@ -313,7 +314,7 @@ async fn count_active_builds<C: ConnectionTrait>(
 ) -> Result<u64, QueueError> {
     let mut query = job::Entity::find()
         .filter(job::Column::Status.is_in([JobStatus::Running, JobStatus::CancelRequested]))
-        .filter(job::Column::Kind.is_in([JobKind::Deploy, JobKind::ComposeDeploy]));
+        .filter(job::Column::Kind.is_in([JobKind::Deploy, JobKind::ComposeDeploy, JobKind::Build]));
     query = match server_id.filter(|sid| !sid.is_empty()) {
         Some(sid) => query.filter(job::Column::ServerId.eq(sid)),
         None => query.filter(job::Column::ServerId.is_null()),
@@ -327,7 +328,7 @@ async fn count_queued_builds<C: ConnectionTrait>(
 ) -> Result<u64, QueueError> {
     let mut query = job::Entity::find()
         .filter(job::Column::Status.eq(JobStatus::Queued))
-        .filter(job::Column::Kind.is_in([JobKind::Deploy, JobKind::ComposeDeploy]));
+        .filter(job::Column::Kind.is_in([JobKind::Deploy, JobKind::ComposeDeploy, JobKind::Build]));
     query = match server_id.filter(|sid| !sid.is_empty()) {
         Some(sid) => query.filter(job::Column::ServerId.eq(sid)),
         None => query.filter(job::Column::ServerId.is_null()),

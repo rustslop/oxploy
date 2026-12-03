@@ -143,6 +143,7 @@ async fn build_dockerfile(
         build_dir.to_string_lossy().as_ref(),
         injected_file.as_deref(),
     );
+    let args = if ctx.is_multi_platform() { buildx_args(ctx, args) } else { args };
     debug_log(ctx, &format!("docker {}", redact_cli_args(&args))).await;
 
     // Registry auth (judge round 8, finding 2): `docker login` into a
@@ -205,6 +206,30 @@ async fn build_dockerfile(
     info!(tag = %tag, "Dockerfile build completed");
 
     Ok(BuildOutput { image_tag: tag.clone(), size_bytes: None })
+}
+
+/// Turn the `docker build` arguments of a Dockerfile or static build into
+/// those of the `docker buildx build` that builds for several platforms
+/// (BLD-019) and pushes as it builds.
+///
+/// `args` starts `build -t <tag>`, followed by the options and the context.
+/// An image for several platforms is a manifest list, which the daemon's
+/// image store does not take: it can only go to a registry, so the result is
+/// never loaded and every tag of the build goes on the one command.
+fn buildx_args(ctx: &BuildContext, args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len() + 6 + 2 * ctx.image_tags.len());
+    out.push("buildx".to_owned());
+    out.push("build".to_owned());
+    out.push("--platform".to_owned());
+    out.push(ctx.platforms.join(","));
+    out.push("--push".to_owned());
+    for tag in &ctx.image_tags {
+        out.push("-t".to_owned());
+        out.push(tag.clone());
+    }
+    // Past `build` and its one `-t <tag>`: the options, and the context.
+    out.extend(args.into_iter().skip(3));
+    out
 }
 
 /// Resolve the Docker build context path relative to `build_dir`.
@@ -638,6 +663,8 @@ async fn build_nixpacks(
                 source_commit: None,
                 inject_build_args_to_dockerfile: false,
                 is_debug_enabled: ctx.is_debug_enabled,
+                image_tags: ctx.image_tags.clone(),
+                platforms: ctx.platforms.clone(),
             };
             // Static phase uses the SAME docker client (and therefore the
             // same daemon / build server) as the nixpacks phase — errors
@@ -802,6 +829,7 @@ async fn build_static(
         args.push("--progress=plain".to_owned());
     }
     args.push(build_dir.to_string_lossy().into_owned());
+    let args = if ctx.is_multi_platform() { buildx_args(ctx, args) } else { args };
 
     debug_log(ctx, &format!("static image: {static_image} ({server_kind:?})")).await;
     debug_log(ctx, &format!("generated static Dockerfile:\n{dockerfile_content}")).await;
@@ -1090,7 +1118,9 @@ fn railpack_prepare_args(
 /// The frontend is chosen with the `BUILDKIT_SYNTAX` build argument, which
 /// BuildKit reads when the file it builds from names none itself, and a
 /// plan is plain JSON. `--load` puts the result in the daemon's image store,
-/// as the `docker build` of a Dockerfile does.
+/// as the `docker build` of a Dockerfile does. A build for several platforms
+/// has no single image to load: it names its platforms and pushes every tag
+/// as it builds, to a registry.
 fn railpack_build_args(
     ctx: &BuildContext,
     plan_path: &Path,
@@ -1099,19 +1129,24 @@ fn railpack_build_args(
     env_vars: &HashMap<String, String>,
     secrets: &[(String, String)],
 ) -> Vec<String> {
-    let mut args = vec![
-        "buildx".to_owned(),
-        "build".to_owned(),
-        "--load".to_owned(),
-        "-t".to_owned(),
-        ctx.image_tag.clone(),
+    let mut args = Vec::with_capacity(16 + 2 * ctx.image_tags.len());
+    args.extend(["buildx".to_owned(), "build".to_owned()]);
+    if ctx.is_multi_platform() {
+        args.extend(["--platform".to_owned(), ctx.platforms.join(","), "--push".to_owned()]);
+        for tag in &ctx.image_tags {
+            args.extend(["-t".to_owned(), tag.clone()]);
+        }
+    } else {
+        args.extend(["--load".to_owned(), "-t".to_owned(), ctx.image_tag.clone()]);
+    }
+    args.extend([
         "--build-arg".to_owned(),
         format!("BUILDKIT_SYNTAX={frontend}"),
         "-f".to_owned(),
         plan_path.to_string_lossy().into_owned(),
         "--build-arg".to_owned(),
         format!("secrets-hash={}", secrets_hash(env_vars)),
-    ];
+    ]);
 
     if ctx.is_debug_enabled {
         args.push("--progress=plain".to_owned());
@@ -1717,6 +1752,8 @@ mod tests {
             source_commit: None,
             inject_build_args_to_dockerfile: true,
             is_debug_enabled: false,
+            image_tags: vec!["localhost:5000/test-app:abc".to_owned()],
+            platforms: Vec::new(),
         }
     }
 

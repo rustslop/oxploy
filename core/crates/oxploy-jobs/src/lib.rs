@@ -10,6 +10,7 @@ pub mod cleanup;
 pub mod compose_builder;
 pub mod concurrency;
 pub mod db_deploy;
+pub mod dependencies;
 pub mod deploy;
 mod deploy_hooks;
 pub mod job;

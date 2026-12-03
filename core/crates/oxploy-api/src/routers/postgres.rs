@@ -241,13 +241,41 @@ pub(crate) async fn enqueue_database_deploy(
         data_dir: state.config.data_dir.clone(),
         log_path,
     };
+    let db_service_kind = match database_type {
+        oxploy_jobs::job::DatabaseDeployType::Postgres => {
+            oxploy_domain::service_dependency::ServiceKind::Postgres
+        }
+        oxploy_jobs::job::DatabaseDeployType::Mysql => {
+            oxploy_domain::service_dependency::ServiceKind::Mysql
+        }
+        oxploy_jobs::job::DatabaseDeployType::Mariadb => {
+            oxploy_domain::service_dependency::ServiceKind::Mariadb
+        }
+        oxploy_jobs::job::DatabaseDeployType::Mongo => {
+            oxploy_domain::service_dependency::ServiceKind::Mongo
+        }
+        oxploy_jobs::job::DatabaseDeployType::Redis => {
+            oxploy_domain::service_dependency::ServiceKind::Redis
+        }
+        oxploy_jobs::job::DatabaseDeployType::Libsql => {
+            oxploy_domain::service_dependency::ServiceKind::Libsql
+        }
+    };
+    let cascade = oxploy_jobs::dependencies::dependents_of(
+        &state.db,
+        &oxploy_domain::service_dependency::ServiceRef::new(db_service_kind, database_id),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("failed to resolve service dependencies: {e}")))?;
+
     let new_job = oxploy_jobs::queue::NewJob::new(
         oxploy_infra::db::entities::enums::JobKind::DatabaseDeploy,
         &payload,
         server_id.as_deref(),
         actor,
     )
-    .map_err(ApiError::from)?;
+    .map_err(ApiError::from)?
+    .with_cascade(&cascade);
     let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
     tx.commit().await?;
 

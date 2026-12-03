@@ -1407,6 +1407,7 @@ pub async fn find_all_postgres(db: &DatabaseConnection) -> Result<Vec<postgres::
 
 #[instrument(skip(db), fields(postgres_id = %id))]
 pub async fn delete_postgres(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "postgres", id).await?;
     postgres::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1527,6 +1528,7 @@ pub async fn find_all_mysql(db: &DatabaseConnection) -> Result<Vec<mysql::Model>
 
 #[instrument(skip(db), fields(mysql_id = %id))]
 pub async fn delete_mysql(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "mysql", id).await?;
     mysql::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1647,6 +1649,7 @@ pub async fn find_all_mariadb(db: &DatabaseConnection) -> Result<Vec<mariadb::Mo
 
 #[instrument(skip(db), fields(mariadb_id = %id))]
 pub async fn delete_mariadb(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "mariadb", id).await?;
     mariadb::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1764,6 +1767,7 @@ pub async fn find_all_mongo(db: &DatabaseConnection) -> Result<Vec<mongo::Model>
 
 #[instrument(skip(db), fields(mongo_id = %id))]
 pub async fn delete_mongo(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "mongo", id).await?;
     mongo::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1878,6 +1882,7 @@ pub async fn find_all_redis(db: &DatabaseConnection) -> Result<Vec<redis::Model>
 
 #[instrument(skip(db), fields(redis_id = %id))]
 pub async fn delete_redis(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "redis", id).await?;
     redis::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1998,6 +2003,7 @@ pub async fn find_all_libsql(db: &DatabaseConnection) -> Result<Vec<libsql::Mode
 
 #[instrument(skip(db), fields(libsql_id = %id))]
 pub async fn delete_libsql(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "libsql", id).await?;
     libsql::Entity::delete_by_id(id).exec(db).await
 }
 

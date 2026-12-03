@@ -31,7 +31,9 @@ use crate::job::{
     ResourceTransferJob, RestoreJob, VolumeRestoreJob, WebServerRestoreJob,
 };
 use crate::queue::{JobHandler, JobOutput, Ran, Worker};
-use crate::{JobError, JobResult, backup, cleanup, db_deploy, deploy, restore, secrets, transfer};
+use crate::{
+    JobError, JobResult, backup, cleanup, db_deploy, dependencies, deploy, restore, secrets, transfer,
+};
 
 /// Default polling interval when the queue has no claimable jobs.
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -88,7 +90,24 @@ impl JobHandler for QueueDispatcher {
 }
 
 impl QueueDispatcher {
+    /// The job, and then what it leads to: a deploy that ended well queues
+    /// the next service of the dependency cascade it carries (APP-022). That
+    /// is a deploy of its own, so a failure to queue it neither fails nor
+    /// undoes the one that ran.
     async fn run_job(
+        &self,
+        db: &DatabaseConnection,
+        job: &job::Model,
+        cancel: &CancelScope,
+    ) -> JobResult<JobOutput> {
+        let result = self.run_kind(db, job, cancel).await;
+        if result.is_ok() && let Err(e) = dependencies::continue_cascade(db, job).await {
+            dependencies::report_cascade_failure(job, &e);
+        }
+        result
+    }
+
+    async fn run_kind(
         &self,
         db: &DatabaseConnection,
         job: &job::Model,

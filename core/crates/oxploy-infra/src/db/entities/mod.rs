@@ -63,6 +63,7 @@ pub mod schedule;
 pub mod scim_provider;
 pub mod security;
 pub mod server;
+pub mod service_dependency;
 pub mod session;
 pub mod slack;
 pub mod ssh_key;

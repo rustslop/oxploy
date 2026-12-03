@@ -17,6 +17,7 @@ pub mod certificate;
 pub mod cluster;
 pub mod compose;
 pub mod custom_role;
+pub mod dependencies;
 pub mod deployment;
 pub mod destination;
 pub mod dns_provider;
@@ -229,6 +230,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(project::delete_project),
         )
         .route("/projects/{id}/duplicate", post(project::duplicate_project))
+        .route(
+            "/projects/{id}/dependencies",
+            get(dependencies::list_project).post(dependencies::add),
+        )
+        .route("/projects/{id}/dependencies/{dependency_id}", delete(dependencies::remove))
         .route("/projects/{id}/home-stats", get(project::project_home_stats))
         .route("/projects/search", get(project::search_projects))
         .route("/projects/onboarding/status", get(project::get_onboarding_status))
@@ -336,6 +342,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/move", post(application::move_application))
         .route("/applications/{id}/clone", post(transfer::clone_application))
         .route("/applications/{id}/move-server", post(transfer::move_application_server))
+        .route(
+            "/applications/{id}/dependencies",
+            get(dependencies::list_application).post(dependencies::add_application),
+        )
+        .route(
+            "/applications/{id}/dependencies/{dependency_id}",
+            delete(dependencies::remove_application),
+        )
         // One-click nginx demo (apps-builds task 12)
         .route("/applications/nginx-quickstart", post(application::deploy_nginx_quickstart))
         .route("/applications/adopt", post(adopt::adopt_container))
@@ -382,6 +396,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/move", post(compose::move_compose))
         .route("/compose/{id}/clone", post(transfer::clone_compose))
         .route("/compose/{id}/move-server", post(transfer::move_compose_server))
+        .route(
+            "/compose/{id}/dependencies",
+            get(dependencies::list_compose).post(dependencies::add_compose),
+        )
+        .route(
+            "/compose/{id}/dependencies/{dependency_id}",
+            delete(dependencies::remove_compose),
+        )
         .route("/compose/{id}/load-services", get(compose::load_services))
         .route("/compose/{id}/load-mounts", get(compose::load_mounts_by_service))
         .route("/compose/{id}/fetch-source-type", get(compose::fetch_source_type))

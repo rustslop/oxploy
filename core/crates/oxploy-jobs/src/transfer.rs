@@ -1672,7 +1672,7 @@ async fn set_resource_status(
     Ok(())
 }
 
-async fn build_application_deploy_job(
+pub(crate) async fn build_application_deploy_job(
     db: &DatabaseConnection,
     app: &application::Model,
     deployment_id: String,
@@ -1968,7 +1968,7 @@ const fn to_service_type(kind: TransferResourceKind) -> ServiceType {
     }
 }
 
-const fn to_database_deploy_type(kind: TransferResourceKind) -> Option<DatabaseDeployType> {
+pub(crate) const fn to_database_deploy_type(kind: TransferResourceKind) -> Option<DatabaseDeployType> {
     match kind {
         TransferResourceKind::Postgres => Some(DatabaseDeployType::Postgres),
         TransferResourceKind::Mysql => Some(DatabaseDeployType::Mysql),

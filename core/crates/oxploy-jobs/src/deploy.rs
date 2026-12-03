@@ -624,8 +624,7 @@ async fn run_application_deploy_with_contexts(
 
     let (build_output, snapshot_mounts, snapshot_ports) = if let Some(restore) = rollback_restore {
         cancel.check()?;
-        let version_label =
-            restore.version.map_or_else(|| "?".to_owned(), |v| format!("v{v}"));
+        let version_label = restore.version.map_or_else(|| "?".to_owned(), |v| format!("v{v}"));
         append_log(
             &Some(job.log_path.clone()),
             &format!(
@@ -644,7 +643,10 @@ async fn run_application_deploy_with_contexts(
         } else {
             append_log(
                 &Some(job.log_path.clone()),
-                &format!("Rollback image {} not found locally; pulling from registry", restore.image),
+                &format!(
+                    "Rollback image {} not found locally; pulling from registry",
+                    restore.image
+                ),
             )
             .await;
             pull_image_on_server(server_ctx, &restore.image, registry_auth, &job.log_path, cancel)
@@ -658,165 +660,170 @@ async fn run_application_deploy_with_contexts(
         )
     } else {
         let output = match source_type {
-        "docker" => {
-            // For pre-built images, resolve the application's `docker_image`
-            // verbatim (run-2 finding 10): docker-source pulls are never
-            // invented from the local-registry tag — that prefix is reserved
-            // for images BUILT locally by the dockerfile/nixpacks paths.
-            // A docker-source application without an image fails fast with a
-            // clear error instead of pulling a nonexistent
-            // `localhost:5000/{app}:{deploymentId}` reference.
-            let image = resolve_docker_source_image(
-                job.docker_image.as_deref(),
-                app.docker_image.as_deref(),
-                &job.app_name,
-            )?;
-            let image = normalize_docker_image_tag(&image);
-            append_log(&Some(job.log_path.clone()), &format!("Deploying pre-built image {image}"))
-                .await;
-            cancel.check()?;
-            deploy_docker_image(server_ctx, registry_auth, &job.log_path, &image, cancel).await?
-        }
-        _ => {
-            cancel.check()?;
-            let (
-                build_dir,
-                effective_build_type,
-                effective_dockerfile,
-                effective_context_path,
-                source_commit,
-            ) = if source_type == "dockerfile" {
-                let build_dir = prepare_inline_dockerfile(
-                    &job.deployment_id,
-                    app.dockerfile_content.as_deref(),
-                    cancel,
-                )
-                .await?;
-                cancel.check()?;
+            "docker" => {
+                // For pre-built images, resolve the application's `docker_image`
+                // verbatim (run-2 finding 10): docker-source pulls are never
+                // invented from the local-registry tag — that prefix is reserved
+                // for images BUILT locally by the dockerfile/nixpacks paths.
+                // A docker-source application without an image fails fast with a
+                // clear error instead of pulling a nonexistent
+                // `localhost:5000/{app}:{deploymentId}` reference.
+                let image = resolve_docker_source_image(
+                    job.docker_image.as_deref(),
+                    app.docker_image.as_deref(),
+                    &job.app_name,
+                )?;
+                let image = normalize_docker_image_tag(&image);
                 append_log(
                     &Some(job.log_path.clone()),
-                    &format!("Prepared inline Dockerfile in {}", build_dir.display()),
+                    &format!("Deploying pre-built image {image}"),
                 )
                 .await;
-                (build_dir, BuildType::Dockerfile, Some("Dockerfile".to_owned()), None, None)
-            } else if source_type == "drop" {
-                let build_dir = prepare_uploaded_source(&job, cancel).await?;
                 cancel.check()?;
-                append_log(
-                    &Some(job.log_path.clone()),
-                    &format!("Extracted uploaded archive to {}", build_dir.display()),
-                )
-                .await;
-                (
+                deploy_docker_image(server_ctx, registry_auth, &job.log_path, &image, cancel)
+                    .await?
+            }
+            _ => {
+                cancel.check()?;
+                let (
                     build_dir,
-                    job.build_type,
-                    job.dockerfile.clone(),
-                    app.docker_context_path.clone(),
-                    None,
-                )
-            } else {
-                // For git/github/gitlab/bitbucket/gitea sources: clone + build
-                let prepared = clone_and_prepare(&job, ssh_key_path, cancel).await?;
-                // A clone in a blocking thread cannot be interrupted; it is
-                // waited for, so the directory it writes is complete when it is
-                // removed.
-                cancel.check()?;
-                append_log(
-                    &Some(job.log_path.clone()),
-                    &format!("Cloned repository to {}", prepared.build_dir.display()),
-                )
-                .await;
+                    effective_build_type,
+                    effective_dockerfile,
+                    effective_context_path,
+                    source_commit,
+                ) = if source_type == "dockerfile" {
+                    let build_dir = prepare_inline_dockerfile(
+                        &job.deployment_id,
+                        app.dockerfile_content.as_deref(),
+                        cancel,
+                    )
+                    .await?;
+                    cancel.check()?;
+                    append_log(
+                        &Some(job.log_path.clone()),
+                        &format!("Prepared inline Dockerfile in {}", build_dir.display()),
+                    )
+                    .await;
+                    (build_dir, BuildType::Dockerfile, Some("Dockerfile".to_owned()), None, None)
+                } else if source_type == "drop" {
+                    let build_dir = prepare_uploaded_source(&job, cancel).await?;
+                    cancel.check()?;
+                    append_log(
+                        &Some(job.log_path.clone()),
+                        &format!("Extracted uploaded archive to {}", build_dir.display()),
+                    )
+                    .await;
+                    (
+                        build_dir,
+                        job.build_type,
+                        job.dockerfile.clone(),
+                        app.docker_context_path.clone(),
+                        None,
+                    )
+                } else {
+                    // For git/github/gitlab/bitbucket/gitea sources: clone + build
+                    let prepared = clone_and_prepare(&job, ssh_key_path, cancel).await?;
+                    // A clone in a blocking thread cannot be interrupted; it is
+                    // waited for, so the directory it writes is complete when it is
+                    // removed.
+                    cancel.check()?;
+                    append_log(
+                        &Some(job.log_path.clone()),
+                        &format!("Cloned repository to {}", prepared.build_dir.display()),
+                    )
+                    .await;
 
-                // Apply enabled patches (file create/update/delete) to the cloned repo
-                // before building, so patched files are picked up during the build.
-                match apply_patches(&prepared.build_dir, db, &job.application_id).await {
-                    Ok(applied) if applied > 0 => {
-                        append_log(
-                            &Some(job.log_path.clone()),
-                            &format!("Applied {applied} patch(es) to build directory"),
-                        )
-                        .await;
+                    // Apply enabled patches (file create/update/delete) to the cloned repo
+                    // before building, so patched files are picked up during the build.
+                    match apply_patches(&prepared.build_dir, db, &job.application_id).await {
+                        Ok(applied) if applied > 0 => {
+                            append_log(
+                                &Some(job.log_path.clone()),
+                                &format!("Applied {applied} patch(es) to build directory"),
+                            )
+                            .await;
+                        }
+                        Ok(_) => {} // no patches to apply
+                        Err(e) => {
+                            warn!(error = %e, "failed to apply patches, aborting deployment");
+                            return Err(JobError::Infra(e));
+                        }
                     }
-                    Ok(_) => {} // no patches to apply
-                    Err(e) => {
-                        warn!(error = %e, "failed to apply patches, aborting deployment");
-                        return Err(JobError::Infra(e));
-                    }
+
+                    let source_commit =
+                        app.include_source_commit_in_build.then_some(prepared.commit_sha).flatten();
+                    (
+                        prepared.build_dir,
+                        job.build_type,
+                        job.dockerfile.clone(),
+                        app.docker_context_path.clone(),
+                        source_commit,
+                    )
+                };
+
+                let build_ctx = BuildContext {
+                    build_type: effective_build_type,
+                    app_name: job.app_name.clone(),
+                    deployment_id: job.deployment_id.clone(),
+                    image_tag: image_tag.to_owned(),
+                    build_dir,
+                    dockerfile: effective_dockerfile,
+                    docker_build_stage: job.docker_build_stage.clone(),
+                    build_args: job.build_args.clone(),
+                    build_secrets: job.build_secrets.clone(),
+                    env_vars: env_vars.clone(),
+                    publish_directory: app.publish_directory.clone(),
+                    log_path: Some(job.log_path.clone()),
+                    registry_auth: registry_auth.cloned(),
+                    docker_context_path: effective_context_path,
+                    is_static_spa: app.is_static_spa.unwrap_or(false),
+                    clean_cache: app.clean_cache.unwrap_or(false)
+                        || job.clean_cache.unwrap_or(false),
+                    create_env_file: app.create_env_file,
+                    railpack_version: app.railpack_version.clone(),
+                    heroku_version: app.heroku_version.clone(),
+                    install_command: app.install_command.clone(),
+                    build_command: app.build_command.clone(),
+                    start_command: app.start_command.clone(),
+                    static_image: app.static_image.clone(),
+                    custom_nginx_configuration: app.custom_nginx_configuration.clone(),
+                    source_commit,
+                    inject_build_args_to_dockerfile: app.inject_build_args_to_dockerfile,
+                    is_debug_enabled: app.is_debug_enabled,
+                };
+                let output =
+                    build::dispatch_build(effective_build_ctx.docker(), &build_ctx, cancel).await?;
+                cancel.check()?;
+
+                // Push the built image from the build server whenever build and
+                // target servers differ OR a valid registry is configured.
+                if servers_differ || registry_auth.is_some_and(RegistryAuth::is_valid) {
+                    push_image_on_server(
+                        effective_build_ctx,
+                        &output.image_tag,
+                        registry_auth,
+                        &job.log_path,
+                        cancel,
+                    )
+                    .await?;
                 }
 
-                let source_commit =
-                    app.include_source_commit_in_build.then_some(prepared.commit_sha).flatten();
-                (
-                    prepared.build_dir,
-                    job.build_type,
-                    job.dockerfile.clone(),
-                    app.docker_context_path.clone(),
-                    source_commit,
-                )
-            };
+                // When build and target servers differ, authenticate and pull the
+                // pushed image onto the target server before updating the service.
+                if servers_differ {
+                    pull_image_on_server(
+                        server_ctx,
+                        &output.image_tag,
+                        registry_auth,
+                        &job.log_path,
+                        cancel,
+                    )
+                    .await?;
+                }
 
-            let build_ctx = BuildContext {
-                build_type: effective_build_type,
-                app_name: job.app_name.clone(),
-                deployment_id: job.deployment_id.clone(),
-                image_tag: image_tag.to_owned(),
-                build_dir,
-                dockerfile: effective_dockerfile,
-                docker_build_stage: job.docker_build_stage.clone(),
-                build_args: job.build_args.clone(),
-                build_secrets: job.build_secrets.clone(),
-                env_vars: env_vars.clone(),
-                publish_directory: app.publish_directory.clone(),
-                log_path: Some(job.log_path.clone()),
-                registry_auth: registry_auth.cloned(),
-                docker_context_path: effective_context_path,
-                is_static_spa: app.is_static_spa.unwrap_or(false),
-                clean_cache: app.clean_cache.unwrap_or(false) || job.clean_cache.unwrap_or(false),
-                create_env_file: app.create_env_file,
-                railpack_version: app.railpack_version.clone(),
-                heroku_version: app.heroku_version.clone(),
-                install_command: app.install_command.clone(),
-                build_command: app.build_command.clone(),
-                start_command: app.start_command.clone(),
-                static_image: app.static_image.clone(),
-                custom_nginx_configuration: app.custom_nginx_configuration.clone(),
-                source_commit,
-                inject_build_args_to_dockerfile: app.inject_build_args_to_dockerfile,
-                is_debug_enabled: app.is_debug_enabled,
-            };
-            let output =
-                build::dispatch_build(effective_build_ctx.docker(), &build_ctx, cancel).await?;
-            cancel.check()?;
-
-            // Push the built image from the build server whenever build and
-            // target servers differ OR a valid registry is configured.
-            if servers_differ || registry_auth.is_some_and(RegistryAuth::is_valid) {
-                push_image_on_server(
-                    effective_build_ctx,
-                    &output.image_tag,
-                    registry_auth,
-                    &job.log_path,
-                    cancel,
-                )
-                .await?;
+                output
             }
-
-            // When build and target servers differ, authenticate and pull the
-            // pushed image onto the target server before updating the service.
-            if servers_differ {
-                pull_image_on_server(
-                    server_ctx,
-                    &output.image_tag,
-                    registry_auth,
-                    &job.log_path,
-                    cancel,
-                )
-                .await?;
-            }
-
-            output
-        }
-    };
+        };
         (output, None, None)
     };
 
@@ -828,8 +835,13 @@ async fn run_application_deploy_with_contexts(
     let service_name = swarm_service_name(&job.app_name);
     let mounts = match snapshot_mounts {
         Some(ref recorded) => {
-            crate::rollback::mounts_from_snapshot(&job.app_name, &job.data_dir, server_ctx, recorded)
-                .await?
+            crate::rollback::mounts_from_snapshot(
+                &job.app_name,
+                &job.data_dir,
+                server_ctx,
+                recorded,
+            )
+            .await?
         }
         None => resolve_app_mounts(db, app, &job.data_dir, server_ctx).await?,
     };

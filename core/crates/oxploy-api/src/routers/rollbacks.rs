@@ -60,12 +60,12 @@ pub async fn list_rollbacks(
     auth.require_permission(Action::Read, ResourceType::Application)?;
 
     if let Some(app_id) = params.application_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        let all = oxploy_infra::db::services::infra::find_rollbacks_by_application(
-            &state.db, app_id,
-        )
-        .await?;
+        let all =
+            oxploy_infra::db::services::infra::find_rollbacks_by_application(&state.db, app_id)
+                .await?;
         let total = all.len();
-        let offset = (params.pagination.page.saturating_sub(1)) * (params.pagination.limit() as usize);
+        let offset =
+            (params.pagination.page.saturating_sub(1)) * (params.pagination.limit() as usize);
         let items: Vec<RollbackResponse> = all
             .into_iter()
             .skip(offset)
@@ -80,7 +80,8 @@ pub async fn list_rollbacks(
             oxploy_infra::db::services::infra::find_rollbacks_by_deployment(&state.db, dep_id)
                 .await?;
         let total = all.len();
-        let offset = (params.pagination.page.saturating_sub(1)) * (params.pagination.limit() as usize);
+        let offset =
+            (params.pagination.page.saturating_sub(1)) * (params.pagination.limit() as usize);
         let items: Vec<RollbackResponse> = all
             .into_iter()
             .skip(offset)

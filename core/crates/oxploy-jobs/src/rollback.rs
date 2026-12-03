@@ -11,7 +11,9 @@ use oxploy_domain::rollback::{
     DEFAULT_ROLLBACK_RETENTION_COUNT, ROLLBACK_LOCAL_REPO_PREFIX, RollbackContext,
     RollbackMountSnapshot, RollbackPortSnapshot, split_image_repo_tag,
 };
-use oxploy_infra::db::entities::enums::{HealthCheckType, MountType, ProtocolType, PublishModeType};
+use oxploy_infra::db::entities::enums::{
+    HealthCheckType, MountType, ProtocolType, PublishModeType,
+};
 use oxploy_infra::db::entities::{application, rollback};
 use oxploy_infra::db::services::core::find_web_server_settings;
 use oxploy_infra::db::services::infra::{
@@ -35,6 +37,8 @@ use crate::{JobError, JobResult};
 /// Capture the full runtime configuration of an application for a rollback
 /// snapshot. Registry credentials are never embedded; only registry IDs are
 /// recorded.
+// Crate-internal helper; every caller passes a std-hashed HashMap.
+#[allow(clippy::implicit_hasher)]
 #[instrument(skip(db, app, env_vars), fields(application_id = %app.application_id, app_name = %app.app_name))]
 pub async fn capture_rollback_context(
     db: &DatabaseConnection,
@@ -316,7 +320,8 @@ pub async fn mounts_from_snapshot(
 /// Record a rollback snapshot after a successful application deploy, pushing
 /// the image to `rollback_registry_id` when configured and pruning snapshots
 /// beyond the `rollback_retention_count` setting.
-#[allow(clippy::too_many_arguments)]
+// Crate-internal helper; every caller passes a std-hashed HashMap.
+#[allow(clippy::implicit_hasher, clippy::too_many_arguments)]
 #[instrument(skip(db, app, job, env_vars, server_ctx, cancel), fields(
     application_id = %app.application_id,
     deployment_id = %job.deployment_id,
@@ -336,20 +341,14 @@ pub async fn record_rollback_snapshot(
         find_rollbacks_by_application(db, &app.application_id).await.map_err(JobError::Database)?;
     let next_version = existing.iter().filter_map(|r| r.version).max().unwrap_or(0) + 1;
 
-    let rollback_image = prepare_rollback_image(
-        db,
-        app,
-        job,
-        deployed_image,
-        next_version,
-        server_ctx,
-        cancel,
-    )
-    .await?;
+    let rollback_image =
+        prepare_rollback_image(db, app, job, deployed_image, next_version, server_ctx, cancel)
+            .await?;
 
     let context = capture_rollback_context(db, app, env_vars, internal_port).await?;
-    let context_json = serde_json::to_value(&context)
-        .map_err(|e| JobError::DeployFailed(format!("failed to serialize rollback context: {e}")))?;
+    let context_json = serde_json::to_value(&context).map_err(|e| {
+        JobError::DeployFailed(format!("failed to serialize rollback context: {e}"))
+    })?;
 
     let tx = db.begin().await.map_err(JobError::Database)?;
     let created = create_rollback_in(
@@ -464,18 +463,13 @@ async fn prune_excess_rollbacks(
     let evicted = &all[retention..];
     let tx = db.begin().await.map_err(JobError::Database)?;
     for row in evicted {
-        clear_deployment_rollback_ref(&tx, &row.rollback_id)
-            .await
-            .map_err(JobError::Database)?;
+        clear_deployment_rollback_ref(&tx, &row.rollback_id).await.map_err(JobError::Database)?;
         delete_rollback_in(&tx, &row.rollback_id).await.map_err(JobError::Database)?;
     }
     tx.commit().await.map_err(JobError::Database)?;
 
-    let still_retained: HashSet<String> = find_all_rollback_images(db)
-        .await
-        .map_err(JobError::Database)?
-        .into_iter()
-        .collect();
+    let still_retained: HashSet<String> =
+        find_all_rollback_images(db).await.map_err(JobError::Database)?.into_iter().collect();
 
     for row in evicted {
         if let Some(ref img) = row.image

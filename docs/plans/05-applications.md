@@ -76,8 +76,8 @@
 | BLD-002 | Nixpacks | DC | 🟡 | Implemented in the commit of P05.S01 on 2026-12-03: the builder is as it was (`build_nixpacks`, `core/crates/oxploy-jobs/src/build.rs:434`), the image has carried the pinned `nixpacks` 1.41.0 since P18.S02, and the build-server provisioning now installs it from its pinned release. Not yet verified: that is the final pass (D-21). | P05.S01 |
 | BLD-003 | Static site | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:430` | — |
 | BLD-004 | Railpack | DC | 🟡 | Implemented in the commit of P05.S01 on 2026-12-03: `build_railpack` (`core/crates/oxploy-jobs/src/build.rs:689`) runs `railpack prepare`, then `docker buildx build` of the plan through the Railpack frontend, at the application's `railpack_version` or else at the release of the CLI in the image. The image ships `railpack` 0.45.0 pinned by sha256 per arch, and a Railpack build warns in the deploy log when the build host has under 4 GiB of RAM. Not yet verified: that is the final pass (D-21). | P05.S01 |
-| BLD-005 | Heroku buildpacks | D | ❌ | Error stub: `core/crates/oxploy-jobs/src/build.rs:572` | P05.S02 |
-| BLD-006 | Paketo buildpacks | D | ❌ | Error stub: `core/crates/oxploy-jobs/src/build.rs:590` | P05.S02 |
+| BLD-005 | Heroku buildpacks | D | 🟡 | Implemented in the commit of P05.S02 on 2026-12-03: `build_heroku_buildpacks` (`core/crates/oxploy-jobs/src/build.rs:965`) runs `pack build` with `heroku/builder:<heroku_version>`, or `heroku/builder:24`, with the environment and the build args as build-time variables and `--clear-cache` for a clean build. The image ships `pack` 0.40.11 pinned by sha256 per arch. Not yet verified: that is the final pass (D-21). | P05.S02 |
+| BLD-006 | Paketo buildpacks | D | 🟡 | Implemented in the commit of P05.S02 on 2026-12-03: `build_paketo_buildpacks` (`core/crates/oxploy-jobs/src/build.rs:981`) runs `pack build` with `paketobuildpacks/builder-jammy-full`, through the same command as the Heroku builder (`build_with_pack`). `GET /settings/build-types` lists both and answers an empty `unsupported`. Not yet verified: that is the final pass (D-21). | P05.S02 |
 | BLD-007 | Build args and build secrets | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:102` | — |
 | BLD-008 | Dockerfile target stage and context path | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:170` | — |
 | BLD-009 | Publish directory and SPA fallback | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:430` | — |
@@ -120,6 +120,7 @@
 - **Acceptance:** A sample app builds and serves with each. `GET /settings/build-types` returns an empty `unsupported`.
 - **Verify:** `just e2e app_git_heroku app_git_paketo`
 - **Size:** M
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first that the `app_git_heroku` and `app_git_paketo` scenarios exist: the Verify line names them, they are not written yet, and no image has been built with the pack pin.
 
 ### P05.S03 — Coolify build options
 - **Features:** SRC-005, BLD-011, BLD-013, BLD-014, BLD-015, BLD-016, BLD-017

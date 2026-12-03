@@ -43,8 +43,8 @@ const FIXTURE_SCRIPT: &str = "scripts/audit_fixture_check.sh";
 
 /// The tools core/Dockerfile downloads over the network; each must carry a
 /// version pin and a per-arch sha256 pin.
-const PINNED_TOOLS: [&str; 6] =
-    ["DOCKER_CLI", "DOCKER_COMPOSE", "DOCKER_BUILDX", "NIXPACKS", "RAILPACK", "BUN"];
+const PINNED_TOOLS: [&str; 7] =
+    ["DOCKER_CLI", "DOCKER_COMPOSE", "DOCKER_BUILDX", "NIXPACKS", "RAILPACK", "PACK", "BUN"];
 
 /// The advisories `bun audit` may ignore in CI, mirroring the written
 /// reasons in the workflow comment. Anything outside this list fails.
@@ -293,8 +293,8 @@ fn dockerfile_pins_every_network_fetched_tool_by_sha256_per_arch() {
 fn dockerfile_verifies_downloads_with_sha256sum_before_use() {
     let text = read(DOCKERFILE);
     let checks = text.lines().filter(|line| line.contains("sha256sum -c")).count();
-    // docker CLI + compose + buildx + nixpacks + railpack + bun: six
-    // downloads, six verifications.
+    // docker CLI + compose + buildx + nixpacks + railpack + pack + bun:
+    // seven downloads, seven verifications.
     assert!(
         checks >= PINNED_TOOLS.len(),
         "{DOCKERFILE} runs `sha256sum -c` {checks} times for {} pinned tools; every \

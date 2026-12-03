@@ -2,8 +2,9 @@
 """Verify the third-party tool pins in core/Dockerfile against upstream.
 
 The Dockerfile pins every tool it downloads over the network (docker CLI,
-docker compose and buildx plugins, nixpacks, railpack, bun) to an exact
-version and a per-arch sha256, and checks those hashes again at image-build
+docker compose and buildx plugins, nixpacks, railpack, pack, bun) to an
+exact version and a per-arch sha256, and checks those hashes again at
+image-build
 time. That guards the build against a corrupted or tampered download, but
 not against upstream silently replacing an artifact under the same version
 tag — which is exactly what this script checks: it re-downloads every pinned
@@ -63,6 +64,12 @@ URL_TEMPLATES: dict[str, dict[str, str]] = {
     "RAILPACK": {
         "amd64": "https://github.com/railwayapp/railpack/releases/download/v{V}/railpack-v{V}-x86_64-unknown-linux-musl.tar.gz",
         "arm64": "https://github.com/railwayapp/railpack/releases/download/v{V}/railpack-v{V}-arm64-unknown-linux-musl.tar.gz",
+    },
+    # buildpacks/pack publishes a .sha256 next to each asset; cross-checked.
+    # Its Linux assets are `linux` for amd64 and `linux-arm64`, both .tgz.
+    "PACK": {
+        "amd64": "https://github.com/buildpacks/pack/releases/download/v{V}/pack-v{V}-linux.tgz",
+        "arm64": "https://github.com/buildpacks/pack/releases/download/v{V}/pack-v{V}-linux-arm64.tgz",
     },
     # oven-sh/bun publishes SHASUMS256.txt per release; cross-checked.
     "BUN": {

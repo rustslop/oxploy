@@ -44,6 +44,7 @@ pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool 
         NotificationEvent::ServerThreshold => n.server_threshold,
         NotificationEvent::ContainerStatusChanged => n.container_status_changed,
         NotificationEvent::RestartLimitReached => n.restart_limit_reached,
+        NotificationEvent::ImageUpdateAvailable => n.image_update_available,
     }
 }
 
@@ -353,6 +354,30 @@ pub fn app_build_error_message(app_name: &str, error: &str) -> NotificationMessa
     .field("event", NotificationEvent::AppBuildError.as_str().to_owned())
 }
 
+/// Image update message (NTF-027): the tag of an application's image points
+/// at a new digest. `redeploying` says whether a deploy was put on the queue
+/// for it.
+#[must_use]
+pub fn image_update_message(
+    app_name: &str,
+    image: &str,
+    digest: &str,
+    redeploying: bool,
+) -> NotificationMessage {
+    let action = if redeploying { "Redeploying it now." } else { "Automatic redeploy is off." };
+    NotificationMessage::new(
+        "Image Update",
+        format!(
+            "A newer image exists for application \"{app_name}\" ({image}): {digest}. {action}"
+        ),
+    )
+    .severity(Severity::Info)
+    .field("app", app_name.to_owned())
+    .field("event", NotificationEvent::ImageUpdateAvailable.as_str().to_owned())
+    .field("image", image.to_owned())
+    .field("digest", digest.to_owned())
+}
+
 /// Database backup completion message (`database-backup.ts`).
 #[must_use]
 pub fn database_backup_message(
@@ -447,6 +472,7 @@ mod tests {
             server_threshold: false,
             container_status_changed: false,
             restart_limit_reached: false,
+            image_update_available: false,
             notification_type: enums::NotificationType::Slack,
             created_at: String::new(),
             updated_at: String::new(),

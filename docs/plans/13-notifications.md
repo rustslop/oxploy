@@ -36,7 +36,7 @@
 | NTF-024 | Native formats for Mattermost, Lark, Teams | D | 🟡 | Check each against its current payload format | P13.S03 |
 | NTF-025 | Receive alerts from the monitoring agent | D | ✅ | `POST /notifications/receiver/threshold`, token-gated | — |
 | NTF-026 | Telegram topics per event | C | ❌ | Coolify per-event thread ids | P13.S03 |
-| NTF-027 | Event: newer image available | K | ❌ | `ref/komodo/client/core/rs/src/entities/alert.rs` | P13.S04 |
+| NTF-027 | Event: newer image available | K | 🟡 | Implemented on 2026-12-03 in the commit of P05.S11: `NotificationEvent::ImageUpdateAvailable` with its `image_update_available` flag (off by default) and the `image_update_message` builder, sent by the image update check (`core/crates/oxploy-api/src/routers/image_update.rs`) when the tag of an application's image points at a new digest. Still open in P13.S04: the test per channel format. Not yet verified: that is the final pass (D-21). | P13.S04 |
 | NTF-028 | Events: Swarm unhealthy, version mismatch | K | ❌ | `ref/komodo/client/core/rs/src/entities/alert.rs` | P13.S04 |
 | NTF-029 | Alert history: list, inspect, close | KP | ❌ | `ref/komodo/client/core/rs/src/api/read/alert.rs`, `ref/pier/crates/pier-core/src/api/alerts.rs` | P13.S04 |
 | NTF-030 | Weekly digest | T | ❌ | `ref/temps/crates/temps-notifications` | P13.S04 |

@@ -186,6 +186,11 @@ pub struct Model {
     pub pre_deploy_container: Option<String>,
     pub post_deploy_command: Option<String>,
     pub post_deploy_container: Option<String>,
+    /// What to do when the image tag points at a new digest (APP-020):
+    /// `off`, `notify` or `redeploy`.
+    pub image_update_mode: String,
+    /// The digest of the image tag as the last check saw it (APP-020).
+    pub image_digest: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

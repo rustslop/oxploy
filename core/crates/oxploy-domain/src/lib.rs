@@ -30,6 +30,7 @@
 //! - [`constants`] - Global platform constants
 //! - [`container_options`] - Container runtime options, allow-listed Docker run flag parsing, and runtime validation
 //! - [`deploy_hooks`] - Pre-deploy and post-deploy command validation and target container choice
+//! - [`image_update`] - Image update modes and image reference splitting for registry checks
 //! - [`git_branch`] - Git branch name validation
 //! - [`health_check`] - Container HTTP and command health check validation and generation
 //! - [`entity`] - Domain entity structs (Application, Server, Deployment, etc.)
@@ -50,6 +51,7 @@ pub mod error;
 pub mod git_branch;
 pub mod health_check;
 pub mod id;
+pub mod image_update;
 pub mod path;
 pub mod permission_resolver;
 pub mod permissions;

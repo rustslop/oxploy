@@ -24,8 +24,8 @@ pub use dispatcher::NotificationDispatcher;
 pub use error::NotificationError;
 pub use fanout::{
     FanoutReport, app_build_error_message, app_deploy_message, database_backup_message,
-    dispatch_event, docker_cleanup_message, event_enabled, server_backup_message,
-    server_restart_message, volume_backup_message,
+    dispatch_event, docker_cleanup_message, event_enabled, image_update_message,
+    server_backup_message, server_restart_message, volume_backup_message,
 };
 pub use templates::{EmailRenderer, EmailTemplate};
 pub use types::{NotificationChannel, NotificationEvent, NotificationMessage, Severity};

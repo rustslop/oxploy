@@ -507,6 +507,7 @@ pub async fn create_notification(
         server_threshold: Set(true),
         container_status_changed: Set(true),
         restart_limit_reached: Set(true),
+        image_update_available: Set(false),
         notification_type: Set(notification_type),
         created_at: Set(now_rfc3339()),
         updated_at: Set(now_rfc3339()),

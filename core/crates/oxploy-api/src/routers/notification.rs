@@ -50,6 +50,8 @@ pub struct NotificationResponse {
     pub container_status_changed: bool,
     /// A resource was stopped because it reached the restart limit (RUN-033).
     pub restart_limit_reached: bool,
+    /// A newer image exists for an application that checks for one (NTF-027).
+    pub image_update_available: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -72,6 +74,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             server_threshold: m.server_threshold,
             container_status_changed: m.container_status_changed,
             restart_limit_reached: m.restart_limit_reached,
+            image_update_available: m.image_update_available,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -161,6 +164,10 @@ pub struct CreateNotificationRequest {
     #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub restart_limit_reached: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    /// A newer image exists for an application that checks for one (NTF-027).
+    pub image_update_available: bool,
 }
 
 /// New channels get every event. A channel that silently receives nothing is a
@@ -193,6 +200,8 @@ pub struct EventFlags {
     pub container_status_changed: Option<bool>,
     /// A resource was stopped by the restart limit (RUN-033).
     pub restart_limit_reached: Option<bool>,
+    /// A newer image exists for an application that checks for one (NTF-027).
+    pub image_update_available: Option<bool>,
 }
 
 /// Apply the event choices a channel was created with.
@@ -234,6 +243,9 @@ async fn apply_event_flags(
     }
     if let Some(v) = events.restart_limit_reached {
         active.restart_limit_reached = sea_orm::Set(v);
+    }
+    if let Some(v) = events.image_update_available {
+        active.image_update_available = sea_orm::Set(v);
     }
     Ok(sea_orm::ActiveModelTrait::update(active, &state.db).await?)
 }
@@ -296,6 +308,7 @@ pub async fn create_notification(
             server_threshold: Set(body.server_threshold),
             container_status_changed: Set(body.container_status_changed),
             restart_limit_reached: Set(body.restart_limit_reached),
+            image_update_available: Set(body.image_update_available),
             notification_type: Set(notification_type),
             created_at: Set(now.clone()),
             updated_at: Set(now),
@@ -352,6 +365,8 @@ pub struct UpdateNotificationRequest {
     pub server_threshold: Option<bool>,
     pub container_status_changed: Option<bool>,
     pub restart_limit_reached: Option<bool>,
+    /// A newer image exists for an application that checks for one (NTF-027).
+    pub image_update_available: Option<bool>,
 }
 
 /// Update a notification by ID.
@@ -403,6 +418,9 @@ pub async fn update_notification(
     }
     if let Some(restart_limit_reached) = body.restart_limit_reached {
         active.restart_limit_reached = Set(restart_limit_reached);
+    }
+    if let Some(image_update_available) = body.image_update_available {
+        active.image_update_available = Set(image_update_available);
     }
 
     let updated = oxploy_infra::db::services::infra::update_notification(&state.db, active).await?;
@@ -669,7 +687,7 @@ pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiE
             "app_build_error", "database_backup", "volume_backup",
             "server_threshold", "docker_cleanup", "build_success",
             "server_backup", "server_restart", "container_status_changed",
-            "restart_limit_reached"
+            "restart_limit_reached", "image_update_available"
         ]
     })))
 }
@@ -2319,6 +2337,7 @@ mod tests {
             server_threshold: false,
             container_status_changed: false,
             restart_limit_reached: false,
+            image_update_available: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
         };
@@ -2360,6 +2379,7 @@ mod tests {
             server_threshold: false,
             container_status_changed: false,
             restart_limit_reached: false,
+            image_update_available: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };

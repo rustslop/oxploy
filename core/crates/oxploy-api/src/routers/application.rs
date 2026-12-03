@@ -129,6 +129,11 @@ pub struct ApplicationResponse {
     pub pre_deploy_container: Option<String>,
     pub post_deploy_command: Option<String>,
     pub post_deploy_container: Option<String>,
+    /// What the application does when its image tag points at a new digest
+    /// (APP-020): `off`, `notify` or `redeploy`.
+    pub image_update_mode: String,
+    /// The digest of the image tag as the last check saw it (APP-020).
+    pub image_digest: Option<String>,
     pub cancel_superseded: String,
     pub created_at: String,
     pub updated_at: String,
@@ -232,6 +237,8 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             pre_deploy_container: m.pre_deploy_container,
             post_deploy_command: m.post_deploy_command,
             post_deploy_container: m.post_deploy_container,
+            image_update_mode: m.image_update_mode,
+            image_digest: m.image_digest,
             cancel_superseded: m.cancel_superseded.to_string(),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
@@ -289,7 +296,7 @@ pub(crate) async fn with_application_servers(
 }
 
 /// [`with_application_servers`] for one application.
-async fn application_with_servers(
+pub(crate) async fn application_with_servers(
     db: &sea_orm::DatabaseConnection,
     app: oxploy_infra::db::entities::application::Model,
 ) -> Result<ApplicationResponse, ApiError> {
@@ -569,6 +576,18 @@ pub struct CreateApplicationRequest {
     pub post_deploy_command: Option<String>,
     #[garde(skip)]
     pub post_deploy_container: Option<String>,
+    /// `off`, `notify` or `redeploy` (APP-020): what to do when the image tag
+    /// points at a new digest. Unknown values are rejected with 422.
+    #[garde(skip)]
+    pub image_update_mode: Option<String>,
+}
+
+/// The update mode a create request names, `off` for none, or the 422 of an
+/// unknown value.
+fn image_update_mode_of(raw: Option<&str>) -> Result<String, ApiError> {
+    oxploy_domain::image_update::parse_image_update_mode(raw.unwrap_or_default())
+        .map(|mode| mode.map_or_else(|| "off".to_owned(), |m| m.as_str().to_owned()))
+        .map_err(|message| super::field_validation_error("image_update_mode", message))
 }
 
 /// Validate that `rollback_registry_id`, when provided and non-empty, names an
@@ -1798,6 +1817,7 @@ pub async fn create_application(
     apply_container_options_patch(&mut active, validated_container_options);
     apply_build_options_patch(&mut active, validated_build_options);
     apply_deploy_hooks_patch(&mut active, validated_deploy_hooks);
+    active.image_update_mode = Set(image_update_mode_of(body.image_update_mode.as_deref())?);
     apply_git_options(
         &mut active,
         body.git_lfs_enabled,
@@ -2036,6 +2056,10 @@ pub struct UpdateApplicationRequest {
     #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
     #[garde(skip)]
     pub post_deploy_container: Option<Option<String>>,
+    /// `off`, `notify` or `redeploy` (APP-020). Unknown values are rejected
+    /// with 422.
+    #[garde(skip)]
+    pub image_update_mode: Option<String>,
     /// Which older deployments a new one cancels: `never`, `queued_only` or
     /// `queued_and_running` (JOB-008). Unknown values are rejected with 422.
     #[garde(skip)]
@@ -2483,6 +2507,9 @@ pub async fn update_application(
     apply_container_options_patch(&mut active, validated_container_options);
     apply_build_options_patch(&mut active, validated_build_options);
     apply_deploy_hooks_patch(&mut active, validated_deploy_hooks);
+    if let Some(mode) = body.image_update_mode.as_deref() {
+        active.image_update_mode = Set(image_update_mode_of(Some(mode))?);
+    }
     apply_git_options(
         &mut active,
         body.git_lfs_enabled,
@@ -5356,6 +5383,8 @@ mod tests {
             pre_deploy_container: None,
             post_deploy_command: None,
             post_deploy_container: None,
+            image_update_mode: "off".to_string(),
+            image_digest: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -5462,6 +5491,8 @@ mod tests {
             pre_deploy_container: None,
             post_deploy_command: None,
             post_deploy_container: None,
+            image_update_mode: "off".to_string(),
+            image_digest: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
@@ -5559,6 +5590,8 @@ mod tests {
             pre_deploy_container: None,
             post_deploy_command: None,
             post_deploy_container: None,
+            image_update_mode: "off".to_string(),
+            image_digest: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -5664,6 +5697,8 @@ mod tests {
             pre_deploy_container: None,
             post_deploy_command: None,
             post_deploy_container: None,
+            image_update_mode: "off".to_string(),
+            image_digest: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -6396,6 +6431,8 @@ mod tests {
             pre_deploy_container: None,
             post_deploy_command: None,
             post_deploy_container: None,
+            image_update_mode: "off".to_string(),
+            image_digest: None,
             cancel_superseded: "never".to_string(),
             updated_at: String::new(),
         };
@@ -6498,6 +6535,8 @@ mod tests {
             pre_deploy_container: None,
             post_deploy_command: None,
             post_deploy_container: None,
+            image_update_mode: "off".to_string(),
+            image_digest: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };

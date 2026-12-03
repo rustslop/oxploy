@@ -26,6 +26,9 @@ pub struct Model {
     /// A resource was stopped because it reached the restart limit (RUN-033,
     /// NTF-010).
     pub restart_limit_reached: bool,
+    /// A newer image exists for an application that checks for one (APP-020,
+    /// NTF-027). Off until a channel turns it on.
+    pub image_update_available: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

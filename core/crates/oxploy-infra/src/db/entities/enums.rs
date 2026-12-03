@@ -448,6 +448,47 @@ impl CancelSuperseded {
     }
 }
 
+/// Application container health check probe type (RUN-021).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "health_check_type")]
+#[serde(rename_all = "snake_case")]
+pub enum HealthCheckType {
+    /// HTTP probe against a local path/port with status code and optional body check.
+    #[sea_orm(string_value = "http")]
+    Http,
+    /// Shell command executed inside the container (`CMD-SHELL`).
+    #[sea_orm(string_value = "cmd")]
+    Cmd,
+}
+
+impl HealthCheckType {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Cmd => "cmd",
+        }
+    }
+}
+
+impl fmt::Display for HealthCheckType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 impl fmt::Display for JobKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

@@ -32,7 +32,7 @@
 | RUN-018 | Ulimits | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `ulimits_swarm` is validated with 422 on save and applied to `TaskSpecContainerSpec.ulimits` in `build_service_spec`. Not yet verified: that is the final pass (D-21). | P04.S01 |
 | RUN-019 | Endpoint spec override | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `endpoint_spec_swarm` is validated with 422 on save and overrides `ServiceSpec.endpoint_spec` in `build_service_spec`. Not yet verified: that is the final pass (D-21). | P04.S01 |
 | RUN-020 | Custom command and args | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S02: POSIX shell-word parser (`oxploy_domain::command::parse_command`, `parse_args_json`, `parse_args_str`) validates application and database `command`/`args` with 422 on unbalanced quotes at save time and splits them for Swarm `build_service_spec` and all six database container deploys (`db_deploy.rs`). Not yet verified: that is the final pass (D-21). | P04.S02 |
-| RUN-021 | HTTP health checks: path, port, method, code, timing | C | ❌ | Coolify `health_check_*`; nothing here | P04.S03 |
+| RUN-021 | HTTP health checks: path, port, method, code, timing | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S03: added 14 `health_check_*` columns (`m20261203_000002_add_application_health_check.rs`), 422 validation and API exposure in `application.rs`, POSIX `CMD-SHELL` HTTP/command probe generation in `oxploy-domain::health_check`, and Swarm `HealthConfig` plus `ROLLBACK`/`START_FIRST` update monitor wiring in `deploy.rs`. Not yet verified: that is the final pass (D-21). | P04.S03 |
 | RUN-022 | Standalone Docker runtime, no Swarm | C | ❌ | Deploys always call `create_service` | P04.S04 |
 | RUN-023 | Zero-downtime updates on plain Docker | C | ❌ | Needs health checks and label-based routing | P04.S04 |
 | RUN-024 | Named Docker networks per server (Coolify "destinations") | C | 🟡 | `network` table exists: `core/crates/oxploy-api/src/routers/network.rs:85`; not selectable as a deploy target | P04.S05 |
@@ -46,7 +46,7 @@
 | RUN-032 | Live status reconciliation | C | ❌ | Status is written by deploy jobs only, so a crashed container still reads "running" | P04.S08 |
 | RUN-033 | Restart-loop detection | C | ❌ | Coolify `RestartCountTracker` and `max_restart_count` | P04.S08 |
 | RUN-034 | Mark running manually | D | ✅ | `POST /applications/{id}/mark-running` | — |
-| RUN-035 | Deployment success means the container is running | DC | ❌ | Live: a container that exits at once still reports `done` with replicas `0/1` | P04.S03 |
+| RUN-035 | Deployment success means the container is running | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S03: `wait_for_swarm_service_ready` (`core/crates/oxploy-jobs/src/deploy.rs`) monitors Swarm `update_status` and deployment-labelled tasks until desired replicas stay `RUNNING` continuously for 5 s before reporting `done`, failing with exit code, health check output, and container/service log tail on crash or rollback. Not yet verified: that is the final pass (D-21). | P04.S03 |
 | RUN-036 | Pause and unpause containers and stacks | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/deployment.rs`, `ref/komodo/client/core/rs/src/api/execute/stack.rs`. `unpause` only appears in a watcher today: `core/crates/oxploy-monitoring/src/container_watcher.rs` | P04.S09 |
 | RUN-037 | Saved CPU and memory limits are returned by the API | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `ApplicationResponse` (`core/crates/oxploy-api/src/routers/application.rs`) now returns `cpu_limit`, `cpu_reservation`, `memory_limit`, `memory_reservation`, `replicas`, and all 11 `*_swarm` columns; all six database responses also return their resource limits. Not yet verified: that is the final pass (D-21). | P04.S01 |
 
@@ -80,6 +80,7 @@
 - **Acceptance:** A new version that fails its health check leaves the old version serving, and marks the deployment failed. A container that exits at once reports `error`, never `done`.
 - **Verify:** `just e2e app_bad_healthcheck_keeps_old app_crash_reports_error`
 - **Size:** M
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first with unit tests on `oxploy_domain::health_check` (HTTP/cmd probe generation, status-code/response-text checks, 422 validation), migration append-only ledger check, and `just e2e app_bad_healthcheck_keeps_old app_crash_reports_error` verifying rollback keeps old version serving and crashing containers report `error` with exit code and log tail.
 
 ### P04.S04 — Standalone Docker runtime
 - **Features:** RUN-022, RUN-023

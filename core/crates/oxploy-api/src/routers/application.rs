@@ -12,7 +12,9 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
-use oxploy_infra::db::entities::enums::{ApplicationStatus, BuildType, SourceType};
+use oxploy_infra::db::entities::enums::{
+    ApplicationStatus, BuildType, HealthCheckType, SourceType,
+};
 use oxploy_infra::docker::DockerClient;
 use oxploy_infra::error::InfraError;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
@@ -57,6 +59,20 @@ pub struct ApplicationResponse {
     pub stop_grace_period_swarm: Option<i64>,
     pub ulimits_swarm: Option<serde_json::Value>,
     pub endpoint_spec_swarm: Option<serde_json::Value>,
+    pub health_check_enabled: bool,
+    pub health_check_type: String,
+    pub health_check_command: Option<String>,
+    pub health_check_method: String,
+    pub health_check_scheme: String,
+    pub health_check_host: String,
+    pub health_check_port: Option<i32>,
+    pub health_check_path: String,
+    pub health_check_return_code: i32,
+    pub health_check_response_text: Option<String>,
+    pub health_check_interval: i32,
+    pub health_check_timeout: i32,
+    pub health_check_retries: i32,
+    pub health_check_start_period: i32,
     pub cancel_superseded: String,
     pub created_at: String,
     pub updated_at: String,
@@ -103,6 +119,20 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             stop_grace_period_swarm: m.stop_grace_period_swarm,
             ulimits_swarm: m.ulimits_swarm,
             endpoint_spec_swarm: m.endpoint_spec_swarm,
+            health_check_enabled: m.health_check_enabled,
+            health_check_type: m.health_check_type.to_string(),
+            health_check_command: m.health_check_command,
+            health_check_method: m.health_check_method,
+            health_check_scheme: m.health_check_scheme,
+            health_check_host: m.health_check_host,
+            health_check_port: m.health_check_port,
+            health_check_path: m.health_check_path,
+            health_check_return_code: m.health_check_return_code,
+            health_check_response_text: m.health_check_response_text,
+            health_check_interval: m.health_check_interval,
+            health_check_timeout: m.health_check_timeout,
+            health_check_retries: m.health_check_retries,
+            health_check_start_period: m.health_check_start_period,
             cancel_superseded: m.cancel_superseded.to_string(),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
@@ -231,6 +261,35 @@ pub struct CreateApplicationRequest {
     pub command: Option<String>,
     #[garde(skip)]
     pub args: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub health_check_enabled: Option<bool>,
+    #[garde(skip)]
+    pub health_check_type: Option<String>,
+    #[garde(skip)]
+    pub health_check_command: Option<String>,
+    #[garde(skip)]
+    pub health_check_method: Option<String>,
+    #[garde(skip)]
+    pub health_check_scheme: Option<String>,
+    #[garde(skip)]
+    pub health_check_host: Option<String>,
+    #[garde(skip)]
+    pub health_check_port: Option<i32>,
+    #[garde(skip)]
+    pub health_check_path: Option<String>,
+    #[garde(skip)]
+    #[serde(alias = "health_check_expected_code")]
+    pub health_check_return_code: Option<i32>,
+    #[garde(skip)]
+    pub health_check_response_text: Option<String>,
+    #[garde(skip)]
+    pub health_check_interval: Option<i32>,
+    #[garde(skip)]
+    pub health_check_timeout: Option<i32>,
+    #[garde(skip)]
+    pub health_check_retries: Option<i32>,
+    #[garde(skip)]
+    pub health_check_start_period: Option<i32>,
 }
 
 /// Validate that a registry is configured whenever `build_server_id` and
@@ -277,6 +336,245 @@ async fn validate_build_server_registry(
     Ok(())
 }
 
+struct HealthCheckUpdate {
+    enabled: Option<bool>,
+    check_type: Option<String>,
+    command: Option<String>,
+    method: Option<String>,
+    scheme: Option<String>,
+    host: Option<String>,
+    port: Option<i32>,
+    path: Option<String>,
+    return_code: Option<i32>,
+    response_text: Option<String>,
+    interval: Option<i32>,
+    timeout: Option<i32>,
+    retries: Option<i32>,
+    start_period: Option<i32>,
+}
+
+struct ValidatedHealthCheckUpdate {
+    enabled: Option<bool>,
+    check_type: Option<HealthCheckType>,
+    command: Option<Option<String>>,
+    method: Option<String>,
+    scheme: Option<String>,
+    host: Option<String>,
+    port: Option<Option<i32>>,
+    path: Option<String>,
+    return_code: Option<i32>,
+    response_text: Option<Option<String>>,
+    interval: Option<i32>,
+    timeout: Option<i32>,
+    retries: Option<i32>,
+    start_period: Option<i32>,
+}
+
+fn hc_err(e: oxploy_domain::health_check::HealthCheckValidationError) -> ApiError {
+    super::field_validation_error(e.field, e.message)
+}
+
+fn validate_health_check_update(
+    base: oxploy_domain::health_check::AppHealthCheckConfig,
+    patch: HealthCheckUpdate,
+) -> Result<ValidatedHealthCheckUpdate, ApiError> {
+    use oxploy_domain::health_check as hc;
+
+    let mut effective = base;
+
+    let enabled = patch.enabled;
+    if let Some(v) = enabled {
+        effective.enabled = v;
+    }
+
+    let check_type = match patch.check_type {
+        Some(raw) => {
+            let parsed = hc::validate_health_check_type(&raw).map_err(hc_err)?;
+            effective.check_type = parsed;
+            Some(match parsed {
+                hc::HealthCheckType::Http => HealthCheckType::Http,
+                hc::HealthCheckType::Cmd => HealthCheckType::Cmd,
+            })
+        }
+        None => None,
+    };
+
+    let command = match patch.command {
+        Some(raw) => {
+            let normalized = hc::validate_health_check_command(&raw).map_err(hc_err)?;
+            effective.command = normalized.clone();
+            Some(normalized)
+        }
+        None => None,
+    };
+
+    let method = match patch.method {
+        Some(raw) => {
+            let normalized = hc::validate_health_check_method(&raw).map_err(hc_err)?;
+            effective.method = normalized.clone();
+            Some(normalized)
+        }
+        None => None,
+    };
+
+    let scheme = match patch.scheme {
+        Some(raw) => {
+            let normalized = hc::validate_health_check_scheme(&raw).map_err(hc_err)?;
+            effective.scheme = normalized.clone();
+            Some(normalized)
+        }
+        None => None,
+    };
+
+    let host = match patch.host {
+        Some(raw) => {
+            let normalized = hc::validate_health_check_host(&raw).map_err(hc_err)?;
+            effective.host = normalized.clone();
+            Some(normalized)
+        }
+        None => None,
+    };
+
+    let port = match patch.port {
+        Some(p) => {
+            let valid = hc::validate_health_check_port(p).map_err(hc_err)?;
+            effective.port = Some(valid);
+            Some(Some(valid))
+        }
+        None => None,
+    };
+
+    let path = match patch.path {
+        Some(raw) => {
+            let normalized = hc::validate_health_check_path(&raw).map_err(hc_err)?;
+            effective.path = normalized.clone();
+            Some(normalized)
+        }
+        None => None,
+    };
+
+    let return_code = match patch.return_code {
+        Some(code) => {
+            let valid = hc::validate_health_check_return_code(code).map_err(hc_err)?;
+            effective.return_code = valid;
+            Some(valid)
+        }
+        None => None,
+    };
+
+    let response_text = match patch.response_text {
+        Some(raw) => {
+            let normalized = hc::validate_health_check_response_text(&raw).map_err(hc_err)?;
+            effective.response_text = normalized.clone();
+            Some(normalized)
+        }
+        None => None,
+    };
+
+    let interval = match patch.interval {
+        Some(secs) => {
+            let valid = hc::validate_health_check_interval(secs).map_err(hc_err)?;
+            effective.interval = valid;
+            Some(valid)
+        }
+        None => None,
+    };
+
+    let timeout = match patch.timeout {
+        Some(secs) => {
+            let valid = hc::validate_health_check_timeout(secs).map_err(hc_err)?;
+            effective.timeout = valid;
+            Some(valid)
+        }
+        None => None,
+    };
+
+    let retries = match patch.retries {
+        Some(r) => {
+            let valid = hc::validate_health_check_retries(r).map_err(hc_err)?;
+            effective.retries = valid;
+            Some(valid)
+        }
+        None => None,
+    };
+
+    let start_period = match patch.start_period {
+        Some(secs) => {
+            let valid = hc::validate_health_check_start_period(secs).map_err(hc_err)?;
+            effective.start_period = valid;
+            Some(valid)
+        }
+        None => None,
+    };
+
+    hc::validate_health_check_config(&effective).map_err(hc_err)?;
+
+    Ok(ValidatedHealthCheckUpdate {
+        enabled,
+        check_type,
+        command,
+        method,
+        scheme,
+        host,
+        port,
+        path,
+        return_code,
+        response_text,
+        interval,
+        timeout,
+        retries,
+        start_period,
+    })
+}
+
+fn apply_health_check_update(
+    active: &mut oxploy_infra::db::entities::application::ActiveModel,
+    validated: ValidatedHealthCheckUpdate,
+) {
+    if let Some(v) = validated.enabled {
+        active.health_check_enabled = Set(v);
+    }
+    if let Some(v) = validated.check_type {
+        active.health_check_type = Set(v);
+    }
+    if let Some(v) = validated.command {
+        active.health_check_command = Set(v);
+    }
+    if let Some(v) = validated.method {
+        active.health_check_method = Set(v);
+    }
+    if let Some(v) = validated.scheme {
+        active.health_check_scheme = Set(v);
+    }
+    if let Some(v) = validated.host {
+        active.health_check_host = Set(v);
+    }
+    if let Some(v) = validated.port {
+        active.health_check_port = Set(v);
+    }
+    if let Some(v) = validated.path {
+        active.health_check_path = Set(v);
+    }
+    if let Some(v) = validated.return_code {
+        active.health_check_return_code = Set(v);
+    }
+    if let Some(v) = validated.response_text {
+        active.health_check_response_text = Set(v);
+    }
+    if let Some(v) = validated.interval {
+        active.health_check_interval = Set(v);
+    }
+    if let Some(v) = validated.timeout {
+        active.health_check_timeout = Set(v);
+    }
+    if let Some(v) = validated.retries {
+        active.health_check_retries = Set(v);
+    }
+    if let Some(v) = validated.start_period {
+        active.health_check_start_period = Set(v);
+    }
+}
+
 /// Create a new application.
 #[instrument(skip_all)]
 pub async fn create_application(
@@ -303,6 +601,25 @@ pub async fn create_application(
     let validated_command =
         body.command.map(|raw| super::validate_command("command", raw)).transpose()?;
     let validated_args = body.args.map(|raw| super::validate_args("args", raw)).transpose()?;
+    let validated_health_check = validate_health_check_update(
+        oxploy_domain::health_check::AppHealthCheckConfig::default(),
+        HealthCheckUpdate {
+            enabled: body.health_check_enabled,
+            check_type: body.health_check_type,
+            command: body.health_check_command,
+            method: body.health_check_method,
+            scheme: body.health_check_scheme,
+            host: body.health_check_host,
+            port: body.health_check_port,
+            path: body.health_check_path,
+            return_code: body.health_check_return_code,
+            response_text: body.health_check_response_text,
+            interval: body.health_check_interval,
+            timeout: body.health_check_timeout,
+            retries: body.health_check_retries,
+            start_period: body.health_check_start_period,
+        },
+    )?;
     validate_build_server_registry(
         &state.db,
         body.server_id.as_deref(),
@@ -404,6 +721,7 @@ pub async fn create_application(
     if let Some(args) = validated_args {
         active.args = Set(args);
     }
+    apply_health_check_update(&mut active, validated_health_check);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(ApplicationResponse::from(updated)))
@@ -506,6 +824,36 @@ pub struct UpdateApplicationRequest {
     pub ulimits_swarm: Option<serde_json::Value>,
     #[garde(skip)]
     pub endpoint_spec_swarm: Option<serde_json::Value>,
+    /// Structured container health check settings (RUN-021).
+    #[garde(skip)]
+    pub health_check_enabled: Option<bool>,
+    #[garde(skip)]
+    pub health_check_type: Option<String>,
+    #[garde(skip)]
+    pub health_check_command: Option<String>,
+    #[garde(skip)]
+    pub health_check_method: Option<String>,
+    #[garde(skip)]
+    pub health_check_scheme: Option<String>,
+    #[garde(skip)]
+    pub health_check_host: Option<String>,
+    #[garde(skip)]
+    pub health_check_port: Option<i32>,
+    #[garde(skip)]
+    pub health_check_path: Option<String>,
+    #[garde(skip)]
+    #[serde(alias = "health_check_expected_code")]
+    pub health_check_return_code: Option<i32>,
+    #[garde(skip)]
+    pub health_check_response_text: Option<String>,
+    #[garde(skip)]
+    pub health_check_interval: Option<i32>,
+    #[garde(skip)]
+    pub health_check_timeout: Option<i32>,
+    #[garde(skip)]
+    pub health_check_retries: Option<i32>,
+    #[garde(skip)]
+    pub health_check_start_period: Option<i32>,
     /// Which older deployments a new one cancels: `never`, `queued_only` or
     /// `queued_and_running` (JOB-008). Unknown values are rejected with 422.
     #[garde(skip)]
@@ -625,6 +973,45 @@ pub async fn update_application(
         effective_registry_url,
     )
     .await?;
+
+    let existing_hc = oxploy_domain::health_check::AppHealthCheckConfig {
+        enabled: existing.health_check_enabled,
+        check_type: match existing.health_check_type {
+            HealthCheckType::Http => oxploy_domain::health_check::HealthCheckType::Http,
+            HealthCheckType::Cmd => oxploy_domain::health_check::HealthCheckType::Cmd,
+        },
+        command: existing.health_check_command.clone(),
+        method: existing.health_check_method.clone(),
+        scheme: existing.health_check_scheme.clone(),
+        host: existing.health_check_host.clone(),
+        port: existing.health_check_port,
+        path: existing.health_check_path.clone(),
+        return_code: existing.health_check_return_code,
+        response_text: existing.health_check_response_text.clone(),
+        interval: existing.health_check_interval,
+        timeout: existing.health_check_timeout,
+        retries: existing.health_check_retries,
+        start_period: existing.health_check_start_period,
+    };
+    let validated_health_check = validate_health_check_update(
+        existing_hc,
+        HealthCheckUpdate {
+            enabled: body.health_check_enabled,
+            check_type: body.health_check_type,
+            command: body.health_check_command,
+            method: body.health_check_method,
+            scheme: body.health_check_scheme,
+            host: body.health_check_host,
+            port: body.health_check_port,
+            path: body.health_check_path,
+            return_code: body.health_check_return_code,
+            response_text: body.health_check_response_text,
+            interval: body.health_check_interval,
+            timeout: body.health_check_timeout,
+            retries: body.health_check_retries,
+            start_period: body.health_check_start_period,
+        },
+    )?;
 
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     if let Some(name) = body.name {
@@ -788,6 +1175,7 @@ pub async fn update_application(
     if let Some(mode) = body.cancel_superseded {
         active.cancel_superseded = Set(parse_cancel_superseded(&mode)?);
     }
+    apply_health_check_update(&mut active, validated_health_check);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(ApplicationResponse::from(updated)))
@@ -2490,6 +2878,20 @@ mod tests {
             ulimits_swarm: None,
             endpoint_spec_swarm: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
+            health_check_enabled: false,
+            health_check_type: "http".to_string(),
+            health_check_command: None,
+            health_check_method: "GET".to_string(),
+            health_check_scheme: "http".to_string(),
+            health_check_host: "localhost".to_string(),
+            health_check_port: None,
+            health_check_path: "/".to_string(),
+            health_check_return_code: 200,
+            health_check_response_text: None,
+            health_check_interval: 5,
+            health_check_timeout: 5,
+            health_check_retries: 10,
+            health_check_start_period: 5,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -2547,6 +2949,20 @@ mod tests {
             ulimits_swarm: None,
             endpoint_spec_swarm: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
+            health_check_enabled: false,
+            health_check_type: "http".to_string(),
+            health_check_command: None,
+            health_check_method: "GET".to_string(),
+            health_check_scheme: "http".to_string(),
+            health_check_host: "localhost".to_string(),
+            health_check_port: None,
+            health_check_path: "/".to_string(),
+            health_check_return_code: 200,
+            health_check_response_text: None,
+            health_check_interval: 5,
+            health_check_timeout: 5,
+            health_check_retries: 10,
+            health_check_start_period: 5,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
@@ -2595,6 +3011,20 @@ mod tests {
             ulimits_swarm: None,
             endpoint_spec_swarm: None,
             created_at: "2025-06-15T10:00:00Z".to_string(),
+            health_check_enabled: false,
+            health_check_type: "http".to_string(),
+            health_check_command: None,
+            health_check_method: "GET".to_string(),
+            health_check_scheme: "http".to_string(),
+            health_check_host: "localhost".to_string(),
+            health_check_port: None,
+            health_check_path: "/".to_string(),
+            health_check_return_code: 200,
+            health_check_response_text: None,
+            health_check_interval: 5,
+            health_check_timeout: 5,
+            health_check_retries: 10,
+            health_check_start_period: 5,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -2651,6 +3081,20 @@ mod tests {
             ulimits_swarm: None,
             endpoint_spec_swarm: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
+            health_check_enabled: false,
+            health_check_type: "http".to_string(),
+            health_check_command: None,
+            health_check_method: "GET".to_string(),
+            health_check_scheme: "http".to_string(),
+            health_check_host: "localhost".to_string(),
+            health_check_port: None,
+            health_check_path: "/".to_string(),
+            health_check_return_code: 200,
+            health_check_response_text: None,
+            health_check_interval: 5,
+            health_check_timeout: 5,
+            health_check_retries: 10,
+            health_check_start_period: 5,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -3334,6 +3778,20 @@ mod tests {
             ulimits_swarm: None,
             endpoint_spec_swarm: None,
             created_at: String::new(),
+            health_check_enabled: false,
+            health_check_type: "http".to_string(),
+            health_check_command: None,
+            health_check_method: "GET".to_string(),
+            health_check_scheme: "http".to_string(),
+            health_check_host: "localhost".to_string(),
+            health_check_port: None,
+            health_check_path: "/".to_string(),
+            health_check_return_code: 200,
+            health_check_response_text: None,
+            health_check_interval: 5,
+            health_check_timeout: 5,
+            health_check_retries: 10,
+            health_check_start_period: 5,
             cancel_superseded: "never".to_string(),
             updated_at: String::new(),
         };
@@ -3387,6 +3845,20 @@ mod tests {
             ulimits_swarm: None,
             endpoint_spec_swarm: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
+            health_check_enabled: false,
+            health_check_type: "http".to_string(),
+            health_check_command: None,
+            health_check_method: "GET".to_string(),
+            health_check_scheme: "http".to_string(),
+            health_check_host: "localhost".to_string(),
+            health_check_port: None,
+            health_check_path: "/".to_string(),
+            health_check_return_code: 200,
+            health_check_response_text: None,
+            health_check_interval: 5,
+            health_check_timeout: 5,
+            health_check_retries: 10,
+            health_check_start_period: 5,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };

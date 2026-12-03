@@ -29,6 +29,7 @@
 //! - [`swarm`] - Docker Swarm service specification types
 //! - [`constants`] - Global platform constants
 //! - [`git_branch`] - Git branch name validation
+//! - [`health_check`] - Container HTTP and command health check validation and generation
 //! - [`entity`] - Domain entity structs (Application, Server, Deployment, etc.)
 
 #![warn(missing_docs)]
@@ -42,6 +43,7 @@ pub mod entity;
 pub mod env;
 pub mod error;
 pub mod git_branch;
+pub mod health_check;
 pub mod id;
 pub mod path;
 pub mod permission_resolver;
@@ -71,6 +73,10 @@ pub use entity::{
 pub use env::{EnvPair, EnvResolver, EnvScopes, EnvValue};
 pub use error::DomainError;
 pub use git_branch::{is_valid_branch_name, validate_branch_name};
+pub use health_check::{
+    AppHealthCheckConfig, GeneratedHealthCheck, HealthCheckType, HealthCheckValidationError,
+    deploy_readiness_timeout_secs, generate_health_check, swarm_update_monitor_ns,
+};
 pub use id::*;
 pub use path::OxployPath;
 pub use permission_resolver::{

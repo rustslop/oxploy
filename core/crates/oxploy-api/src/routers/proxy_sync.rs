@@ -963,6 +963,23 @@ pub(crate) async fn recreate_traefik_container(
             spec.cmd,
         )
         .await;
+    if result.is_ok() {
+        // Re-attach the recreated proxy container to all local managed deploy
+        // networks so apps deployed on custom networks stay reachable (RUN-024).
+        use oxploy_infra::db::entities::network;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        if let Ok(rows) = network::Entity::find()
+            .filter(network::Column::ServerId.is_null())
+            .all(&state.db)
+            .await
+        {
+            for row in rows {
+                if row.name != oxploy_domain::compose::OXPLOY_NETWORK {
+                    ctx.docker().connect_proxy_containers_to_network(&row.name).await;
+                }
+            }
+        }
+    }
     ctx.close().await;
     result.map_err(|e| ApiError::Internal(format!("failed to recreate traefik container: {e}")))?;
     Ok(())

@@ -587,11 +587,30 @@ async fn run_application_deploy_with_contexts(
     let service_name = swarm_service_name(&job.app_name);
     let mounts = resolve_app_mounts(db, app, &job.data_dir, server_ctx).await?;
     let published_ports = resolve_endpoint_ports(db, &job.application_id).await?;
+    let target_network = resolve_target_network(db, app.network_id.as_deref()).await?;
+    let extra_network_names = resolve_network_id_list(db, &app.network_ids).await?;
+    let network_attachments = resolve_network_attachments_for_target(
+        &target_network.name,
+        &extra_network_names,
+        app.detach_default_network && !target_network.is_custom,
+        &job.app_name,
+    );
     let dynamic_dir = std::path::Path::new(&job.data_dir).join("traefik").join("dynamic");
     let dynamic_dir = dynamic_dir.to_string_lossy().into_owned();
 
     match server_ctx.runtime_target() {
         RuntimeTarget::Swarm => {
+            if let Err(e) =
+                docker.ensure_network(&target_network.name, "overlay", target_network.internal, true).await
+            {
+                warn!(
+                    network = %target_network.name,
+                    error = %e,
+                    "failed to ensure target Swarm network before deploy"
+                );
+            }
+            docker.connect_proxy_containers_to_network(&target_network.name).await;
+
             let swarm_registry_auth =
                 registry_auth.filter(|ra| ra.is_valid()).map(RegistryAuth::to_auth_config);
             let deploy_outcome = Box::pin(create_or_update_swarm_service(
@@ -604,7 +623,7 @@ async fn run_application_deploy_with_contexts(
                 job.replicas,
                 internal_port,
                 &job,
-                resolve_network_attachments(&app.network_ids, &job.app_name),
+                network_attachments,
                 mounts,
                 published_ports,
                 swarm_registry_auth,
@@ -662,7 +681,8 @@ async fn run_application_deploy_with_contexts(
                 env_vars,
                 internal_port,
                 &job,
-                resolve_network_attachments(&app.network_ids, &job.app_name),
+                &target_network,
+                network_attachments,
                 mounts,
                 published_ports,
                 &dynamic_dir,
@@ -848,9 +868,10 @@ async fn run_compose_deploy_inner(
         info!(key = %randomization_key, "applied compose randomization suffix");
     }
 
-    // 6. Domain label injection + service networks (task 2/6).
+    // 6. Domain label injection + service networks + target network (RUN-024).
     let domains = load_compose_domains(db, &job.compose_id).await?;
     let service_networks = resolve_service_networks(db, &compose.service_networks).await?;
+    let target_network = resolve_target_network(db, compose.network_id.as_deref()).await?;
     crate::compose_builder::add_domains_to_compose(
         &mut spec,
         &job.app_name,
@@ -860,6 +881,7 @@ async fn run_compose_deploy_inner(
             isolated: job.isolated_deployment,
             isolated_network: randomization_key.clone(),
             service_networks,
+            target_network: target_network.is_custom.then(|| target_network.name.clone()),
         },
     )?;
 
@@ -902,11 +924,25 @@ async fn run_compose_deploy_inner(
         sync_dir_to_remote(&server_ctx, &compose_dir, &compose_dir).await?;
     }
 
-    // 8. Isolated deployment network (task 6): attachable network named after
-    // the randomization key, with dokploy-traefik connected to it.
+    // 8. Isolated deployment network (task 6) or named deploy-target network (RUN-024):
+    // ensure the network exists and connect the server's reverse proxy to it.
     if job.isolated_deployment {
         ensure_isolated_network(docker, &randomization_key, is_stack).await;
         connect_traefik_to_network(&server_ctx, &randomization_key).await;
+    } else if target_network.is_custom {
+        let driver = if is_stack { "overlay" } else { target_network.driver.unwrap_or("bridge") };
+        if let Err(e) = docker
+            .ensure_network(
+                &target_network.name,
+                driver,
+                target_network.internal,
+                target_network.attachable || is_stack,
+            )
+            .await
+        {
+            warn!(network = %target_network.name, error = %e, "failed to ensure compose target network");
+        }
+        docker.connect_proxy_containers_to_network(&target_network.name).await;
     }
 
     // 9. Fresh volumes (task 8): down --volumes before up (best-effort).
@@ -1308,42 +1344,13 @@ async fn ensure_isolated_network(docker: &DockerClient, name: &str, is_stack: bo
     }
 }
 
-/// Connect the oxploy-traefik container (the managed proxy container —
-/// canonical name from [`oxploy_traefik::TRAEFIK_CONTAINER_NAME`]) to the
-/// isolated network so the routed services stay reachable (best-effort,
-/// upstream parity). Uses `Command::arg` only — never a shell string.
+/// Connect the server's managed reverse proxy containers (`oxploy-traefik`,
+/// `oxploy-caddy`) to `network` so routed services stay reachable (best-effort).
 async fn connect_traefik_to_network(server_ctx: &ServerContext, network: &str) {
     if network.is_empty() {
         return;
     }
-    let ps_cmd = format!(
-        "docker ps --filter {} -q",
-        shell_quote(&format!("name={}", oxploy_traefik::TRAEFIK_CONTAINER_NAME))
-    );
-    let container = server_ctx
-        .executor()
-        .exec(&ps_cmd)
-        .await
-        .ok()
-        .filter(oxploy_infra::process::ProcessOutput::success)
-        .and_then(|o| o.stdout.lines().next().map(str::to_owned));
-    let Some(container) = container.filter(|c| !c.is_empty()) else {
-        return;
-    };
-    let connect_cmd =
-        format!("docker network connect {} {}", shell_quote(network), shell_quote(&container));
-    match server_ctx.executor().exec(&connect_cmd).await {
-        Ok(o) if o.success() => {
-            info!(network = %network, container = oxploy_traefik::TRAEFIK_CONTAINER_NAME, "connected oxploy-traefik to isolated network");
-        }
-        _ => {
-            debug!(
-                network = %network,
-                container = oxploy_traefik::TRAEFIK_CONTAINER_NAME,
-                "oxploy-traefik already connected or connect failed",
-            );
-        }
-    }
+    server_ctx.docker().connect_proxy_containers_to_network(network).await;
 }
 
 /// Mark a failed deployment: status=error, `error_message` populated with the
@@ -1734,38 +1741,162 @@ async fn resolve_git_ssh_key(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
-/// Build the Swarm network attachment list for an application
-/// (wiring-fixes task 3).
+/// Resolved deploy-target Docker network for a resource (RUN-024).
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedTargetNetwork {
+    /// Docker network name (`oxploy-network` by default).
+    pub name: String,
+    /// Configured driver from the `network` table (`"bridge"` or `"overlay"`),
+    /// or `None` for the default `oxploy-network`.
+    pub driver: Option<&'static str>,
+    /// Whether the network is marked `internal` in the `network` table.
+    pub internal: bool,
+    /// Whether the network is marked `attachable` in the `network` table.
+    pub attachable: bool,
+    /// `true` when the resource targets a named network other than `oxploy-network`.
+    pub is_custom: bool,
+}
+
+/// Resolve an optional `network_id` foreign key into a [`ResolvedTargetNetwork`].
 ///
-/// Always attaches `oxploy-network` with the application name as a network
-/// alias (so both `{app_name}` and `oxploy-{app_name}` resolve inside the
-/// overlay), then attaches any extra networks from the application's
-/// `network_ids` jsonb array.
-fn resolve_network_attachments(
+/// When `network_id` is `None` or blank, returns the default `oxploy-network`.
+/// When `network_id` is set, loads the row from the `network` table and fails
+/// loudly if the row is missing (never silently falling back to `oxploy-network`,
+/// which would break network isolation).
+pub(crate) async fn resolve_target_network(
+    db: &DatabaseConnection,
+    network_id: Option<&str>,
+) -> JobResult<ResolvedTargetNetwork> {
+    use oxploy_infra::db::entities::enums::NetworkDriver;
+    use oxploy_infra::db::entities::network;
+    use sea_orm::EntityTrait;
+
+    let Some(id) = network_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(ResolvedTargetNetwork {
+            name: oxploy_domain::compose::OXPLOY_NETWORK.to_owned(),
+            driver: None,
+            internal: false,
+            attachable: true,
+            is_custom: false,
+        });
+    };
+
+    let row = network::Entity::find_by_id(id.to_owned())
+        .one(db)
+        .await
+        .map_err(JobError::Database)?
+        .ok_or_else(|| JobError::DeployFailed(format!("target network {id} not found")))?;
+
+    let driver = match row.driver {
+        NetworkDriver::Overlay => "overlay",
+        NetworkDriver::Bridge => "bridge",
+    };
+    let is_custom = row.name != oxploy_domain::compose::OXPLOY_NETWORK;
+    Ok(ResolvedTargetNetwork {
+        name: row.name,
+        driver: Some(driver),
+        internal: row.internal,
+        attachable: row.attachable,
+        is_custom,
+    })
+}
+
+/// Resolve a `network_ids` jsonb array of managed network IDs (or legacy raw
+/// network names) into Docker network names.
+async fn resolve_network_id_list(
+    db: &DatabaseConnection,
     network_ids: &Option<serde_json::Value>,
+) -> JobResult<Vec<String>> {
+    use oxploy_infra::db::entities::network;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    let Some(serde_json::Value::Array(ids)) = network_ids else {
+        return Ok(Vec::new());
+    };
+    let raw: Vec<String> = ids
+        .iter()
+        .filter_map(|v| v.as_str().map(str::trim))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rows = network::Entity::find()
+        .filter(network::Column::NetworkId.is_in(raw.clone()))
+        .all(db)
+        .await
+        .map_err(JobError::Database)?;
+
+    Ok(raw
+        .into_iter()
+        .map(|entry| {
+            rows.iter()
+                .find(|r| r.network_id == entry)
+                .map_or(entry, |r| r.name.clone())
+        })
+        .collect())
+}
+
+/// Build the Docker network attachment list for an application given its
+/// resolved primary deploy-target network and optional extra network names.
+///
+/// Attaches `primary_network` with `app_name` as a DNS alias (unless
+/// `detach_default` is true), then attaches each unique non-empty extra network.
+/// When a custom deploy-target network is chosen, `oxploy-network` is NOT
+/// automatically attached so apps on separate networks stay isolated (RUN-024).
+fn resolve_network_attachments_for_target(
+    primary_network: &str,
+    extra_networks: &[String],
+    detach_default: bool,
     app_name: &str,
 ) -> Vec<NetworkAttachmentConfig> {
-    let mut attachments = vec![NetworkAttachmentConfig {
-        target: Some(oxploy_domain::compose::OXPLOY_NETWORK.to_owned()),
-        aliases: Some(vec![app_name.to_owned()]),
-        ..Default::default()
-    }];
+    let mut attachments = Vec::new();
+    if !detach_default && !primary_network.is_empty() {
+        attachments.push(NetworkAttachmentConfig {
+            target: Some(primary_network.to_owned()),
+            aliases: Some(vec![app_name.to_owned()]),
+            ..Default::default()
+        });
+    }
 
-    if let Some(serde_json::Value::Array(ids)) = network_ids {
-        for id in ids {
-            if let Some(name) = id.as_str()
-                && !name.is_empty()
-                && name != oxploy_domain::compose::OXPLOY_NETWORK
-            {
-                attachments.push(NetworkAttachmentConfig {
-                    target: Some(name.to_owned()),
-                    ..Default::default()
-                });
-            }
+    for name in extra_networks {
+        if !name.is_empty()
+            && !attachments.iter().any(|a| a.target.as_deref() == Some(name.as_str()))
+        {
+            attachments.push(NetworkAttachmentConfig {
+                target: Some(name.clone()),
+                ..Default::default()
+            });
         }
     }
 
     attachments
+}
+
+/// Build the Swarm network attachment list for an application on the default
+/// `oxploy-network` (wiring-fixes task 3).
+#[cfg(test)]
+fn resolve_network_attachments(
+    network_ids: &Option<serde_json::Value>,
+    app_name: &str,
+) -> Vec<NetworkAttachmentConfig> {
+    let extras: Vec<String> = match network_ids {
+        Some(serde_json::Value::Array(ids)) => ids
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
+    resolve_network_attachments_for_target(
+        oxploy_domain::compose::OXPLOY_NETWORK,
+        &extras,
+        false,
+        app_name,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -3451,6 +3582,7 @@ fn sanitize_traefik_key(raw: &str) -> String {
 /// proxy routing behaves identically on Standalone Docker and Swarm.
 fn build_standalone_traefik_labels(
     app_name: &str,
+    primary_network: &str,
     internal_port: Option<i32>,
     domains: &[oxploy_infra::db::entities::domain::Model],
     is_preview: bool,
@@ -3461,10 +3593,7 @@ fn build_standalone_traefik_labels(
     let base_service = format!("oxploy-{app_name}-service");
 
     labels.insert("traefik.enable".to_owned(), "true".to_owned());
-    labels.insert(
-        "traefik.docker.network".to_owned(),
-        oxploy_domain::compose::OXPLOY_NETWORK.to_owned(),
-    );
+    labels.insert("traefik.docker.network".to_owned(), primary_network.to_owned());
 
     if is_preview {
         let wildcard = preview_wildcard.filter(|w| !w.is_empty()).unwrap_or("traefik.me");
@@ -3571,6 +3700,7 @@ async fn ensure_standalone_network(docker: &DockerClient, network: &str) {
 fn build_standalone_container_body(
     app: &oxploy_infra::db::entities::application::Model,
     service_name: &str,
+    primary_network: &str,
     image_tag: &str,
     env_vars: &HashMap<String, String>,
     internal_port: Option<i32>,
@@ -3657,6 +3787,7 @@ fn build_standalone_container_body(
     let host_config = bollard::service::HostConfig {
         mounts: (!mounts.is_empty()).then_some(mounts),
         port_bindings: (!port_bindings.is_empty()).then_some(port_bindings),
+        network_mode: (!primary_network.is_empty()).then(|| primary_network.to_owned()),
         nano_cpus,
         memory,
         memory_reservation,
@@ -3666,13 +3797,15 @@ fn build_standalone_container_body(
     };
 
     let mut endpoints_config = HashMap::new();
-    endpoints_config.insert(
-        oxploy_domain::compose::OXPLOY_NETWORK.to_owned(),
-        bollard::models::EndpointSettings {
-            aliases: Some(vec![job.app_name.clone(), service_name.to_owned()]),
-            ..Default::default()
-        },
-    );
+    if !primary_network.is_empty() {
+        endpoints_config.insert(
+            primary_network.to_owned(),
+            bollard::models::EndpointSettings {
+                aliases: Some(vec![job.app_name.clone(), service_name.to_owned()]),
+                ..Default::default()
+            },
+        );
+    }
     let networking_config =
         bollard::models::NetworkingConfig { endpoints_config: Some(endpoints_config) };
 
@@ -3888,12 +4021,13 @@ async fn remove_old_standalone_containers(
 }
 
 /// Deploy an application on a Standalone Docker server with zero-downtime
-/// rolling cutover (D-07, RUN-022, RUN-023):
+/// rolling cutover (D-07, RUN-022, RUN-023, RUN-024):
 ///
-/// 1. Start the new container with Traefik Docker-provider labels on `oxploy-network`.
-/// 2. Wait for healthy (or fixed start period + warning when no health check is configured).
-/// 3. On failure, stop and remove the new container, leaving the old container serving.
-/// 4. On success, stop and remove old standalone containers for the app.
+/// 1. Ensure the target network exists and join the server's reverse proxy to it.
+/// 2. Start the new container with Traefik Docker-provider labels on that network.
+/// 3. Wait for healthy (or fixed start period + warning when no health check is configured).
+/// 4. On failure, stop and remove the new container, leaving the old container serving.
+/// 5. On success, stop and remove old standalone containers for the app.
 #[allow(clippy::too_many_arguments)]
 async fn deploy_standalone_container(
     db: &DatabaseConnection,
@@ -3904,13 +4038,22 @@ async fn deploy_standalone_container(
     env_vars: &HashMap<String, String>,
     internal_port: Option<i32>,
     job: &DeployJob,
+    target_network: &ResolvedTargetNetwork,
     networks: Vec<NetworkAttachmentConfig>,
     mounts: Vec<Mount>,
     published_ports: Vec<EndpointPortConfig>,
     dynamic_dir: &str,
 ) -> JobResult<()> {
     let docker = server_ctx.docker();
-    ensure_standalone_network(docker, oxploy_domain::compose::OXPLOY_NETWORK).await;
+    let primary_network = target_network.name.as_str();
+    let primary_driver = target_network.driver.unwrap_or("bridge");
+    if let Err(e) = docker
+        .ensure_network(primary_network, primary_driver, target_network.internal, target_network.attachable)
+        .await
+    {
+        debug!(network = %primary_network, error = %e, "standalone target network ensure returned error");
+    }
+    docker.connect_proxy_containers_to_network(primary_network).await;
 
     let domains = if job.is_preview {
         Vec::new()
@@ -3926,6 +4069,7 @@ async fn deploy_standalone_container(
 
     let traefik_labels = build_standalone_traefik_labels(
         &job.app_name,
+        primary_network,
         internal_port,
         &domains,
         job.is_preview,
@@ -3935,6 +4079,7 @@ async fn deploy_standalone_container(
     let body = build_standalone_container_body(
         app,
         service_name,
+        primary_network,
         image_tag,
         env_vars,
         internal_port,
@@ -3979,10 +4124,10 @@ async fn deploy_standalone_container(
         .await
         .map_err(JobError::Infra)?;
 
-    // Attach any extra networks beyond OXPLOY_NETWORK.
+    // Attach any extra networks beyond the primary target network.
     for net in &networks {
         if let Some(target) = net.target.as_deref()
-            && target != oxploy_domain::compose::OXPLOY_NETWORK
+            && target != primary_network
         {
             ensure_standalone_network(docker, target).await;
             let aliases = net.aliases.clone().unwrap_or_default();

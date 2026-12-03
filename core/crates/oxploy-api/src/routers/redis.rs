@@ -31,6 +31,7 @@ pub struct RedisResponse {
     pub application_status: String,
     pub environment_id: String,
     pub server_id: Option<String>,
+    pub network_id: Option<String>,
     pub command: Option<String>,
     pub args: Option<serde_json::Value>,
     pub cpu_limit: Option<String>,
@@ -51,6 +52,7 @@ impl From<oxploy_infra::db::entities::redis::Model> for RedisResponse {
             application_status: format!("{:?}", m.application_status).to_lowercase(),
             environment_id: m.environment_id,
             server_id: m.server_id,
+            network_id: m.network_id,
             command: m.command,
             args: m.args,
             cpu_limit: m.cpu_limit,
@@ -97,6 +99,9 @@ pub struct CreateRedisRequest {
     #[garde(skip)]
     #[serde(default)]
     pub server_id: Option<String>,
+    #[garde(skip)]
+    #[serde(default)]
+    pub network_id: Option<String>,
 }
 
 /// Create a new Redis service.
@@ -108,6 +113,14 @@ pub async fn create_redis(
 ) -> Result<Json<RedisResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Redis)?;
     body.validate()?;
+    let (resolved_server_id, resolved_network_id) =
+        super::network::resolve_and_validate_target_network(
+            &state.db,
+            body.server_id.as_deref(),
+            None,
+            body.network_id.as_deref(),
+        )
+        .await?;
     let docker_image = body.docker_image.unwrap_or_else(|| "redis:7-alpine".to_string());
     let enc_pw = crypto::encrypt_value(state.encryption_key.as_deref(), &body.database_password)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -120,14 +133,16 @@ pub async fn create_redis(
         body.environment_id,
     )
     .await?;
-    let server_id = body.server_id.filter(|s| !s.is_empty());
-    if body.description.is_some() || server_id.is_some() {
+    if body.description.is_some() || resolved_server_id.is_some() || resolved_network_id.is_some() {
         let mut active: oxploy_infra::db::entities::redis::ActiveModel = item.into();
         if let Some(desc) = body.description {
             active.description = Set(Some(desc));
         }
-        if let Some(sid) = server_id {
-            active.server_id = Set(Some(sid));
+        if resolved_server_id.is_some() {
+            active.server_id = Set(resolved_server_id);
+        }
+        if resolved_network_id.is_some() {
+            active.network_id = Set(resolved_network_id);
         }
         item = active.update(&state.db).await?;
     }
@@ -616,6 +631,11 @@ pub struct UpdateRedisRequest {
     pub cpu_reservation: Option<String>,
     /// Hard CPU limit (e.g. "0.50").
     pub cpu_limit: Option<String>,
+    /// Target server ID.
+    pub server_id: Option<String>,
+    /// Target managed Docker network ID (set to null or empty string to reset to default).
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    pub network_id: Option<Option<String>>,
     /// Redeploy after persisting the changes.
     #[serde(default)]
     pub redeploy: bool,
@@ -635,7 +655,27 @@ pub async fn update_redis(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redis {id} not found")))?;
 
+    let requested_network_id = match body.network_id.as_ref() {
+        Some(opt) => opt.as_deref(),
+        None => existing.network_id.as_deref(),
+    };
+    let (resolved_server_id, resolved_network_id) =
+        super::network::resolve_and_validate_target_network(
+            &state.db,
+            body.server_id.as_deref(),
+            existing.server_id.as_deref(),
+            requested_network_id,
+        )
+        .await?;
+
+    let existing_server_id = existing.server_id.clone();
     let mut active: oxploy_infra::db::entities::redis::ActiveModel = existing.into();
+    if body.server_id.is_some() || resolved_server_id != existing_server_id {
+        active.server_id = sea_orm::Set(resolved_server_id);
+    }
+    if body.network_id.is_some() {
+        active.network_id = sea_orm::Set(resolved_network_id);
+    }
     if let Some(v) = body.docker_image {
         active.docker_image = sea_orm::Set(v);
     }
@@ -719,6 +759,7 @@ mod tests {
             application_status: "done".into(),
             environment_id: "env-01".into(),
             server_id: Some("srv-01".into()),
+            network_id: None,
             command: None,
             args: None,
             cpu_limit: None,
@@ -750,6 +791,7 @@ mod tests {
             application_status: "idle".into(),
             environment_id: "env-02".into(),
             server_id: None,
+            network_id: None,
             command: None,
             args: None,
             cpu_limit: None,
@@ -807,6 +849,7 @@ mod tests {
             docker_image: Some("redis:7-alpine".into()),
             environment_id: "env-01".into(),
             server_id: None,
+            network_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -821,6 +864,7 @@ mod tests {
             docker_image: None,
             environment_id: "env".into(),
             server_id: None,
+            network_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -835,6 +879,7 @@ mod tests {
             docker_image: None,
             environment_id: "env".into(),
             server_id: None,
+            network_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -849,6 +894,7 @@ mod tests {
             docker_image: None,
             environment_id: String::new(),
             server_id: None,
+            network_id: None,
         };
         assert!(req.validate().is_err());
     }

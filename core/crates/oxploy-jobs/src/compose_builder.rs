@@ -78,6 +78,8 @@ pub struct DomainInjectionOptions {
     pub isolated_network: String,
     /// Resolved per-service network attachments.
     pub service_networks: Vec<ResolvedServiceNetwork>,
+    /// Named deploy-target network (RUN-024); defaults to `oxploy-network` when `None`.
+    pub target_network: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -506,11 +508,13 @@ pub fn add_domains_to_compose(
     domains: &[ComposeDomainInput],
     opts: &DomainInjectionOptions,
 ) -> Result<(), JobError> {
-    let app_name_network = if opts.isolated {
-        opts.isolated_network.clone()
-    } else {
-        oxploy_domain::compose::OXPLOY_NETWORK.to_owned()
-    };
+    let default_network = opts
+        .target_network
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(oxploy_domain::compose::OXPLOY_NETWORK);
+    let app_name_network =
+        if opts.isolated { opts.isolated_network.clone() } else { default_network.to_owned() };
 
     let Some(services) = spec.services.as_mut() else {
         return Ok(());
@@ -602,7 +606,23 @@ pub fn add_domains_to_compose(
         }
 
         if !opts.isolated {
-            add_network_to_service(&mut service.networks, oxploy_domain::compose::OXPLOY_NETWORK);
+            add_network_to_service(&mut service.networks, default_network);
+        }
+    }
+
+    // When a custom deploy-target network is selected (RUN-024), attach every
+    // service in the compose stack to it (replacing any default oxploy-network
+    // attachment) so services share the target network while staying isolated
+    // from other networks.
+    if !opts.isolated && opts.target_network.as_deref().is_some_and(|n| !n.is_empty()) {
+        for service in services.values_mut() {
+            add_network_to_service(&mut service.networks, default_network);
+            if default_network != oxploy_domain::compose::OXPLOY_NETWORK {
+                remove_network_from_service(
+                    &mut service.networks,
+                    oxploy_domain::compose::OXPLOY_NETWORK,
+                );
+            }
         }
     }
 
@@ -615,6 +635,7 @@ pub fn add_domains_to_compose(
             add_network_to_service(&mut service.networks, name);
         }
         if config.detach_default_network {
+            remove_network_from_service(&mut service.networks, default_network);
             remove_network_from_service(
                 &mut service.networks,
                 oxploy_domain::compose::OXPLOY_NETWORK,
@@ -628,7 +649,12 @@ pub fn add_domains_to_compose(
     if !opts.isolated {
         let injected: Vec<String> =
             opts.service_networks.iter().flat_map(|c| c.network_names.iter().cloned()).collect();
-        if network_is_used(spec, oxploy_domain::compose::OXPLOY_NETWORK) {
+        if network_is_used(spec, default_network) {
+            declare_network_in_root(spec, default_network);
+        }
+        if default_network != oxploy_domain::compose::OXPLOY_NETWORK
+            && network_is_used(spec, oxploy_domain::compose::OXPLOY_NETWORK)
+        {
             declare_network_in_root(spec, oxploy_domain::compose::OXPLOY_NETWORK);
         }
         for name in injected {
@@ -693,6 +719,7 @@ mod tests {
             isolated: false,
             isolated_network: String::new(),
             service_networks: vec![],
+            target_network: None,
         }
     }
 

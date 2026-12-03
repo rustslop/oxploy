@@ -38,16 +38,98 @@ fn canonical_server_id(server_id: Option<&str>) -> Option<String> {
     if is_local_server_id(server_id) { None } else { server_id.map(str::to_owned) }
 }
 
-/// Docker's built-in system networks. They are created by the daemon itself,
-/// cannot be meaningfully managed (deleted/recreated) by oxploy, and must not
-/// be auto-imported into the managed table — a delete on such a row would
-/// attempt `docker network rm bridge` against the daemon's own network.
-/// User-created networks (including unmanaged compose ones) are still listed.
-const SYSTEM_NETWORK_NAMES: &[&str] = &["bridge", "host", "none", "docker_gwbridge"];
+/// Deserialize a nullable patch field where omitted (`None`), explicit `null`
+/// (`Some(None)`), and a value (`Some(Some(v))`) are distinct.
+pub(crate) fn deserialize_nullable_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+/// Validate a resource's `(server_id, network_id)` target pair (RUN-024).
+///
+/// Returns `(effective_server_id, effective_network_id)` where:
+/// - `network_id` must refer to an existing non-system row in `network`.
+/// - If `explicit_server_id` is supplied, it must match the network's owning
+///   server (`None` / `"local"` for local, or matching remote `server_id`).
+/// - If `explicit_server_id` is omitted and the resource is not yet bound to a
+///   remote server, a remote network's `server_id` is inherited automatically.
+/// - Otherwise a mismatch between the resource's server and the network's
+///   server fails with HTTP 422.
+pub(crate) async fn resolve_and_validate_target_network(
+    db: &sea_orm::DatabaseConnection,
+    explicit_server_id: Option<&str>,
+    current_server_id: Option<&str>,
+    network_id: Option<&str>,
+) -> Result<(Option<String>, Option<String>), ApiError> {
+    let trimmed_network_id = network_id.map(str::trim).filter(|s| !s.is_empty());
+
+    let Some(net_id) = trimmed_network_id else {
+        let effective_server = match explicit_server_id {
+            Some(s) => canonical_server_id(Some(s)),
+            None => canonical_server_id(current_server_id),
+        };
+        return Ok((effective_server, None));
+    };
+
+    let row = oxploy_infra::db::entities::network::Entity::find_by_id(net_id)
+        .one(db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load network {net_id}: {e}")))?
+        .ok_or_else(|| {
+            super::field_validation_error("network_id", format!("network {net_id} not found"))
+        })?;
+
+    if oxploy_domain::is_system_docker_network(&row.name) {
+        return Err(super::field_validation_error(
+            "network_id",
+            format!("system network '{}' cannot be used as a deploy target", row.name),
+        ));
+    }
+
+    let net_server = canonical_server_id(row.server_id.as_deref());
+    let effective_server = if let Some(raw_srv) = explicit_server_id {
+        let req_server = canonical_server_id(Some(raw_srv));
+        if req_server != net_server {
+            return Err(super::field_validation_error(
+                "network_id",
+                format!(
+                    "network '{}' ({net_id}) belongs to {}, not {}; select a network on the target server or clear network_id",
+                    row.name,
+                    net_server.as_deref().unwrap_or("the local server"),
+                    req_server.as_deref().unwrap_or("the local server"),
+                ),
+            ));
+        }
+        req_server
+    } else {
+        let existing_server = canonical_server_id(current_server_id);
+        if existing_server == net_server {
+            existing_server
+        } else if existing_server.is_none() && net_server.is_some() {
+            net_server
+        } else {
+            return Err(super::field_validation_error(
+                "network_id",
+                format!(
+                    "network '{}' ({net_id}) belongs to {}, not {}; update server_id or choose a network on the same server",
+                    row.name,
+                    net_server.as_deref().unwrap_or("the local server"),
+                    existing_server.as_deref().unwrap_or("the local server"),
+                ),
+            ));
+        }
+    };
+
+    Ok((effective_server, Some(row.network_id)))
+}
 
 /// Whether a daemon network name is one of Docker's built-in system networks.
 fn is_system_network(name: &str) -> bool {
-    SYSTEM_NETWORK_NAMES.contains(&name)
+    oxploy_domain::is_system_docker_network(name)
 }
 
 /// Response shape for a managed network row.
@@ -236,22 +318,26 @@ async fn upsert_network_row(
 pub struct CreateNetworkRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
-    /// `bridge` or `overlay`.
-    #[garde(length(min = 1, max = 16))]
-    pub driver: String,
+    /// `bridge` or `overlay`. When omitted, defaults to `overlay` on Swarm
+    /// servers (if Swarm is active) and `bridge` on Standalone servers.
+    #[serde(default)]
+    #[garde(skip)]
+    pub driver: Option<String>,
     #[serde(default)]
     #[garde(skip)]
     pub internal: bool,
     #[serde(default)]
     #[garde(skip)]
     pub attachable: bool,
+    #[serde(default)]
     #[garde(skip)]
     pub organization_id: String,
     #[garde(skip)]
     pub server_id: Option<String>,
 }
 
-/// Create a managed network: DB row + Docker network.
+/// Create a managed network: DB row + Docker network, and connect the
+/// server's reverse proxy container to it automatically (RUN-024).
 #[instrument(skip_all)]
 pub async fn create_network(
     auth: AuthUser,
@@ -261,33 +347,78 @@ pub async fn create_network(
     auth.require_permission(Action::Create, ResourceType::Docker)?;
     body.validate()?;
 
-    let driver = match body.driver.as_str() {
-        "bridge" => NetworkDriver::Bridge,
-        "overlay" => NetworkDriver::Overlay,
-        other => {
+    if let Err(msg) = oxploy_domain::validate_docker_network_name(&body.name) {
+        return Err(super::field_validation_error("name", msg));
+    }
+
+    // 1. Resolve the target server and default driver for its runtime target.
+    let target_server_id = canonical_server_id(body.server_id.as_deref());
+    let ctx = state.resolve_server(body.server_id.as_deref()).await?;
+
+    let driver_str = match body.driver.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some("bridge") => "bridge",
+        Some("overlay") => "overlay",
+        Some(other) => {
+            ctx.close().await;
             return Err(ApiError::BadRequest(format!(
                 "unknown network driver '{other}' (bridge|overlay)"
             )));
         }
+        None => match ctx.runtime_target() {
+            oxploy_domain::RuntimeTarget::Standalone => "bridge",
+            oxploy_domain::RuntimeTarget::Swarm => {
+                if ctx.docker().is_swarm_active().await.unwrap_or(false) {
+                    "overlay"
+                } else {
+                    "bridge"
+                }
+            }
+        },
     };
+    let driver = match driver_str {
+        "overlay" => NetworkDriver::Overlay,
+        _ => NetworkDriver::Bridge,
+    };
+    let effective_attachable = body.attachable || matches!(driver, NetworkDriver::Overlay);
 
-    // 1. Create in Docker first on the target server (idempotence: reuse existing network).
-    let target_server_id = canonical_server_id(body.server_id.as_deref());
-    let ctx = state.resolve_server(body.server_id.as_deref()).await?;
-    let docker_id_res = if let Ok(inspect) = ctx.docker().inspect_network(&body.name).await {
-        Ok(inspect.id)
-    } else {
-        ctx.docker()
-            .create_network(&body.name, &body.driver)
-            .await
-            .map(|response| Some(response.id))
-            .map_err(|e| ApiError::Upstream(format!("failed to create network: {e}")))
-    };
+    // 2. Ensure the network exists in Docker on the target server and join the proxy to it.
+    let docker_id_res = ctx
+        .docker()
+        .ensure_network(&body.name, driver_str, body.internal, effective_attachable)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to create network: {e}")));
+    if docker_id_res.is_ok() {
+        ctx.docker().connect_proxy_containers_to_network(&body.name).await;
+    }
     ctx.close().await;
     let docker_id = docker_id_res?;
 
-    // 2. Persist the row (falls back to the default org when the request
-    // does not carry a valid organization_id).
+    // 3. Persist the row idempotently per (name, server_id) (falling back to the
+    // default org when the request does not carry a valid organization_id).
+    let existing_query = oxploy_infra::db::entities::network::Entity::find()
+        .filter(oxploy_infra::db::entities::network::Column::Name.eq(&body.name));
+    let existing_query = match target_server_id.as_deref() {
+        Some(sid) => {
+            existing_query.filter(oxploy_infra::db::entities::network::Column::ServerId.eq(sid))
+        }
+        None => existing_query.filter(oxploy_infra::db::entities::network::Column::ServerId.is_null()),
+    };
+    if let Some(existing) = existing_query
+        .one(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to check existing network: {e}")))?
+    {
+        let mut active: oxploy_infra::db::entities::network::ActiveModel = existing.into();
+        if docker_id.is_some() {
+            active.docker_id = Set(docker_id);
+        }
+        let updated = active
+            .update(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to update network: {e}")))?;
+        return Ok(Json(NetworkResponse::from(updated)));
+    }
+
     let organization_id = resolve_organization_id(&state, Some(&body.organization_id)).await?;
     let now = chrono::Utc::now().to_rfc3339();
     let active = oxploy_infra::db::entities::network::ActiveModel {
@@ -296,7 +427,7 @@ pub async fn create_network(
         docker_id: Set(docker_id),
         driver: Set(driver),
         internal: Set(body.internal),
-        attachable: Set(body.attachable),
+        attachable: Set(effective_attachable),
         enable_ipv4: Set(true),
         enable_ipv6: Set(false),
         mtu: Set(None),
@@ -323,9 +454,16 @@ pub async fn import_network(
 ) -> Result<Json<NetworkResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Docker)?;
 
+    if let Err(msg) = oxploy_domain::validate_docker_network_name(&name) {
+        return Err(super::field_validation_error("name", msg));
+    }
+
     let target_server_id = canonical_server_id(server.server_id.as_deref());
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let inspect_res = ctx.docker().inspect_network(&name).await;
+    if inspect_res.is_ok() {
+        ctx.docker().connect_proxy_containers_to_network(&name).await;
+    }
     ctx.close().await;
     let inspect = inspect_res
         .map_err(|e| ApiError::NotFound(format!("docker network {name} not found: {e}")))?;
@@ -500,9 +638,10 @@ async fn sync_networks_with_context(
                     NetworkDriver::Bridge => "bridge",
                 };
                 ctx.docker()
-                    .create_network(&row.name, driver)
+                    .ensure_network(&row.name, driver, row.internal, row.attachable)
                     .await
                     .map_err(|e| ApiError::Upstream(format!("failed to recreate network: {e}")))?;
+                ctx.docker().connect_proxy_containers_to_network(&row.name).await;
                 recreated += 1;
             }
         }
@@ -539,9 +678,11 @@ pub async fn remove_network(
         )));
     }
 
-    // Docker first on the owning server; a missing daemon-side network is not an error.
+    // Docker first on the owning server; disconnect proxy containers first so
+    // an unused network does not fail removal due to proxy endpoints.
     let ctx = state.resolve_server(row.server_id.as_deref()).await?;
     let remove_res = if ctx.docker().inspect_network(&row.name).await.is_ok() {
+        ctx.docker().disconnect_proxy_containers_from_network(&row.name).await;
         ctx.docker()
             .remove_network(&row.name)
             .await
@@ -631,7 +772,7 @@ mod tests {
         let json = r#"{"name":"my-net","driver":"bridge","organization_id":"org_1"}"#;
         let req: CreateNetworkRequest = serde_json::from_str(json).unwrap();
         assert_eq!(req.name, "my-net");
-        assert_eq!(req.driver, "bridge");
+        assert_eq!(req.driver.as_deref(), Some("bridge"));
         assert!(!req.internal);
         assert!(!req.attachable);
         assert!(req.server_id.is_none());
@@ -642,7 +783,7 @@ mod tests {
     fn create_network_request_rejects_empty_name() {
         let req = CreateNetworkRequest {
             name: String::new(),
-            driver: "bridge".to_string(),
+            driver: Some("bridge".to_string()),
             internal: false,
             attachable: false,
             organization_id: "org_1".to_string(),

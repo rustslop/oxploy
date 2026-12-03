@@ -25,6 +25,7 @@ pub struct ComposeResponse {
     pub description: Option<String>,
     pub environment_id: String,
     pub server_id: Option<String>,
+    pub network_id: Option<String>,
     pub compose_source_type: String,
     pub compose_status: String,
     pub repo_url: Option<String>,
@@ -52,6 +53,7 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
             description: m.description,
             environment_id: m.environment_id,
             server_id: m.server_id,
+            network_id: m.network_id,
             compose_source_type: format!("{:?}", m.source_type).to_lowercase(),
             compose_status: format!("{:?}", m.compose_status).to_lowercase(),
             repo_url,
@@ -151,6 +153,8 @@ pub struct CreateComposeRequest {
     #[garde(skip)]
     pub server_id: Option<String>,
     #[garde(skip)]
+    pub network_id: Option<String>,
+    #[garde(skip)]
     pub compose_source_type: Option<String>,
     #[garde(skip)]
     pub repo_url: Option<String>,
@@ -195,6 +199,15 @@ pub async fn create_compose(
     // insert.
     super::validate_name_arg(&body.name)?;
 
+    let (resolved_server_id, resolved_network_id) =
+        super::network::resolve_and_validate_target_network(
+            &state.db,
+            body.server_id.as_deref(),
+            None,
+            body.network_id.as_deref(),
+        )
+        .await?;
+
     // Resolve the environment the compose is parented to: an explicit
     // `environment_id` wins (validated to exist); otherwise the project's
     // default environment. Never the project id itself (run-2 finding 8).
@@ -235,8 +248,11 @@ pub async fn create_compose(
     if let Some(desc) = body.description {
         active.description = Set(Some(desc));
     }
-    if let Some(server_id) = body.server_id {
-        active.server_id = Set(Some(server_id));
+    if body.server_id.is_some() || resolved_server_id.is_some() {
+        active.server_id = Set(resolved_server_id);
+    }
+    if resolved_network_id.is_some() {
+        active.network_id = Set(resolved_network_id);
     }
     if let Some(branch) = body.branch {
         active.branch = Set(Some(branch));
@@ -328,6 +344,9 @@ pub struct UpdateComposeRequest {
     pub description: Option<String>,
     #[garde(skip)]
     pub server_id: Option<String>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub network_id: Option<Option<String>>,
     #[garde(skip)]
     pub compose_content: Option<String>,
     #[garde(skip)]
@@ -399,6 +418,20 @@ pub async fn update_compose(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
+    let requested_network_id = match body.network_id.as_ref() {
+        Some(opt) => opt.as_deref(),
+        None => existing.network_id.as_deref(),
+    };
+    let (resolved_server_id, resolved_network_id) =
+        super::network::resolve_and_validate_target_network(
+            &state.db,
+            body.server_id.as_deref(),
+            existing.server_id.as_deref(),
+            requested_network_id,
+        )
+        .await?;
+
+    let existing_server_id = existing.server_id.clone();
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     if let Some(name) = body.name {
         active.name = Set(name);
@@ -406,8 +439,11 @@ pub async fn update_compose(
     if let Some(desc) = body.description {
         active.description = Set(Some(desc));
     }
-    if let Some(server_id) = body.server_id {
-        active.server_id = Set(Some(server_id));
+    if body.server_id.is_some() || resolved_server_id != existing_server_id {
+        active.server_id = Set(resolved_server_id);
+    }
+    if body.network_id.is_some() {
+        active.network_id = Set(resolved_network_id);
     }
     if let Some(compose_content) = body.compose_content {
         active.compose_file = Set(compose_content);
@@ -2135,6 +2171,7 @@ mod tests {
             bitbucket_id: None,
             gitea_id: None,
             server_id: None,
+            network_id: None,
             service_networks: None,
             icon: None,
             create_env_file: true,

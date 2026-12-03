@@ -89,7 +89,8 @@ pub use preview::{
 };
 pub use types::*;
 pub use validate::{
-    validate_app_name, validate_cron, validate_docker_image, validate_email, validate_hostname,
+    SYSTEM_DOCKER_NETWORKS, is_system_docker_network, validate_app_name, validate_cron,
+    validate_docker_image, validate_docker_network_name, validate_email, validate_hostname,
     validate_port,
 };
 pub use watch_paths::should_deploy;

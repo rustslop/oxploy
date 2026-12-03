@@ -65,6 +65,9 @@ pub struct Model {
     pub gitea_id: Option<String>,
     #[sea_orm(column_name = "serverId")]
     pub server_id: Option<String>,
+    /// Target managed Docker network for this compose stack (RUN-024).
+    #[sea_orm(column_name = "networkId")]
+    pub network_id: Option<String>,
     /// Per-service network attach config (upstream `serviceNetworks`:
     /// `[{ serviceName, networkIds, detachDefaultNetwork }]`).
     #[sea_orm(column_name = "serviceNetworks")]

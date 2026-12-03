@@ -1812,6 +1812,126 @@ impl DockerClient {
         self.docker.create_network(config).await.map_err(InfraError::Docker)
     }
 
+    /// Ensure a Docker network exists with the requested driver and flags.
+    ///
+    /// Returns the Docker network ID if available (reusing an existing network
+    /// idempotently). Overlay networks are always created `attachable: true` so
+    /// the standalone reverse-proxy container can join them.
+    #[instrument(skip(self))]
+    pub async fn ensure_network(
+        &self,
+        name: &str,
+        driver: &str,
+        internal: bool,
+        attachable: bool,
+    ) -> Result<Option<String>, InfraError> {
+        if let Ok(inspect) = self.inspect_network(name).await {
+            return Ok(inspect.id);
+        }
+        let config = NetworkCreateRequest {
+            name: name.to_owned(),
+            driver: Some(driver.to_owned()),
+            internal: internal.then_some(true),
+            attachable: if driver == "overlay" || attachable { Some(true) } else { None },
+            ..Default::default()
+        };
+        let created = self.docker.create_network(config).await.map_err(InfraError::Docker)?;
+        Ok(Some(created.id))
+    }
+
+    /// Connect every running Oxploy reverse-proxy container (`oxploy-traefik`,
+    /// `oxploy-caddy`) on this Docker host to `network` so apps deployed on
+    /// that network remain reachable through the proxy (RUN-024).
+    ///
+    /// Idempotent and best-effort: skips already-connected or absent proxy
+    /// containers (bring-your-own proxy mode per D-08) and returns the names
+    /// of proxy containers verified or newly attached.
+    #[instrument(skip(self))]
+    pub async fn connect_proxy_containers_to_network(&self, network: &str) -> Vec<String> {
+        const PROXY_CONTAINERS: &[&str] = &["oxploy-traefik", "oxploy-caddy"];
+
+        if network.is_empty() || oxploy_domain::is_system_docker_network(network) {
+            return Vec::new();
+        }
+
+        let mut attached = Vec::new();
+        for &proxy_name in PROXY_CONTAINERS {
+            let Ok(info) = self.inspect_container(proxy_name).await else {
+                continue;
+            };
+            let already_connected = info
+                .network_settings
+                .as_ref()
+                .and_then(|ns| ns.networks.as_ref())
+                .is_some_and(|nets| nets.contains_key(network));
+            if already_connected {
+                attached.push(proxy_name.to_owned());
+                continue;
+            }
+            let target_id = info.id.as_deref().unwrap_or(proxy_name);
+            match self.connect_container_to_network(network, target_id, Vec::new()).await {
+                Ok(()) => {
+                    tracing::info!(
+                        network = %network,
+                        container = %proxy_name,
+                        "connected reverse proxy container to network"
+                    );
+                    attached.push(proxy_name.to_owned());
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        network = %network,
+                        container = %proxy_name,
+                        error = %e,
+                        "failed to connect reverse proxy container to network"
+                    );
+                }
+            }
+        }
+        attached
+    }
+
+    /// Disconnect every Oxploy reverse-proxy container (`oxploy-traefik`,
+    /// `oxploy-caddy`) from `network` before removing the network (best-effort).
+    #[instrument(skip(self))]
+    pub async fn disconnect_proxy_containers_from_network(&self, network: &str) {
+        const PROXY_CONTAINERS: &[&str] = &["oxploy-traefik", "oxploy-caddy"];
+
+        if network.is_empty()
+            || network == oxploy_domain::compose::OXPLOY_NETWORK
+            || oxploy_domain::is_system_docker_network(network)
+        {
+            return;
+        }
+
+        for &proxy_name in PROXY_CONTAINERS {
+            let Ok(info) = self.inspect_container(proxy_name).await else {
+                continue;
+            };
+            let connected = info
+                .network_settings
+                .as_ref()
+                .and_then(|ns| ns.networks.as_ref())
+                .is_some_and(|nets| nets.contains_key(network));
+            if !connected {
+                continue;
+            }
+            let target_id = info.id.as_deref().unwrap_or(proxy_name);
+            let req = bollard::models::NetworkDisconnectRequest {
+                container: target_id.to_owned(),
+                force: Some(false),
+            };
+            if let Err(e) = self.docker.disconnect_network(network, req).await {
+                tracing::debug!(
+                    network = %network,
+                    container = %proxy_name,
+                    error = %e,
+                    "failed to disconnect proxy container from network"
+                );
+            }
+        }
+    }
+
     /// Remove a Docker network by name.
     #[instrument(skip(self))]
     pub async fn remove_network(&self, name: &str) -> Result<(), InfraError> {

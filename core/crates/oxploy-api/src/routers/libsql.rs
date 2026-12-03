@@ -31,6 +31,7 @@ pub struct LibsqlResponse {
     pub application_status: String,
     pub environment_id: String,
     pub server_id: Option<String>,
+    pub network_id: Option<String>,
     pub command: Option<String>,
     pub cpu_limit: Option<String>,
     pub cpu_reservation: Option<String>,
@@ -50,6 +51,7 @@ impl From<oxploy_infra::db::entities::libsql::Model> for LibsqlResponse {
             application_status: format!("{:?}", m.application_status).to_lowercase(),
             environment_id: m.environment_id,
             server_id: m.server_id,
+            network_id: m.network_id,
             command: m.command,
             cpu_limit: m.cpu_limit,
             cpu_reservation: m.cpu_reservation,
@@ -110,6 +112,9 @@ pub struct CreateLibsqlRequest {
     #[garde(skip)]
     #[serde(default)]
     pub server_id: Option<String>,
+    #[garde(skip)]
+    #[serde(default)]
+    pub network_id: Option<String>,
 }
 
 /// Create a new LibSQL service.
@@ -121,6 +126,14 @@ pub async fn create_libsql(
 ) -> Result<Json<LibsqlResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Database)?;
     body.validate()?;
+    let (resolved_server_id, resolved_network_id) =
+        super::network::resolve_and_validate_target_network(
+            &state.db,
+            body.server_id.as_deref(),
+            None,
+            body.network_id.as_deref(),
+        )
+        .await?;
     let docker_image = body
         .docker_image
         .unwrap_or_else(|| "ghcr.io/tursodatabase/libsql-server:latest".to_string());
@@ -163,8 +176,11 @@ pub async fn create_libsql(
     if let Some(v) = body.external_admin_port {
         active.external_admin_port = sea_orm::Set(Some(v));
     }
-    if let Some(sid) = body.server_id.filter(|s| !s.is_empty()) {
-        active.server_id = sea_orm::Set(Some(sid));
+    if resolved_server_id.is_some() {
+        active.server_id = sea_orm::Set(resolved_server_id);
+    }
+    if resolved_network_id.is_some() {
+        active.network_id = sea_orm::Set(resolved_network_id);
     }
     let item = sea_orm::ActiveModelTrait::update(active, &state.db)
         .await
@@ -662,6 +678,11 @@ pub struct UpdateLibsqlRequest {
     pub external_grpc_port: Option<i32>,
     /// External admin port (task 14).
     pub external_admin_port: Option<i32>,
+    /// Target server ID.
+    pub server_id: Option<String>,
+    /// Target managed Docker network ID (set to null or empty string to reset to default).
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    pub network_id: Option<Option<String>>,
     /// Redeploy after persisting the changes.
     #[serde(default)]
     pub redeploy: bool,
@@ -681,7 +702,27 @@ pub async fn update_libsql(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("libsql {id} not found")))?;
 
+    let requested_network_id = match body.network_id.as_ref() {
+        Some(opt) => opt.as_deref(),
+        None => existing.network_id.as_deref(),
+    };
+    let (resolved_server_id, resolved_network_id) =
+        super::network::resolve_and_validate_target_network(
+            &state.db,
+            body.server_id.as_deref(),
+            existing.server_id.as_deref(),
+            requested_network_id,
+        )
+        .await?;
+
+    let existing_server_id = existing.server_id.clone();
     let mut active: oxploy_infra::db::entities::libsql::ActiveModel = existing.into();
+    if body.server_id.is_some() || resolved_server_id != existing_server_id {
+        active.server_id = sea_orm::Set(resolved_server_id);
+    }
+    if body.network_id.is_some() {
+        active.network_id = sea_orm::Set(resolved_network_id);
+    }
     if let Some(v) = body.name {
         active.name = sea_orm::Set(v);
     }
@@ -763,6 +804,7 @@ mod tests {
             application_status: "done".into(),
             environment_id: "env-01".into(),
             server_id: Some("srv-01".into()),
+            network_id: None,
             command: None,
             cpu_limit: None,
             cpu_reservation: None,
@@ -793,6 +835,7 @@ mod tests {
             application_status: "idle".into(),
             environment_id: "env-02".into(),
             server_id: None,
+            network_id: None,
             command: None,
             cpu_limit: None,
             cpu_reservation: None,
@@ -853,6 +896,7 @@ mod tests {
             external_grpc_port: None,
             external_admin_port: None,
             server_id: None,
+            network_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -872,6 +916,7 @@ mod tests {
             external_grpc_port: None,
             external_admin_port: None,
             server_id: None,
+            network_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -891,6 +936,7 @@ mod tests {
             external_grpc_port: None,
             external_admin_port: None,
             server_id: None,
+            network_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -910,6 +956,7 @@ mod tests {
             external_grpc_port: None,
             external_admin_port: None,
             server_id: None,
+            network_id: None,
         };
         assert!(req.validate().is_err());
     }

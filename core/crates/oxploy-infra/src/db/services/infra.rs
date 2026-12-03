@@ -1261,6 +1261,7 @@ pub async fn create_postgres(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
         detach_default_network: Set(false),
     };
@@ -1380,6 +1381,7 @@ pub async fn create_mysql(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
         detach_default_network: Set(false),
     };
@@ -1499,6 +1501,7 @@ pub async fn create_mariadb(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
         detach_default_network: Set(false),
     };
@@ -1615,6 +1618,7 @@ pub async fn create_mongo(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
         detach_default_network: Set(false),
     };
@@ -1728,6 +1732,7 @@ pub async fn create_redis(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
         detach_default_network: Set(false),
     };
@@ -1846,6 +1851,7 @@ pub async fn create_libsql(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
         detach_default_network: Set(false),
         description: Set(None),

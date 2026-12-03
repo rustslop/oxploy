@@ -122,6 +122,9 @@ pub struct Model {
     pub bitbucket_id: Option<String>,
     #[sea_orm(column_name = "serverId")]
     pub server_id: Option<String>,
+    /// Target managed Docker network for this application (RUN-024).
+    #[sea_orm(column_name = "networkId")]
+    pub network_id: Option<String>,
     #[sea_orm(column_name = "buildServerId")]
     pub build_server_id: Option<String>,
     #[sea_orm(column_name = "buildRegistryId")]

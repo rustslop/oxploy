@@ -49,6 +49,9 @@ pub struct Model {
     pub environment_id: String,
     #[sea_orm(column_name = "serverId")]
     pub server_id: Option<String>,
+    /// Target managed Docker network for this database (RUN-024).
+    #[sea_orm(column_name = "networkId")]
+    pub network_id: Option<String>,
     /// Managed networks to attach (upstream `networkIds`, stored as jsonb).
     #[sea_orm(column_name = "networkIds")]
     pub network_ids: Option<Json>,

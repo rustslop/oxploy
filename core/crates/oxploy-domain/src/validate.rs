@@ -50,6 +50,44 @@ pub fn validate_app_name(name: &str) -> Result<(), DomainError> {
 }
 
 // ---------------------------------------------------------------------------
+// Docker network name
+// ---------------------------------------------------------------------------
+
+/// Built-in Docker daemon system networks that cannot be managed or targeted.
+pub const SYSTEM_DOCKER_NETWORKS: &[&str] = &["bridge", "host", "none", "docker_gwbridge"];
+
+/// Return `true` when `name` is one of Docker's built-in system networks.
+#[must_use]
+pub fn is_system_docker_network(name: &str) -> bool {
+    SYSTEM_DOCKER_NETWORKS.contains(&name)
+}
+
+/// Validate a Docker network name: 1–100 chars, starts with ASCII alphanumeric,
+/// contains only ASCII alphanumeric, `.`, `-`, or `_`, and is not a built-in
+/// system network.
+///
+/// # Errors
+///
+/// Returns a human-readable validation message when the name is invalid.
+pub fn validate_docker_network_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 100 {
+        return Err("Docker network name must be between 1 and 100 characters".to_owned());
+    }
+    if !name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return Err("Docker network name must start with an alphanumeric character".to_owned());
+    }
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+        return Err(
+            "Docker network name may only contain letters, digits, '.', '-', and '_'".to_owned()
+        );
+    }
+    if is_system_docker_network(name) {
+        return Err(format!("'{name}' is a built-in Docker system network and cannot be targeted"));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Port
 // ---------------------------------------------------------------------------
 

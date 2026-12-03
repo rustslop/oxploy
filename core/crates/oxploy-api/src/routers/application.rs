@@ -31,6 +31,7 @@ pub struct ApplicationResponse {
     pub description: Option<String>,
     pub environment_id: String,
     pub server_id: Option<String>,
+    pub network_id: Option<String>,
     pub build_server_id: Option<String>,
     pub build_type: String,
     pub source_type: String,
@@ -91,6 +92,7 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             description: m.description,
             environment_id: m.environment_id,
             server_id: m.server_id,
+            network_id: m.network_id,
             build_server_id: m.build_server_id,
             build_type: format!("{:?}", m.build_type).to_lowercase(),
             source_type: format!("{:?}", m.source_type).to_lowercase(),
@@ -229,6 +231,8 @@ pub struct CreateApplicationRequest {
     pub environment_id: Option<String>,
     #[garde(skip)]
     pub server_id: Option<String>,
+    #[garde(skip)]
+    pub network_id: Option<String>,
     #[garde(skip)]
     pub build_server_id: Option<String>,
     #[garde(skip)]
@@ -625,9 +629,17 @@ pub async fn create_application(
             start_period: body.health_check_start_period,
         },
     )?;
+    let (resolved_server_id, resolved_network_id) =
+        super::network::resolve_and_validate_target_network(
+            &state.db,
+            body.server_id.as_deref(),
+            None,
+            body.network_id.as_deref(),
+        )
+        .await?;
     validate_build_server_registry(
         &state.db,
-        body.server_id.as_deref(),
+        resolved_server_id.as_deref(),
         body.build_server_id.as_deref(),
         body.registry_id.as_deref(),
         body.build_registry_id.as_deref(),
@@ -672,8 +684,11 @@ pub async fn create_application(
     if let Some(desc) = body.description {
         active.description = Set(Some(desc));
     }
-    if let Some(server_id) = body.server_id {
-        active.server_id = Set(Some(server_id));
+    if body.server_id.is_some() || resolved_server_id.is_some() {
+        active.server_id = Set(resolved_server_id);
+    }
+    if resolved_network_id.is_some() {
+        active.network_id = Set(resolved_network_id);
     }
     if let Some(build_server_id) = body.build_server_id {
         active.build_server_id = Set(crate::routers::proxy_sync::non_empty(build_server_id));
@@ -756,6 +771,9 @@ pub struct UpdateApplicationRequest {
     pub description: Option<String>,
     #[garde(skip)]
     pub server_id: Option<String>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub network_id: Option<Option<String>>,
     #[garde(skip)]
     pub build_server_id: Option<String>,
     #[garde(skip)]
@@ -952,7 +970,18 @@ pub async fn update_application(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    let effective_server_id = body.server_id.as_deref().or(existing.server_id.as_deref());
+    let requested_network_id = match body.network_id.as_ref() {
+        Some(opt) => opt.as_deref(),
+        None => existing.network_id.as_deref(),
+    };
+    let (resolved_server_id, resolved_network_id) =
+        super::network::resolve_and_validate_target_network(
+            &state.db,
+            body.server_id.as_deref(),
+            existing.server_id.as_deref(),
+            requested_network_id,
+        )
+        .await?;
     let effective_build_server_id = match body.build_server_id.as_deref() {
         Some(v) => (!v.trim().is_empty()).then_some(v),
         None => existing.build_server_id.as_deref(),
@@ -971,7 +1000,7 @@ pub async fn update_application(
     };
     validate_build_server_registry(
         &state.db,
-        effective_server_id,
+        resolved_server_id.as_deref(),
         effective_build_server_id,
         effective_registry_id,
         effective_build_registry_id,
@@ -1018,6 +1047,7 @@ pub async fn update_application(
         },
     )?;
 
+    let existing_server_id = existing.server_id.clone();
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     if let Some(name) = body.name {
         active.name = Set(name);
@@ -1025,8 +1055,11 @@ pub async fn update_application(
     if let Some(desc) = body.description {
         active.description = Set(Some(desc));
     }
-    if let Some(server_id) = body.server_id {
-        active.server_id = Set(Some(server_id));
+    if body.server_id.is_some() || resolved_server_id != existing_server_id {
+        active.server_id = Set(resolved_server_id);
+    }
+    if body.network_id.is_some() {
+        active.network_id = Set(resolved_network_id);
     }
     if let Some(build_server_id) = body.build_server_id {
         active.build_server_id = Set(crate::routers::proxy_sync::non_empty(build_server_id));
@@ -2947,6 +2980,7 @@ mod tests {
             description: Some("A test application".to_string()),
             environment_id: "env_01".to_string(),
             server_id: Some("srv_01".to_string()),
+            network_id: None,
             build_server_id: None,
             build_type: "nixpacks".to_string(),
             source_type: "github".to_string(),
@@ -3018,6 +3052,7 @@ mod tests {
             description: None,
             environment_id: "env_01".to_string(),
             server_id: None,
+            network_id: None,
             build_server_id: None,
             build_type: "dockerfile".to_string(),
             source_type: "docker".to_string(),
@@ -3080,6 +3115,7 @@ mod tests {
             description: Some("test".to_string()),
             environment_id: "e1".to_string(),
             server_id: None,
+            network_id: None,
             build_server_id: None,
             build_type: "static".to_string(),
             source_type: "git".to_string(),
@@ -3150,6 +3186,7 @@ mod tests {
             description: Some("desc".to_string()),
             environment_id: "env_01".to_string(),
             server_id: None,
+            network_id: None,
             build_server_id: None,
             build_type: "nixpacks".to_string(),
             source_type: "github".to_string(),
@@ -3847,6 +3884,7 @@ mod tests {
             description: None,
             environment_id: String::new(),
             server_id: None,
+            network_id: None,
             build_server_id: None,
             build_type: String::new(),
             source_type: String::new(),
@@ -3914,6 +3952,7 @@ mod tests {
             description: Some("Line1\nLine2\tTabbed".to_string()),
             environment_id: "env_01".to_string(),
             server_id: None,
+            network_id: None,
             build_server_id: None,
             build_type: "nixpacks".to_string(),
             source_type: "github".to_string(),

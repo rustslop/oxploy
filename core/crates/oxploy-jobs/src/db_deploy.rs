@@ -46,14 +46,33 @@ pub async fn run_database_deploy(db: &DatabaseConnection, job: DatabaseDeployJob
     }
 }
 
-async fn ensure_oxploy_network(docker: &DockerClient) {
-    let network = oxploy_domain::compose::OXPLOY_NETWORK;
-    if docker.inspect_network(network).await.is_ok() {
-        return;
+async fn ensure_db_network(
+    docker: &DockerClient,
+    target_network: &crate::deploy::ResolvedTargetNetwork,
+) {
+    let driver = match target_network.driver {
+        Some(d) => d,
+        None => {
+            if docker.is_swarm_active().await.unwrap_or(false) {
+                "overlay"
+            } else {
+                "bridge"
+            }
+        }
+    };
+    if let Err(e) = docker
+        .ensure_network(
+            &target_network.name,
+            driver,
+            target_network.internal,
+            target_network.attachable,
+        )
+        .await
+    {
+        debug!(network = %target_network.name, driver, error = %e, "database network ensure skipped");
     }
-    let driver = if docker.is_swarm_active().await.unwrap_or(false) { "overlay" } else { "bridge" };
-    if let Err(e) = docker.create_network(network, driver).await {
-        debug!(network, driver, error = %e, "oxploy-network create skipped");
+    if target_network.is_custom {
+        docker.connect_proxy_containers_to_network(&target_network.name).await;
     }
 }
 
@@ -136,11 +155,13 @@ struct ContainerSpec<'a> {
     entrypoint: Vec<String>,
     cmd: Vec<String>,
     resources: ContainerResourceLimits,
+    target_network: &'a crate::deploy::ResolvedTargetNetwork,
 }
 
 async fn pull_and_start_container(docker: &DockerClient, spec: ContainerSpec<'_>) -> JobResult<()> {
-    ensure_oxploy_network(docker).await;
+    ensure_db_network(docker, spec.target_network).await;
     docker.pull_image_blocking(spec.docker_image).await?;
+    let network_name = spec.target_network.name.as_str();
     let cfg = ContainerRunConfig {
         name: spec.app_name,
         image: spec.docker_image,
@@ -148,7 +169,7 @@ async fn pull_and_start_container(docker: &DockerClient, spec: ContainerSpec<'_>
         labels: spec.labels.clone(),
         binds: spec.binds.clone(),
         port_bindings: spec.port_bindings.clone(),
-        network: Some(oxploy_domain::compose::OXPLOY_NETWORK),
+        network: Some(network_name),
         restart_policy: None,
         entrypoint: spec.entrypoint.clone(),
         cmd: spec.cmd.clone(),
@@ -168,7 +189,7 @@ async fn pull_and_start_container(docker: &DockerClient, spec: ContainerSpec<'_>
                     labels: spec.labels,
                     binds: spec.binds,
                     port_bindings: spec.port_bindings,
-                    network: Some(oxploy_domain::compose::OXPLOY_NETWORK),
+                    network: Some(network_name),
                     restart_policy: None,
                     entrypoint: spec.entrypoint,
                     cmd: spec.cmd,
@@ -226,6 +247,15 @@ async fn deploy_postgres(
             }
         };
 
+    let target_network =
+        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+            Ok(net) => net,
+            Err(e) => {
+                let _ = update_postgres_status(db, id, ApplicationStatus::Error).await;
+                return Err(e);
+            }
+        };
+
     let res = pull_and_start_container(
         server_ctx.docker(),
         ContainerSpec {
@@ -242,6 +272,7 @@ async fn deploy_postgres(
                 item.memory_limit.as_deref(),
                 item.memory_reservation.as_deref(),
             ),
+            target_network: &target_network,
         },
     )
     .await;
@@ -296,6 +327,15 @@ async fn deploy_mysql(
             }
         };
 
+    let target_network =
+        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+            Ok(net) => net,
+            Err(e) => {
+                let _ = update_mysql_status(db, id, ApplicationStatus::Error).await;
+                return Err(e);
+            }
+        };
+
     let res = pull_and_start_container(
         server_ctx.docker(),
         ContainerSpec {
@@ -312,6 +352,7 @@ async fn deploy_mysql(
                 item.memory_limit.as_deref(),
                 item.memory_reservation.as_deref(),
             ),
+            target_network: &target_network,
         },
     )
     .await;
@@ -366,6 +407,15 @@ async fn deploy_mariadb(
             }
         };
 
+    let target_network =
+        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+            Ok(net) => net,
+            Err(e) => {
+                let _ = update_mariadb_status(db, id, ApplicationStatus::Error).await;
+                return Err(e);
+            }
+        };
+
     let res = pull_and_start_container(
         server_ctx.docker(),
         ContainerSpec {
@@ -382,6 +432,7 @@ async fn deploy_mariadb(
                 item.memory_limit.as_deref(),
                 item.memory_reservation.as_deref(),
             ),
+            target_network: &target_network,
         },
     )
     .await;
@@ -434,6 +485,15 @@ async fn deploy_mongo(
             }
         };
 
+    let target_network =
+        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+            Ok(net) => net,
+            Err(e) => {
+                let _ = update_mongo_status(db, id, ApplicationStatus::Error).await;
+                return Err(e);
+            }
+        };
+
     let res = pull_and_start_container(
         server_ctx.docker(),
         ContainerSpec {
@@ -450,6 +510,7 @@ async fn deploy_mongo(
                 item.memory_limit.as_deref(),
                 item.memory_reservation.as_deref(),
             ),
+            target_network: &target_network,
         },
     )
     .await;
@@ -514,6 +575,15 @@ async fn deploy_redis(
         .map_or_default(|p| vec![(p, 6379, "tcp")]);
     let binds = vec![format!("{}-data:/data", item.app_name)];
 
+    let target_network =
+        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+            Ok(net) => net,
+            Err(e) => {
+                let _ = update_redis_status(db, id, ApplicationStatus::Error).await;
+                return Err(e);
+            }
+        };
+
     let res = pull_and_start_container(
         server_ctx.docker(),
         ContainerSpec {
@@ -530,6 +600,7 @@ async fn deploy_redis(
                 item.memory_limit.as_deref(),
                 item.memory_reservation.as_deref(),
             ),
+            target_network: &target_network,
         },
     )
     .await;
@@ -594,6 +665,15 @@ async fn deploy_libsql(
         }
     };
 
+    let target_network =
+        match crate::deploy::resolve_target_network(db, item.network_id.as_deref()).await {
+            Ok(net) => net,
+            Err(e) => {
+                let _ = update_libsql_status(db, id, ApplicationStatus::Error).await;
+                return Err(e);
+            }
+        };
+
     let res = pull_and_start_container(
         server_ctx.docker(),
         ContainerSpec {
@@ -610,6 +690,7 @@ async fn deploy_libsql(
                 item.memory_limit.as_deref(),
                 item.memory_reservation.as_deref(),
             ),
+            target_network: &target_network,
         },
     )
     .await;

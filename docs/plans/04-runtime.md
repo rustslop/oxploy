@@ -35,7 +35,7 @@
 | RUN-021 | HTTP health checks: path, port, method, code, timing | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S03: added 14 `health_check_*` columns (`m20261203_000002_add_application_health_check.rs`), 422 validation and API exposure in `application.rs`, POSIX `CMD-SHELL` HTTP/command probe generation in `oxploy-domain::health_check`, and Swarm `HealthConfig` plus `ROLLBACK`/`START_FIRST` update monitor wiring in `deploy.rs`. Not yet verified: that is the final pass (D-21). | P04.S03 |
 | RUN-022 | Standalone Docker runtime, no Swarm | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S04: added `RuntimeTarget::{Swarm, Standalone}` (`core/crates/oxploy-domain/src/types.rs`), `server.runtime_target` migration (`m20261203_000003_add_server_runtime_target.rs`), `ServerContext::runtime_target` and 422-validated server API fields, plus `match` dispatch in `deploy.rs` and application lifecycle endpoints (`delete`/`stop`/`start`/`reload`). Not yet verified: that is the final pass (D-21). | P04.S04 |
 | RUN-023 | Zero-downtime updates on plain Docker | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S04: `deploy_standalone_container` (`core/crates/oxploy-jobs/src/deploy.rs`) starts the new container with Traefik Docker-provider labels on `oxploy-network`, waits for healthy (or a 5 s start period with a deploy-log warning when no health check is set), rolls back by removing the new container on failure, and stops/removes old containers only after readiness. Not yet verified: that is the final pass (D-21). | P04.S04 |
-| RUN-024 | Named Docker networks per server (Coolify "destinations") | C | 🟡 | `network` table exists: `core/crates/oxploy-api/src/routers/network.rs:85`; not selectable as a deploy target | P04.S05 |
+| RUN-024 | Named Docker networks per server (Coolify "destinations") | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S05: added `networkId` FK across applications, compose, and all six databases (`m20261203_000004_add_resource_network_id.rs`), 422 server+network target validation and API exposure on all resource routers, automatic reverse-proxy (`oxploy-traefik`/`oxploy-caddy`) join/rejoin on network create/import/resync/deploy/proxy-recreate, and isolated target-network attachment on Swarm, Standalone, Compose, and database deploys. Not yet verified: that is the final pass (D-21). | P04.S05 |
 | RUN-025 | Deploy one app to several servers | C | ❌ | Coolify `additional_destinations`; apps have a single `server_id` | P04.S07 |
 | RUN-026 | Custom Docker run options | C | ❌ | Coolify `custom_docker_run_options` | P04.S06 |
 | RUN-027 | Custom labels | C | ❌ | Coolify `custom_labels` | P04.S06 |
@@ -100,6 +100,7 @@
 - **Acceptance:** Apps on separate networks cannot reach each other by name. Both are reachable through the proxy.
 - **Verify:** `just e2e network_isolation`
 - **Size:** M
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first with `just e2e network_isolation` on both Swarm and Standalone runtimes verifying two apps on separate managed networks cannot resolve each other by name while both answer through Traefik, plus 422 rejection on cross-server `network_id` assignment.
 
 ### P04.S06 — Remaining container options
 - **Features:** RUN-008, RUN-026, RUN-027, RUN-028, RUN-029, RUN-030, RUN-031

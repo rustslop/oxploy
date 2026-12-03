@@ -177,7 +177,10 @@ fn validate_label_key(field: &'static str, key: &str) -> Result<(), ContainerOpt
         return Err(ContainerOptionError::new(field, "label key cannot be empty"));
     }
     if key.len() > 256 {
-        return Err(ContainerOptionError::new(field, format!("label key '{key}' exceeds 256 chars")));
+        return Err(ContainerOptionError::new(
+            field,
+            format!("label key '{key}' exceeds 256 chars"),
+        ));
     }
     if key.chars().any(|c| c.is_control() || c.is_whitespace() || c == '=') {
         return Err(ContainerOptionError::new(
@@ -289,9 +292,7 @@ fn is_valid_dns_alias(alias: &str) -> bool {
 /// # Errors
 ///
 /// Returns [`ContainerOptionError`] if any alias is not a valid DNS name/label.
-pub fn parse_network_aliases(
-    val: &serde_json::Value,
-) -> Result<Vec<String>, ContainerOptionError> {
+pub fn parse_network_aliases(val: &serde_json::Value) -> Result<Vec<String>, ContainerOptionError> {
     let raw_items: Vec<String> = match val {
         serde_json::Value::Null => Vec::new(),
         serde_json::Value::Array(arr) => {
@@ -307,12 +308,9 @@ pub fn parse_network_aliases(
             }
             items
         }
-        serde_json::Value::String(raw) => raw
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .collect(),
+        serde_json::Value::String(raw) => {
+            raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect()
+        }
         _ => {
             return Err(ContainerOptionError::new(
                 "custom_network_aliases",
@@ -395,18 +393,18 @@ pub fn parse_gpu_device_ids(val: &serde_json::Value) -> Result<Vec<String>, Cont
             let mut out = Vec::with_capacity(arr.len());
             for item in arr {
                 let s = item.as_str().ok_or_else(|| {
-                    ContainerOptionError::new("gpu_device_ids", "each GPU device ID must be a string")
+                    ContainerOptionError::new(
+                        "gpu_device_ids",
+                        "each GPU device ID must be a string",
+                    )
                 })?;
                 out.push(s.to_owned());
             }
             out
         }
-        serde_json::Value::String(raw) => raw
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .collect(),
+        serde_json::Value::String(raw) => {
+            raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect()
+        }
         _ => {
             return Err(ContainerOptionError::new(
                 "gpu_device_ids",
@@ -463,9 +461,7 @@ pub fn parse_gpu_options(raw: &str) -> Result<BTreeMap<String, String>, Containe
         let key = k.trim();
         let value = v.trim();
         if key.is_empty()
-            || !key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         {
             return Err(ContainerOptionError::new(
                 "gpu_options",
@@ -733,8 +729,7 @@ pub struct ParsedDockerRunOptions {
 
 fn parse_bool_flag_value(flag: &str, inline: Option<&str>) -> Result<bool, ContainerOptionError> {
     match inline {
-        None => Ok(true),
-        Some("true" | "1") => Ok(true),
+        None | Some("true" | "1") => Ok(true),
         Some("false" | "0") => Ok(false),
         Some(other) => Err(ContainerOptionError::new(
             "custom_docker_run_options",
@@ -828,7 +823,9 @@ fn parse_device_mapping(raw: &str) -> Result<ParsedDeviceMapping, ContainerOptio
         if !path.starts_with('/') || path.contains("..") || path.chars().any(char::is_control) {
             return Err(ContainerOptionError::new(
                 "custom_docker_run_options",
-                format!("invalid --device {label} path '{path}': must be an absolute path without '..'"),
+                format!(
+                    "invalid --device {label} path '{path}': must be an absolute path without '..'"
+                ),
             ));
         }
     }
@@ -877,7 +874,9 @@ fn parse_ulimit_arg(raw: &str) -> Result<ParsedUlimit, ContainerOptionError> {
     if soft < -1 || hard < -1 || (hard != -1 && soft > hard) {
         return Err(ContainerOptionError::new(
             "custom_docker_run_options",
-            format!("invalid --ulimit range in '{raw}': require soft <= hard (or -1 for unlimited)"),
+            format!(
+                "invalid --ulimit range in '{raw}': require soft <= hard (or -1 for unlimited)"
+            ),
         ));
     }
     Ok(ParsedUlimit { name: name.to_owned(), soft, hard })
@@ -907,7 +906,10 @@ pub fn parse_custom_docker_run_options(
     }
 
     let tokens = parse_command(trimmed).map_err(|e| {
-        ContainerOptionError::new("custom_docker_run_options", format!("invalid option quoting: {e}"))
+        ContainerOptionError::new(
+            "custom_docker_run_options",
+            format!("invalid option quoting: {e}"),
+        )
     })?;
 
     let mut out = ParsedDockerRunOptions::default();
@@ -917,7 +919,9 @@ pub fn parse_custom_docker_run_options(
         if !token.starts_with('-') || token == "-" || token == "--" {
             return Err(ContainerOptionError::new(
                 "custom_docker_run_options",
-                format!("unexpected positional argument '{token}': only allow-listed Docker flags are accepted"),
+                format!(
+                    "unexpected positional argument '{token}': only allow-listed Docker flags are accepted"
+                ),
             ));
         }
 
@@ -972,9 +976,7 @@ pub fn parse_custom_docker_run_options(
             "--stop-signal" => {
                 let val = require_flag_value(flag, inline, &tokens, &mut idx)?;
                 if val.len() > 32
-                    || !val
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-')
+                    || !val.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-')
                 {
                     return Err(ContainerOptionError::new(
                         "custom_docker_run_options",
@@ -1000,7 +1002,9 @@ pub fn parse_custom_docker_run_options(
                 if ip != "host-gateway" && ip.parse::<IpAddr>().is_err() {
                     return Err(ContainerOptionError::new(
                         "custom_docker_run_options",
-                        format!("invalid IP '{ip}' in --add-host '{val}': expected IP address or 'host-gateway'"),
+                        format!(
+                            "invalid IP '{ip}' in --add-host '{val}': expected IP address or 'host-gateway'"
+                        ),
                     ));
                 }
                 out.extra_hosts.push((host.to_owned(), ip.to_owned()));
@@ -1052,7 +1056,9 @@ pub fn parse_custom_docker_run_options(
                 let cap = val.to_ascii_uppercase();
                 let normalized = cap.strip_prefix("CAP_").unwrap_or(&cap);
                 if normalized.is_empty()
-                    || !normalized.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                    || !normalized
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
                 {
                     return Err(ContainerOptionError::new(
                         "custom_docker_run_options",
@@ -1069,7 +1075,9 @@ pub fn parse_custom_docker_run_options(
                 let cap = val.to_ascii_uppercase();
                 let normalized = cap.strip_prefix("CAP_").unwrap_or(&cap);
                 if normalized.is_empty()
-                    || !normalized.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                    || !normalized
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
                 {
                     return Err(ContainerOptionError::new(
                         "custom_docker_run_options",
@@ -1087,9 +1095,9 @@ pub fn parse_custom_docker_run_options(
                     )
                 })?;
                 if k.is_empty()
-                    || !k
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+                    || !k.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/')
+                    })
                     || v.is_empty()
                     || v.chars().any(char::is_control)
                 {
@@ -1150,7 +1158,9 @@ pub fn parse_custom_docker_run_options(
                 {
                     return Err(ContainerOptionError::new(
                         "custom_docker_run_options",
-                        format!("invalid --tmpfs '{val}': target must be an absolute path without '..'"),
+                        format!(
+                            "invalid --tmpfs '{val}': target must be an absolute path without '..'"
+                        ),
                     ));
                 }
                 out.tmpfs.push((target.to_owned(), opts.to_owned()));
@@ -1194,7 +1204,9 @@ pub fn parse_custom_docker_run_options(
                     _ => {
                         return Err(ContainerOptionError::new(
                             "custom_docker_run_options",
-                            format!("invalid --ipc '{val}': expected none, private, shareable, or host"),
+                            format!(
+                                "invalid --ipc '{val}': expected none, private, shareable, or host"
+                            ),
                         ));
                     }
                 }
@@ -1419,94 +1431,77 @@ pub fn validate_container_options_for_runtime(
 ) -> Result<ValidatedContainerOptions, Vec<ContainerOptionError>> {
     let mut errors = Vec::new();
 
-    let memory_swap = match opts.limits_memory_swap {
-        Some(raw) => match parse_memory_swap_bytes(raw) {
-            Ok(v) => v,
-            Err(e) => {
-                errors.push(e);
-                None
-            }
-        },
-        None => None,
-    };
+    let memory_swap = opts.limits_memory_swap.and_then(|raw| match parse_memory_swap_bytes(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(e);
+            None
+        }
+    });
 
-    let memory_swappiness = match opts.limits_memory_swappiness {
-        Some(v) => match validate_memory_swappiness(v) {
+    let memory_swappiness =
+        opts.limits_memory_swappiness.and_then(|v| match validate_memory_swappiness(v) {
             Ok(valid) => Some(i64::from(valid)),
             Err(e) => {
                 errors.push(e);
                 None
             }
-        },
-        None => None,
-    };
+        });
 
-    let cpuset_cpus = match opts.limits_cpuset {
-        Some(raw) => match validate_cpuset(raw) {
-            Ok(v) => v,
-            Err(e) => {
-                errors.push(e);
-                None
+    let cpuset_cpus = opts.limits_cpuset.and_then(|raw| match validate_cpuset(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(e);
+            None
+        }
+    });
+
+    let cpu_shares = opts.limits_cpu_shares.and_then(|v| match validate_cpu_shares(v) {
+        Ok(0) => None,
+        Ok(valid) => Some(i64::from(valid)),
+        Err(e) => {
+            errors.push(e);
+            None
+        }
+    });
+
+    let run_options =
+        opts.custom_docker_run_options.map_or_else(ParsedDockerRunOptions::default, |raw| {
+            match parse_custom_docker_run_options(raw, allow_privileged) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    errors.push(e);
+                    ParsedDockerRunOptions::default()
+                }
             }
-        },
-        None => None,
-    };
+        });
 
-    let cpu_shares = match opts.limits_cpu_shares {
-        Some(v) => match validate_cpu_shares(v) {
-            Ok(0) => None,
-            Ok(valid) => Some(i64::from(valid)),
-            Err(e) => {
-                errors.push(e);
-                None
-            }
-        },
-        None => None,
-    };
-
-    let run_options = match opts.custom_docker_run_options {
-        Some(raw) => match parse_custom_docker_run_options(raw, allow_privileged) {
-            Ok(parsed) => parsed,
-            Err(e) => {
-                errors.push(e);
-                ParsedDockerRunOptions::default()
-            }
-        },
-        None => ParsedDockerRunOptions::default(),
-    };
-
-    let custom_labels = match opts.custom_labels {
-        Some(val) => match parse_custom_labels(val) {
+    let custom_labels =
+        opts.custom_labels.map_or_else(BTreeMap::new, |val| match parse_custom_labels(val) {
             Ok(m) => m,
             Err(e) => {
                 errors.push(e);
                 BTreeMap::new()
             }
-        },
-        None => BTreeMap::new(),
-    };
+        });
 
-    let custom_network_aliases = match opts.custom_network_aliases {
-        Some(val) => match parse_network_aliases(val) {
+    let custom_network_aliases =
+        opts.custom_network_aliases.map_or_else(Vec::new, |val| match parse_network_aliases(val) {
             Ok(list) => list,
             Err(e) => {
                 errors.push(e);
                 Vec::new()
             }
-        },
-        None => Vec::new(),
-    };
+        });
 
-    let gpu_device_ids = match opts.gpu_device_ids {
-        Some(val) => match parse_gpu_device_ids(val) {
+    let gpu_device_ids =
+        opts.gpu_device_ids.map_or_else(Vec::new, |val| match parse_gpu_device_ids(val) {
             Ok(ids) => ids,
             Err(e) => {
                 errors.push(e);
                 Vec::new()
             }
-        },
-        None => Vec::new(),
-    };
+        });
 
     let gpu_input = GpuConfigInput {
         enabled: opts.gpu_enabled,
@@ -1523,27 +1518,23 @@ pub fn validate_container_options_for_runtime(
         }
     };
 
-    let container_runtime = match opts.container_runtime {
-        Some(raw) => match validate_container_runtime(raw) {
+    let container_runtime =
+        opts.container_runtime.and_then(|raw| match validate_container_runtime(raw) {
             Ok(r) => r,
             Err(e) => {
                 errors.push(e);
                 None
             }
-        },
-        None => None,
-    };
+        });
 
-    let custom_container_name = match opts.custom_container_name {
-        Some(raw) => match validate_custom_container_name(raw) {
+    let custom_container_name =
+        opts.custom_container_name.and_then(|raw| match validate_custom_container_name(raw) {
             Ok(n) => n,
             Err(e) => {
                 errors.push(e);
                 None
             }
-        },
-        None => None,
-    };
+        });
 
     // Enforce Swarm runtime incompatibilities with clear 422 reasons.
     if runtime == RuntimeTarget::Swarm {

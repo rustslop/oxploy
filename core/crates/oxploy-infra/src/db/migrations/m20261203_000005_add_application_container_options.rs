@@ -82,10 +82,7 @@ impl MigrationTrait for Migration {
 
         manager
             .alter_table(
-                Table::alter()
-                    .table(Server::Table)
-                    .drop_column(Server::SysboxInstalled)
-                    .to_owned(),
+                Table::alter().table(Server::Table).drop_column(Server::SysboxInstalled).to_owned(),
             )
             .await?;
 

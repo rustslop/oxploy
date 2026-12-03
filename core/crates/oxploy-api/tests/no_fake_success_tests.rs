@@ -394,6 +394,7 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
         metrics_config: Set(serde_json::json!({})),
         builds_concurrency: Set(1),
         deployment_queue_limit: Set(25),
+        jump_server_id: Set(None),
     };
     srv.insert(&state.db).await.unwrap();
 }

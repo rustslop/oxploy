@@ -28,6 +28,7 @@ pub struct ServerResponse {
     pub status: String,
     pub server_type: String,
     pub organization_id: String,
+    pub jump_server_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -49,6 +50,7 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_default(),
             organization_id: m.organization_id,
+            jump_server_id: m.jump_server_id,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -71,6 +73,73 @@ pub async fn list_servers(
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
+/// Validate an optional `jump_server_id` for a server create or update.
+///
+/// Rejects `"local"`, self-references, missing jump servers, cycles, and chains
+/// exceeding [`oxploy_infra::ssh::MAX_JUMP_HOPS`].
+async fn validate_jump_server_id(
+    db: &sea_orm::DatabaseConnection,
+    self_id: Option<&str>,
+    jump_server_id: Option<&str>,
+) -> Result<(), ApiError> {
+    let Some(start_id) = jump_server_id.filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+
+    let field_err = |msg: String| {
+        let mut fields = std::collections::HashMap::new();
+        fields.insert("jump_server_id".to_owned(), vec![msg]);
+        ApiError::Validation { fields }
+    };
+
+    if oxploy_infra::server::is_local_server_id(Some(start_id)) {
+        return Err(field_err("jump_server_id cannot refer to the local server".to_owned()));
+    }
+    if self_id == Some(start_id) {
+        return Err(field_err("a server cannot use itself as its own jump server".to_owned()));
+    }
+
+    let mut visited = std::collections::HashSet::new();
+    if let Some(id) = self_id {
+        visited.insert(id.to_owned());
+    }
+
+    let mut current_id = start_id.to_owned();
+    let mut hops = 0usize;
+    loop {
+        if !visited.insert(current_id.clone()) {
+            return Err(field_err(format!(
+                "jump server cycle detected involving server {current_id}"
+            )));
+        }
+        hops += 1;
+        if hops > oxploy_infra::ssh::MAX_JUMP_HOPS {
+            return Err(field_err(format!(
+                "jump server chain exceeds maximum depth of {}",
+                oxploy_infra::ssh::MAX_JUMP_HOPS
+            )));
+        }
+
+        let jump = oxploy_infra::db::services::core::find_server_by_id(db, &current_id)
+            .await?
+            .ok_or_else(|| field_err(format!("jump server {current_id} not found")))?;
+
+        match jump.jump_server_id.filter(|s| !s.is_empty()) {
+            Some(next) => {
+                if oxploy_infra::server::is_local_server_id(Some(&next)) {
+                    return Err(field_err(
+                        "jump_server_id chain cannot refer to the local server".to_owned(),
+                    ));
+                }
+                current_id = next;
+            }
+            None => break,
+        }
+    }
+
+    Ok(())
+}
+
 /// Request body for creating a server.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
@@ -89,6 +158,8 @@ pub struct CreateServerRequest {
     pub server_type: Option<String>,
     #[garde(length(min = 1))]
     pub organization_id: String,
+    #[garde(skip)]
+    pub jump_server_id: Option<String>,
 }
 
 /// Create a new server.
@@ -100,6 +171,8 @@ pub async fn create_server(
 ) -> Result<Json<ServerResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
     body.validate()?;
+    validate_jump_server_id(&state.db, None, body.jump_server_id.as_deref()).await?;
+
     let server = oxploy_infra::db::services::core::create_server(
         &state.db,
         body.name.clone(),
@@ -111,10 +184,17 @@ pub async fn create_server(
     )
     .await?;
 
-    // Apply optional SSH key if provided.
-    if body.ssh_key_id.is_some() {
+    let jump_server_id = body.jump_server_id.and_then(crate::routers::proxy_sync::non_empty);
+
+    // Apply optional SSH key and jump server if provided.
+    if body.ssh_key_id.is_some() || jump_server_id.is_some() {
         let mut active: oxploy_infra::db::entities::server::ActiveModel = server.clone().into();
-        active.ssh_key_id = Set(body.ssh_key_id);
+        if body.ssh_key_id.is_some() {
+            active.ssh_key_id = Set(body.ssh_key_id);
+        }
+        if jump_server_id.is_some() {
+            active.jump_server_id = Set(jump_server_id);
+        }
         let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
         return Ok(Json(ServerResponse::from(updated)));
     }
@@ -145,6 +225,7 @@ pub struct UpdateServerRequest {
     pub port: Option<i32>,
     pub username: Option<String>,
     pub ssh_key_id: Option<String>,
+    pub jump_server_id: Option<String>,
 }
 
 /// Update a server by ID.
@@ -159,6 +240,8 @@ pub async fn update_server(
     let existing = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    validate_jump_server_id(&state.db, Some(&id), body.jump_server_id.as_deref()).await?;
 
     let mut active: oxploy_infra::db::entities::server::ActiveModel = existing.into();
     if let Some(name) = body.name {
@@ -176,8 +259,12 @@ pub async fn update_server(
     if let Some(ssh_key_id) = body.ssh_key_id {
         active.ssh_key_id = Set(Some(ssh_key_id));
     }
+    if let Some(jump_server_id) = body.jump_server_id {
+        active.jump_server_id = Set(crate::routers::proxy_sync::non_empty(jump_server_id));
+    }
 
     let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
+    oxploy_infra::ssh::SshPool::global().evict(&id).await;
     Ok(Json(ServerResponse::from(updated)))
 }
 
@@ -214,10 +301,23 @@ pub async fn delete_server(
         )));
     }
 
+    let dependent_servers = oxploy_infra::db::entities::server::Entity::find()
+        .filter(oxploy_infra::db::entities::server::Column::JumpServerId.eq(&id))
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list dependent servers: {e}")))?;
+    if !dependent_servers.is_empty() {
+        return Err(ApiError::Conflict(format!(
+            "server {id} is used as a jump server by {} server(s); update or remove them before deleting it",
+            dependent_servers.len()
+        )));
+    }
+
     let res = oxploy_infra::db::services::core::delete_server(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("server {id} not found")));
     }
+    oxploy_infra::ssh::SshPool::global().evict(&id).await;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -233,17 +333,31 @@ pub async fn test_connection(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    // Attempt an SSH connection.
     let addr = format!("{}:{}", server.ip_address, server.port);
-    let result = tokio::net::TcpStream::connect(&addr).await;
-
-    match result {
-        Ok(_stream) => Ok(Json(serde_json::json!({
-            "ok": true,
-            "connected": true,
-            "message": format!("Successfully connected to {addr}")
-        }))),
-        Err(e) => Err(ApiError::Upstream(format!("Failed to connect to {addr}: {e}"))),
+    if server.ssh_key_id.is_some() || server.jump_server_id.is_some() {
+        let known_hosts_path =
+            oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
+        match oxploy_infra::ssh::SshPool::global()
+            .acquire_for_server(&state.db, &server.server_id, &known_hosts_path)
+            .await
+        {
+            Ok(_) => Ok(Json(serde_json::json!({
+                "ok": true,
+                "connected": true,
+                "message": format!("Successfully connected to {addr}")
+            }))),
+            Err(e) => Err(ApiError::Upstream(format!("Failed to connect to {addr}: {e}"))),
+        }
+    } else {
+        let result = tokio::net::TcpStream::connect(&addr).await;
+        match result {
+            Ok(_stream) => Ok(Json(serde_json::json!({
+                "ok": true,
+                "connected": true,
+                "message": format!("Successfully connected to {addr}")
+            }))),
+            Err(e) => Err(ApiError::Upstream(format!("Failed to connect to {addr}: {e}"))),
+        }
     }
 }
 
@@ -296,6 +410,7 @@ pub async fn validate(
     };
 
     let docker_check = ctx.executor().exec("docker info --format '{{.ServerVersion}}'").await;
+    ctx.close().await;
     match docker_check {
         Ok(out) if out.success() => Ok(Json(serde_json::json!({
             "ssh": true,
@@ -620,34 +735,28 @@ pub async fn security(
     Ok(Json(report))
 }
 
-/// Open an SSH connection to a stored server using its configured key.
+/// Acquire a pooled SSH connection to a stored server (honoring any jump server).
 ///
-/// Shared helper for security audits, monitoring-agent deployment and other
-/// remote operations (servers-monitoring tasks 3/4).
+/// Shared helper for security audits, monitoring-agent deployment, provisioning,
+/// and other remote operations.
 async fn connect_server_ssh(
     state: &AppState,
     server: &oxploy_infra::db::entities::server::Model,
-) -> Result<oxploy_infra::ssh::SshClient, ApiError> {
+) -> Result<std::sync::Arc<oxploy_infra::ssh::SshClient>, ApiError> {
     let ssh_key_id = server.ssh_key_id.as_ref().ok_or_else(|| {
         ApiError::BadRequest(format!("server {} has no SSH key configured", server.server_id))
     })?;
 
-    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
+    let _ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
 
     let known_hosts_path =
         oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
-    oxploy_infra::ssh::SshClient::connect_with_key_memory(
-        &server.ip_address,
-        u16::try_from(server.port).unwrap_or(22),
-        &server.username,
-        &ssh_key.private_key,
-        None,
-        &known_hosts_path,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))
+    oxploy_infra::ssh::SshPool::global()
+        .acquire_for_server(&state.db, &server.server_id, &known_hosts_path)
+        .await
+        .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))
 }
 
 /// Request body for updating a server's builds concurrency.
@@ -830,27 +939,8 @@ pub async fn setup_server(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    let ssh_key_id = server
-        .ssh_key_id
-        .as_ref()
-        .ok_or_else(|| ApiError::BadRequest(format!("server {id} has no SSH key configured")))?;
-
-    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
-
-    let known_hosts_path =
-        oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
-    let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
-        &server.ip_address,
-        super::valid_port(server.port)?,
-        &server.username,
-        &ssh_key.private_key,
-        None,
-        &known_hosts_path,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
+    let _port = super::valid_port(server.port)?;
+    let client = connect_server_ssh(&state, &server).await?;
 
     let result = oxploy_infra::server::provision::provision_server(&client)
         .await
@@ -872,27 +962,8 @@ pub async fn check_server_prerequisites(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    let ssh_key_id = server
-        .ssh_key_id
-        .as_ref()
-        .ok_or_else(|| ApiError::BadRequest(format!("server {id} has no SSH key configured")))?;
-
-    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
-
-    let known_hosts_path =
-        oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
-    let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
-        &server.ip_address,
-        super::valid_port(server.port)?,
-        &server.username,
-        &ssh_key.private_key,
-        None,
-        &known_hosts_path,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
+    let _port = super::valid_port(server.port)?;
+    let client = connect_server_ssh(&state, &server).await?;
 
     let report = oxploy_infra::server::provision::check_prerequisites(&client)
         .await
@@ -926,6 +997,7 @@ mod tests {
             metrics_config: serde_json::json!({}),
             builds_concurrency: 1,
             deployment_queue_limit: oxploy_jobs::concurrency::DEFAULT_DEPLOYMENT_QUEUE_LIMIT,
+            jump_server_id: None,
         }
     }
 
@@ -1308,6 +1380,7 @@ mod tests {
             status: "active".to_string(),
             server_type: "remote".to_string(),
             organization_id: "org_prod".to_string(),
+            jump_server_id: None,
             created_at: "2025-06-15T10:30:00Z".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -1335,6 +1408,7 @@ mod tests {
             status: String::new(),
             server_type: String::new(),
             organization_id: String::new(),
+            jump_server_id: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1362,6 +1436,7 @@ mod tests {
             status: "idle".to_string(),
             server_type: "local".to_string(),
             organization_id: "org_rt".to_string(),
+            jump_server_id: None,
             created_at: "2024-01-01".to_string(),
             updated_at: "2024-12-31".to_string(),
         };
@@ -1383,6 +1458,7 @@ mod tests {
             status: String::new(),
             server_type: String::new(),
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1413,6 +1489,7 @@ mod tests {
             status: "activo".to_string(),
             server_type: "remoto".to_string(),
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
             created_at: "2025-01-01".to_string(),
             updated_at: "2025-01-01".to_string(),
         };
@@ -1433,6 +1510,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -1447,6 +1525,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1461,6 +1540,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1475,6 +1555,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1489,6 +1570,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: String::new(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1503,6 +1585,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1517,6 +1600,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1531,6 +1615,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1545,6 +1630,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1559,6 +1645,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1573,6 +1660,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -1587,6 +1675,7 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
         };
         assert!(req.validate().is_ok());
     }

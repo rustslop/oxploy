@@ -854,6 +854,7 @@ pub async fn create_server(
         metrics_config: Set(serde_json::json!({})),
         builds_concurrency: Set(1),
         deployment_queue_limit: Set(25),
+        jump_server_id: Set(None),
     };
 
     model.insert(db).await

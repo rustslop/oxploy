@@ -5,6 +5,7 @@
 use std::future::{Future, ready};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use russh::ChannelMsg;
 use russh::client;
@@ -15,6 +16,13 @@ use russh_sftp::client::SftpSession;
 use tracing::instrument;
 
 use crate::error::InfraError;
+
+/// Interval between SSH keepalive packets on pooled connections.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+/// Maximum unanswered keepalives before russh closes a dead session.
+const KEEPALIVE_MAX: usize = 3;
+/// Timeout for an active SSH health check ping.
+const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// SSH client handler with trust-on-first-use host key verification.
 ///
@@ -127,6 +135,8 @@ pub struct SshConfig {
 pub struct SshClient {
     handle: client::Handle<ClientHandler>,
     config: SshConfig,
+    /// Underlying jump-host session kept alive while this tunneled session is open.
+    jump_client: Option<Arc<Self>>,
 }
 
 impl std::fmt::Debug for SshClient {
@@ -199,6 +209,15 @@ impl SshClient {
         PathBuf::from(data_dir).join("known_hosts")
     }
 
+    fn client_config() -> Arc<client::Config> {
+        Arc::new(client::Config {
+            keepalive_interval: Some(KEEPALIVE_INTERVAL),
+            keepalive_max: KEEPALIVE_MAX,
+            nodelay: true,
+            ..client::Config::default()
+        })
+    }
+
     /// Connect to an SSH server with password authentication.
     #[instrument(skip(password))]
     pub async fn connect(
@@ -208,7 +227,7 @@ impl SshClient {
         password: &str,
         known_hosts_path: &Path,
     ) -> Result<Self, InfraError> {
-        let config = Arc::new(client::Config::default());
+        let config = Self::client_config();
         let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
         let mut handle = client::connect(config, (host, port), handler)
             .await
@@ -230,7 +249,7 @@ impl SshClient {
             password: Some(password.to_string()),
         };
 
-        Ok(Self { handle, config })
+        Ok(Self { handle, config, jump_client: None })
     }
 
     /// Execute a command on the remote server.
@@ -471,20 +490,41 @@ impl SshClient {
             .await
     }
 
-    /// Internal: connect using a pre-loaded key pair.
-    async fn connect_with_key_pair(
+    /// Connect to an SSH server with an in-memory SSH key, tunneled through an
+    /// already-connected jump host via SSH `direct-tcpip` forwarding.
+    #[instrument(skip(key_content, passphrase, jump_client))]
+    pub async fn connect_with_key_memory_via_jump(
+        host: &str,
+        port: u16,
+        username: &str,
+        key_content: &str,
+        passphrase: Option<&str>,
+        known_hosts_path: &Path,
+        jump_client: Arc<Self>,
+    ) -> Result<Self, InfraError> {
+        let key_pair = decode_secret_key(key_content, passphrase)
+            .map_err(|e| InfraError::ssh_msg(format!("Failed to decode key: {e}")))?;
+
+        Self::connect_with_key_pair_via_jump(
+            host,
+            port,
+            username,
+            Arc::new(key_pair),
+            known_hosts_path,
+            jump_client,
+        )
+        .await
+    }
+
+    /// Internal: authenticate an open russh handle with a public key and build `SshClient`.
+    async fn finish_key_auth(
+        mut handle: client::Handle<ClientHandler>,
         host: &str,
         port: u16,
         username: &str,
         key_pair: Arc<russh::keys::PrivateKey>,
-        known_hosts_path: &Path,
+        jump_client: Option<Arc<Self>>,
     ) -> Result<Self, InfraError> {
-        let config = Arc::new(client::Config::default());
-        let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
-        let mut handle = client::connect(config, (host, port), handler)
-            .await
-            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
-
         let hash_alg =
             handle.best_supported_rsa_hash().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
@@ -506,7 +546,73 @@ impl SshClient {
             password: None,
         };
 
-        Ok(Self { handle, config: ssh_config })
+        Ok(Self { handle, config: ssh_config, jump_client })
+    }
+
+    /// Internal: connect directly using a pre-loaded key pair.
+    async fn connect_with_key_pair(
+        host: &str,
+        port: u16,
+        username: &str,
+        key_pair: Arc<russh::keys::PrivateKey>,
+        known_hosts_path: &Path,
+    ) -> Result<Self, InfraError> {
+        let config = Self::client_config();
+        let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
+        let handle = client::connect(config, (host, port), handler)
+            .await
+            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
+
+        Self::finish_key_auth(handle, host, port, username, key_pair, None).await
+    }
+
+    /// Internal: connect through a jump host's `direct-tcpip` channel using a pre-loaded key pair.
+    async fn connect_with_key_pair_via_jump(
+        host: &str,
+        port: u16,
+        username: &str,
+        key_pair: Arc<russh::keys::PrivateKey>,
+        known_hosts_path: &Path,
+        jump_client: Arc<Self>,
+    ) -> Result<Self, InfraError> {
+        let channel = jump_client
+            .handle()
+            .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
+            .await
+            .map_err(|e| {
+                InfraError::ssh_msg(format!(
+                    "Failed to open direct-tcpip jump channel to {host}:{port}: {e}"
+                ))
+            })?;
+
+        let config = Self::client_config();
+        let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
+        let handle = client::connect_stream(config, channel.into_stream(), handler)
+            .await
+            .map_err(|e| InfraError::Ssh(Box::new(e)))?;
+
+        Self::finish_key_auth(handle, host, port, username, key_pair, Some(jump_client)).await
+    }
+
+    /// Returns `true` if this SSH session or its underlying jump session has closed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed() || self.jump_client.as_ref().is_some_and(|jump| jump.is_closed())
+    }
+
+    /// Actively check whether the SSH session is alive and responsive.
+    ///
+    /// Sends an SSH `keepalive@openssh.com` global request and waits for the
+    /// peer's reply within [`HEALTH_CHECK_TIMEOUT`].
+    #[instrument(skip(self), fields(host = %self.config.host, port = self.config.port))]
+    pub async fn health_check(&self) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        match tokio::time::timeout(HEALTH_CHECK_TIMEOUT, self.handle.send_ping()).await {
+            Ok(Ok(())) => !self.is_closed(),
+            Ok(Err(_)) | Err(_) => false,
+        }
     }
 
     /// Get the config for this connection.

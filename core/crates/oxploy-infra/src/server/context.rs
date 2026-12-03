@@ -7,13 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use sea_orm::DatabaseConnection;
 use tracing::instrument;
 
-use crate::db::services::core::find_server_by_id;
-use crate::db::services::infra::find_ssh_key_by_id;
 use crate::docker::DockerClient;
 use crate::docker::registry_auth::normalize_registry_address;
 use crate::error::InfraError;
 use crate::process::{LocalExecutor, ProcessExecutor, ProcessOutput, RemoteExecutor};
-use crate::ssh::SshClient;
+use crate::ssh::{SshClient, SshPool};
 
 /// Default Docker daemon Unix socket path on remote hosts.
 const REMOTE_DOCKER_SOCKET: &str = "/var/run/docker.sock";
@@ -257,6 +255,7 @@ pub struct ServerContext {
     executor: ServerExecutor,
     files: ServerFiles,
     ssh: Option<Arc<SshClient>>,
+    pooled_ssh: bool,
 }
 
 impl std::fmt::Debug for ServerContext {
@@ -278,15 +277,17 @@ impl ServerContext {
             executor: ServerExecutor::Local(LocalExecutor::new()),
             files: ServerFiles::Local(LocalFileApi),
             ssh: None,
+            pooled_ssh: false,
         }
     }
 
     /// Resolve a `ServerContext` for `server_id`.
     ///
     /// Returns a local context when `server_id` is `None`, empty, or `"local"`.
-    /// Otherwise loads the server row and its SSH key from `db`, opens SSH, and
-    /// tunnels Docker over the SSH session. A missing server or key returns an
-    /// error and never falls back to local.
+    /// Otherwise acquires a healthy pooled SSH connection (tunneling through
+    /// any configured `jump_server_id` chain) and opens a Docker socket tunnel
+    /// over that session. A missing server or key returns an error and never
+    /// falls back to local.
     #[instrument(skip(db))]
     pub async fn resolve(
         db: &DatabaseConnection,
@@ -298,46 +299,11 @@ impl ServerContext {
         }
 
         let id = server_id.unwrap_or_default();
-        let server = find_server_by_id(db, id)
-            .await
-            .map_err(|e| InfraError::OperationFailed(format!("failed to load server {id}: {e}")))?
-            .ok_or_else(|| InfraError::OperationFailed(format!("server {id} not found")))?;
-
-        let ssh_key_id = server.ssh_key_id.as_deref().ok_or_else(|| {
-            InfraError::OperationFailed(format!("server {id} has no SSH key configured"))
-        })?;
-
-        let ssh_key = find_ssh_key_by_id(db, ssh_key_id)
-            .await
-            .map_err(|e| {
-                InfraError::OperationFailed(format!("failed to load ssh key {ssh_key_id}: {e}"))
-            })?
-            .ok_or_else(|| {
-                InfraError::OperationFailed(format!("ssh key {ssh_key_id} not found"))
-            })?;
-
-        if ssh_key.private_key.is_empty() {
-            return Err(InfraError::ssh_msg(format!(
-                "ssh key {ssh_key_id} has no private key stored"
-            )));
-        }
-
         let data_dir =
             std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_owned());
         let known_hosts_path = SshClient::default_known_hosts_path(&data_dir);
-        let port = u16::try_from(server.port).unwrap_or(22);
 
-        let ssh = Arc::new(
-            SshClient::connect_with_key_memory(
-                &server.ip_address,
-                port,
-                &server.username,
-                &ssh_key.private_key,
-                None,
-                &known_hosts_path,
-            )
-            .await?,
-        );
+        let ssh = SshPool::global().acquire_for_server(db, id, &known_hosts_path).await?;
 
         let docker =
             DockerClient::connect_via_shared_ssh_socket(Arc::clone(&ssh), REMOTE_DOCKER_SOCKET)
@@ -349,6 +315,7 @@ impl ServerContext {
             executor: ServerExecutor::Remote(Arc::clone(&ssh)),
             files: ServerFiles::Remote(RemoteFileApi::new(Arc::clone(&ssh))),
             ssh: Some(ssh),
+            pooled_ssh: true,
         })
     }
 
@@ -724,14 +691,23 @@ impl ServerContext {
         self.run_docker_image_transfer("pull", image, auth).await
     }
 
-    /// Close the Docker tunnel and disconnect the underlying SSH session, if any.
+    /// Close the per-context Docker tunnel and release the SSH session handle.
+    ///
+    /// Pooled SSH sessions remain open in [`SshPool`] for reuse until idle
+    /// expiry or health-check eviction; only non-pooled sessions are
+    /// disconnected immediately.
     #[instrument(skip(self))]
     pub async fn close(self) {
-        let Self { docker, executor, files, ssh, .. } = self;
+        let Self { server_id, docker, executor, files, ssh, pooled_ssh } = self;
         drop(docker);
         drop(executor);
         drop(files);
-        if let Some(ssh) = ssh {
+        if pooled_ssh {
+            drop(ssh);
+            if let Some(id) = server_id {
+                SshPool::global().touch(&id).await;
+            }
+        } else if let Some(ssh) = ssh {
             ssh.disconnect().await;
         }
     }

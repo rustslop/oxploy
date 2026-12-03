@@ -221,25 +221,12 @@ pub async fn add_node(
         ));
     }
 
-    let ssh_key_id = server.ssh_key_id.clone().ok_or_else(|| {
-        ApiError::BadRequest(format!("server {} has no SSH key configured", body.server_id))
-    })?;
-    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, &ssh_key_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
-
     let known_hosts_path =
         oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
-    let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
-        &server.ip_address,
-        u16::try_from(server.port).unwrap_or(22),
-        &server.username,
-        &ssh_key.private_key,
-        None,
-        &known_hosts_path,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
+    let client = oxploy_infra::ssh::SshPool::global()
+        .acquire_for_server(&state.db, &server.server_id, &known_hosts_path)
+        .await
+        .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
 
     // Join address: the LOCAL manager address as reachable FROM the target
     // server (fix 17-3: defaulting to 127.0.0.1 made the remote worker

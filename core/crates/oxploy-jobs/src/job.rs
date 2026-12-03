@@ -111,6 +111,10 @@ pub struct DeployJob {
     /// Canonical data directory (shared with the API's `AppConfig::data_dir`)
     /// — roots the compose code dir, file mounts, and Traefik dynamic config.
     pub data_dir: String,
+    /// When set, restores this rollback snapshot's recorded image and config
+    /// with no rebuild (APP-009, P05.S07).
+    #[serde(default)]
+    pub rollback_id: Option<String>,
 }
 
 /// Job payload for a Docker Compose deployment.
@@ -498,6 +502,7 @@ mod tests {
             git_token: None,
             gitea_url: None,
             data_dir: "/var/lib/oxploy".to_string(),
+            rollback_id: None,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: DeployJob = serde_json::from_str(&json).unwrap();
@@ -706,6 +711,7 @@ mod tests {
             git_token: None,
             gitea_url: None,
             data_dir: "/var/lib/oxploy".to_string(),
+            rollback_id: None,
         };
         assert!(job.is_preview);
         assert_eq!(job.preview_deployment_id.as_deref(), Some("preview_42"));

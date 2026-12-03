@@ -295,6 +295,10 @@ fn dockerfile_build_args_with_file(
         ctx.image_tag.clone(),
         "-f".to_owned(),
         dockerfile_path,
+        "--label".to_owned(),
+        "com.oxploy.managed=true".to_owned(),
+        "--label".to_owned(),
+        format!("com.oxploy.app-name={}", ctx.app_name),
     ];
 
     if ctx.is_debug_enabled {
@@ -786,6 +790,10 @@ async fn build_static(
         ctx.image_tag.clone(),
         "-f".to_owned(),
         dockerfile_path.to_string_lossy().into_owned(),
+        "--label".to_owned(),
+        "com.oxploy.managed=true".to_owned(),
+        "--label".to_owned(),
+        format!("com.oxploy.app-name={}", ctx.app_name),
     ];
     if ctx.clean_cache {
         args.push("--no-cache".to_owned());

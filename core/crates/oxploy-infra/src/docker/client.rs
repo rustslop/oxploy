@@ -1789,6 +1789,21 @@ impl DockerClient {
         self.docker.build_image(options, creds, Some(body_full(tar_data.into())))
     }
 
+    /// Tag an existing image with a new repository and optional tag.
+    #[instrument(skip(self), fields(source = %source, repo = %repo, tag = ?tag))]
+    pub async fn tag_image(
+        &self,
+        source: &str,
+        repo: &str,
+        tag: Option<&str>,
+    ) -> Result<(), InfraError> {
+        let options = bollard::query_parameters::TagImageOptions {
+            repo: Some(repo.to_owned()),
+            tag: tag.map(str::to_owned),
+        };
+        self.docker.tag_image(source, Some(options)).await.map_err(InfraError::Docker)
+    }
+
     /// Remove an image from the local daemon.
     #[instrument(skip(self))]
     pub async fn remove_image(
@@ -2054,13 +2069,17 @@ impl DockerClient {
     // Cleanup / prune operations
     // ---------------------------------------------------------------------------
 
-    /// Prune unused images.
+    /// Prune unused (dangling) images, excluding any image explicitly labeled as
+    /// a retained rollback image.
     #[instrument(skip(self))]
     pub async fn prune_images(&self) -> Result<bollard::models::ImagePruneResponse, InfraError> {
-        self.docker
-            .prune_images(None::<bollard::query_parameters::PruneImagesOptions>)
-            .await
-            .map_err(InfraError::Docker)
+        let mut filters = HashMap::new();
+        filters.insert(
+            "label!".to_owned(),
+            vec![format!("{}=true", oxploy_domain::rollback::ROLLBACK_IMAGE_LABEL)],
+        );
+        let options = bollard::query_parameters::PruneImagesOptions { filters: Some(filters) };
+        self.docker.prune_images(Some(options)).await.map_err(InfraError::Docker)
     }
 
     /// Prune stopped containers.

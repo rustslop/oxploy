@@ -28,4 +28,10 @@ pub enum Relation {
     Deployment,
 }
 
+impl Related<super::deployment::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Deployment.def()
+    }
+}
+
 impl ActiveModelBehavior for ActiveModel {}

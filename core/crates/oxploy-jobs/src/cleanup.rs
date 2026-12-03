@@ -12,15 +12,27 @@
 //! ([`queue`](crate::queue)): [`enqueue_scheduled`] puts it there and
 //! [`run_cleanup`] is what the worker runs.
 
+use std::collections::HashSet;
+
 use tracing::{debug, info, instrument, warn};
 
-use bollard::models::ContainerSummaryStateEnum;
+use bollard::models::{ContainerSummary, ContainerSummaryStateEnum, ImageSummary};
 use oxploy_infra::db::entities::enums::JobKind;
+use oxploy_infra::db::services::infra::find_all_rollback_images;
 use oxploy_infra::docker::DockerClient;
 
 use crate::JobResult;
 use crate::job::{CleanupJob, CleanupResult};
 use crate::queue::{self, Actor, NewJob, QueueError};
+
+/// Summary returned by [`prune_unused_images_preserving_rollbacks`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImagePruneSummary {
+    /// Number of non-retained Oxploy images removed.
+    pub images_removed: usize,
+    /// Total disk space reclaimed in bytes (best-effort estimate + Docker prune output).
+    pub space_reclaimed_bytes: i64,
+}
 
 // ---------------------------------------------------------------------------
 // Main cleanup entry point
@@ -85,36 +97,20 @@ pub async fn run_cleanup(
         }
     }
 
-    // 2. Remove old images managed by Oxploy (not currently in use)
+    // 2. Remove old images managed by Oxploy (not currently in use and not
+    //    retained by an active rollback snapshot).
+    let retained_tags = load_retained_rollback_tags(db).await?;
     let images = docker.list_images().await?;
-    for image in &images {
-        let labels = &image.labels;
-        if labels.contains_key("com.oxploy.managed") {
-            // Check if any container is using this image
-            let repo_tags = &image.repo_tags;
-            let image_in_use = containers
-                .iter()
-                .any(|c| c.image.as_deref() == repo_tags.first().map(String::as_str));
-
-            if !image_in_use && !repo_tags.is_empty() {
-                let tag = repo_tags.first().map_or("unknown", String::as_str);
-                match docker.remove_image(tag).await {
-                    Ok(_deleted) => {
-                        // bollard ImageDeleteResponseItem doesn't expose size
-                        images_removed += 1;
-                        debug!(image = %tag, "removed old image");
-                    }
-                    Err(e) => {
-                        warn!(image = %tag, error = %e, "failed to remove image");
-                    }
-                }
-            }
-        }
-    }
+    let retained_ids = collect_retained_image_ids(&images, &retained_tags);
+    let managed_pruned =
+        remove_unused_managed_images(docker, &containers, &images, &retained_tags, &retained_ids)
+            .await;
+    images_removed += managed_pruned.images;
+    bytes_freed += managed_pruned.bytes;
 
     // 3. Prune dangling images if requested
     if job.prune_dangling {
-        let pruned = prune_dangling_images(docker).await?;
+        let pruned = prune_dangling_images(docker, &retained_ids).await?;
         images_removed += pruned.images;
         // bollard doesn't report freed bytes, so we don't track them
         bytes_freed += pruned.bytes;
@@ -151,16 +147,134 @@ struct PruneResult {
     bytes: u64,
 }
 
+/// Load all image references currently pinned by rows in the `rollback` table.
+async fn load_retained_rollback_tags(
+    db: &sea_orm::DatabaseConnection,
+) -> JobResult<HashSet<String>> {
+    let images = find_all_rollback_images(db).await?;
+    Ok(images.into_iter().collect())
+}
+
+/// Resolve the Docker image IDs that carry at least one retained rollback tag.
+fn collect_retained_image_ids(
+    images: &[ImageSummary],
+    retained_tags: &HashSet<String>,
+) -> HashSet<String> {
+    images
+        .iter()
+        .filter(|img| img.repo_tags.iter().any(|tag| retained_tags.contains(tag)))
+        .map(|img| img.id.clone())
+        .collect()
+}
+
+/// Whether `image` is managed by Oxploy and therefore eligible for automatic
+/// image cleanup when neither running nor retained for rollback.
+fn is_oxploy_managed_image(image: &ImageSummary) -> bool {
+    image.labels.contains_key("com.oxploy.managed")
+        || image.repo_tags.iter().any(|tag| {
+            tag.starts_with("localhost:5000/")
+                || tag.starts_with(oxploy_domain::rollback::ROLLBACK_LOCAL_REPO_PREFIX)
+        })
+}
+
+/// Remove Oxploy-managed images that are not referenced by any container and
+/// are not retained by any rollback snapshot.
+async fn remove_unused_managed_images(
+    docker: &DockerClient,
+    containers: &[ContainerSummary],
+    images: &[ImageSummary],
+    retained_tags: &HashSet<String>,
+    retained_ids: &HashSet<String>,
+) -> PruneResult {
+    let in_use_image_ids: HashSet<&str> =
+        containers.iter().filter_map(|c| c.image_id.as_deref()).collect();
+    let in_use_image_refs: HashSet<&str> =
+        containers.iter().filter_map(|c| c.image.as_deref()).collect();
+
+    let mut removed = 0usize;
+    let mut bytes = 0u64;
+
+    for image in images {
+        if !is_oxploy_managed_image(image) {
+            continue;
+        }
+        let is_retained = retained_ids.contains(&image.id)
+            || image.repo_tags.iter().any(|tag| retained_tags.contains(tag));
+        if is_retained {
+            debug!(image_id = %image.id, tags = ?image.repo_tags, "keeping retained rollback image");
+            continue;
+        }
+        let image_in_use = in_use_image_ids.contains(image.id.as_str())
+            || image.repo_tags.iter().any(|tag| in_use_image_refs.contains(tag.as_str()));
+        if image_in_use || image.repo_tags.is_empty() {
+            continue;
+        }
+
+        let mut removed_any = false;
+        for tag in &image.repo_tags {
+            match docker.remove_image(tag).await {
+                Ok(_deleted) => {
+                    removed_any = true;
+                    debug!(image = %tag, "removed old unused Oxploy image");
+                }
+                Err(e) => {
+                    warn!(image = %tag, error = %e, "failed to remove image");
+                }
+            }
+        }
+        if removed_any {
+            removed += 1;
+            if let Ok(size) = u64::try_from(image.size) {
+                bytes = bytes.saturating_add(size);
+            }
+        }
+    }
+
+    PruneResult { images: removed, bytes }
+}
+
+/// Prune unused Oxploy images and dangling Docker images while preserving every
+/// image retained by a rollback snapshot in `db` (APP-008, P05.S07).
+#[instrument(skip(db, docker))]
+pub async fn prune_unused_images_preserving_rollbacks(
+    db: &sea_orm::DatabaseConnection,
+    docker: &DockerClient,
+) -> JobResult<ImagePruneSummary> {
+    let retained_tags = load_retained_rollback_tags(db).await?;
+    let containers = docker.list_containers().await?;
+    let images = docker.list_images().await?;
+    let retained_ids = collect_retained_image_ids(&images, &retained_tags);
+
+    let managed =
+        remove_unused_managed_images(docker, &containers, &images, &retained_tags, &retained_ids)
+            .await;
+
+    let daemon_prune = docker.prune_images().await?;
+    let daemon_reclaimed = daemon_prune.space_reclaimed.unwrap_or(0);
+    let managed_reclaimed = i64::try_from(managed.bytes).unwrap_or(i64::MAX);
+
+    Ok(ImagePruneSummary {
+        images_removed: managed.images,
+        space_reclaimed_bytes: daemon_reclaimed.saturating_add(managed_reclaimed),
+    })
+}
+
 /// Prune dangling (untagged) images from the Docker daemon.
 ///
-/// Equivalent to `docker image prune -f`.
-#[instrument(skip(docker))]
-async fn prune_dangling_images(docker: &DockerClient) -> JobResult<PruneResult> {
+/// Equivalent to `docker image prune -f`, skipping any image ID in `retained_ids`.
+#[instrument(skip(docker, retained_ids))]
+async fn prune_dangling_images(
+    docker: &DockerClient,
+    retained_ids: &HashSet<String>,
+) -> JobResult<PruneResult> {
     let mut removed = 0usize;
 
     let images = docker.list_images().await?;
 
     for image in &images {
+        if retained_ids.contains(&image.id) {
+            continue;
+        }
         let repo_tags: &Vec<String> = &image.repo_tags;
         let repo_digests: &Vec<String> = &image.repo_digests;
         let is_dangling = repo_tags.is_empty() && repo_digests.is_empty();
@@ -246,7 +360,7 @@ pub async fn cleanup_old_deployments(
 /// Public wrapper for use by the scheduler.
 #[instrument(skip(docker))]
 pub async fn cleanup_dangling_images(docker: &DockerClient) -> JobResult<usize> {
-    let result = prune_dangling_images(docker).await?;
+    let result = prune_dangling_images(docker, &HashSet::new()).await?;
     Ok(result.images)
 }
 

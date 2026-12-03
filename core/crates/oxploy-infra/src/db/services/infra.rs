@@ -15,11 +15,11 @@ use crate::db::entities::enums::{
     ShellType, SqldNode,
 };
 use crate::db::entities::{
-    ai, backup, certificate, custom_notification, destination, discord, domain, email_notification,
-    git_provider, gotify, lark, libsql, mariadb, mattermost, mongo, mount, mysql, notification,
-    ntfy, organization, patch, port, postgres, preview_deployment, project_tag, pushover, redirect,
-    redis, registry, resend, rollback, schedule, security, slack, ssh_key, tag, teams, telegram,
-    volume_backup, web_server_settings,
+    ai, backup, certificate, custom_notification, deployment, destination, discord, domain,
+    email_notification, git_provider, gotify, lark, libsql, mariadb, mattermost, mongo, mount,
+    mysql, notification, ntfy, organization, patch, port, postgres, preview_deployment,
+    project_tag, pushover, redirect, redis, registry, resend, rollback, schedule, security, slack,
+    ssh_key, tag, teams, telegram, volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {
@@ -848,6 +848,17 @@ pub async fn create_rollback(
     image: Option<String>,
     full_context: Option<serde_json::Value>,
 ) -> Result<rollback::Model, DbErr> {
+    create_rollback_in(db, deployment_id, version, image, full_context).await
+}
+
+#[instrument(skip(db), fields(deployment_id = %deployment_id))]
+pub async fn create_rollback_in<C: ConnectionTrait>(
+    db: &C,
+    deployment_id: String,
+    version: Option<i32>,
+    image: Option<String>,
+    full_context: Option<serde_json::Value>,
+) -> Result<rollback::Model, DbErr> {
     let model = rollback::ActiveModel {
         rollback_id: Set(generate_id()),
         deployment_id: Set(deployment_id),
@@ -872,7 +883,78 @@ pub async fn find_rollbacks_by_deployment(
     db: &DatabaseConnection,
     deployment_id: &str,
 ) -> Result<Vec<rollback::Model>, DbErr> {
-    rollback::Entity::find().filter(rollback::Column::DeploymentId.eq(deployment_id)).all(db).await
+    rollback::Entity::find()
+        .filter(rollback::Column::DeploymentId.eq(deployment_id))
+        .order_by_desc(rollback::Column::Version)
+        .order_by_desc(rollback::Column::CreatedAt)
+        .order_by_desc(rollback::Column::RollbackId)
+        .all(db)
+        .await
+}
+
+/// List all rollback snapshots for an application, newest first.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn find_rollbacks_by_application<C: ConnectionTrait>(
+    db: &C,
+    application_id: &str,
+) -> Result<Vec<rollback::Model>, DbErr> {
+    rollback::Entity::find()
+        .inner_join(deployment::Entity)
+        .filter(deployment::Column::ApplicationId.eq(application_id))
+        .order_by_desc(rollback::Column::Version)
+        .order_by_desc(rollback::Column::CreatedAt)
+        .order_by_desc(rollback::Column::RollbackId)
+        .all(db)
+        .await
+}
+
+/// Return every non-empty image reference currently retained by a rollback row.
+#[instrument(skip(db))]
+pub async fn find_all_rollback_images<C: ConnectionTrait>(
+    db: &C,
+) -> Result<Vec<String>, DbErr> {
+    let rows = rollback::Entity::find()
+        .filter(rollback::Column::Image.is_not_null())
+        .all(db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| row.image)
+        .map(|image| image.trim().to_owned())
+        .filter(|image| !image.is_empty())
+        .collect())
+}
+
+/// Link a deployment row to the rollback snapshot recorded for it.
+#[instrument(skip(db), fields(deployment_id = %deployment_id, rollback_id = %rollback_id))]
+pub async fn set_deployment_rollback_ref<C: ConnectionTrait>(
+    db: &C,
+    deployment_id: &str,
+    rollback_id: &str,
+) -> Result<(), DbErr> {
+    deployment::Entity::update_many()
+        .col_expr(
+            deployment::Column::RollbackId,
+            sea_query::Expr::value(Some(rollback_id.to_owned())),
+        )
+        .filter(deployment::Column::DeploymentId.eq(deployment_id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Clear any `deployment.rollbackId` references pointing at `rollback_id`.
+#[instrument(skip(db), fields(rollback_id = %rollback_id))]
+pub async fn clear_deployment_rollback_ref<C: ConnectionTrait>(
+    db: &C,
+    rollback_id: &str,
+) -> Result<(), DbErr> {
+    deployment::Entity::update_many()
+        .col_expr(deployment::Column::RollbackId, sea_query::Expr::value(Option::<String>::None))
+        .filter(deployment::Column::RollbackId.eq(rollback_id))
+        .exec(db)
+        .await?;
+    Ok(())
 }
 
 /// List all rollbacks (unfiltered).
@@ -883,6 +965,14 @@ pub async fn find_all_rollbacks(db: &DatabaseConnection) -> Result<Vec<rollback:
 
 #[instrument(skip(db), fields(rollback_id = %id))]
 pub async fn delete_rollback(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    delete_rollback_in(db, id).await
+}
+
+#[instrument(skip(db), fields(rollback_id = %id))]
+pub async fn delete_rollback_in<C: ConnectionTrait>(
+    db: &C,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
     rollback::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1191,6 +1281,7 @@ pub async fn create_web_server_settings(
         allow_privileged_container_options: Set(false),
         max_restart_count: Set(oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT),
         max_upload_size_mb: Set(crate::upload::DEFAULT_MAX_UPLOAD_SIZE_MB),
+        rollback_retention_count: Set(oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT),
     };
     model.insert(db).await
 }

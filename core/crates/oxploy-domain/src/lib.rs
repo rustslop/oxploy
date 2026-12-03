@@ -52,6 +52,7 @@ pub mod path;
 pub mod permission_resolver;
 pub mod permissions;
 pub mod preview;
+pub mod rollback;
 pub mod scim;
 pub mod sso;
 pub mod status;

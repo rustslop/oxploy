@@ -37,6 +37,8 @@ pub struct SettingsResponse {
     pub max_restart_count: i32,
     /// Largest archive an application upload accepts, in MiB (SRC-006).
     pub max_upload_size_mb: i32,
+    /// Number of rollback snapshots retained per application (APP-008).
+    pub rollback_retention_count: i32,
 }
 
 /// Request body for updating platform settings.
@@ -78,6 +80,10 @@ pub struct UpdateSettingsRequest {
     /// `oxploy_infra::upload::MAX_UPLOAD_SIZE_MB_CAP` (SRC-006).
     #[garde(skip)]
     pub max_upload_size_mb: Option<i32>,
+    /// Number of rollback snapshots retained per application; `1` to
+    /// `oxploy_domain::rollback::MAX_ROLLBACK_RETENTION_COUNT` (APP-008).
+    #[garde(skip)]
+    pub rollback_retention_count: Option<i32>,
 }
 
 /// Get platform settings.
@@ -104,6 +110,7 @@ pub async fn get_settings(
             allow_privileged_container_options: m.allow_privileged_container_options,
             max_restart_count: m.max_restart_count,
             max_upload_size_mb: m.max_upload_size_mb,
+            rollback_retention_count: m.rollback_retention_count,
         })),
         None => Ok(Json(SettingsResponse {
             server_ip: None,
@@ -116,6 +123,7 @@ pub async fn get_settings(
             allow_privileged_container_options: false,
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
+            rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
         })),
     }
 }
@@ -185,6 +193,21 @@ pub async fn update_settings(
         });
     }
 
+    if body.rollback_retention_count.is_some_and(|count| {
+        !(1..=oxploy_domain::rollback::MAX_ROLLBACK_RETENTION_COUNT).contains(&count)
+    }) {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "rollback_retention_count".to_owned(),
+                vec![format!(
+                    "must be between 1 and {}",
+                    oxploy_domain::rollback::MAX_ROLLBACK_RETENTION_COUNT
+                )],
+            ))
+            .collect(),
+        });
+    }
+
     // Upsert: a fresh instance has no settings row yet, but an admin must be
     // able to save settings without waiting for another flow to create it
     // (same singleton handling as toggle_dashboard).
@@ -230,6 +253,9 @@ pub async fn update_settings(
     if let Some(max_upload_size_mb) = body.max_upload_size_mb {
         active.max_upload_size_mb = Set(max_upload_size_mb);
     }
+    if let Some(rollback_retention_count) = body.rollback_retention_count {
+        active.rollback_retention_count = Set(rollback_retention_count);
+    }
 
     let updated = if creating {
         use sea_orm::ActiveModelTrait;
@@ -260,6 +286,7 @@ pub async fn update_settings(
         allow_privileged_container_options: updated.allow_privileged_container_options,
         max_restart_count: updated.max_restart_count,
         max_upload_size_mb: updated.max_upload_size_mb,
+        rollback_retention_count: updated.rollback_retention_count,
     }))
 }
 
@@ -1568,7 +1595,7 @@ pub async fn reload_server(
     Ok(Json(serde_json::json!({"status": "ok", "message": "Server reload initiated"})))
 }
 
-/// Remove unused Docker images.
+/// Remove unused Docker images while preserving retained rollback images.
 #[instrument(skip_all)]
 pub async fn clean_unused_images(
     auth: AuthUser,
@@ -1577,12 +1604,17 @@ pub async fn clean_unused_images(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
-    let prune_res = ctx.docker().prune_images().await;
+    let prune_res =
+        oxploy_jobs::cleanup::prune_unused_images_preserving_rollbacks(&state.db, ctx.docker())
+            .await;
     ctx.close().await;
     let result =
         prune_res.map_err(|e| ApiError::Upstream(format!("Failed to prune images: {e}")))?;
-    let removed = result.space_reclaimed.unwrap_or(0);
-    Ok(Json(serde_json::json!({"status": "ok", "space_reclaimed_bytes": removed})))
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "images_removed": result.images_removed,
+        "space_reclaimed_bytes": result.space_reclaimed_bytes
+    })))
 }
 
 /// Remove unused Docker volumes.
@@ -1646,8 +1678,11 @@ pub async fn clean_docker_prune(
     auth.require_admin()?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut total_reclaimed: i64 = 0;
-    if let Ok(r) = ctx.docker().prune_images().await {
-        total_reclaimed += r.space_reclaimed.unwrap_or(0);
+    if let Ok(r) =
+        oxploy_jobs::cleanup::prune_unused_images_preserving_rollbacks(&state.db, ctx.docker())
+            .await
+    {
+        total_reclaimed += r.space_reclaimed_bytes;
     }
     if let Ok(r) = ctx.docker().prune_containers().await {
         total_reclaimed += r.space_reclaimed.unwrap_or(0);
@@ -1676,11 +1711,13 @@ pub async fn clean_all(
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut results = serde_json::Map::new();
 
-    match ctx.docker().prune_images().await {
+    match oxploy_jobs::cleanup::prune_unused_images_preserving_rollbacks(&state.db, ctx.docker())
+        .await
+    {
         Ok(r) => {
             results.insert(
                 "images_reclaimed".into(),
-                serde_json::json!(r.space_reclaimed.unwrap_or(0)),
+                serde_json::json!(r.space_reclaimed_bytes),
             );
         }
         Err(e) => {
@@ -2044,6 +2081,7 @@ mod tests {
             allow_privileged_container_options: false,
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
+            rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["server_ip"], "192.168.1.1");
@@ -2067,6 +2105,7 @@ mod tests {
             allow_privileged_container_options: false,
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
+            rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert!(json["server_ip"].is_null());

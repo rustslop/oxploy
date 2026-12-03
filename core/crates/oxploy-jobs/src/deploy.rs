@@ -347,10 +347,20 @@ pub async fn run_application_deploy(
     result
 }
 
+/// Prepared rollback restore plan executed in place of source clone + build
+/// when `job.rollback_id` is set (APP-009, P05.S07).
+struct RollbackRestorePlan {
+    rollback_id: String,
+    version: Option<i32>,
+    image: String,
+    snapshot_mounts: Option<Vec<oxploy_domain::rollback::RollbackMountSnapshot>>,
+    snapshot_ports: Option<Vec<oxploy_domain::rollback::RollbackPortSnapshot>>,
+}
+
 // Complexity is inherent to the deploy pipeline: sequential stage ladder; splitting into stages is a tracked backlog item.
 async fn run_application_deploy_inner(
     db: &DatabaseConnection,
-    job: DeployJob,
+    mut job: DeployJob,
     cancel: &crate::cancel::CancelScope,
 ) -> JobResult<DeployResult> {
     // 1. Stamp the deployment's server scope (create_deployment leaves
@@ -366,13 +376,68 @@ async fn run_application_deploy_inner(
     .await;
 
     // 2. Load application from DB
-    let app = find_application_by_id(db, &job.application_id)
+    let mut app = find_application_by_id(db, &job.application_id)
         .await
         .map_err(JobError::Database)?
         .ok_or_else(|| JobError::NotFound {
             resource_type: "application".to_owned(),
             id: job.application_id.clone(),
         })?;
+
+    // 2-rollback. When restoring a rollback snapshot, load the recorded image
+    // and full app config and skip git/build preparation completely (APP-009).
+    let (rollback_restore, restored_env, restored_internal_port) =
+        if let Some(rollback_id) = job.rollback_id.clone() {
+            let rb = oxploy_infra::db::services::infra::find_rollback_by_id(db, &rollback_id)
+                .await
+                .map_err(JobError::Database)?
+                .ok_or_else(|| JobError::NotFound {
+                    resource_type: "rollback".to_owned(),
+                    id: rollback_id.clone(),
+                })?;
+            let recorded_image = rb
+                .image
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    JobError::DeployFailed(format!(
+                        "rollback {rollback_id} has no recorded image; cannot restore"
+                    ))
+                })?
+                .to_owned();
+
+            let (snapshot_mounts, snapshot_ports, env_override, port_override) =
+                if let Some(raw_ctx) = rb.full_context {
+                    let ctx: oxploy_domain::rollback::RollbackContext =
+                        serde_json::from_value(raw_ctx).map_err(|e| {
+                            JobError::DeployFailed(format!(
+                                "rollback {rollback_id} has invalid full_context: {e}"
+                            ))
+                        })?;
+                    app = crate::rollback::apply_rollback_context_to_app(&app, &ctx);
+                    job.replicas = ctx.replicas;
+                    job.command.clone_from(&ctx.command);
+                    job.args = ctx.args.as_ref().map(ToString::to_string);
+                    (Some(ctx.mounts), Some(ctx.ports), Some(ctx.env_vars), ctx.internal_port)
+                } else {
+                    (None, None, None, None)
+                };
+
+            (
+                Some(RollbackRestorePlan {
+                    rollback_id,
+                    version: rb.version,
+                    image: recorded_image,
+                    snapshot_mounts,
+                    snapshot_ports,
+                }),
+                env_override,
+                port_override,
+            )
+        } else {
+            (None, None, None)
+        };
 
     // 2a. Resolve the target server context (never falls back to local on error).
     let target_server_id = job.server_id.clone().or_else(|| app.server_id.clone());
@@ -388,9 +453,11 @@ async fn run_application_deploy_inner(
         app.custom_git_build_path.as_deref(),
     );
 
-    // 3. Resolve environment variables (three-level). Preview deploys use
-    // the dedicated `previewEnv` overlay when configured (apps-builds task 2).
-    let env_vars = if job.is_preview && app.preview_env.is_some() {
+    // 3. Resolve environment variables (three-level). Rollback restores use the
+    // snapshotted runtime env; preview deploys apply the `previewEnv` overlay.
+    let env_vars = if let Some(snapshot_env) = restored_env {
+        snapshot_env
+    } else if job.is_preview && app.preview_env.is_some() {
         let mut base = resolve_app_env_vars(db, &app).await?;
         for (k, v) in parse_env_string(app.preview_env.as_deref().unwrap_or_default()) {
             base.insert(k, v);
@@ -405,12 +472,15 @@ async fn run_application_deploy_inner(
     )
     .await;
 
-    // 3b. Resolve the internal container port: prefer the value carried by
-    // the job, fall back to the application's port configuration
-    // (wiring-fixes task 3: hardcoded None at spawn sites always meant 80).
-    let internal_port = match job.internal_port {
-        Some(port) => Some(port),
-        None => resolve_internal_port(db, &job.application_id).await?,
+    // 3b. Resolve the internal container port: prefer the rollback snapshot's
+    // port when restoring, then the job's port, else the application's port config.
+    let internal_port = if rollback_restore.is_some() && restored_internal_port.is_some() {
+        restored_internal_port
+    } else {
+        match job.internal_port {
+            Some(port) => Some(port),
+            None => resolve_internal_port(db, &job.application_id).await?,
+        }
     };
     if let Some(port) = internal_port {
         append_log(&Some(job.log_path.clone()), &format!("Internal port: {port}")).await;
@@ -418,37 +488,50 @@ async fn run_application_deploy_inner(
 
     // 3c. Resolve git credentials from the application entity when the job
     // did not carry them (wiring-fixes task 4: private repos always failed).
-    let ssh_key_path = match &job.ssh_key_path {
-        Some(path) => Some(path.clone()),
-        None => {
-            resolve_git_ssh_key(
-                db,
-                app.custom_git_ssh_key_id.as_deref(),
-                &job.deployment_id,
-                cancel,
-            )
-            .await?
+    let ssh_key_path = if rollback_restore.is_some() {
+        None
+    } else {
+        match &job.ssh_key_path {
+            Some(path) => Some(path.clone()),
+            None => {
+                resolve_git_ssh_key(
+                    db,
+                    app.custom_git_ssh_key_id.as_deref(),
+                    &job.deployment_id,
+                    cancel,
+                )
+                .await?
+            }
         }
     };
 
     // 4. Determine source type, registry, build server, and build strategy.
     let source_type = job.source_type.as_str();
-    let servers_differ = source_type != "docker"
+    let servers_differ = rollback_restore.is_none()
+        && source_type != "docker"
         && build_and_target_servers_differ(
             app.build_server_id.as_deref(),
             target_server_id.as_deref(),
         );
 
-    let effective_registry_id = app
-        .build_registry_id
-        .as_deref()
-        .filter(|id| !id.is_empty())
-        .or_else(|| job.registry_id.as_deref().filter(|id| !id.is_empty()))
-        .or_else(|| app.registry_id.as_deref().filter(|id| !id.is_empty()));
+    let effective_registry_id = if rollback_restore.is_some() {
+        app.rollback_registry_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .or_else(|| app.build_registry_id.as_deref().filter(|id| !id.is_empty()))
+            .or_else(|| job.registry_id.as_deref().filter(|id| !id.is_empty()))
+            .or_else(|| app.registry_id.as_deref().filter(|id| !id.is_empty()))
+    } else {
+        app.build_registry_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .or_else(|| job.registry_id.as_deref().filter(|id| !id.is_empty()))
+            .or_else(|| app.registry_id.as_deref().filter(|id| !id.is_empty()))
+    };
 
     let mut registry_auth =
         resolve_registry_auth(db, effective_registry_id, servers_differ).await?;
-    if source_type == "docker" && registry_auth.is_none() {
+    if (source_type == "docker" || rollback_restore.is_some()) && registry_auth.is_none() {
         registry_auth = resolve_inline_docker_registry_auth(&app)?;
     }
 
@@ -507,6 +590,7 @@ async fn run_application_deploy_inner(
         &env_vars,
         internal_port,
         ssh_key_path.as_deref(),
+        rollback_restore,
     ))
     .await;
 
@@ -532,12 +616,48 @@ async fn run_application_deploy_with_contexts(
     env_vars: &HashMap<String, String>,
     internal_port: Option<i32>,
     ssh_key_path: Option<&str>,
+    rollback_restore: Option<RollbackRestorePlan>,
 ) -> JobResult<DeployResult> {
     let docker = server_ctx.docker();
     let effective_build_ctx = build_server_ctx.unwrap_or(server_ctx);
     let source_type = job.source_type.as_str();
 
-    let build_output = match source_type {
+    let (build_output, snapshot_mounts, snapshot_ports) = if let Some(restore) = rollback_restore {
+        cancel.check()?;
+        let version_label =
+            restore.version.map_or_else(|| "?".to_owned(), |v| format!("v{v}"));
+        append_log(
+            &Some(job.log_path.clone()),
+            &format!(
+                "Restoring rollback {} ({version_label}, image: {}) with no rebuild",
+                restore.rollback_id, restore.image
+            ),
+        )
+        .await;
+
+        if docker.inspect_image(&restore.image).await.is_ok() {
+            append_log(
+                &Some(job.log_path.clone()),
+                &format!("Using retained local rollback image {}", restore.image),
+            )
+            .await;
+        } else {
+            append_log(
+                &Some(job.log_path.clone()),
+                &format!("Rollback image {} not found locally; pulling from registry", restore.image),
+            )
+            .await;
+            pull_image_on_server(server_ctx, &restore.image, registry_auth, &job.log_path, cancel)
+                .await?;
+        }
+
+        (
+            crate::build::BuildOutput { image_tag: restore.image, size_bytes: None },
+            restore.snapshot_mounts,
+            restore.snapshot_ports,
+        )
+    } else {
+        let output = match source_type {
         "docker" => {
             // For pre-built images, resolve the application's `docker_image`
             // verbatim (run-2 finding 10): docker-source pulls are never
@@ -697,6 +817,8 @@ async fn run_application_deploy_with_contexts(
             output
         }
     };
+        (output, None, None)
+    };
 
     // The last point a cancel request is honoured. What follows replaces the
     // running version, and runs to the end once begun.
@@ -704,8 +826,17 @@ async fn run_application_deploy_with_contexts(
 
     // 5. Deploy to the server's configured runtime target (D-07: Swarm vs Standalone).
     let service_name = swarm_service_name(&job.app_name);
-    let mounts = resolve_app_mounts(db, app, &job.data_dir, server_ctx).await?;
-    let published_ports = resolve_endpoint_ports(db, &job.application_id).await?;
+    let mounts = match snapshot_mounts {
+        Some(ref recorded) => {
+            crate::rollback::mounts_from_snapshot(&job.app_name, &job.data_dir, server_ctx, recorded)
+                .await?
+        }
+        None => resolve_app_mounts(db, app, &job.data_dir, server_ctx).await?,
+    };
+    let published_ports = match snapshot_ports {
+        Some(ref recorded) => crate::rollback::endpoint_ports_from_snapshot(recorded),
+        None => resolve_endpoint_ports(db, &job.application_id).await?,
+    };
     // A job that is one server's part of a deploy to several servers takes
     // the network chosen for that server; any other the application's own.
     let target_network =
@@ -821,6 +952,23 @@ async fn run_application_deploy_with_contexts(
         service = %service_name,
         "application deployment completed"
     );
+
+    // 6b. When `rollback_active` is enabled on a regular deploy, record the
+    // rollback snapshot (image, full app config, deployment id), push to
+    // `rollback_registry_id` if configured, and prune snapshots beyond N.
+    if !job.is_preview && job.rollback_id.is_none() && app.rollback_active == Some(true) {
+        crate::rollback::record_rollback_snapshot(
+            db,
+            app,
+            &job,
+            &build_output.image_tag,
+            env_vars,
+            internal_port,
+            server_ctx,
+            cancel,
+        )
+        .await?;
+    }
 
     // 7. Update deployment status to done
     if let Err(e) = update_deployment_status(db, &job.deployment_id, DeploymentStatus::Done).await {
@@ -1734,7 +1882,7 @@ async fn resolve_app_env_vars(
 /// password, and returns a [`RegistryAuth`]. When `required` is `true`, a
 /// missing registry row returns [`JobError::NotFound`] instead of `Ok(None)`.
 #[instrument(skip(db))]
-async fn resolve_registry_auth(
+pub(crate) async fn resolve_registry_auth(
     db: &DatabaseConnection,
     registry_id: Option<&str>,
     required: bool,
@@ -2055,7 +2203,7 @@ fn mount_spec_from_model(
 /// rejects traversal (any component escaping `/etc/oxploy`), absolute
 /// escapes, and null bytes. Leading slashes on `file_path` are trimmed so a
 /// container-style absolute path lands under the app's `mounts/` directory.
-fn file_mount_host_path(
+pub(crate) fn file_mount_host_path(
     data_dir: &str,
     app_name: &str,
     file_path: &str,
@@ -2591,7 +2739,7 @@ fn normalize_docker_image_tag(image: &str) -> String {
 /// Authenticate on `server_ctx` (when credentials are provided), push `image`,
 /// and always log out and remove the temporary Docker config directory.
 #[instrument(skip(server_ctx, registry_auth, cancel), fields(image = %image, local = server_ctx.is_local()))]
-async fn push_image_on_server(
+pub(crate) async fn push_image_on_server(
     server_ctx: &ServerContext,
     image: &str,
     registry_auth: Option<&RegistryAuth>,
@@ -5174,7 +5322,7 @@ async fn run_docker_args(
 }
 
 /// POSIX single-quote a string for safe interpolation into a remote shell command.
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
@@ -5277,6 +5425,7 @@ mod tests {
             git_token: None,
             gitea_url: None,
             data_dir: "/var/lib/oxploy".to_string(),
+            rollback_id: None,
         }
     }
 

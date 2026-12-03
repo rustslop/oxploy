@@ -296,6 +296,7 @@ pub async fn preview_deploy(
         git_token: None,
         gitea_url: None,
         data_dir: state.config.data_dir.clone(),
+        rollback_id: None,
     };
 
     // A preview supersedes the earlier deployments of that same preview

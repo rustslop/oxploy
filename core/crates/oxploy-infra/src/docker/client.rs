@@ -56,10 +56,9 @@ where
         Ok(out)
     };
 
-    match tokio::time::timeout(LOG_TAIL_TIMEOUT, fut).await {
-        Ok(res) => res,
-        Err(_) => Err(InfraError::OperationFailed("timed out collecting container logs".into())),
-    }
+    tokio::time::timeout(LOG_TAIL_TIMEOUT, fut).await.unwrap_or_else(|_| {
+        Err(InfraError::OperationFailed("timed out collecting container logs".into()))
+    })
 }
 
 /// CPU and memory limits/reservations applied to a standalone Docker container's

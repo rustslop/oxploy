@@ -30,6 +30,43 @@ const EXEC_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 /// How often the daemon is asked whether an exec has ended.
 const EXEC_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// CPU and memory limits/reservations applied to a standalone Docker container's
+/// `HostConfig`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerResourceLimits {
+    /// CPU quota in units of `10^-9` CPUs (`HostConfig.NanoCpus`).
+    pub nano_cpus: Option<i64>,
+    /// Hard memory limit in bytes (`HostConfig.Memory`).
+    pub memory_bytes: Option<i64>,
+    /// Soft memory reservation in bytes (`HostConfig.MemoryReservation`).
+    pub memory_reservation_bytes: Option<i64>,
+}
+
+/// Configuration for creating and starting a standalone Docker container.
+#[derive(Debug, Clone)]
+pub struct ContainerRunConfig<'a> {
+    /// Container name.
+    pub name: &'a str,
+    /// Image reference.
+    pub image: &'a str,
+    /// Environment variables.
+    pub env: HashMap<String, String>,
+    /// Container labels.
+    pub labels: HashMap<String, String>,
+    /// Volume/bind mount strings (`src:dest[:opts]`).
+    pub binds: Vec<String>,
+    /// Published ports `(host_port, container_port, protocol)`.
+    pub port_bindings: Vec<(u16, u16, &'a str)>,
+    /// Optional Docker network mode.
+    pub network: Option<&'a str>,
+    /// Optional restart policy (`always`, `unless-stopped`, `on-failure`, `no`).
+    pub restart_policy: Option<&'a str>,
+    /// Optional container command override.
+    pub cmd: Vec<String>,
+    /// Optional CPU and memory limits/reservations.
+    pub resources: ContainerResourceLimits,
+}
+
 /// Releases a local SSH tunnel listener and signals active forwarding tasks
 /// to stop when the last clone of its [`DockerClient`] is dropped.
 struct TunnelGuard {
@@ -437,13 +474,35 @@ impl DockerClient {
         restart_policy: Option<&str>,
         cmd: Vec<String>,
     ) -> Result<String, InfraError> {
-        let env_vec: Vec<String> = env.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+        self.create_and_start_configured(ContainerRunConfig {
+            name,
+            image,
+            env,
+            labels,
+            binds,
+            port_bindings,
+            network,
+            restart_policy,
+            cmd,
+            resources: ContainerResourceLimits::default(),
+        })
+        .await
+    }
 
-        let port_bindings_map = if port_bindings.is_empty() {
+    /// Create and start a container from a [`ContainerRunConfig`], applying
+    /// CPU and memory limits/reservations on `HostConfig`.
+    #[instrument(skip(self, cfg), fields(name = %cfg.name, image = %cfg.image))]
+    pub async fn create_and_start_configured(
+        &self,
+        cfg: ContainerRunConfig<'_>,
+    ) -> Result<String, InfraError> {
+        let env_vec: Vec<String> = cfg.env.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+
+        let port_bindings_map = if cfg.port_bindings.is_empty() {
             None
         } else {
             let mut map = HashMap::new();
-            for (host_port, container_port, proto) in &port_bindings {
+            for (host_port, container_port, proto) in &cfg.port_bindings {
                 let key = format!("{container_port}/{proto}");
                 map.insert(
                     key,
@@ -456,17 +515,17 @@ impl DockerClient {
             Some(map)
         };
 
-        let exposed_ports_vec = if port_bindings.is_empty() {
+        let exposed_ports_vec = if cfg.port_bindings.is_empty() {
             None
         } else {
             let mut v = Vec::new();
-            for (_host_port, container_port, proto) in &port_bindings {
+            for (_host_port, container_port, proto) in &cfg.port_bindings {
                 v.push(format!("{container_port}/{proto}"));
             }
             Some(v)
         };
 
-        let restart = restart_policy.and_then(|p| match p {
+        let restart = cfg.restart_policy.and_then(|p| match p {
             "always" => Some(bollard::service::RestartPolicyNameEnum::ALWAYS),
             "unless-stopped" => Some(bollard::service::RestartPolicyNameEnum::UNLESS_STOPPED),
             "on-failure" => Some(bollard::service::RestartPolicyNameEnum::ON_FAILURE),
@@ -475,27 +534,30 @@ impl DockerClient {
         });
 
         let host_config = bollard::service::HostConfig {
-            binds: if binds.is_empty() { None } else { Some(binds) },
+            binds: if cfg.binds.is_empty() { None } else { Some(cfg.binds) },
             port_bindings: port_bindings_map,
-            network_mode: network.map(|n| n.to_owned()),
+            network_mode: cfg.network.map(str::to_owned),
             restart_policy: restart.map(|name| bollard::service::RestartPolicy {
                 name: Some(name),
                 maximum_retry_count: Some(0),
             }),
+            nano_cpus: cfg.resources.nano_cpus,
+            memory: cfg.resources.memory_bytes,
+            memory_reservation: cfg.resources.memory_reservation_bytes,
             ..Default::default()
         };
 
         let body = ContainerCreateBody {
-            image: Some(image.to_string()),
+            image: Some(cfg.image.to_owned()),
             env: Some(env_vec),
-            labels: Some(labels),
+            labels: Some(cfg.labels),
             exposed_ports: exposed_ports_vec,
             host_config: Some(host_config),
-            cmd: if cmd.is_empty() { None } else { Some(cmd) },
+            cmd: if cfg.cmd.is_empty() { None } else { Some(cfg.cmd) },
             ..Default::default()
         };
 
-        let options = CreateContainerOptionsBuilder::default().name(name).build();
+        let options = CreateContainerOptionsBuilder::default().name(cfg.name).build();
 
         let result =
             self.docker.create_container(Some(options), body).await.map_err(InfraError::Docker)?;

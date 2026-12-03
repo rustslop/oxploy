@@ -892,6 +892,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/libsql/{id}/update", post(libsql::update_libsql))
         // Mounts
         .route("/mounts", get(mount::list_mounts).post(mount::create_mount))
+        .route("/mounts/bulk", post(mount::bulk_create_mounts))
+        .route("/mounts/bulk-delete", post(mount::bulk_delete_mounts))
+        .route("/mounts/application/{id}/named", get(mount::list_named_by_app))
+        .route("/mounts/service/{service_type}/{service_id}", get(mount::list_by_service))
         .route(
             "/mounts/{id}",
             get(mount::get_mount).patch(mount::update_mount).delete(mount::delete_mount),
@@ -1264,6 +1268,58 @@ pub(crate) fn validate_name_arg(name: &str) -> Result<(), crate::error::ApiError
             "{e} (allowed: lowercase letters, digits, '-', '.', starting with a letter or digit)"
         ))
     })
+}
+
+/// Build a single-field 422 `ApiError::Validation`.
+pub(crate) fn field_validation_error(field: &str, message: String) -> crate::error::ApiError {
+    crate::error::ApiError::Validation {
+        fields: std::iter::once((field.to_owned(), vec![message])).collect(),
+    }
+}
+
+/// Validate a CPU limit or reservation string at save time (422 on invalid).
+/// Blank strings clear the stored value (`Ok(None)`).
+pub(crate) fn validate_cpu_limit(
+    field: &str,
+    raw: String,
+) -> Result<Option<String>, crate::error::ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    oxploy_domain::swarm::parse_cpu_nano_cpus(trimmed)
+        .map_err(|msg| field_validation_error(field, msg))?;
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Validate a memory limit or reservation string at save time (422 on invalid).
+/// Blank strings clear the stored value (`Ok(None)`).
+pub(crate) fn validate_memory_limit(
+    field: &str,
+    raw: String,
+) -> Result<Option<String>, crate::error::ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    oxploy_domain::swarm::parse_memory_bytes(trimmed)
+        .map_err(|msg| field_validation_error(field, msg))?;
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Normalize and validate a Swarm JSON column at save time (422 on malformed
+/// JSON or schema violation).
+pub(crate) fn validate_swarm_json_field<T>(
+    field: &str,
+    raw: serde_json::Value,
+    parse: fn(&serde_json::Value) -> Result<T, String>,
+) -> Result<Option<serde_json::Value>, crate::error::ApiError> {
+    let normalized = oxploy_domain::swarm::normalize_swarm_json_input(raw)
+        .map_err(|msg| field_validation_error(field, msg))?;
+    if let Some(ref val) = normalized {
+        parse(val).map_err(|msg| field_validation_error(field, msg))?;
+    }
+    Ok(normalized)
 }
 
 #[cfg(test)]

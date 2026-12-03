@@ -39,6 +39,22 @@ pub struct ApplicationResponse {
     pub registry_url: Option<String>,
     pub registry_id: Option<String>,
     pub build_registry_id: Option<String>,
+    pub replicas: i32,
+    pub cpu_limit: Option<String>,
+    pub cpu_reservation: Option<String>,
+    pub memory_limit: Option<String>,
+    pub memory_reservation: Option<String>,
+    pub health_check_swarm: Option<serde_json::Value>,
+    pub restart_policy_swarm: Option<serde_json::Value>,
+    pub placement_swarm: Option<serde_json::Value>,
+    pub update_config_swarm: Option<serde_json::Value>,
+    pub rollback_config_swarm: Option<serde_json::Value>,
+    pub mode_swarm: Option<serde_json::Value>,
+    pub labels_swarm: Option<serde_json::Value>,
+    pub network_swarm: Option<serde_json::Value>,
+    pub stop_grace_period_swarm: Option<i64>,
+    pub ulimits_swarm: Option<serde_json::Value>,
+    pub endpoint_spec_swarm: Option<serde_json::Value>,
     pub cancel_superseded: String,
     pub created_at: String,
     pub updated_at: String,
@@ -67,6 +83,22 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             registry_url: m.registry_url,
             registry_id: m.registry_id,
             build_registry_id: m.build_registry_id,
+            replicas: m.replicas,
+            cpu_limit: m.cpu_limit,
+            cpu_reservation: m.cpu_reservation,
+            memory_limit: m.memory_limit,
+            memory_reservation: m.memory_reservation,
+            health_check_swarm: m.health_check_swarm,
+            restart_policy_swarm: m.restart_policy_swarm,
+            placement_swarm: m.placement_swarm,
+            update_config_swarm: m.update_config_swarm,
+            rollback_config_swarm: m.rollback_config_swarm,
+            mode_swarm: m.mode_swarm,
+            labels_swarm: m.labels_swarm,
+            network_swarm: m.network_swarm,
+            stop_grace_period_swarm: m.stop_grace_period_swarm,
+            ulimits_swarm: m.ulimits_swarm,
+            endpoint_spec_swarm: m.endpoint_spec_swarm,
             cancel_superseded: m.cancel_superseded.to_string(),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
@@ -418,15 +450,39 @@ pub struct UpdateApplicationRequest {
     pub custom_git_url: Option<String>,
     #[garde(skip)]
     pub custom_git_branch: Option<String>,
-    /// Resource limits the entity stores as plain columns (judge fixarea-B
-    /// info-1): the FE `Partial<Application>` sends these on save.
-    /// `restart_policy`/`health_check_path`/`privileged`/`network_mode` have
-    /// no matching entity column (only the `*_swarm` Json specs) and remain
-    /// unsupported.
+    /// Resource limits and Swarm settings stored on the application entity.
+    #[garde(skip)]
+    pub replicas: Option<i32>,
     #[garde(skip)]
     pub cpu_limit: Option<String>,
     #[garde(skip)]
+    pub cpu_reservation: Option<String>,
+    #[garde(skip)]
     pub memory_limit: Option<String>,
+    #[garde(skip)]
+    pub memory_reservation: Option<String>,
+    #[garde(skip)]
+    pub health_check_swarm: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub restart_policy_swarm: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub placement_swarm: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub update_config_swarm: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub rollback_config_swarm: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub mode_swarm: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub labels_swarm: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub network_swarm: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub stop_grace_period_swarm: Option<i64>,
+    #[garde(skip)]
+    pub ulimits_swarm: Option<serde_json::Value>,
+    #[garde(skip)]
+    pub endpoint_spec_swarm: Option<serde_json::Value>,
     /// Which older deployments a new one cancels: `never`, `queued_only` or
     /// `queued_and_running` (JOB-008). Unknown values are rejected with 422.
     #[garde(skip)]
@@ -602,11 +658,103 @@ pub async fn update_application(
     if let Some(branch) = body.custom_git_branch {
         active.custom_git_branch = Set(Some(branch));
     }
+    if let Some(replicas) = body.replicas {
+        if replicas < 0 {
+            return Err(super::field_validation_error(
+                "replicas",
+                "replicas must be >= 0".to_owned(),
+            ));
+        }
+        active.replicas = Set(replicas);
+    }
     if let Some(cpu_limit) = body.cpu_limit {
-        active.cpu_limit = Set(Some(cpu_limit));
+        active.cpu_limit = Set(super::validate_cpu_limit("cpu_limit", cpu_limit)?);
+    }
+    if let Some(cpu_reservation) = body.cpu_reservation {
+        active.cpu_reservation =
+            Set(super::validate_cpu_limit("cpu_reservation", cpu_reservation)?);
     }
     if let Some(memory_limit) = body.memory_limit {
-        active.memory_limit = Set(Some(memory_limit));
+        active.memory_limit = Set(super::validate_memory_limit("memory_limit", memory_limit)?);
+    }
+    if let Some(memory_reservation) = body.memory_reservation {
+        active.memory_reservation =
+            Set(super::validate_memory_limit("memory_reservation", memory_reservation)?);
+    }
+    if let Some(v) = body.health_check_swarm {
+        active.health_check_swarm = Set(super::validate_swarm_json_field(
+            "health_check_swarm",
+            v,
+            oxploy_domain::swarm::parse_health_check_swarm,
+        )?);
+    }
+    if let Some(v) = body.restart_policy_swarm {
+        active.restart_policy_swarm = Set(super::validate_swarm_json_field(
+            "restart_policy_swarm",
+            v,
+            oxploy_domain::swarm::parse_restart_policy_swarm,
+        )?);
+    }
+    if let Some(v) = body.placement_swarm {
+        active.placement_swarm = Set(super::validate_swarm_json_field(
+            "placement_swarm",
+            v,
+            oxploy_domain::swarm::parse_placement_swarm,
+        )?);
+    }
+    if let Some(v) = body.update_config_swarm {
+        active.update_config_swarm = Set(super::validate_swarm_json_field(
+            "update_config_swarm",
+            v,
+            oxploy_domain::swarm::parse_update_config_swarm,
+        )?);
+    }
+    if let Some(v) = body.rollback_config_swarm {
+        active.rollback_config_swarm = Set(super::validate_swarm_json_field(
+            "rollback_config_swarm",
+            v,
+            oxploy_domain::swarm::parse_rollback_config_swarm,
+        )?);
+    }
+    if let Some(v) = body.mode_swarm {
+        active.mode_swarm = Set(super::validate_swarm_json_field(
+            "mode_swarm",
+            v,
+            oxploy_domain::swarm::parse_mode_swarm,
+        )?);
+    }
+    if let Some(v) = body.labels_swarm {
+        active.labels_swarm = Set(super::validate_swarm_json_field(
+            "labels_swarm",
+            v,
+            oxploy_domain::swarm::parse_labels_swarm,
+        )?);
+    }
+    if let Some(v) = body.network_swarm {
+        active.network_swarm = Set(super::validate_swarm_json_field(
+            "network_swarm",
+            v,
+            oxploy_domain::swarm::parse_network_swarm,
+        )?);
+    }
+    if let Some(ns) = body.stop_grace_period_swarm {
+        let valid = oxploy_domain::swarm::validate_stop_grace_period_swarm(ns)
+            .map_err(|msg| super::field_validation_error("stop_grace_period_swarm", msg))?;
+        active.stop_grace_period_swarm = Set(Some(valid));
+    }
+    if let Some(v) = body.ulimits_swarm {
+        active.ulimits_swarm = Set(super::validate_swarm_json_field(
+            "ulimits_swarm",
+            v,
+            oxploy_domain::swarm::parse_ulimits_swarm,
+        )?);
+    }
+    if let Some(v) = body.endpoint_spec_swarm {
+        active.endpoint_spec_swarm = Set(super::validate_swarm_json_field(
+            "endpoint_spec_swarm",
+            v,
+            oxploy_domain::swarm::parse_endpoint_spec_swarm,
+        )?);
     }
     if let Some(mode) = body.cancel_superseded {
         active.cancel_superseded = Set(parse_cancel_superseded(&mode)?);
@@ -2294,6 +2442,22 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            replicas: 1,
+            cpu_limit: None,
+            cpu_reservation: None,
+            memory_limit: None,
+            memory_reservation: None,
+            health_check_swarm: None,
+            restart_policy_swarm: None,
+            placement_swarm: None,
+            update_config_swarm: None,
+            rollback_config_swarm: None,
+            mode_swarm: None,
+            labels_swarm: None,
+            network_swarm: None,
+            stop_grace_period_swarm: None,
+            ulimits_swarm: None,
+            endpoint_spec_swarm: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
@@ -2333,6 +2497,22 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            replicas: 1,
+            cpu_limit: None,
+            cpu_reservation: None,
+            memory_limit: None,
+            memory_reservation: None,
+            health_check_swarm: None,
+            restart_policy_swarm: None,
+            placement_swarm: None,
+            update_config_swarm: None,
+            rollback_config_swarm: None,
+            mode_swarm: None,
+            labels_swarm: None,
+            network_swarm: None,
+            stop_grace_period_swarm: None,
+            ulimits_swarm: None,
+            endpoint_spec_swarm: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
@@ -2363,6 +2543,22 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            replicas: 1,
+            cpu_limit: None,
+            cpu_reservation: None,
+            memory_limit: None,
+            memory_reservation: None,
+            health_check_swarm: None,
+            restart_policy_swarm: None,
+            placement_swarm: None,
+            update_config_swarm: None,
+            rollback_config_swarm: None,
+            mode_swarm: None,
+            labels_swarm: None,
+            network_swarm: None,
+            stop_grace_period_swarm: None,
+            ulimits_swarm: None,
+            endpoint_spec_swarm: None,
             created_at: "2025-06-15T10:00:00Z".to_string(),
             cancel_superseded: "never".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
@@ -2401,6 +2597,22 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            replicas: 1,
+            cpu_limit: None,
+            cpu_reservation: None,
+            memory_limit: None,
+            memory_reservation: None,
+            health_check_swarm: None,
+            restart_policy_swarm: None,
+            placement_swarm: None,
+            update_config_swarm: None,
+            rollback_config_swarm: None,
+            mode_swarm: None,
+            labels_swarm: None,
+            network_swarm: None,
+            stop_grace_period_swarm: None,
+            ulimits_swarm: None,
+            endpoint_spec_swarm: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
@@ -3066,6 +3278,22 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            replicas: 1,
+            cpu_limit: None,
+            cpu_reservation: None,
+            memory_limit: None,
+            memory_reservation: None,
+            health_check_swarm: None,
+            restart_policy_swarm: None,
+            placement_swarm: None,
+            update_config_swarm: None,
+            rollback_config_swarm: None,
+            mode_swarm: None,
+            labels_swarm: None,
+            network_swarm: None,
+            stop_grace_period_swarm: None,
+            ulimits_swarm: None,
+            endpoint_spec_swarm: None,
             created_at: String::new(),
             cancel_superseded: "never".to_string(),
             updated_at: String::new(),
@@ -3101,6 +3329,22 @@ mod tests {
             registry_url: None,
             registry_id: None,
             build_registry_id: None,
+            replicas: 1,
+            cpu_limit: None,
+            cpu_reservation: None,
+            memory_limit: None,
+            memory_reservation: None,
+            health_check_swarm: None,
+            restart_policy_swarm: None,
+            placement_swarm: None,
+            update_config_swarm: None,
+            rollback_config_swarm: None,
+            mode_swarm: None,
+            labels_swarm: None,
+            network_swarm: None,
+            stop_grace_period_swarm: None,
+            ulimits_swarm: None,
+            endpoint_spec_swarm: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),

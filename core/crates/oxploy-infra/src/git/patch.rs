@@ -12,14 +12,283 @@
 //! directory, `apply_patches` is called to overlay all enabled patches for
 //! that application before the build step runs.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
+use oxploy_domain::path::OxployPath;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use serde::Serialize;
 use tracing::{info, instrument, warn};
 
 use crate::db::entities::enums::PatchType;
 use crate::db::entities::patch::{self, Entity as PatchEntity};
 use crate::error::InfraError;
+
+/// Maximum directory recursion depth when browsing a patch working copy.
+const MAX_REPO_WALK_DEPTH: usize = 64;
+
+/// Which kind of service owns a patch working copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchEntityKind {
+    /// An application service.
+    Application,
+    /// A Docker Compose service.
+    Compose,
+}
+
+impl PatchEntityKind {
+    /// Lowercase wire and directory name (`"application"` or `"compose"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Application => "application",
+            Self::Compose => "compose",
+        }
+    }
+}
+
+/// An entry in a patch working copy directory listing.
+#[derive(Debug, Clone, Serialize)]
+pub struct RepoDirectoryEntry {
+    /// Base file or directory name.
+    pub name: String,
+    /// Forward-slash relative path from the repository root.
+    pub path: String,
+    /// Entry kind (`"directory"` or `"file"`).
+    pub entry_type: String,
+    /// Convenience flag indicating whether this entry is a directory.
+    pub is_directory: bool,
+    /// Nested entries when a recursive listing was requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub children: Option<Vec<Self>>,
+}
+
+/// Root directory under `data_dir` that holds all patch working copies.
+///
+/// # Errors
+///
+/// Returns [`InfraError::InvalidPath`] if `data_dir` fails [`OxployPath`]
+/// validation.
+pub fn patch_repos_root(data_dir: &str) -> Result<PathBuf, InfraError> {
+    OxployPath::new(data_dir)
+        .and_then(|base| base.resolve("patch-repos"))
+        .map_err(|_| InfraError::InvalidPath(PathBuf::from(data_dir)))
+}
+
+/// Validate that a resource `app_name` is a single normal path segment.
+fn validate_app_name_segment(app_name: &str) -> Result<&str, InfraError> {
+    if app_name.is_empty()
+        || app_name.contains('\0')
+        || app_name.contains('/')
+        || app_name.contains('\\')
+    {
+        return Err(InfraError::InvalidPath(PathBuf::from(app_name)));
+    }
+    let mut components = Path::new(app_name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(app_name),
+        _ => Err(InfraError::InvalidPath(PathBuf::from(app_name))),
+    }
+}
+
+/// Entity directory holding a service's patch working copy (`{data_dir}/patch-repos/{kind}/{app_name}`).
+///
+/// # Errors
+///
+/// Returns [`InfraError::InvalidPath`] if `data_dir` or `app_name` escapes containment.
+pub fn patch_repo_entity_dir(
+    data_dir: &str,
+    kind: PatchEntityKind,
+    app_name: &str,
+) -> Result<PathBuf, InfraError> {
+    let safe_name = validate_app_name_segment(app_name)?;
+    let root = patch_repos_root(data_dir)?;
+    OxployPath::new(&root)
+        .and_then(|base| base.resolve(&format!("{}/{safe_name}", kind.as_str())))
+        .map_err(|_| InfraError::InvalidPath(PathBuf::from(app_name)))
+}
+
+/// Checked-out working copy directory for a service (`{data_dir}/patch-repos/{kind}/{app_name}/code`).
+///
+/// # Errors
+///
+/// Returns [`InfraError::InvalidPath`] if `data_dir` or `app_name` escapes containment.
+pub fn patch_repo_code_dir(
+    data_dir: &str,
+    kind: PatchEntityKind,
+    app_name: &str,
+) -> Result<PathBuf, InfraError> {
+    let entity_dir = patch_repo_entity_dir(data_dir, kind, app_name)?;
+    OxployPath::new(&entity_dir)
+        .and_then(|base| base.resolve("code"))
+        .map_err(|_| InfraError::InvalidPath(PathBuf::from(app_name)))
+}
+
+/// Validate and normalize a relative file path inside a repository.
+///
+/// Rejects empty paths, NUL bytes, leading slashes or backslashes, any `..`
+/// component, dot-only paths (`.`, `./`), and anything under `.git`.
+///
+/// # Errors
+///
+/// Returns [`InfraError::InvalidPath`] for any rejected path.
+pub fn normalize_patch_file_path(file_path: &str) -> Result<String, InfraError> {
+    if file_path.is_empty()
+        || file_path.contains('\0')
+        || file_path.contains('\\')
+        || file_path.starts_with('/')
+    {
+        return Err(InfraError::InvalidPath(PathBuf::from(file_path)));
+    }
+
+    let mut parts = Vec::new();
+    for component in Path::new(file_path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(segment) => {
+                let s = segment
+                    .to_str()
+                    .ok_or_else(|| InfraError::InvalidPath(PathBuf::from(file_path)))?;
+                parts.push(s);
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(InfraError::InvalidPath(PathBuf::from(file_path)));
+            }
+        }
+    }
+
+    if parts.is_empty() || parts[0] == ".git" {
+        return Err(InfraError::InvalidPath(PathBuf::from(file_path)));
+    }
+
+    Ok(parts.join("/"))
+}
+
+/// Validate and normalize an optional subdirectory path inside a repository.
+///
+/// `None`, `""`, and `"."` normalize to `""` (the repository root). Any `..`,
+/// absolute path, NUL byte, backslash, or `.git` path is rejected.
+///
+/// # Errors
+///
+/// Returns [`InfraError::InvalidPath`] for any rejected path.
+pub fn normalize_repo_dir_path(sub_path: Option<&str>) -> Result<String, InfraError> {
+    let Some(raw) = sub_path else {
+        return Ok(String::new());
+    };
+    if raw.is_empty() {
+        return Ok(String::new());
+    }
+    if raw.contains('\0') || raw.contains('\\') || raw.starts_with('/') {
+        return Err(InfraError::InvalidPath(PathBuf::from(raw)));
+    }
+
+    let mut parts = Vec::new();
+    for component in Path::new(raw).components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(segment) => {
+                let s =
+                    segment.to_str().ok_or_else(|| InfraError::InvalidPath(PathBuf::from(raw)))?;
+                parts.push(s);
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(InfraError::InvalidPath(PathBuf::from(raw)));
+            }
+        }
+    }
+
+    if parts.first().copied() == Some(".git") {
+        return Err(InfraError::InvalidPath(PathBuf::from(raw)));
+    }
+
+    Ok(parts.join("/"))
+}
+
+/// Verify that no existing symlink along `resolved` escapes `repo_root`.
+fn verify_no_symlink_escape(repo_root: &Path, resolved: &Path) -> Result<(), InfraError> {
+    if !repo_root.exists() {
+        return Ok(());
+    }
+    let canonical_root = repo_root.canonicalize()?;
+
+    // Check every existing prefix from `repo_root` down to `resolved` so
+    // neither a live symlink nor a dangling symlink can escape `repo_root`.
+    let rel = resolved
+        .strip_prefix(repo_root)
+        .map_err(|_| InfraError::InvalidPath(resolved.to_path_buf()))?;
+    let mut cursor = repo_root.to_path_buf();
+    for component in rel.components() {
+        cursor.push(component);
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    let canonical = cursor
+                        .canonicalize()
+                        .map_err(|_| InfraError::InvalidPath(resolved.to_path_buf()))?;
+                    if !canonical.starts_with(&canonical_root) {
+                        return Err(InfraError::InvalidPath(resolved.to_path_buf()));
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(InfraError::Io(e)),
+        }
+    }
+
+    if resolved.exists() {
+        let canonical_target = resolved.canonicalize()?;
+        if !canonical_target.starts_with(&canonical_root) {
+            return Err(InfraError::InvalidPath(resolved.to_path_buf()));
+        }
+    }
+
+    Ok(())
+}
+
+/// Resolve and contain a file path inside `repo_root` using [`OxployPath`].
+///
+/// Returns `(normalized_relative_path, contained_absolute_path)`.
+///
+/// # Errors
+///
+/// Returns [`InfraError::InvalidPath`] if the path escapes `repo_root` via
+/// traversal, absolute paths, NUL bytes, dot-only paths, `.git`, or symlinks.
+pub fn contain_repo_file_path(
+    repo_root: &Path,
+    file_path: &str,
+) -> Result<(String, PathBuf), InfraError> {
+    let normalized = normalize_patch_file_path(file_path)?;
+    let root =
+        OxployPath::new(repo_root).map_err(|_| InfraError::InvalidPath(repo_root.to_path_buf()))?;
+    let resolved =
+        root.resolve(&normalized).map_err(|_| InfraError::InvalidPath(PathBuf::from(file_path)))?;
+    verify_no_symlink_escape(root.base(), &resolved)?;
+    Ok((normalized, resolved))
+}
+
+/// Resolve and contain a directory path inside `repo_root` using [`OxployPath`].
+///
+/// Returns `(normalized_relative_path, contained_absolute_path)`.
+///
+/// # Errors
+///
+/// Returns [`InfraError::InvalidPath`] if the path escapes `repo_root`.
+pub fn contain_repo_dir_path(
+    repo_root: &Path,
+    sub_path: Option<&str>,
+) -> Result<(String, PathBuf), InfraError> {
+    let normalized = normalize_repo_dir_path(sub_path)?;
+    let root =
+        OxployPath::new(repo_root).map_err(|_| InfraError::InvalidPath(repo_root.to_path_buf()))?;
+    let resolved = if normalized.is_empty() {
+        root.base().to_path_buf()
+    } else {
+        root.resolve(&normalized)
+            .map_err(|_| InfraError::InvalidPath(PathBuf::from(sub_path.unwrap_or_default())))?
+    };
+    verify_no_symlink_escape(root.base(), &resolved)?;
+    Ok((normalized, resolved))
+}
 
 /// Apply all enabled patches for an application to the cloned repository on disk.
 ///
@@ -64,7 +333,7 @@ pub async fn apply_patches(
 
     let mut applied = 0u32;
     for p in &patches {
-        let target = repo_path.join(&p.file_path);
+        let (_normalized, target) = contain_repo_file_path(repo_path, &p.file_path)?;
 
         match p.patch_type {
             PatchType::Create | PatchType::Update => match write_patch_file(&target, &p.content) {
@@ -140,7 +409,7 @@ pub async fn apply_patches_for_compose(
 
     let mut applied = 0u32;
     for p in &patches {
-        let target = repo_path.join(&p.file_path);
+        let (_normalized, target) = contain_repo_file_path(repo_path, &p.file_path)?;
 
         match p.patch_type {
             PatchType::Create | PatchType::Update => match write_patch_file(&target, &p.content) {
@@ -246,14 +515,118 @@ fn visit_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), Inf
 /// (same as upstream `readFile`).
 #[instrument(skip_all, fields(repo_path = %repo_path.display(), file_path = %file_path))]
 pub fn read_repo_file(repo_path: &Path, file_path: &str) -> Option<String> {
-    // Reject traversal: the joined path must stay inside the repo root.
-    let target = repo_path.join(file_path);
-    let canonical_root = repo_path.canonicalize().ok()?;
-    let canonical_target = target.canonicalize().ok()?;
-    if !canonical_target.starts_with(&canonical_root) || !canonical_target.is_file() {
-        return None;
+    match read_repo_file_contained(repo_path, file_path) {
+        Ok(Some((_normalized, content))) => Some(content),
+        Ok(None) | Err(_) => None,
     }
-    std::fs::read_to_string(canonical_target).ok()
+}
+
+/// Read a single file from a cloned repository with strict [`OxployPath`]
+/// containment, distinguishing path traversal errors from missing files.
+///
+/// Returns:
+/// - `Ok(Some((normalized_path, content)))` when the file exists and is valid UTF-8.
+/// - `Ok(None)` when the path is valid and contained, but the file does not exist.
+/// - `Err(InfraError::InvalidPath(_))` when the path escapes `repo_root` or names a directory.
+/// - `Err(InfraError::OperationFailed(_))` when the file is not valid UTF-8 text.
+///
+/// # Errors
+///
+/// See above.
+#[instrument(skip_all, fields(repo_path = %repo_path.display(), file_path = %file_path))]
+pub fn read_repo_file_contained(
+    repo_path: &Path,
+    file_path: &str,
+) -> Result<Option<(String, String)>, InfraError> {
+    let (normalized, target) = contain_repo_file_path(repo_path, file_path)?;
+    match std::fs::symlink_metadata(&target) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(InfraError::Io(e)),
+    }
+    if target.is_dir() {
+        return Err(InfraError::InvalidPath(PathBuf::from(file_path)));
+    }
+    let bytes = std::fs::read(&target)?;
+    let content = String::from_utf8(bytes).map_err(|_| {
+        InfraError::OperationFailed(format!("file '{normalized}' is not UTF-8 text"))
+    })?;
+    Ok(Some((normalized, content)))
+}
+
+/// List directory entries inside a cloned patch working copy with strict
+/// [`OxployPath`] containment.
+///
+/// Entries are sorted with directories first, then alphabetically by name.
+/// `.git` and symlinks pointing outside `repo_root` are excluded.
+///
+/// # Errors
+///
+/// Returns [`InfraError::InvalidPath`] if `sub_path` escapes `repo_root` or
+/// points at a non-directory, or [`InfraError::Io`] if the directory cannot be
+/// read.
+#[instrument(skip_all, fields(repo_path = %repo_path.display(), sub_path = ?sub_path, recursive))]
+pub fn list_repo_directory(
+    repo_path: &Path,
+    sub_path: Option<&str>,
+    recursive: bool,
+) -> Result<(String, Vec<RepoDirectoryEntry>), InfraError> {
+    let (normalized, target_dir) = contain_repo_dir_path(repo_path, sub_path)?;
+    let canonical_root = repo_path.canonicalize()?;
+    if !target_dir.is_dir() {
+        return Err(InfraError::InvalidPath(target_dir));
+    }
+    let entries = read_dir_entries(&canonical_root, &target_dir, &normalized, recursive, 0)?;
+    Ok((normalized, entries))
+}
+
+fn read_dir_entries(
+    canonical_root: &Path,
+    dir: &Path,
+    rel_prefix: &str,
+    recursive: bool,
+    depth: usize,
+) -> Result<Vec<RepoDirectoryEntry>, InfraError> {
+    if depth > MAX_REPO_WALK_DEPTH {
+        return Ok(Vec::new());
+    }
+
+    let mut entries = Vec::new();
+    for entry_res in std::fs::read_dir(dir)? {
+        let entry = entry_res?;
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else { continue };
+        if name == ".git" {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(canonical_entry) = path.canonicalize() else {
+            // Skip dangling symlinks so browsing never leaks or crashes.
+            continue;
+        };
+        if !canonical_entry.starts_with(canonical_root) {
+            // Skip symlinks pointing outside the working copy.
+            continue;
+        }
+        let is_directory = canonical_entry.is_dir();
+        let rel_path =
+            if rel_prefix.is_empty() { name.to_owned() } else { format!("{rel_prefix}/{name}") };
+        let children = if is_directory && recursive {
+            Some(read_dir_entries(canonical_root, &path, &rel_path, true, depth + 1)?)
+        } else {
+            None
+        };
+        entries.push(RepoDirectoryEntry {
+            name: name.to_owned(),
+            path: rel_path,
+            entry_type: if is_directory { "directory".to_owned() } else { "file".to_owned() },
+            is_directory,
+            children,
+        });
+    }
+
+    entries.sort_by(|a, b| b.is_directory.cmp(&a.is_directory).then_with(|| a.name.cmp(&b.name)));
+    Ok(entries)
 }
 
 /// Delete a single file (delete patch). Silently succeeds if the file does not exist.

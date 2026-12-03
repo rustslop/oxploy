@@ -341,6 +341,18 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/applications/{id}/preview-deploy/{preview_id}",
             delete(preview_deployment::destroy_preview_deploy),
         )
+        .route("/applications/{id}/patches", get(patch::list_application_patches))
+        .route("/applications/{id}/patches/ensure-repo", post(patch::ensure_application_repo))
+        .route(
+            "/applications/{id}/patches/repo-directories",
+            get(patch::read_application_repo_directories),
+        )
+        .route("/applications/{id}/patches/repo-file", get(patch::read_application_repo_file))
+        .route("/applications/{id}/patches/save-file", post(patch::save_application_file_as_patch))
+        .route(
+            "/applications/{id}/patches/mark-deletion",
+            post(patch::mark_application_file_for_deletion),
+        )
         // Compose
         .route("/compose", get(compose::list_composes).post(compose::create_compose))
         .route("/compose/search", get(compose::search))
@@ -375,6 +387,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/default-command", get(compose::get_default_command))
         .route("/compose/{id}/environment", get(compose::get_environment))
         .route("/compose/{id}/save-environment", post(compose::save_environment))
+        .route("/compose/{id}/patches", get(patch::list_compose_patches))
+        .route("/compose/{id}/patches/ensure-repo", post(patch::ensure_compose_repo))
+        .route("/compose/{id}/patches/repo-directories", get(patch::read_compose_repo_directories))
+        .route("/compose/{id}/patches/repo-file", get(patch::read_compose_repo_file))
+        .route("/compose/{id}/patches/save-file", post(patch::save_compose_file_as_patch))
+        .route("/compose/{id}/patches/mark-deletion", post(patch::mark_compose_file_for_deletion))
         .route("/compose/templates", get(compose::templates))
         .route("/compose/templates/tags", get(compose::get_tags))
         .route("/compose/templates/process", post(compose::process_template))
@@ -784,11 +802,18 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/destinations/test", post(destination::test_destination_unsaved))
         // Patches
         .route("/patches", get(patch::list_patches).post(patch::create_patch))
+        .route("/patches/clean-repos", post(patch::clean_patch_repos))
         .route(
             "/patches/{id}",
             get(patch::get_patch).patch(patch::update_patch).delete(patch::delete_patch),
         )
         .route("/patches/{id}/apply", post(patch::apply_single_patch))
+        .route("/patches/{id}/toggle", post(patch::toggle_patch_enabled))
+        .route("/patches/{id}/ensure-repo", post(patch::ensure_repo))
+        .route("/patches/{id}/repo-directories", get(patch::read_repo_directories))
+        .route("/patches/{id}/repo-file", get(patch::read_repo_file))
+        .route("/patches/{id}/save-file", post(patch::save_file_as_patch))
+        .route("/patches/{id}/mark-deletion", post(patch::mark_file_for_deletion))
         // Rollbacks
         .route("/rollbacks", get(rollbacks::list_rollbacks).post(rollbacks::create_rollback))
         .route("/rollbacks/{id}", get(rollbacks::get_rollback).delete(rollbacks::delete_rollback))

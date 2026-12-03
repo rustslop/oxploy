@@ -11,6 +11,7 @@ pub mod compose_builder;
 pub mod concurrency;
 pub mod db_deploy;
 pub mod deploy;
+mod deploy_hooks;
 pub mod job;
 pub mod monitoring;
 pub mod queue;

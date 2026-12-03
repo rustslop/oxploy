@@ -86,6 +86,9 @@ pub enum NotificationEvent {
     /// A resource was stopped because it reached the restart limit (NTF-010,
     /// emitted by P04.S08).
     RestartLimitReached,
+    /// A newer image exists for an application that checks for one (NTF-027,
+    /// emitted by the image update check, P05.S11).
+    ImageUpdateAvailable,
 }
 
 impl NotificationEvent {
@@ -103,6 +106,7 @@ impl NotificationEvent {
             Self::ServerThreshold => "Server Threshold",
             Self::ContainerStatusChanged => "Status Changed",
             Self::RestartLimitReached => "Restart Limit",
+            Self::ImageUpdateAvailable => "Image Update",
         }
     }
 
@@ -120,6 +124,7 @@ impl NotificationEvent {
             Self::ServerThreshold => "server_threshold",
             Self::ContainerStatusChanged => "container_status_changed",
             Self::RestartLimitReached => "restart_limit_reached",
+            Self::ImageUpdateAvailable => "image_update_available",
         }
     }
 }

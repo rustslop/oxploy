@@ -249,6 +249,10 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     scheduler_arc.spawn_dst_watchdog();
     state.scheduler = Some(scheduler_arc.clone());
 
+    // The periodic image update check (APP-020, P05.S11): every five minutes,
+    // the same check `POST /applications/image-update/run` starts now.
+    oxploy_api::routers::image_update::spawn_poller(state.clone());
+
     let app = oxploy_api::app(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
 
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;

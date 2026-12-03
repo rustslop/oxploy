@@ -3,6 +3,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
 pub mod admin;
+pub mod adopt;
 pub mod ai;
 pub mod api_key;
 pub mod application;
@@ -28,6 +29,7 @@ pub mod gitea;
 pub mod github;
 pub mod gitlab;
 pub mod health;
+pub mod image_update;
 pub mod libsql;
 pub mod mariadb;
 pub mod mongo;
@@ -336,6 +338,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/move-server", post(transfer::move_application_server))
         // One-click nginx demo (apps-builds task 12)
         .route("/applications/nginx-quickstart", post(application::deploy_nginx_quickstart))
+        .route("/applications/adopt", post(adopt::adopt_container))
+        .route("/applications/image-update/run", post(image_update::run_now))
         .route("/applications/{id}/preview-deploy", post(preview_deployment::preview_deploy))
         .route(
             "/applications/{id}/preview-deploy/{preview_id}",

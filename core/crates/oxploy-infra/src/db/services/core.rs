@@ -494,6 +494,8 @@ pub async fn create_application(
         pre_deploy_container: Set(None),
         post_deploy_command: Set(None),
         post_deploy_container: Set(None),
+        image_update_mode: Set("off".to_owned()),
+        image_digest: Set(None),
     };
 
     model.insert(db).await

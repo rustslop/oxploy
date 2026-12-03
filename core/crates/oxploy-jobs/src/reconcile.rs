@@ -1025,9 +1025,8 @@ async fn notify_status_change(
     };
     let severity = match observed {
         LiveStatus::Running => Severity::Info,
-        LiveStatus::Degraded => Severity::Warn,
+        LiveStatus::Degraded | LiveStatus::Paused => Severity::Warn,
         LiveStatus::Exited | LiveStatus::Restarting => Severity::Error,
-        LiveStatus::Paused => Severity::Warn,
     };
     let message = NotificationMessage::new(
         format!("{} {} is {}", resource.kind.label(), resource.name, now),

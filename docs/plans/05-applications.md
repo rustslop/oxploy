@@ -61,7 +61,7 @@
 | SRC-002 | Private Git with deploy key | DC | 🟡 | The URL bug is fixed, and the key is resolved in `core/crates/oxploy-jobs/src/deploy.rs`. Not run live with a real private repository | P05.S05 |
 | SRC-003 | GitHub, GitLab, Gitea, Bitbucket | DC | ✅ | Clone with provider token; `save-*-provider` routes | — |
 | SRC-004 | Docker image | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1918`; live | — |
-| SRC-005 | Inline Dockerfile | C | ❌ | Coolify `/applications/dockerfile`; `dockerfile` here is a path | P05.S03 |
+| SRC-005 | Inline Dockerfile | C | 🟡 | Implemented in the commit of P05.S03 on 2026-12-03: added `SourceType::Dockerfile`, `dockerfile_content` column and API fields (plus `POST /applications/{id}/save-dockerfile-provider`), and `prepare_inline_dockerfile` (`core/crates/oxploy-jobs/src/deploy.rs`) writes the Dockerfile to a deployment temp dir and builds with no Git clone. Not yet verified: that is the final pass (D-21). | P05.S03 |
 | SRC-006 | Zip upload ("drop") | D | ❌ | `core/crates/oxploy-api/src/routers/application.rs:1637` takes a path, not an upload | P05.S04 |
 | SRC-007 | Git submodules | DC | ✅ | `core/crates/oxploy-infra/src/git/mod.rs:8` | — |
 | SRC-008 | Git LFS | C | ❌ | No LFS handling in the clone path | P05.S05 |
@@ -82,13 +82,13 @@
 | BLD-008 | Dockerfile target stage and context path | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:170` | — |
 | BLD-009 | Publish directory and SPA fallback | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:430` | — |
 | BLD-010 | Push image to a registry | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:435` | — |
-| BLD-011 | Install, build and start command overrides | C | ❌ | Coolify `install_command`, `build_command`, `start_command` | P05.S03 |
+| BLD-011 | Install, build and start command overrides | C | 🟡 | Implemented in the commit of P05.S03 on 2026-12-03: added `install_command`, `build_command` and `start_command` columns and API fields, mapped to `NIXPACKS_*_CMD` and `RAILPACK_*_CMD` build env vars in `core/crates/oxploy-jobs/src/build.rs`. Not yet verified: that is the final pass (D-21). | P05.S03 |
 | BLD-012 | Base directory | DC | ✅ | `build_path` columns | — |
-| BLD-013 | Choice of static server image | C | ❌ | Coolify `static_image` | P05.S03 |
-| BLD-014 | Custom nginx config | C | ❌ | Coolify `custom_nginx_configuration` | P05.S03 |
-| BLD-015 | Include source commit in build | C | ❌ | Coolify `include_source_commit_in_build` | P05.S03 |
-| BLD-016 | Control over injecting build args | C | ❌ | Coolify `inject_build_args_to_dockerfile` | P05.S03 |
-| BLD-017 | Debug build output | C | ❌ | Coolify `is_debug_enabled` | P05.S03 |
+| BLD-013 | Choice of static server image | C | 🟡 | Implemented in the commit of P05.S03 on 2026-12-03: added `static_image` column, strict image validation (`core/crates/oxploy-domain/src/build_options.rs`) and `static_build_files` (`core/crates/oxploy-jobs/src/build.rs`) supporting nginx (default `nginx:alpine`), Caddy and httpd images. Not yet verified: that is the final pass (D-21). | P05.S03 |
+| BLD-014 | Custom nginx config | C | 🟡 | Implemented in the commit of P05.S03 on 2026-12-03: added `custom_nginx_configuration` column and API fields; `build_static` writes the config into `/etc/nginx/conf.d/default.conf`, runs `RUN nginx -t` in the build step with plain progress, and fails the deploy with the parser output before touching the running service. Not yet verified: that is the final pass (D-21). | P05.S03 |
+| BLD-015 | Include source commit in build | C | 🟡 | Implemented in the commit of P05.S03 on 2026-12-03: added `include_source_commit_in_build` column (default false), captured HEAD `commit_sha` in `CloneResult` (`core/crates/oxploy-infra/src/git/operations.rs`), and exposed `SOURCE_COMMIT` to Dockerfile, Nixpacks, Railpack and buildpack builds only when enabled. Not yet verified: that is the final pass (D-21). | P05.S03 |
+| BLD-016 | Control over injecting build args | C | 🟡 | Implemented in the commit of P05.S03 on 2026-12-03: added `inject_build_args_to_dockerfile` column (default true) and `inject_build_args_into_dockerfile` (`core/crates/oxploy-domain/src/build_options.rs`), which injects `ARG <key>` after each `FROM` in a temp copy outside the build context when enabled and leaves the Dockerfile untouched when false. Not yet verified: that is the final pass (D-21). | P05.S03 |
+| BLD-017 | Debug build output | C | 🟡 | Implemented in the commit of P05.S03 on 2026-12-03: added `is_debug_enabled` column (default false) and wired verbose build output (`--progress=plain` / `BUILDKIT_PROGRESS=plain` / `pack --verbose`) plus redacted `[debug]` command logs across all builders in `core/crates/oxploy-jobs/src/build.rs`. Not yet verified: that is the final pass (D-21). | P05.S03 |
 | BLD-018 | Build cache cleanup per app type | D | ✅ | `cleanup_cache_*` in `core/crates/oxploy-infra/src/db/entities/web_server_settings.rs` | — |
 | BLD-019 | Multi-platform images with Buildx | K | ❌ | `ref/komodo/docsite/docs/build.md` | P05.S13 |
 | BLD-020 | Versioned image tags: auto-increment, commit hash, postfix | K | ❌ | `ref/komodo/docsite/docs/build.md` | P05.S13 |
@@ -130,6 +130,7 @@
 - **Acceptance:** Each option has a test that proves its effect. A broken nginx config fails the deploy with a readable error, and the old version keeps serving.
 - **Verify:** `just e2e app_build_options`
 - **Size:** M
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first that the `app_build_options` scenario exists (it is not written yet), that a broken nginx config fails `RUN nginx -t` with readable parser output while keeping the old version serving, and that Railpack 0.45.0 honors `RAILPACK_BUILD_CMD` and `RAILPACK_START_CMD` via `--env`.
 
 ### P05.S04 — Zip upload
 - **Features:** SRC-006

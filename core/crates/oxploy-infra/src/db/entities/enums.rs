@@ -140,6 +140,8 @@ pub enum SourceType {
     Gitea,
     #[sea_orm(string_value = "drop")]
     Drop,
+    #[sea_orm(string_value = "dockerfile")]
+    Dockerfile,
 }
 
 /// Build type enum.

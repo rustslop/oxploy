@@ -107,6 +107,15 @@ pub struct ApplicationResponse {
     pub container_runtime: Option<String>,
     pub is_consistent_container_name_enabled: bool,
     pub custom_container_name: Option<String>,
+    pub dockerfile_content: Option<String>,
+    pub install_command: Option<String>,
+    pub build_command: Option<String>,
+    pub start_command: Option<String>,
+    pub static_image: Option<String>,
+    pub custom_nginx_configuration: Option<String>,
+    pub include_source_commit_in_build: bool,
+    pub inject_build_args_to_dockerfile: bool,
+    pub is_debug_enabled: bool,
     pub cancel_superseded: String,
     pub created_at: String,
     pub updated_at: String,
@@ -192,6 +201,15 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             container_runtime: m.container_runtime,
             is_consistent_container_name_enabled: m.is_consistent_container_name_enabled,
             custom_container_name: m.custom_container_name,
+            dockerfile_content: m.dockerfile_content,
+            install_command: m.install_command,
+            build_command: m.build_command,
+            start_command: m.start_command,
+            static_image: m.static_image,
+            custom_nginx_configuration: m.custom_nginx_configuration,
+            include_source_commit_in_build: m.include_source_commit_in_build,
+            inject_build_args_to_dockerfile: m.inject_build_args_to_dockerfile,
+            is_debug_enabled: m.is_debug_enabled,
             cancel_superseded: m.cancel_superseded.to_string(),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
@@ -489,6 +507,25 @@ pub struct CreateApplicationRequest {
     pub is_consistent_container_name_enabled: Option<bool>,
     #[garde(skip)]
     pub custom_container_name: Option<String>,
+    /// Coolify build options (P05.S03: SRC-005, BLD-011, BLD-013..BLD-017).
+    #[garde(skip)]
+    pub dockerfile_content: Option<String>,
+    #[garde(skip)]
+    pub install_command: Option<String>,
+    #[garde(skip)]
+    pub build_command: Option<String>,
+    #[garde(skip)]
+    pub start_command: Option<String>,
+    #[garde(skip)]
+    pub static_image: Option<String>,
+    #[garde(skip)]
+    pub custom_nginx_configuration: Option<String>,
+    #[garde(skip)]
+    pub include_source_commit_in_build: Option<bool>,
+    #[garde(skip)]
+    pub inject_build_args_to_dockerfile: Option<bool>,
+    #[garde(skip)]
+    pub is_debug_enabled: Option<bool>,
 }
 
 /// Validate that a registry is configured whenever `build_server_id` and
@@ -576,6 +613,134 @@ struct ValidatedHealthCheckUpdate {
 
 fn hc_err(e: oxploy_domain::health_check::HealthCheckValidationError) -> ApiError {
     super::field_validation_error(e.field, e.message)
+}
+
+fn build_opt_err(e: oxploy_domain::build_options::BuildOptionValidationError) -> ApiError {
+    super::field_validation_error(e.field, e.message)
+}
+
+struct BuildOptionsBase<'a> {
+    static_image: Option<&'a str>,
+    custom_nginx_configuration: Option<&'a str>,
+}
+
+struct BuildOptionsPatch {
+    dockerfile_content: NullablePatch<String>,
+    install_command: NullablePatch<String>,
+    build_command: NullablePatch<String>,
+    start_command: NullablePatch<String>,
+    static_image: NullablePatch<String>,
+    custom_nginx_configuration: NullablePatch<String>,
+    include_source_commit_in_build: Option<bool>,
+    inject_build_args_to_dockerfile: Option<bool>,
+    is_debug_enabled: Option<bool>,
+}
+
+struct ValidatedBuildOptionsPatch {
+    dockerfile_content: NullablePatch<String>,
+    install_command: NullablePatch<String>,
+    build_command: NullablePatch<String>,
+    start_command: NullablePatch<String>,
+    static_image: NullablePatch<String>,
+    custom_nginx_configuration: NullablePatch<String>,
+    include_source_commit_in_build: Option<bool>,
+    inject_build_args_to_dockerfile: Option<bool>,
+    is_debug_enabled: Option<bool>,
+}
+
+fn validate_nullable_build_option<F>(
+    patch: NullablePatch<String>,
+    validator: F,
+) -> Result<NullablePatch<String>, ApiError>
+where
+    F: FnOnce(&str) -> Result<Option<String>, oxploy_domain::build_options::BuildOptionValidationError>,
+{
+    match patch {
+        NullablePatch::Unchanged => Ok(NullablePatch::Unchanged),
+        NullablePatch::Set(None) => Ok(NullablePatch::Set(None)),
+        NullablePatch::Set(Some(raw)) => Ok(NullablePatch::Set(validator(&raw).map_err(build_opt_err)?)),
+    }
+}
+
+fn validate_build_options_patch(
+    base: BuildOptionsBase<'_>,
+    patch: BuildOptionsPatch,
+) -> Result<ValidatedBuildOptionsPatch, ApiError> {
+    use oxploy_domain::build_options as bo;
+
+    let dockerfile_content =
+        validate_nullable_build_option(patch.dockerfile_content, bo::validate_dockerfile_content)?;
+    let install_command = validate_nullable_build_option(patch.install_command, |raw| {
+        bo::validate_build_command_override("install_command", raw)
+    })?;
+    let build_command = validate_nullable_build_option(patch.build_command, |raw| {
+        bo::validate_build_command_override("build_command", raw)
+    })?;
+    let start_command = validate_nullable_build_option(patch.start_command, |raw| {
+        bo::validate_build_command_override("start_command", raw)
+    })?;
+    let static_image =
+        validate_nullable_build_option(patch.static_image, bo::validate_static_image)?;
+    let custom_nginx_configuration = validate_nullable_build_option(
+        patch.custom_nginx_configuration,
+        bo::validate_custom_nginx_configuration,
+    )?;
+
+    let effective_static_image = match &static_image {
+        NullablePatch::Unchanged => base.static_image,
+        NullablePatch::Set(v) => v.as_deref(),
+    };
+    let effective_nginx = match &custom_nginx_configuration {
+        NullablePatch::Unchanged => base.custom_nginx_configuration,
+        NullablePatch::Set(v) => v.as_deref(),
+    };
+    bo::validate_static_config_compatibility(effective_static_image, effective_nginx)
+        .map_err(build_opt_err)?;
+
+    Ok(ValidatedBuildOptionsPatch {
+        dockerfile_content,
+        install_command,
+        build_command,
+        start_command,
+        static_image,
+        custom_nginx_configuration,
+        include_source_commit_in_build: patch.include_source_commit_in_build,
+        inject_build_args_to_dockerfile: patch.inject_build_args_to_dockerfile,
+        is_debug_enabled: patch.is_debug_enabled,
+    })
+}
+
+fn apply_build_options_patch(
+    active: &mut oxploy_infra::db::entities::application::ActiveModel,
+    validated: ValidatedBuildOptionsPatch,
+) {
+    if let NullablePatch::Set(v) = validated.dockerfile_content {
+        active.dockerfile_content = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.install_command {
+        active.install_command = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.build_command {
+        active.build_command = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.start_command {
+        active.start_command = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.static_image {
+        active.static_image = Set(v);
+    }
+    if let NullablePatch::Set(v) = validated.custom_nginx_configuration {
+        active.custom_nginx_configuration = Set(v);
+    }
+    if let Some(v) = validated.include_source_commit_in_build {
+        active.include_source_commit_in_build = Set(v);
+    }
+    if let Some(v) = validated.inject_build_args_to_dockerfile {
+        active.inject_build_args_to_dockerfile = Set(v);
+    }
+    if let Some(v) = validated.is_debug_enabled {
+        active.is_debug_enabled = Set(v);
+    }
 }
 
 fn validate_health_check_update(
@@ -1263,6 +1428,34 @@ pub async fn create_application(
         },
     )
     .await?;
+    let validated_build_options = validate_build_options_patch(
+        BuildOptionsBase { static_image: None, custom_nginx_configuration: None },
+        BuildOptionsPatch {
+            dockerfile_content: body
+                .dockerfile_content
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            install_command: body
+                .install_command
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            build_command: body
+                .build_command
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            start_command: body
+                .start_command
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            static_image: body
+                .static_image
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            custom_nginx_configuration: body
+                .custom_nginx_configuration
+                .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+            include_source_commit_in_build: body.include_source_commit_in_build,
+            inject_build_args_to_dockerfile: body.inject_build_args_to_dockerfile,
+            is_debug_enabled: body.is_debug_enabled,
+        },
+    )?;
+    let has_inline_dockerfile =
+        matches!(&validated_build_options.dockerfile_content, NullablePatch::Set(Some(_)));
     // Find the default environment for the project.
     let envs =
         oxploy_infra::db::services::core::find_environments_by_project(&state.db, &body.project_id)
@@ -1319,11 +1512,19 @@ pub async fn create_application(
     }
     // Source type from the create body (run-2 finding 14) — same mapping as
     // PATCH below; previously every create silently defaulted to Github.
+    let mut effective_source_type = None;
     if let Some(ref source_type) = body.source_type {
-        active.source_type = Set(parse_source_type(source_type)?);
+        let parsed = parse_source_type(source_type)?;
+        effective_source_type = Some(parsed);
+        active.source_type = Set(parsed);
+    } else if has_inline_dockerfile {
+        effective_source_type = Some(SourceType::Dockerfile);
+        active.source_type = Set(SourceType::Dockerfile);
     }
     if let Some(ref build_type) = body.build_type {
         active.build_type = Set(parse_build_type(build_type)?);
+    } else if matches!(effective_source_type, Some(SourceType::Dockerfile)) {
+        active.build_type = Set(BuildType::Dockerfile);
     }
     if let Some(docker_image) = body.docker_image {
         active.docker_image = Set(Some(docker_image));
@@ -1360,6 +1561,7 @@ pub async fn create_application(
     }
     apply_health_check_update(&mut active, validated_health_check);
     apply_container_options_patch(&mut active, validated_container_options);
+    apply_build_options_patch(&mut active, validated_build_options);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(application_with_servers(&state.db, updated).await?))
@@ -1539,6 +1741,31 @@ pub struct UpdateApplicationRequest {
     #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
     #[garde(skip)]
     pub custom_container_name: Option<Option<String>>,
+    /// Coolify build options (P05.S03: SRC-005, BLD-011, BLD-013..BLD-017).
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub dockerfile_content: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub install_command: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub build_command: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub start_command: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub static_image: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub custom_nginx_configuration: Option<Option<String>>,
+    #[garde(skip)]
+    pub include_source_commit_in_build: Option<bool>,
+    #[garde(skip)]
+    pub inject_build_args_to_dockerfile: Option<bool>,
+    #[garde(skip)]
+    pub is_debug_enabled: Option<bool>,
     /// Which older deployments a new one cancels: `never`, `queued_only` or
     /// `queued_and_running` (JOB-008). Unknown values are rejected with 422.
     #[garde(skip)]
@@ -1580,11 +1807,12 @@ fn parse_source_type(source_type: &str) -> Result<SourceType, ApiError> {
         "gitea" => Ok(SourceType::Gitea),
         "docker" => Ok(SourceType::Docker),
         "git" => Ok(SourceType::Git),
+        "dockerfile" => Ok(SourceType::Dockerfile),
         other => Err(ApiError::Validation {
                 fields: std::iter::once((
                 "source_type".to_owned(),
                 vec![format!(
-                    "unknown source type '{other}' (expected one of git, github, gitlab, bitbucket, gitea, docker)"
+                    "unknown source type '{other}' (expected one of git, github, gitlab, bitbucket, gitea, docker, dockerfile)"
                 )],
             )).into_iter()
             .collect(),
@@ -1744,6 +1972,30 @@ pub async fn update_application(
         },
     )
     .await?;
+
+    let validated_build_options = validate_build_options_patch(
+        BuildOptionsBase {
+            static_image: existing.static_image.as_deref(),
+            custom_nginx_configuration: existing.custom_nginx_configuration.as_deref(),
+        },
+        BuildOptionsPatch {
+            dockerfile_content: body
+                .dockerfile_content
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            install_command: body
+                .install_command
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            build_command: body.build_command.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            start_command: body.start_command.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            static_image: body.static_image.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            custom_nginx_configuration: body
+                .custom_nginx_configuration
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            include_source_commit_in_build: body.include_source_commit_in_build,
+            inject_build_args_to_dockerfile: body.inject_build_args_to_dockerfile,
+            is_debug_enabled: body.is_debug_enabled,
+        },
+    )?;
 
     // The primary server cannot be one the application already deploys to as
     // an additional server (RUN-025): that would deploy to it twice.
@@ -1933,6 +2185,7 @@ pub async fn update_application(
     }
     apply_health_check_update(&mut active, validated_health_check);
     apply_container_options_patch(&mut active, validated_container_options);
+    apply_build_options_patch(&mut active, validated_build_options);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(application_with_servers(&state.db, updated).await?))
@@ -3268,6 +3521,21 @@ pub struct SaveBuildTypeRequest {
     pub heroku_version: Option<String>,
     pub is_static_spa: Option<bool>,
     pub railpack_version: Option<String>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    pub dockerfile_content: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    pub install_command: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    pub build_command: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    pub start_command: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    pub static_image: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    pub custom_nginx_configuration: Option<Option<String>>,
+    pub include_source_commit_in_build: Option<bool>,
+    pub inject_build_args_to_dockerfile: Option<bool>,
+    pub is_debug_enabled: Option<bool>,
 }
 
 /// Save build type configuration for an application.
@@ -3283,8 +3551,33 @@ pub async fn save_build_type(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    let parsed_build_type = parse_build_type(&body.build_type)?;
+    let validated_build_options = validate_build_options_patch(
+        BuildOptionsBase {
+            static_image: existing.static_image.as_deref(),
+            custom_nginx_configuration: existing.custom_nginx_configuration.as_deref(),
+        },
+        BuildOptionsPatch {
+            dockerfile_content: body
+                .dockerfile_content
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            install_command: body
+                .install_command
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            build_command: body.build_command.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            start_command: body.start_command.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            static_image: body.static_image.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            custom_nginx_configuration: body
+                .custom_nginx_configuration
+                .map_or(NullablePatch::Unchanged, NullablePatch::Set),
+            include_source_commit_in_build: body.include_source_commit_in_build,
+            inject_build_args_to_dockerfile: body.inject_build_args_to_dockerfile,
+            is_debug_enabled: body.is_debug_enabled,
+        },
+    )?;
+
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
-    active.build_type = Set(parse_build_type(&body.build_type)?);
+    active.build_type = Set(parsed_build_type);
     if let Some(v) = body.dockerfile {
         active.dockerfile = Set(Some(v));
     }
@@ -3306,6 +3599,7 @@ pub async fn save_build_type(
     if let Some(v) = body.railpack_version {
         active.railpack_version = Set(Some(v));
     }
+    apply_build_options_patch(&mut active, validated_build_options);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(ApplicationResponse::from(updated)))
@@ -3569,6 +3863,52 @@ pub async fn save_git_provider(
     }
     if let Some(v) = body.enable_submodules {
         active.enable_submodules = Set(v);
+    }
+    active.application_status = Set(ApplicationStatus::Idle);
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::from(updated)))
+}
+
+/// Request body for saving inline Dockerfile source configuration (SRC-005).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveDockerfileProviderRequest {
+    pub dockerfile_content: String,
+    pub inject_build_args_to_dockerfile: Option<bool>,
+}
+
+/// Configure an application to build from an inline Dockerfile with no Git
+/// repository (SRC-005).
+#[instrument(skip_all)]
+pub async fn save_dockerfile_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveDockerfileProviderRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    let validated = oxploy_domain::build_options::validate_dockerfile_content(
+        &body.dockerfile_content,
+    )
+    .map_err(build_opt_err)?
+    .ok_or_else(|| {
+        super::field_validation_error(
+            "dockerfile_content",
+            "dockerfile_content must not be empty".to_owned(),
+        )
+    })?;
+
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.source_type = Set(SourceType::Dockerfile);
+    active.build_type = Set(BuildType::Dockerfile);
+    active.dockerfile_content = Set(Some(validated));
+    if let Some(v) = body.inject_build_args_to_dockerfile {
+        active.inject_build_args_to_dockerfile = Set(v);
     }
     active.application_status = Set(ApplicationStatus::Idle);
 
@@ -4453,6 +4793,15 @@ mod tests {
             container_runtime: None,
             is_consistent_container_name_enabled: false,
             custom_container_name: None,
+            dockerfile_content: None,
+            install_command: None,
+            build_command: None,
+            start_command: None,
+            static_image: None,
+            custom_nginx_configuration: None,
+            include_source_commit_in_build: false,
+            inject_build_args_to_dockerfile: true,
+            is_debug_enabled: false,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -4541,6 +4890,15 @@ mod tests {
             container_runtime: None,
             is_consistent_container_name_enabled: false,
             custom_container_name: None,
+            dockerfile_content: None,
+            install_command: None,
+            build_command: None,
+            start_command: None,
+            static_image: None,
+            custom_nginx_configuration: None,
+            include_source_commit_in_build: false,
+            inject_build_args_to_dockerfile: true,
+            is_debug_enabled: false,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
@@ -4620,6 +4978,15 @@ mod tests {
             container_runtime: None,
             is_consistent_container_name_enabled: false,
             custom_container_name: None,
+            dockerfile_content: None,
+            install_command: None,
+            build_command: None,
+            start_command: None,
+            static_image: None,
+            custom_nginx_configuration: None,
+            include_source_commit_in_build: false,
+            inject_build_args_to_dockerfile: true,
+            is_debug_enabled: false,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -4707,6 +5074,15 @@ mod tests {
             container_runtime: None,
             is_consistent_container_name_enabled: false,
             custom_container_name: None,
+            dockerfile_content: None,
+            install_command: None,
+            build_command: None,
+            start_command: None,
+            static_image: None,
+            custom_nginx_configuration: None,
+            include_source_commit_in_build: false,
+            inject_build_args_to_dockerfile: true,
+            is_debug_enabled: false,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -5421,6 +5797,15 @@ mod tests {
             container_runtime: None,
             is_consistent_container_name_enabled: false,
             custom_container_name: None,
+            dockerfile_content: None,
+            install_command: None,
+            build_command: None,
+            start_command: None,
+            static_image: None,
+            custom_nginx_configuration: None,
+            include_source_commit_in_build: false,
+            inject_build_args_to_dockerfile: true,
+            is_debug_enabled: false,
             cancel_superseded: "never".to_string(),
             updated_at: String::new(),
         };
@@ -5505,6 +5890,15 @@ mod tests {
             container_runtime: None,
             is_consistent_container_name_enabled: false,
             custom_container_name: None,
+            dockerfile_content: None,
+            install_command: None,
+            build_command: None,
+            start_command: None,
+            static_image: None,
+            custom_nginx_configuration: None,
+            include_source_commit_in_build: false,
+            inject_build_args_to_dockerfile: true,
+            is_debug_enabled: false,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };

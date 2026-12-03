@@ -168,6 +168,16 @@ pub struct Model {
     pub container_runtime: Option<String>,
     pub is_consistent_container_name_enabled: bool,
     pub custom_container_name: Option<String>,
+    /// Coolify build options (P05.S03: SRC-005, BLD-011, BLD-013..BLD-017).
+    pub dockerfile_content: Option<String>,
+    pub install_command: Option<String>,
+    pub build_command: Option<String>,
+    pub start_command: Option<String>,
+    pub static_image: Option<String>,
+    pub custom_nginx_configuration: Option<String>,
+    pub include_source_commit_in_build: bool,
+    pub inject_build_args_to_dockerfile: bool,
+    pub is_debug_enabled: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

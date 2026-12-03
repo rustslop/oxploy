@@ -182,6 +182,8 @@ pub enum SourceType {
     Gitea,
     /// Drop-based deployment (file upload).
     Drop,
+    /// Inline Dockerfile content (no Git repository).
+    Dockerfile,
 }
 
 /// Where the compose file source comes from.

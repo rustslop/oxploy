@@ -28,6 +28,8 @@ pub struct CloneResult {
     pub path: String,
     /// The default branch name (e.g. "main", "master").
     pub default_branch: String,
+    /// Full hexadecimal SHA of the checked-out HEAD commit, if resolvable.
+    pub commit_sha: Option<String>,
 }
 
 /// Clone a Git repository.
@@ -81,8 +83,9 @@ pub fn clone_repo_with_options(
 
     let head = repo.head()?;
     let default_branch = head.shorthand().unwrap_or("unknown").to_owned();
+    let commit_sha = head.peel_to_commit().ok().map(|commit| commit.id().to_string());
 
-    Ok(CloneResult { path: target_path.to_string_lossy().to_string(), default_branch })
+    Ok(CloneResult { path: target_path.to_string_lossy().to_string(), default_branch, commit_sha })
 }
 
 /// Initialize and update all git submodules using the repository's
@@ -263,6 +266,7 @@ mod tests {
         let result = CloneResult {
             path: "/tmp/oxploy-build-test".to_owned(),
             default_branch: "main".to_owned(),
+            commit_sha: None,
         };
         assert_eq!(result.path, "/tmp/oxploy-build-test");
         assert_eq!(result.default_branch, "main");
@@ -270,8 +274,11 @@ mod tests {
 
     #[test]
     fn test_clone_result_debug() {
-        let result =
-            CloneResult { path: "/tmp/repo".to_owned(), default_branch: "master".to_owned() };
+        let result = CloneResult {
+            path: "/tmp/repo".to_owned(),
+            default_branch: "master".to_owned(),
+            commit_sha: None,
+        };
         let debug = format!("{result:?}");
         assert!(debug.contains("/tmp/repo"));
         assert!(debug.contains("master"));

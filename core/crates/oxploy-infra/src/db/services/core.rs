@@ -477,6 +477,15 @@ pub async fn create_application(
         container_runtime: Set(None),
         is_consistent_container_name_enabled: NotSet,
         custom_container_name: Set(None),
+        dockerfile_content: Set(None),
+        install_command: Set(None),
+        build_command: Set(None),
+        start_command: Set(None),
+        static_image: Set(None),
+        custom_nginx_configuration: Set(None),
+        include_source_commit_in_build: NotSet,
+        inject_build_args_to_dockerfile: NotSet,
+        is_debug_enabled: NotSet,
     };
 
     model.insert(db).await

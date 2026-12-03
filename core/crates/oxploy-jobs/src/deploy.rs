@@ -3442,9 +3442,7 @@ const STANDALONE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_
 
 /// Sanitize a string for use in a Traefik router/middleware name.
 fn sanitize_traefik_key(raw: &str) -> String {
-    raw.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
-        .collect()
+    raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect()
 }
 
 /// Build Traefik Docker-provider labels for a standalone application container.
@@ -3543,15 +3541,15 @@ fn build_standalone_traefik_labels(
             }
         }
 
-        if domain.strip_path {
-            if let Some(path) = domain.path.as_deref().filter(|p| !p.is_empty()) {
-                let mw_name = format!("{router}-stripprefix");
-                labels.insert(
-                    format!("traefik.http.middlewares.{mw_name}.stripprefix.prefixes"),
-                    path.to_owned(),
-                );
-                labels.insert(format!("traefik.http.routers.{router}.middlewares"), mw_name);
-            }
+        if domain.strip_path
+            && let Some(path) = domain.path.as_deref().filter(|p| !p.is_empty())
+        {
+            let mw_name = format!("{router}-stripprefix");
+            labels.insert(
+                format!("traefik.http.middlewares.{mw_name}.stripprefix.prefixes"),
+                path.to_owned(),
+            );
+            labels.insert(format!("traefik.http.routers.{router}.middlewares"), mw_name);
         }
     }
 
@@ -3708,29 +3706,25 @@ async fn collect_standalone_failure_diagnostics(
     log_path: &Option<String>,
 ) -> String {
     let mut diag = format!("standalone deploy failed for {container_name}: {reason}");
-    if let Ok(info) = docker.inspect_container(container_id).await {
-        if let Some(state) = info.state {
-            if let Some(exit_code) = state.exit_code {
-                let _ = write!(diag, " | exit_code={exit_code}");
+    if let Ok(info) = docker.inspect_container(container_id).await
+        && let Some(state) = info.state
+    {
+        if let Some(exit_code) = state.exit_code {
+            let _ = write!(diag, " | exit_code={exit_code}");
+        }
+        if let Some(err) = state.error.filter(|e| !e.is_empty()) {
+            let _ = write!(diag, " | error={err}");
+        }
+        if let Some(health) = state.health {
+            if let Some(status) = health.status {
+                let _ = write!(diag, " | health={status:?}");
             }
-            if let Some(err) = state.error.filter(|e| !e.is_empty()) {
-                let _ = write!(diag, " | error={err}");
-            }
-            if let Some(health) = state.health {
-                if let Some(status) = health.status {
-                    let _ = write!(diag, " | health={status:?}");
-                }
-                if let Some(last) = health.log.and_then(|mut l| l.pop()) {
-                    if let Some(output) = last.output {
-                        let trimmed = output.trim();
-                        if !trimmed.is_empty() {
-                            let _ = write!(
-                                diag,
-                                " | health_output={}",
-                                tail_bytes(trimmed, 512)
-                            );
-                        }
-                    }
+            if let Some(last) = health.log.and_then(|mut l| l.pop())
+                && let Some(output) = last.output
+            {
+                let trimmed = output.trim();
+                if !trimmed.is_empty() {
+                    let _ = write!(diag, " | health_output={}", tail_bytes(trimmed, 512));
                 }
             }
         }
@@ -3778,11 +3772,8 @@ async fn wait_for_standalone_container_ready(
         .await;
     }
 
-    let timeout_secs = if has_healthcheck {
-        readiness_timeout_secs
-    } else {
-        STANDALONE_NO_HEALTHCHECK_WAIT_SECS
-    };
+    let timeout_secs =
+        if has_healthcheck { readiness_timeout_secs } else { STANDALONE_NO_HEALTHCHECK_WAIT_SECS };
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
 
     loop {
@@ -3802,31 +3793,31 @@ async fn wait_for_standalone_container_ready(
             return Err(JobError::DeployFailed(diag));
         }
 
-        if has_healthcheck {
-            if let Some(health_status) = state.and_then(|s| s.health.as_ref()).and_then(|h| h.status)
-            {
-                match health_status {
-                    HealthStatusEnum::HEALTHY => {
-                        append_log(
-                            log_path,
-                            &format!("[standalone] container {container_name} is healthy"),
-                        )
-                        .await;
-                        return Ok(());
-                    }
-                    HealthStatusEnum::UNHEALTHY => {
-                        let diag = collect_standalone_failure_diagnostics(
-                            docker,
-                            container_id,
-                            container_name,
-                            "container health check reported unhealthy",
-                            log_path,
-                        )
-                        .await;
-                        return Err(JobError::DeployFailed(diag));
-                    }
-                    _ => {}
+        if has_healthcheck
+            && let Some(health_status) =
+                state.and_then(|s| s.health.as_ref()).and_then(|h| h.status)
+        {
+            match health_status {
+                HealthStatusEnum::HEALTHY => {
+                    append_log(
+                        log_path,
+                        &format!("[standalone] container {container_name} is healthy"),
+                    )
+                    .await;
+                    return Ok(());
                 }
+                HealthStatusEnum::UNHEALTHY => {
+                    let diag = collect_standalone_failure_diagnostics(
+                        docker,
+                        container_id,
+                        container_name,
+                        "container health check reported unhealthy",
+                        log_path,
+                    )
+                    .await;
+                    return Err(JobError::DeployFailed(diag));
+                }
+                _ => {}
             }
         }
 
@@ -3879,9 +3870,8 @@ async fn remove_old_standalone_containers(
             continue;
         }
         let labels = c.labels.as_ref();
-        let matches_app = labels
-            .and_then(|l| l.get("com.oxploy.app-name"))
-            .is_some_and(|v| v == app_name);
+        let matches_app =
+            labels.and_then(|l| l.get("com.oxploy.app-name")).is_some_and(|v| v == app_name);
         let is_standalone = labels
             .and_then(|l| l.get("com.oxploy.runtime"))
             .is_some_and(|v| v == RuntimeTarget::Standalone.as_str());
@@ -3991,15 +3981,15 @@ async fn deploy_standalone_container(
 
     // Attach any extra networks beyond OXPLOY_NETWORK.
     for net in &networks {
-        if let Some(target) = net.target.as_deref() {
-            if target != oxploy_domain::compose::OXPLOY_NETWORK {
-                ensure_standalone_network(docker, target).await;
-                let aliases = net.aliases.clone().unwrap_or_default();
-                if let Err(e) =
-                    docker.connect_container_to_network(target, &new_container_id, aliases).await
-                {
-                    warn!(network = %target, error = %e, "failed to connect standalone container to extra network");
-                }
+        if let Some(target) = net.target.as_deref()
+            && target != oxploy_domain::compose::OXPLOY_NETWORK
+        {
+            ensure_standalone_network(docker, target).await;
+            let aliases = net.aliases.clone().unwrap_or_default();
+            if let Err(e) =
+                docker.connect_container_to_network(target, &new_container_id, aliases).await
+            {
+                warn!(network = %target, error = %e, "failed to connect standalone container to extra network");
             }
         }
     }

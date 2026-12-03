@@ -1665,11 +1665,10 @@ pub async fn stop(
             }
         }
         oxploy_domain::RuntimeTarget::Standalone => {
-            let ids = list_standalone_app_containers(ctx.docker(), &existing.app_name)
-                .await
-                .map_err(|e| {
-                    ApiError::Internal(format!("failed to list standalone containers: {e}"))
-                })?;
+            let ids =
+                list_standalone_app_containers(ctx.docker(), &existing.app_name).await.map_err(
+                    |e| ApiError::Internal(format!("failed to list standalone containers: {e}")),
+                )?;
             for cid in ids {
                 if let Err(e) = ctx.docker().stop_container(&cid, Some(10)).await {
                     tracing::warn!(container = %cid, error = %e, "failed to stop standalone container");
@@ -1722,11 +1721,10 @@ pub async fn start(
             }
         }
         oxploy_domain::RuntimeTarget::Standalone => {
-            let ids = list_standalone_app_containers(ctx.docker(), &existing.app_name)
-                .await
-                .map_err(|e| {
-                    ApiError::Internal(format!("failed to list standalone containers: {e}"))
-                })?;
+            let ids =
+                list_standalone_app_containers(ctx.docker(), &existing.app_name).await.map_err(
+                    |e| ApiError::Internal(format!("failed to list standalone containers: {e}")),
+                )?;
             for cid in ids {
                 if let Err(e) = ctx.docker().start_container_by_name(&cid).await {
                     tracing::warn!(container = %cid, error = %e, "failed to start standalone container");
@@ -1783,7 +1781,9 @@ pub async fn reload(
                         ctx.docker()
                             .scale_service(&service_name, app.replicas.max(1) as u64)
                             .await
-                            .map_err(|e| ApiError::Internal(format!("failed to restart service: {e}")))
+                            .map_err(|e| {
+                                ApiError::Internal(format!("failed to restart service: {e}"))
+                            })
                     }
                 }
                 Err(oxploy_infra::error::InfraError::Docker(
@@ -1817,9 +1817,9 @@ pub async fn reload(
                     }
                     res
                 }
-                Err(e) => Err(ApiError::Internal(format!(
-                    "failed to list standalone containers: {e}"
-                ))),
+                Err(e) => {
+                    Err(ApiError::Internal(format!("failed to list standalone containers: {e}")))
+                }
             }
         }
     };

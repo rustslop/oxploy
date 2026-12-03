@@ -656,10 +656,7 @@ impl DockerClient {
         let endpoint_config = if aliases.is_empty() {
             None
         } else {
-            Some(bollard::models::EndpointSettings {
-                aliases: Some(aliases),
-                ..Default::default()
-            })
+            Some(bollard::models::EndpointSettings { aliases: Some(aliases), ..Default::default() })
         };
         let req = bollard::models::NetworkConnectRequest {
             container: container_id.to_owned(),

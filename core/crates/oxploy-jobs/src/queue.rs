@@ -32,6 +32,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oxploy_domain::service_dependency::ServiceRef;
 use oxploy_infra::db::entities::deployment;
 use oxploy_infra::db::entities::enums::{DeploymentStatus, JobActor, JobKind, JobStatus};
 use oxploy_infra::db::entities::job;
@@ -252,7 +253,25 @@ impl NewJob {
         self.target = Some(target.into());
         self
     }
+
+    /// Carries the rest of a dependency cascade under `cascade`: the
+    /// services still to be deployed, in order, each once this job's own
+    /// deploy is healthy (APP-022). A worker that ends this job well queues
+    /// the first of them with what follows it.
+    #[must_use]
+    pub fn with_cascade(mut self, cascade: &[ServiceRef]) -> Self {
+        if let serde_json::Value::Object(payload) = &mut self.payload
+            && !cascade.is_empty()
+            && let Ok(rest) = serde_json::to_value(cascade)
+        {
+            payload.insert(CASCADE_KEY.to_owned(), rest);
+        }
+        self
+    }
 }
+
+/// The payload key [`NewJob::with_cascade`] writes.
+pub const CASCADE_KEY: &str = "cascade";
 
 impl std::fmt::Debug for NewJob {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

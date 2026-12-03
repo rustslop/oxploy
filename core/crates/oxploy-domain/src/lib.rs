@@ -33,6 +33,8 @@
 //! - [`image_update`] - Image update modes and image reference splitting for registry checks
 //! - [`git_branch`] - Git branch name validation
 //! - [`health_check`] - Container HTTP and command health check validation and generation
+//! - [`rollback`] - Rollback snapshot metadata and retention rules
+//! - [`service_dependency`] - Project-scoped service dependency graph validation and cascade ordering
 //! - [`entity`] - Domain entity structs (Application, Server, Deployment, etc.)
 
 #![warn(missing_docs)]
@@ -58,6 +60,7 @@ pub mod permissions;
 pub mod preview;
 pub mod rollback;
 pub mod scim;
+pub mod service_dependency;
 pub mod sso;
 pub mod status;
 pub mod swarm;

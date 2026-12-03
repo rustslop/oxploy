@@ -9,13 +9,16 @@
 use sea_orm::*;
 use tracing::instrument;
 
+use oxploy_domain::DomainError;
+use oxploy_domain::service_dependency::{DependencyEdge, ServiceKind, ServiceRef};
+
 use crate::db::entities::enums::{
     ApplicationStatus, BuildType, CertificateType, ComposeType, DeploymentStatus, ScheduleType,
     ServerStatus, ServerTypeEnum, ShellType, SourceType, SourceTypeCompose,
 };
 use crate::db::entities::{
     application, application_server, compose, deployment, environment, member, organization,
-    project, schedule, server, web_server_settings,
+    project, schedule, server, service_dependency, web_server_settings,
 };
 
 // ---------------------------------------------------------------------------
@@ -197,6 +200,10 @@ pub async fn delete_project(
     db: &DatabaseConnection,
     project_id: &str,
 ) -> Result<DeleteResult, DbErr> {
+    service_dependency::Entity::delete_many()
+        .filter(service_dependency::Column::ProjectId.eq(project_id))
+        .exec(db)
+        .await?;
     project::Entity::delete_by_id(project_id.to_owned()).exec(db).await
 }
 
@@ -548,11 +555,13 @@ pub async fn update_application<C: ConnectionTrait>(
 /// Delete an application by primary key.
 ///
 /// The rows of `application_server` go with it: their foreign key cascades.
+/// So do its dependency edges, which name it and so have no key to cascade.
 #[instrument(skip(db), fields(application_id = %application_id))]
 pub async fn delete_application(
     db: &DatabaseConnection,
     application_id: &str,
 ) -> Result<DeleteResult, DbErr> {
+    delete_service_dependencies(db, "application", application_id).await?;
     application::Entity::delete_by_id(application_id.to_owned()).exec(db).await
 }
 
@@ -730,13 +739,146 @@ pub async fn update_compose<C: ConnectionTrait>(
     active.update(db).await
 }
 
-/// Delete a compose service by primary key.
+/// Delete a compose service by primary key, and the dependency edges that
+/// name it.
 #[instrument(skip(db), fields(compose_id = %compose_id))]
 pub async fn delete_compose(
     db: &DatabaseConnection,
     compose_id: &str,
 ) -> Result<DeleteResult, DbErr> {
+    delete_service_dependencies(db, "compose", compose_id).await?;
     compose::Entity::delete_by_id(compose_id.to_owned()).exec(db).await
+}
+
+// ===========================================================================
+// Service dependencies (APP-022)
+// ===========================================================================
+
+/// The condition that matches the service `service_type`/`service_id`, as the
+/// dependent or as the dependency.
+fn names_service(service_type: &str, service_id: &str) -> sea_orm::Condition {
+    sea_orm::Condition::any()
+        .add(
+            sea_orm::Condition::all()
+                .add(service_dependency::Column::ServiceType.eq(service_type))
+                .add(service_dependency::Column::ServiceId.eq(service_id)),
+        )
+        .add(
+            sea_orm::Condition::all()
+                .add(service_dependency::Column::DependsOnType.eq(service_type))
+                .add(service_dependency::Column::DependsOnId.eq(service_id)),
+        )
+}
+
+/// Every dependency edge of a project.
+#[instrument(skip(db), fields(project_id = %project_id))]
+pub async fn find_project_dependencies<C: ConnectionTrait>(
+    db: &C,
+    project_id: &str,
+) -> Result<Vec<service_dependency::Model>, DbErr> {
+    service_dependency::Entity::find()
+        .filter(service_dependency::Column::ProjectId.eq(project_id))
+        .order_by_asc(service_dependency::Column::ServiceType)
+        .order_by_asc(service_dependency::Column::ServiceId)
+        .all(db)
+        .await
+}
+
+/// Every edge of the project `service` is in: the ones it is the dependent of
+/// and the ones it is the dependency of, with every other edge of that
+/// project.
+#[instrument(skip(db), fields(service_type = %service_type, service_id = %service_id))]
+pub async fn find_dependency_graph(
+    db: &DatabaseConnection,
+    service_type: &str,
+    service_id: &str,
+) -> Result<Vec<service_dependency::Model>, DbErr> {
+    let touching: Vec<String> = service_dependency::Entity::find()
+        .filter(names_service(service_type, service_id))
+        .select_only()
+        .column(service_dependency::Column::ProjectId)
+        .distinct()
+        .into_tuple()
+        .all(db)
+        .await?;
+    if touching.is_empty() {
+        return Ok(Vec::new());
+    }
+    service_dependency::Entity::find()
+        .filter(service_dependency::Column::ProjectId.is_in(touching))
+        .order_by_asc(service_dependency::Column::ServiceType)
+        .order_by_asc(service_dependency::Column::ServiceId)
+        .all(db)
+        .await
+}
+
+/// A dependency edge by its primary key.
+#[instrument(skip(db), fields(dependency_id = %dependency_id))]
+pub async fn find_dependency_by_id(
+    db: &DatabaseConnection,
+    dependency_id: &str,
+) -> Result<Option<service_dependency::Model>, DbErr> {
+    service_dependency::Entity::find_by_id(dependency_id.to_owned()).one(db).await
+}
+
+/// A dependency edge by what it joins.
+#[instrument(skip(db), fields(service_type = %service_type, service_id = %service_id))]
+pub async fn find_dependency_edge<C: ConnectionTrait>(
+    db: &C,
+    service_type: &str,
+    service_id: &str,
+    depends_on_type: &str,
+    depends_on_id: &str,
+) -> Result<Option<service_dependency::Model>, DbErr> {
+    service_dependency::Entity::find()
+        .filter(
+            sea_orm::Condition::all()
+                .add(service_dependency::Column::ServiceType.eq(service_type))
+                .add(service_dependency::Column::ServiceId.eq(service_id))
+                .add(service_dependency::Column::DependsOnType.eq(depends_on_type))
+                .add(service_dependency::Column::DependsOnId.eq(depends_on_id)),
+        )
+        .one(db)
+        .await
+}
+
+/// Delete a dependency edge by its primary key.
+#[instrument(skip(db), fields(dependency_id = %dependency_id))]
+pub async fn delete_dependency(
+    db: &DatabaseConnection,
+    dependency_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    service_dependency::Entity::delete_by_id(dependency_id.to_owned()).exec(db).await
+}
+
+/// Delete every dependency edge the service `service_type`/`service_id` is
+/// an end of. Called with the delete of the service, in its transaction when
+/// it has one.
+#[instrument(skip(db), fields(service_type = %service_type, service_id = %service_id))]
+pub async fn delete_service_dependencies<C: ConnectionTrait>(
+    db: &C,
+    service_type: &str,
+    service_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    service_dependency::Entity::delete_many()
+        .filter(names_service(service_type, service_id))
+        .exec(db)
+        .await
+}
+
+/// The edge a row is, with its kinds read back into the enum.
+impl TryFrom<&service_dependency::Model> for DependencyEdge {
+    type Error = DomainError;
+
+    fn try_from(row: &service_dependency::Model) -> Result<Self, DomainError> {
+        Ok(Self {
+            service: ServiceRef::new(ServiceKind::parse(&row.service_type)?, row.service_id.clone()),
+            depends_on: ServiceRef::new(
+                ServiceKind::parse(&row.depends_on_type)?,
+                row.depends_on_id.clone(),
+            ),
+        })
+    }
 }
 
 // ===========================================================================

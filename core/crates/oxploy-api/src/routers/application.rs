@@ -3331,6 +3331,15 @@ pub(crate) async fn enqueue_application_deploy_titled(
 
     let deployment_id = deployment.deployment_id.clone();
     let targets = application_targets(&state.db, app).await?;
+    let cascade = oxploy_jobs::dependencies::dependents_of(
+        &state.db,
+        &oxploy_domain::service_dependency::ServiceRef::new(
+            oxploy_domain::service_dependency::ServiceKind::Application,
+            app.application_id.clone(),
+        ),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("failed to resolve service dependencies: {e}")))?;
     // What this deployment supersedes is cancelled before any of its jobs is
     // queued, so that none of them is among the jobs it cancels (JOB-008).
     oxploy_jobs::cancel::supersede(&tx, &app.application_id, None, app.cancel_superseded).await?;
@@ -3343,7 +3352,8 @@ pub(crate) async fn enqueue_application_deploy_titled(
             job.server_id.as_deref(),
             start.actor,
         )
-        .map_err(ApiError::from)?;
+        .map_err(ApiError::from)?
+        .with_cascade(&cascade);
         let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
         job_ids.push(queued.id);
     } else {
@@ -3395,7 +3405,8 @@ pub(crate) async fn enqueue_application_deploy_titled(
                 job.server_id.as_deref(),
                 start.actor.clone(),
             )
-            .map_err(ApiError::from)?;
+            .map_err(ApiError::from)?
+            .with_cascade(&cascade);
             let queued =
                 oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
             job_ids.push(queued.id);

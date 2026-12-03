@@ -640,13 +640,24 @@ pub(crate) async fn enqueue_compose_deploy(
         data_dir: state.config.data_dir.clone(),
     };
 
+    let cascade = oxploy_jobs::dependencies::dependents_of(
+        &state.db,
+        &oxploy_domain::service_dependency::ServiceRef::new(
+            oxploy_domain::service_dependency::ServiceKind::Compose,
+            compose.compose_id.clone(),
+        ),
+    )
+    .await
+    .map_err(|e| ApiError::Internal(format!("failed to resolve service dependencies: {e}")))?;
+
     let new_job = oxploy_jobs::queue::NewJob::new(
         oxploy_infra::db::entities::enums::JobKind::ComposeDeploy,
         &job,
         job.server_id.as_deref(),
         actor,
     )
-    .map_err(ApiError::from)?;
+    .map_err(ApiError::from)?
+    .with_cascade(&cascade);
     let queued = oxploy_jobs::queue::enqueue_in(tx, new_job).await.map_err(ApiError::from)?;
     Ok(queued.id)
 }

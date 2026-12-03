@@ -12,7 +12,7 @@ use crate::error::DomainError;
 use crate::validate::validate_app_name;
 
 /// Resource kind that can be cloned or moved between servers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransferResourceKind {
     /// Application service.

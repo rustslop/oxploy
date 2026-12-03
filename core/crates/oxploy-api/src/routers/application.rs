@@ -1211,22 +1211,36 @@ pub async fn delete_application(
     let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
     match state.resolve_server(app.server_id.as_deref()).await {
         Ok(ctx) => {
-            if let Err(e) = ctx.docker().remove_service(&service_name).await {
-                match e {
-                    oxploy_infra::error::InfraError::Docker(
-                        bollard::errors::Error::DockerResponseServerError {
-                            status_code: 404 | 503,
-                            ..
-                        },
-                    ) => {
-                        tracing::info!(service = %service_name, "service absent, nothing to remove");
+            match ctx.runtime_target() {
+                oxploy_domain::RuntimeTarget::Swarm => {
+                    if let Err(e) = ctx.docker().remove_service(&service_name).await {
+                        match e {
+                            oxploy_infra::error::InfraError::Docker(
+                                bollard::errors::Error::DockerResponseServerError {
+                                    status_code: 404 | 503,
+                                    ..
+                                },
+                            ) => {
+                                tracing::info!(service = %service_name, "service absent, nothing to remove");
+                            }
+                            other => {
+                                tracing::warn!(
+                                    service = %service_name,
+                                    error = %other,
+                                    "failed to remove swarm service during delete (continuing)"
+                                );
+                            }
+                        }
                     }
-                    other => {
-                        tracing::warn!(
-                            service = %service_name,
-                            error = %other,
-                            "failed to remove swarm service during delete (continuing)"
-                        );
+                }
+                oxploy_domain::RuntimeTarget::Standalone => {
+                    if let Ok(ids) =
+                        list_standalone_app_containers(ctx.docker(), &app.app_name).await
+                    {
+                        for cid in ids {
+                            let _ = ctx.docker().stop_container(&cid, Some(10)).await;
+                            let _ = ctx.docker().remove_container(&cid, true).await;
+                        }
                     }
                 }
             }
@@ -1598,7 +1612,26 @@ async fn scale_once(
     }
 }
 
-/// Stop an application (scale Swarm service to 0 replicas).
+/// List container IDs belonging to a standalone application deployment.
+async fn list_standalone_app_containers(
+    docker: &oxploy_infra::docker::DockerClient,
+    app_name: &str,
+) -> Result<Vec<String>, oxploy_infra::error::InfraError> {
+    let containers = docker.list_containers().await?;
+    Ok(containers
+        .into_iter()
+        .filter(|c| {
+            let labels = c.labels.as_ref();
+            labels.and_then(|l| l.get("com.oxploy.app-name")).is_some_and(|v| v == app_name)
+                && labels
+                    .and_then(|l| l.get("com.oxploy.runtime"))
+                    .is_some_and(|v| v == oxploy_domain::RuntimeTarget::Standalone.as_str())
+        })
+        .filter_map(|c| c.id)
+        .collect())
+}
+
+/// Stop an application (scale Swarm service to 0 replicas, or stop standalone containers).
 #[instrument(skip_all)]
 pub async fn stop(
     auth: AuthUser,
@@ -1610,24 +1643,39 @@ pub async fn stop(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    // Scale the real Swarm service (oxploy-{app_name}) to 0. A 404 is not an
-    // error (nothing to stop); neither is 503 — the daemon is not a swarm
-    // manager, so no Swarm service can exist. Any other failure is asked
-    // again, and the last one is the answer (wiring-fixes task 1, APP-023).
     let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
     let ctx = state
         .resolve_server(existing.server_id.as_deref())
         .await
         .map_err(|e| ApiError::Internal(format!("failed to stop service {service_name}: {e}")))?;
-    let scale_result = scale(ctx.docker(), &service_name, 0).await;
-    ctx.close().await;
-    match scale_result {
-        Ok(Scaled::Taken) => {}
-        Ok(Scaled::NoService(status)) => {
-            tracing::info!(service = %service_name, status, "service absent, nothing to stop");
+    match ctx.runtime_target() {
+        oxploy_domain::RuntimeTarget::Swarm => {
+            let scale_result = scale(ctx.docker(), &service_name, 0).await;
+            ctx.close().await;
+            match scale_result {
+                Ok(Scaled::Taken) => {}
+                Ok(Scaled::NoService(status)) => {
+                    tracing::info!(service = %service_name, status, "service absent, nothing to stop");
+                }
+                Err(e) => {
+                    return Err(ApiError::Internal(format!(
+                        "failed to stop service {service_name}: {e}"
+                    )));
+                }
+            }
         }
-        Err(e) => {
-            return Err(ApiError::Internal(format!("failed to stop service {service_name}: {e}")));
+        oxploy_domain::RuntimeTarget::Standalone => {
+            let ids = list_standalone_app_containers(ctx.docker(), &existing.app_name)
+                .await
+                .map_err(|e| {
+                    ApiError::Internal(format!("failed to list standalone containers: {e}"))
+                })?;
+            for cid in ids {
+                if let Err(e) = ctx.docker().stop_container(&cid, Some(10)).await {
+                    tracing::warn!(container = %cid, error = %e, "failed to stop standalone container");
+                }
+            }
+            ctx.close().await;
         }
     }
 
@@ -1639,7 +1687,7 @@ pub async fn stop(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
-/// Start an application (scale Swarm service back to configured replicas).
+/// Start an application (scale Swarm service back to configured replicas, or start standalone containers).
 #[instrument(skip_all)]
 pub async fn start(
     auth: AuthUser,
@@ -1651,27 +1699,40 @@ pub async fn start(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
-    // Scale the real Swarm service back to the configured replicas. Start is
-    // idempotent (upstream startService scales and swallows missing-service
-    // errors): 404 means no Swarm service exists yet (never deployed, or the
-    // daemon was not a swarm manager when it was created) and 503 means the
-    // daemon is not a swarm manager — in both cases there is nothing to
-    // scale and the start only updates the recorded status. Any other failure
-    // is asked again, and the last one is the answer (APP-023).
     let service_name = oxploy_infra::docker::swarm_service_name(&existing.app_name);
     let ctx = state
         .resolve_server(existing.server_id.as_deref())
         .await
         .map_err(|e| ApiError::Internal(format!("failed to start service {service_name}: {e}")))?;
-    let scale_result = scale(ctx.docker(), &service_name, existing.replicas.max(1) as u64).await;
-    ctx.close().await;
-    match scale_result {
-        Ok(Scaled::Taken) => {}
-        Ok(Scaled::NoService(status)) => {
-            tracing::info!(service = %service_name, status, "no swarm service to scale, recording running status");
+    match ctx.runtime_target() {
+        oxploy_domain::RuntimeTarget::Swarm => {
+            let scale_result =
+                scale(ctx.docker(), &service_name, existing.replicas.max(1) as u64).await;
+            ctx.close().await;
+            match scale_result {
+                Ok(Scaled::Taken) => {}
+                Ok(Scaled::NoService(status)) => {
+                    tracing::info!(service = %service_name, status, "no swarm service to scale, recording running status");
+                }
+                Err(e) => {
+                    return Err(ApiError::Internal(format!(
+                        "failed to start service {service_name}: {e}"
+                    )));
+                }
+            }
         }
-        Err(e) => {
-            return Err(ApiError::Internal(format!("failed to start service {service_name}: {e}")));
+        oxploy_domain::RuntimeTarget::Standalone => {
+            let ids = list_standalone_app_containers(ctx.docker(), &existing.app_name)
+                .await
+                .map_err(|e| {
+                    ApiError::Internal(format!("failed to list standalone containers: {e}"))
+                })?;
+            for cid in ids {
+                if let Err(e) = ctx.docker().start_container_by_name(&cid).await {
+                    tracing::warn!(container = %cid, error = %e, "failed to start standalone container");
+                }
+            }
+            ctx.close().await;
         }
     }
 
@@ -1711,24 +1772,56 @@ pub async fn reload(
         .resolve_server(app.server_id.as_deref())
         .await
         .map_err(|e| ApiError::Internal(format!("failed to inspect service: {e}")))?;
-    let reload_result = match ctx.docker().inspect_service(&service_name).await {
-        Ok(_) => {
-            // Force a rolling restart by scaling to 0 then back to replicas
-            if let Err(e) = ctx.docker().scale_service(&service_name, 0).await {
-                Err(ApiError::Internal(format!("failed to reload service: {e}")))
-            } else {
-                ctx.docker()
-                    .scale_service(&service_name, app.replicas.max(1) as u64)
-                    .await
-                    .map_err(|e| ApiError::Internal(format!("failed to restart service: {e}")))
+    let reload_result = match ctx.runtime_target() {
+        oxploy_domain::RuntimeTarget::Swarm => {
+            match ctx.docker().inspect_service(&service_name).await {
+                Ok(_) => {
+                    // Force a rolling restart by scaling to 0 then back to replicas
+                    if let Err(e) = ctx.docker().scale_service(&service_name, 0).await {
+                        Err(ApiError::Internal(format!("failed to reload service: {e}")))
+                    } else {
+                        ctx.docker()
+                            .scale_service(&service_name, app.replicas.max(1) as u64)
+                            .await
+                            .map_err(|e| ApiError::Internal(format!("failed to restart service: {e}")))
+                    }
+                }
+                Err(oxploy_infra::error::InfraError::Docker(
+                    bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+                )) => Err(ApiError::NotFound(format!(
+                    "service {service_name} not found — deploy the application first"
+                ))),
+                Err(e) => Err(ApiError::Internal(format!("failed to inspect service: {e}"))),
             }
         }
-        Err(oxploy_infra::error::InfraError::Docker(
-            bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
-        )) => Err(ApiError::NotFound(format!(
-            "service {service_name} not found — deploy the application first"
-        ))),
-        Err(e) => Err(ApiError::Internal(format!("failed to inspect service: {e}"))),
+        oxploy_domain::RuntimeTarget::Standalone => {
+            match list_standalone_app_containers(ctx.docker(), &app.app_name).await {
+                Ok(ids) if ids.is_empty() => Err(ApiError::NotFound(format!(
+                    "standalone container for {service_name} not found — deploy the application first"
+                ))),
+                Ok(ids) => {
+                    let mut res = Ok(());
+                    for cid in ids {
+                        if let Err(e) = ctx.docker().stop_container(&cid, Some(10)).await {
+                            res = Err(ApiError::Internal(format!(
+                                "failed to stop standalone container: {e}"
+                            )));
+                            break;
+                        }
+                        if let Err(e) = ctx.docker().start_container_by_name(&cid).await {
+                            res = Err(ApiError::Internal(format!(
+                                "failed to restart standalone container: {e}"
+                            )));
+                            break;
+                        }
+                    }
+                    res
+                }
+                Err(e) => Err(ApiError::Internal(format!(
+                    "failed to list standalone containers: {e}"
+                ))),
+            }
+        }
     };
     ctx.close().await;
     reload_result?;

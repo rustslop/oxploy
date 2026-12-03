@@ -49,6 +49,8 @@ pub struct Model {
     pub deployment_queue_limit: i32,
     /// Optional SSH jump/bastion server ID through which connections to this server are tunneled (EXE-014).
     pub jump_server_id: Option<String>,
+    /// Container runtime target for this server: `"swarm"` (default) or `"standalone"` (D-07, RUN-022).
+    pub runtime_target: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

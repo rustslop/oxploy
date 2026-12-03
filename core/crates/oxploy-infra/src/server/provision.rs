@@ -10,6 +10,8 @@
 //! selects the package manager, with a snap-docker guard (Ubuntu ships a
 //! broken snap Docker that must be removed before get.docker.com runs).
 
+use std::fmt::Write as _;
+
 use tracing::instrument;
 
 use crate::error::InfraError;
@@ -187,6 +189,72 @@ else
 fi
 "#;
 
+/// The `nixpacks` and `railpack` releases a build server is given, each as
+/// its version, the name of its artifact per architecture, and the sha256 of
+/// that artifact: the same pins as `core/Dockerfile`, which ships the same
+/// two binaries in the image. The two are bumped together.
+const BUILDER_RELEASES: [(&str, &str, &str, &str, &str, &str); 2] = [
+    (
+        "nixpacks",
+        "1.41.0",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "0f55de7874507b9cf7502113120bd96f2ab6979f78d10eaf2eb2ade9207b3af6",
+        "912bd02dd2bb6f9c3a9ed965fe8a68b4aa318dc7a2546e2eca6f2806a894ba39",
+    ),
+    // Railpack names its arm64 Linux artifact `arm64-unknown-linux-musl`.
+    (
+        "railpack",
+        "0.45.0",
+        "x86_64-unknown-linux-musl",
+        "arm64-unknown-linux-musl",
+        "532518acd96b20b2589c91f64e55864a2db1920731b92baa78db3f23e5055fa2",
+        "83648f113ad80d698c2074adbd3bc1766e5482f1a0ce95bb9b0ea5a54d56aa4d",
+    ),
+];
+
+/// The head of the script that installs the builders of
+/// [`BUILDER_RELEASES`] on a build server: the function that installs one,
+/// from its GitHub release, checked against its sha256 before its binary is
+/// put in `/usr/local/bin`, and left alone when it is there already.
+const BUILDER_INSTALL_HEAD: &str = r#"
+fetch() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$1" -o "$2"
+    else
+        wget -qO "$2" "$1"
+    fi
+}
+
+# install_builder NAME VERSION AMD64_TARGET ARM64_TARGET AMD64_SHA256 ARM64_SHA256
+install_builder() {
+    name=$1
+    version=$2
+    case "$(uname -m)" in
+        x86_64) target=$3; sha=$5 ;;
+        aarch64 | arm64) target=$4; sha=$6 ;;
+        *) echo "$name: unsupported architecture $(uname -m); skipped"; return 1 ;;
+    esac
+    if command -v "$name" >/dev/null 2>&1; then
+        echo "$name already installed: $($name --version 2>/dev/null | head -1)"
+        return 0
+    fi
+    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+        echo "$name: neither curl nor wget is installed; skipped"
+        return 1
+    fi
+    archive="/tmp/${name}-v${version}-${target}.tar.gz"
+    url="https://github.com/railwayapp/${name}/releases/download/v${version}/${name}-v${version}-${target}.tar.gz"
+    fetch "$url" "$archive" || { echo "$name: download failed; skipped"; rm -f "$archive"; return 1; }
+    echo "$sha  $archive" | sha256sum -c - >/dev/null 2>&1 || { echo "$name: sha256 mismatch; skipped"; rm -f "$archive"; return 1; }
+    tar -xzf "$archive" -C /usr/local/bin "$name" && chmod +x "/usr/local/bin/$name" || { echo "$name: could not be written to /usr/local/bin; skipped"; rm -f "$archive"; return 1; }
+    rm -f "$archive"
+    echo "$name installed: $("/usr/local/bin/$name" --version 2>/dev/null | head -1)"
+}
+
+builders_ok=true
+"#;
+
 /// Provision a remote server: install Docker, init Swarm, create network.
 #[instrument(skip_all)]
 pub async fn provision_server(client: &SshClient) -> Result<ProvisionResult, InfraError> {
@@ -198,8 +266,8 @@ pub async fn provision_server(client: &SshClient) -> Result<ProvisionResult, Inf
 /// (servers-monitoring tasks 1): snap-docker guard, Docker, rclone,
 /// /etc/oxploy directory tree, git-lfs/jq/openssl build tools, Swarm,
 /// oxploy-network, and (web-server variant) the Traefik directory layout.
-/// The build-server variant additionally installs the nixpacks/bun/pnpm
-/// CLI builders.
+/// The build-server variant additionally installs the nixpacks and railpack
+/// CLIs from their pinned releases, and bun and pnpm.
 #[instrument(skip_all)]
 pub async fn provision_server_full(
     client: &SshClient,
@@ -263,15 +331,22 @@ pub async fn provision_server_full(
 
     // Step 6: variant-specific extras.
     if opts.build_server {
-        // Build-server variant: install CLI builders (same set the
-        // apps-builds SSH build-server daemon invokes).
+        // Build-server variant: the nixpacks and railpack CLIs the deploy
+        // jobs invoke, from their pinned releases; bun and pnpm from npm,
+        // when there is an npm.
         tracing::info!("Installing build-server CLI builders...");
-        result.builders_installed = executor
-            .exec(
-                r#"npm install --global nixpacks bun pnpm 2>/dev/null || echo "npm absent; builders skipped""#,
-            )
-            .await?
-            .success();
+        let mut install = String::from(BUILDER_INSTALL_HEAD);
+        for (name, version, amd64_target, arm64_target, amd64_sha, arm64_sha) in BUILDER_RELEASES {
+            let _ = writeln!(
+                install,
+                "install_builder {name} {version} {amd64_target} {arm64_target} {amd64_sha} {arm64_sha} || builders_ok=false"
+            );
+        }
+        install.push_str("$builders_ok");
+        result.builders_installed = executor.exec(&install).await?.success();
+        executor
+            .exec(r#"npm install --global bun pnpm 2>/dev/null || echo "npm absent; bun and pnpm skipped""#)
+            .await?;
     } else {
         // Web-server variant: Traefik dynamic-config directory is part of
         // OXPLOY_DIRS; mark Traefik "installed" once the layout exists.
@@ -305,7 +380,8 @@ pub struct ProvisionResult {
     pub directories_created: bool,
     /// Whether git-lfs/jq/openssl build tools were installed.
     pub build_tools_installed: bool,
-    /// Whether CLI builders were installed (build-server variant).
+    /// Whether the nixpacks and railpack CLIs were installed (build-server
+    /// variant).
     pub builders_installed: bool,
     /// Whether the Traefik directory layout was prepared (web-server variant).
     pub traefik_prepared: bool,

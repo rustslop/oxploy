@@ -12,7 +12,7 @@ use oxploy_infra::db::services::infra::{
     find_redis_by_id, update_libsql_status, update_mariadb_status, update_mongo_status,
     update_mysql_status, update_postgres_status, update_redis_status,
 };
-use oxploy_infra::docker::DockerClient;
+use oxploy_infra::docker::{ContainerResourceLimits, ContainerRunConfig, DockerClient};
 use oxploy_infra::server::ServerContext;
 use sea_orm::DatabaseConnection;
 use tracing::{debug, info, instrument};
@@ -87,6 +87,28 @@ fn encode_base64_standard(input: &[u8]) -> String {
     out
 }
 
+fn build_db_resources(
+    cpu_limit: Option<&str>,
+    memory_limit: Option<&str>,
+    memory_reservation: Option<&str>,
+) -> ContainerResourceLimits {
+    ContainerResourceLimits {
+        nano_cpus: cpu_limit
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| oxploy_domain::swarm::parse_cpu_nano_cpus(s).ok())
+            .filter(|&n| n > 0),
+        memory_bytes: memory_limit
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| oxploy_domain::swarm::parse_memory_bytes(s).ok()),
+        memory_reservation_bytes: memory_reservation
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| oxploy_domain::swarm::parse_memory_bytes(s).ok()),
+    }
+}
+
 struct ContainerSpec<'a> {
     app_name: &'a str,
     docker_image: &'a str,
@@ -95,42 +117,43 @@ struct ContainerSpec<'a> {
     binds: Vec<String>,
     port_bindings: Vec<(u16, u16, &'static str)>,
     cmd: Vec<String>,
+    resources: ContainerResourceLimits,
 }
 
 async fn pull_and_start_container(docker: &DockerClient, spec: ContainerSpec<'_>) -> JobResult<()> {
     ensure_oxploy_network(docker).await;
     docker.pull_image_blocking(spec.docker_image).await?;
-    match docker
-        .create_and_start_full(
-            spec.app_name,
-            spec.docker_image,
-            spec.env.clone(),
-            spec.labels.clone(),
-            spec.binds.clone(),
-            spec.port_bindings.clone(),
-            Some(oxploy_domain::compose::OXPLOY_NETWORK),
-            None,
-            spec.cmd.clone(),
-        )
-        .await
-    {
+    let cfg = ContainerRunConfig {
+        name: spec.app_name,
+        image: spec.docker_image,
+        env: spec.env.clone(),
+        labels: spec.labels.clone(),
+        binds: spec.binds.clone(),
+        port_bindings: spec.port_bindings.clone(),
+        network: Some(oxploy_domain::compose::OXPLOY_NETWORK),
+        restart_policy: None,
+        cmd: spec.cmd.clone(),
+        resources: spec.resources.clone(),
+    };
+    match docker.create_and_start_configured(cfg).await {
         Ok(_) => Ok(()),
         Err(oxploy_infra::error::InfraError::Docker(
             bollard::errors::Error::DockerResponseServerError { status_code: 409, .. },
         )) => {
             let _ = docker.remove_container(spec.app_name, true).await;
             docker
-                .create_and_start_full(
-                    spec.app_name,
-                    spec.docker_image,
-                    spec.env,
-                    spec.labels,
-                    spec.binds,
-                    spec.port_bindings,
-                    Some(oxploy_domain::compose::OXPLOY_NETWORK),
-                    None,
-                    spec.cmd,
-                )
+                .create_and_start_configured(ContainerRunConfig {
+                    name: spec.app_name,
+                    image: spec.docker_image,
+                    env: spec.env,
+                    labels: spec.labels,
+                    binds: spec.binds,
+                    port_bindings: spec.port_bindings,
+                    network: Some(oxploy_domain::compose::OXPLOY_NETWORK),
+                    restart_policy: None,
+                    cmd: spec.cmd,
+                    resources: spec.resources,
+                })
                 .await?;
             Ok(())
         }
@@ -185,6 +208,11 @@ async fn deploy_postgres(
             binds,
             port_bindings,
             cmd: Vec::new(),
+            resources: build_db_resources(
+                item.cpu_limit.as_deref(),
+                item.memory_limit.as_deref(),
+                item.memory_reservation.as_deref(),
+            ),
         },
     )
     .await;
@@ -241,6 +269,11 @@ async fn deploy_mysql(
             binds,
             port_bindings,
             cmd: Vec::new(),
+            resources: build_db_resources(
+                item.cpu_limit.as_deref(),
+                item.memory_limit.as_deref(),
+                item.memory_reservation.as_deref(),
+            ),
         },
     )
     .await;
@@ -297,6 +330,11 @@ async fn deploy_mariadb(
             binds,
             port_bindings,
             cmd: Vec::new(),
+            resources: build_db_resources(
+                item.cpu_limit.as_deref(),
+                item.memory_limit.as_deref(),
+                item.memory_reservation.as_deref(),
+            ),
         },
     )
     .await;
@@ -351,6 +389,11 @@ async fn deploy_mongo(
             binds,
             port_bindings,
             cmd: Vec::new(),
+            resources: build_db_resources(
+                item.cpu_limit.as_deref(),
+                item.memory_limit.as_deref(),
+                item.memory_reservation.as_deref(),
+            ),
         },
     )
     .await;
@@ -420,6 +463,11 @@ async fn deploy_redis(
             binds,
             port_bindings,
             cmd,
+            resources: build_db_resources(
+                item.cpu_limit.as_deref(),
+                item.memory_limit.as_deref(),
+                item.memory_reservation.as_deref(),
+            ),
         },
     )
     .await;
@@ -487,6 +535,11 @@ async fn deploy_libsql(
             binds,
             port_bindings,
             cmd: Vec::new(),
+            resources: build_db_resources(
+                item.cpu_limit.as_deref(),
+                item.memory_limit.as_deref(),
+                item.memory_reservation.as_deref(),
+            ),
         },
     )
     .await;

@@ -620,6 +620,83 @@ pub async fn find_mounts_by_application(
     mount::Entity::find().filter(mount::Column::ApplicationId.eq(app_id)).all(db).await
 }
 
+/// Input for creating a mount attached to any supported service type.
+#[derive(Debug, Clone)]
+pub struct MountCreateInput {
+    pub mount_type: MountType,
+    pub service_type: ServiceType,
+    pub mount_path: String,
+    pub application_id: Option<String>,
+    pub compose_id: Option<String>,
+    pub postgres_id: Option<String>,
+    pub mysql_id: Option<String>,
+    pub mariadb_id: Option<String>,
+    pub mongo_id: Option<String>,
+    pub redis_id: Option<String>,
+    pub libsql_id: Option<String>,
+    pub host_path: Option<String>,
+    pub volume_name: Option<String>,
+    pub file_path: Option<String>,
+    pub content: Option<String>,
+}
+
+#[instrument(skip(db, input), fields(service_type = ?input.service_type))]
+pub async fn create_mount_for_service(
+    db: &DatabaseConnection,
+    input: MountCreateInput,
+) -> Result<mount::Model, DbErr> {
+    let model = mount::ActiveModel {
+        mount_id: Set(generate_id()),
+        mount_type: Set(input.mount_type),
+        host_path: Set(input.host_path),
+        volume_name: Set(input.volume_name),
+        file_path: Set(input.file_path),
+        content: Set(input.content),
+        service_type: Set(input.service_type),
+        mount_path: Set(input.mount_path),
+        application_id: Set(input.application_id),
+        compose_id: Set(input.compose_id),
+        libsql_id: Set(input.libsql_id),
+        mariadb_id: Set(input.mariadb_id),
+        mongo_id: Set(input.mongo_id),
+        mysql_id: Set(input.mysql_id),
+        postgres_id: Set(input.postgres_id),
+        redis_id: Set(input.redis_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(service_type = ?service_type, service_id = %service_id))]
+pub async fn find_mounts_by_service(
+    db: &DatabaseConnection,
+    service_type: ServiceType,
+    service_id: &str,
+) -> Result<Vec<mount::Model>, DbErr> {
+    let col = match service_type {
+        ServiceType::Application => mount::Column::ApplicationId,
+        ServiceType::Compose => mount::Column::ComposeId,
+        ServiceType::Postgres => mount::Column::PostgresId,
+        ServiceType::Mysql => mount::Column::MysqlId,
+        ServiceType::Mariadb => mount::Column::MariadbId,
+        ServiceType::Mongo => mount::Column::MongoId,
+        ServiceType::Redis => mount::Column::RedisId,
+        ServiceType::Libsql => mount::Column::LibsqlId,
+    };
+    mount::Entity::find().filter(col.eq(service_id)).all(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_named_mounts_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<mount::Model>, DbErr> {
+    mount::Entity::find()
+        .filter(mount::Column::ApplicationId.eq(app_id))
+        .filter(mount::Column::MountType.eq(MountType::Volume))
+        .all(db)
+        .await
+}
+
 #[instrument(skip(db), fields(mount_id = %id))]
 pub async fn delete_mount(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     mount::Entity::delete_by_id(id).exec(db).await

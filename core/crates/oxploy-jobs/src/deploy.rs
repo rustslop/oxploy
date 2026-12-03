@@ -26,10 +26,14 @@ use tracing::{debug, info, instrument, warn};
 
 use bollard::models::{
     EndpointPortConfig, EndpointPortConfigProtocolEnum, EndpointPortConfigPublishModeEnum,
-    EndpointSpec, Limit, Mount, MountTypeEnum, NetworkAttachmentConfig, ResourceObject,
-    ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated, ServiceSpecUpdateConfig,
+    EndpointSpec, EndpointSpecModeEnum, HealthConfig, Limit, Mount, MountTypeEnum,
+    NetworkAttachmentConfig, Platform, ResourceObject, ResourcesUlimits, ServiceSpec,
+    ServiceSpecMode, ServiceSpecModeReplicated, ServiceSpecModeReplicatedJob,
+    ServiceSpecRollbackConfig, ServiceSpecRollbackConfigFailureActionEnum,
+    ServiceSpecRollbackConfigOrderEnum, ServiceSpecUpdateConfig,
     ServiceSpecUpdateConfigFailureActionEnum, ServiceSpecUpdateConfigOrderEnum, TaskSpec,
-    TaskSpecContainerSpec, TaskSpecResources, TaskSpecRestartPolicy,
+    TaskSpecContainerSpec, TaskSpecPlacement, TaskSpecPlacementPreferences,
+    TaskSpecPlacementSpread, TaskSpecResources, TaskSpecRestartPolicy,
     TaskSpecRestartPolicyConditionEnum,
 };
 use oxploy_domain::compose::{
@@ -587,6 +591,7 @@ async fn run_application_deploy_with_contexts(
         registry_auth.filter(|ra| ra.is_valid()).map(RegistryAuth::to_auth_config);
     create_or_update_swarm_service(
         docker,
+        app,
         &service_name,
         &build_output.image_tag,
         env_vars,
@@ -2322,11 +2327,361 @@ async fn deploy_docker_image(
 // Swarm service management
 // ---------------------------------------------------------------------------
 
+/// Deploy-time context combined with the stored [`application::Model`] row to
+/// build a Docker Swarm [`ServiceSpec`].
+#[derive(Debug)]
+pub struct ServiceSpecContext<'a> {
+    /// Docker Swarm service name (typically `oxploy-{app_name}`).
+    pub service_name: &'a str,
+    /// Application slug (may carry a preview suffix during preview deploys).
+    pub app_name: &'a str,
+    /// Resolved container image tag or digest.
+    pub image_tag: &'a str,
+    /// Active deployment ID stamped onto container labels.
+    pub deployment_id: &'a str,
+    /// Merged runtime environment variables.
+    pub env_vars: &'a HashMap<String, String>,
+    /// Effective replica count when `mode_swarm` does not override it.
+    pub replicas: i32,
+    /// Optional command override from the deploy job or application.
+    pub command: Option<&'a str>,
+    /// Optional JSON-encoded args array from the deploy job or application.
+    pub args: Option<&'a str>,
+}
+
+fn build_resources(app: &oxploy_infra::db::entities::application::Model) -> TaskSpecResources {
+    let cpu_limit = app
+        .cpu_limit
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| oxploy_domain::swarm::parse_cpu_nano_cpus(s).ok())
+        .filter(|&n| n > 0);
+    let memory_limit = app
+        .memory_limit
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| oxploy_domain::swarm::parse_memory_bytes(s).ok());
+    let cpu_reservation = app
+        .cpu_reservation
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| oxploy_domain::swarm::parse_cpu_nano_cpus(s).ok())
+        .filter(|&n| n > 0);
+    let memory_reservation = app
+        .memory_reservation
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| oxploy_domain::swarm::parse_memory_bytes(s).ok());
+
+    TaskSpecResources {
+        limits: Some(Limit {
+            nano_cpus: cpu_limit,
+            memory_bytes: memory_limit,
+            ..Default::default()
+        }),
+        reservations: Some(ResourceObject {
+            nano_cpus: cpu_reservation,
+            memory_bytes: memory_reservation,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn build_health_check(raw: Option<&serde_json::Value>) -> Option<HealthConfig> {
+    let hc = raw.and_then(|v| oxploy_domain::swarm::parse_health_check_swarm(v).ok())?;
+    Some(HealthConfig {
+        test: hc.test,
+        interval: hc.interval,
+        timeout: hc.timeout,
+        retries: hc.retries,
+        start_period: hc.start_period,
+        start_interval: hc.start_interval,
+    })
+}
+
+fn build_ulimits(raw: Option<&serde_json::Value>) -> Option<Vec<ResourcesUlimits>> {
+    let list = raw
+        .and_then(|v| oxploy_domain::swarm::parse_ulimits_swarm(v).ok())
+        .filter(|u| !u.is_empty())?;
+    Some(
+        list.into_iter()
+            .map(|u| ResourcesUlimits {
+                name: Some(u.name),
+                soft: Some(u.soft),
+                hard: Some(u.hard),
+            })
+            .collect(),
+    )
+}
+
+fn build_restart_policy(raw: Option<&serde_json::Value>) -> TaskSpecRestartPolicy {
+    if let Some(rp) = raw.and_then(|v| oxploy_domain::swarm::parse_restart_policy_swarm(v).ok()) {
+        let condition = rp.condition.as_deref().and_then(|c| match c {
+            "none" => Some(TaskSpecRestartPolicyConditionEnum::NONE),
+            "on-failure" => Some(TaskSpecRestartPolicyConditionEnum::ON_FAILURE),
+            "any" => Some(TaskSpecRestartPolicyConditionEnum::ANY),
+            _ => None,
+        });
+        return TaskSpecRestartPolicy {
+            condition,
+            delay: rp.delay,
+            max_attempts: rp.max_attempts,
+            window: rp.window,
+        };
+    }
+    TaskSpecRestartPolicy {
+        condition: Some(TaskSpecRestartPolicyConditionEnum::ANY),
+        ..Default::default()
+    }
+}
+
+fn build_placement(raw: Option<&serde_json::Value>) -> Option<TaskSpecPlacement> {
+    let p = raw.and_then(|v| oxploy_domain::swarm::parse_placement_swarm(v).ok())?;
+    let preferences = p.preferences.map(|prefs| {
+        prefs
+            .into_iter()
+            .map(|pref| TaskSpecPlacementPreferences {
+                spread: pref.spread.map(|s| TaskSpecPlacementSpread {
+                    spread_descriptor: Some(s.spread_descriptor),
+                }),
+            })
+            .collect()
+    });
+    let platforms = p.platforms.map(|plats| {
+        plats
+            .into_iter()
+            .map(|plat| Platform { architecture: Some(plat.architecture), os: Some(plat.os) })
+            .collect()
+    });
+    Some(TaskSpecPlacement {
+        constraints: p.constraints,
+        preferences,
+        max_replicas: p.max_replicas,
+        platforms,
+    })
+}
+
+fn build_update_config(raw: Option<&serde_json::Value>) -> ServiceSpecUpdateConfig {
+    if let Some(cfg) = raw.and_then(|v| oxploy_domain::swarm::parse_update_config_swarm(v).ok()) {
+        let failure_action = cfg.failure_action.as_deref().and_then(|a| match a {
+            "continue" => Some(ServiceSpecUpdateConfigFailureActionEnum::CONTINUE),
+            "pause" => Some(ServiceSpecUpdateConfigFailureActionEnum::PAUSE),
+            "rollback" => Some(ServiceSpecUpdateConfigFailureActionEnum::ROLLBACK),
+            _ => None,
+        });
+        let order = cfg.order.as_deref().and_then(|o| match o {
+            "stop-first" => Some(ServiceSpecUpdateConfigOrderEnum::STOP_FIRST),
+            "start-first" => Some(ServiceSpecUpdateConfigOrderEnum::START_FIRST),
+            _ => None,
+        });
+        return ServiceSpecUpdateConfig {
+            parallelism: cfg.parallelism,
+            delay: cfg.delay,
+            failure_action,
+            monitor: cfg.monitor,
+            max_failure_ratio: cfg.max_failure_ratio,
+            order,
+        };
+    }
+    ServiceSpecUpdateConfig {
+        parallelism: Some(1),
+        delay: Some(0),
+        failure_action: Some(ServiceSpecUpdateConfigFailureActionEnum::PAUSE),
+        monitor: Some(5_000_000_000), // 5 seconds in nanoseconds
+        max_failure_ratio: Some(0.0),
+        order: Some(ServiceSpecUpdateConfigOrderEnum::START_FIRST),
+    }
+}
+
+fn build_rollback_config(raw: Option<&serde_json::Value>) -> Option<ServiceSpecRollbackConfig> {
+    let cfg = raw.and_then(|v| oxploy_domain::swarm::parse_rollback_config_swarm(v).ok())?;
+    let failure_action = cfg.failure_action.as_deref().and_then(|a| match a {
+        "continue" => Some(ServiceSpecRollbackConfigFailureActionEnum::CONTINUE),
+        "pause" => Some(ServiceSpecRollbackConfigFailureActionEnum::PAUSE),
+        _ => None,
+    });
+    let order = cfg.order.as_deref().and_then(|o| match o {
+        "stop-first" => Some(ServiceSpecRollbackConfigOrderEnum::STOP_FIRST),
+        "start-first" => Some(ServiceSpecRollbackConfigOrderEnum::START_FIRST),
+        _ => None,
+    });
+    Some(ServiceSpecRollbackConfig {
+        parallelism: cfg.parallelism,
+        delay: cfg.delay,
+        failure_action,
+        monitor: cfg.monitor,
+        max_failure_ratio: cfg.max_failure_ratio,
+        order,
+    })
+}
+
+fn build_service_mode(raw: Option<&serde_json::Value>, default_replicas: i32) -> ServiceSpecMode {
+    if let Some(m) = raw.and_then(|v| oxploy_domain::swarm::parse_mode_swarm(v).ok()) {
+        if m.global.is_some() {
+            return serde_json::from_value(serde_json::json!({ "Global": {} })).unwrap_or_default();
+        }
+        if let Some(r) = m.replicated {
+            return ServiceSpecMode {
+                replicated: Some(ServiceSpecModeReplicated {
+                    replicas: Some(r.replicas.unwrap_or_else(|| i64::from(default_replicas))),
+                }),
+                ..Default::default()
+            };
+        }
+        if let Some(rj) = m.replicated_job {
+            return ServiceSpecMode {
+                replicated_job: Some(ServiceSpecModeReplicatedJob {
+                    max_concurrent: rj.max_concurrent,
+                    total_completions: rj.total_completions,
+                }),
+                ..Default::default()
+            };
+        }
+        if m.global_job.is_some() {
+            return serde_json::from_value(serde_json::json!({ "GlobalJob": {} }))
+                .unwrap_or_default();
+        }
+    }
+    ServiceSpecMode {
+        replicated: Some(ServiceSpecModeReplicated { replicas: Some(i64::from(default_replicas)) }),
+        ..Default::default()
+    }
+}
+
+fn build_endpoint_spec(
+    raw: Option<&serde_json::Value>,
+    ports: Vec<EndpointPortConfig>,
+) -> Option<EndpointSpec> {
+    if let Some(es) = raw.and_then(|v| oxploy_domain::swarm::parse_endpoint_spec_swarm(v).ok()) {
+        let mode = es.mode.as_deref().and_then(|m| match m {
+            "vip" => Some(EndpointSpecModeEnum::VIP),
+            "dnsrr" => Some(EndpointSpecModeEnum::DNSRR),
+            _ => None,
+        });
+        let resolved_ports = match es.ports {
+            Some(override_ports) => Some(
+                override_ports
+                    .into_iter()
+                    .map(|p| EndpointPortConfig {
+                        name: p.name,
+                        protocol: p.protocol.as_deref().and_then(|proto| match proto {
+                            "tcp" => Some(EndpointPortConfigProtocolEnum::TCP),
+                            "udp" => Some(EndpointPortConfigProtocolEnum::UDP),
+                            "sctp" => Some(EndpointPortConfigProtocolEnum::SCTP),
+                            _ => None,
+                        }),
+                        target_port: p.target_port,
+                        published_port: p.published_port,
+                        publish_mode: p.publish_mode.as_deref().and_then(|pm| match pm {
+                            "ingress" => Some(EndpointPortConfigPublishModeEnum::INGRESS),
+                            "host" => Some(EndpointPortConfigPublishModeEnum::HOST),
+                            _ => None,
+                        }),
+                    })
+                    .collect(),
+            ),
+            None if mode == Some(EndpointSpecModeEnum::DNSRR) => None,
+            None => (!ports.is_empty()).then_some(ports),
+        };
+        return Some(EndpointSpec { mode, ports: resolved_ports });
+    }
+    (!ports.is_empty()).then_some(EndpointSpec { ports: Some(ports), ..Default::default() })
+}
+
+fn build_networks(
+    raw: Option<&serde_json::Value>,
+    default_networks: Vec<NetworkAttachmentConfig>,
+) -> Vec<NetworkAttachmentConfig> {
+    if let Some(overrides) = raw
+        .and_then(|v| oxploy_domain::swarm::parse_network_swarm(v).ok())
+        .filter(|n| !n.is_empty())
+    {
+        return overrides
+            .into_iter()
+            .map(|n| NetworkAttachmentConfig {
+                target: n.target,
+                aliases: n.aliases,
+                driver_opts: n.driver_opts,
+            })
+            .collect();
+    }
+    default_networks
+}
+
+/// Pure function that builds a Docker Swarm [`ServiceSpec`] from an application
+/// row and its resolved mounts, ports, networks, and deploy-time context.
+///
+/// Reads CPU/memory limits and reservations plus all 11 stored `*_swarm`
+/// columns, falling back to Oxploy's hardcoded defaults only when a column is
+/// empty.
+#[must_use]
+pub fn build_service_spec(
+    app: &oxploy_infra::db::entities::application::Model,
+    mounts: Vec<Mount>,
+    ports: Vec<EndpointPortConfig>,
+    networks: Vec<NetworkAttachmentConfig>,
+    ctx: &ServiceSpecContext<'_>,
+) -> ServiceSpec {
+    let mut env_pairs: Vec<(&String, &String)> = ctx.env_vars.iter().collect();
+    env_pairs.sort_by_key(|(a, _)| *a);
+    let env_list: Vec<String> = env_pairs.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+
+    let user_labels = app
+        .labels_swarm
+        .as_ref()
+        .and_then(|v| oxploy_domain::swarm::parse_labels_swarm(v).ok())
+        .filter(|m| !m.is_empty());
+
+    let mut container_labels = user_labels.clone().unwrap_or_default();
+    container_labels.insert("com.oxploy.managed".to_owned(), "true".to_owned());
+    container_labels.insert("com.oxploy.app-name".to_owned(), ctx.app_name.to_owned());
+    container_labels.insert("com.oxploy.deployment-id".to_owned(), ctx.deployment_id.to_owned());
+
+    let container_spec = TaskSpecContainerSpec {
+        image: Some(ctx.image_tag.to_owned()),
+        env: Some(env_list),
+        labels: Some(container_labels),
+        command: ctx.command.map(|c| vec![c.to_owned()]),
+        args: ctx.args.and_then(|a| serde_json::from_str(a).ok()),
+        mounts: (!mounts.is_empty()).then_some(mounts),
+        stop_grace_period: app.stop_grace_period_swarm.filter(|&ns| ns >= 0),
+        health_check: build_health_check(app.health_check_swarm.as_ref()),
+        ulimits: build_ulimits(app.ulimits_swarm.as_ref()),
+        ..Default::default()
+    };
+
+    let task_spec = TaskSpec {
+        container_spec: Some(container_spec),
+        networks: Some(build_networks(app.network_swarm.as_ref(), networks)),
+        restart_policy: Some(build_restart_policy(app.restart_policy_swarm.as_ref())),
+        placement: build_placement(app.placement_swarm.as_ref()),
+        resources: Some(build_resources(app)),
+        ..Default::default()
+    };
+
+    ServiceSpec {
+        name: Some(ctx.service_name.to_owned()),
+        labels: user_labels,
+        mode: Some(build_service_mode(app.mode_swarm.as_ref(), ctx.replicas)),
+        task_template: Some(task_spec),
+        update_config: Some(build_update_config(app.update_config_swarm.as_ref())),
+        rollback_config: build_rollback_config(app.rollback_config_swarm.as_ref()),
+        endpoint_spec: build_endpoint_spec(app.endpoint_spec_swarm.as_ref(), ports),
+        ..Default::default()
+    }
+}
+
 /// Create or update a Docker Swarm service with zero-downtime rolling update.
-#[instrument(skip(docker, env_vars, job, networks, mounts, ports, registry_auth), fields(service_name = %service_name))]
+#[instrument(skip(docker, app, env_vars, job, networks, mounts, ports, registry_auth), fields(service_name = %service_name))]
 #[allow(clippy::too_many_arguments)]
 async fn create_or_update_swarm_service(
     docker: &DockerClient,
+    app: &oxploy_infra::db::entities::application::Model,
     service_name: &str,
     image_tag: &str,
     env_vars: &HashMap<String, String>,
@@ -2338,69 +2693,17 @@ async fn create_or_update_swarm_service(
     ports: Vec<EndpointPortConfig>,
     registry_auth: Option<bollard::auth::DockerCredentials>,
 ) -> JobResult<()> {
-    // Build env vec
-    let env_list: Vec<String> = env_vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
-
-    // Build labels for Oxploy management
-    let mut labels = HashMap::new();
-    labels.insert("com.oxploy.managed".to_owned(), "true".to_owned());
-    labels.insert("com.oxploy.app-name".to_owned(), app_name.to_owned());
-    labels.insert("com.oxploy.deployment-id".to_owned(), job.deployment_id.clone());
-
-    // Build update config for zero-downtime
-    let update_config = ServiceSpecUpdateConfig {
-        parallelism: Some(1),
-        delay: Some(0),
-        failure_action: Some(ServiceSpecUpdateConfigFailureActionEnum::PAUSE),
-        monitor: Some(5_000_000_000), // 5 seconds in nanoseconds
-        max_failure_ratio: Some(0.0),
-        order: Some(ServiceSpecUpdateConfigOrderEnum::START_FIRST),
+    let ctx = ServiceSpecContext {
+        service_name,
+        app_name,
+        image_tag,
+        deployment_id: &job.deployment_id,
+        env_vars,
+        replicas,
+        command: job.command.as_deref(),
+        args: job.args.as_deref(),
     };
-
-    let container_spec = TaskSpecContainerSpec {
-        image: Some(image_tag.to_owned()),
-        env: Some(env_list),
-        labels: Some(labels),
-        command: job.command.clone().map(|c| vec![c]),
-        args: job.args.clone().and_then(|a| serde_json::from_str(&a).ok()),
-        // Mounts from the mount table (bind / volume / file-with-content)
-        // (apps-builds task 1).
-        mounts: (!mounts.is_empty()).then_some(mounts),
-        ..Default::default()
-    };
-
-    let task_spec = TaskSpec {
-        container_spec: Some(container_spec),
-        // Attach the service to the dokploy overlay network (plus any
-        // user-configured networks) so it is reachable by name
-        // (wiring-fixes task 3).
-        networks: Some(networks),
-        restart_policy: Some(TaskSpecRestartPolicy {
-            condition: Some(TaskSpecRestartPolicyConditionEnum::ANY),
-            ..Default::default()
-        }),
-        resources: Some(TaskSpecResources {
-            limits: Some(Limit { ..Default::default() }),
-            reservations: Some(ResourceObject { ..Default::default() }),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-
-    let spec = ServiceSpec {
-        name: Some(service_name.to_owned()),
-        mode: Some(ServiceSpecMode {
-            replicated: Some(ServiceSpecModeReplicated { replicas: Some(i64::from(replicas)) }),
-            ..Default::default()
-        }),
-        task_template: Some(task_spec),
-        update_config: Some(update_config),
-        // Published ports from the port table (`EndpointSpec`,
-        // apps-builds task 1).
-        endpoint_spec: (!ports.is_empty())
-            .then_some(EndpointSpec { ports: Some(ports), ..Default::default() }),
-        ..Default::default()
-    };
+    let spec = build_service_spec(app, mounts, ports, networks, &ctx);
 
     // Check if the service already exists
     match docker.inspect_service(service_name).await {

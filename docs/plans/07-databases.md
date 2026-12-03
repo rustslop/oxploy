@@ -25,7 +25,7 @@
 | DBS-013 | Change password | D | ✅ | `POST /postgres/{id}/change-password`, shell-quoted | — |
 | DBS-014 | Data volume persistence | DC | ✅ | Named volume bound at `core/crates/oxploy-api/src/routers/postgres.rs:231`; live | — |
 | DBS-015 | External port | DC | ✅ | `POST /postgres/{id}/save-connection` | — |
-| DBS-016 | Update settings, image, resources | DC | 🟡 | `POST /postgres/{id}/update` saves; limits are not applied to the service | P04.S01 |
+| DBS-016 | Update settings, image, resources | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: all six database update handlers validate CPU/memory limits with 422 and return them in responses, and `db_deploy.rs` applies `nano_cpus`, `memory`, and `memory_reservation` via `DockerClient::create_and_start_configured`. Not yet verified: that is the final pass (D-21). | P04.S01 |
 | DBS-017 | Custom args and env | D | 🟡 | `env` is applied. `command` and `args` are stored and ignored at deploy, except Redis `args`: every engine starts with an empty command in its router, such as `core/crates/oxploy-api/src/routers/postgres.rs` | P07.S04 |
 | DBS-018 | Move between environments | DC | ✅ | `POST /postgres/{id}/move` | — |
 | DBS-019 | Logs with search | DC | ✅ | `GET /postgres/{id}/logs` | — |

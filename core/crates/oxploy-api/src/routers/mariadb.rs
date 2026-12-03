@@ -33,6 +33,10 @@ pub struct MariadbResponse {
     pub application_status: String,
     pub environment_id: String,
     pub server_id: Option<String>,
+    pub cpu_limit: Option<String>,
+    pub cpu_reservation: Option<String>,
+    pub memory_limit: Option<String>,
+    pub memory_reservation: Option<String>,
     pub created_at: String,
 }
 
@@ -49,6 +53,10 @@ impl From<oxploy_infra::db::entities::mariadb::Model> for MariadbResponse {
             application_status: format!("{:?}", m.application_status).to_lowercase(),
             environment_id: m.environment_id,
             server_id: m.server_id,
+            cpu_limit: m.cpu_limit,
+            cpu_reservation: m.cpu_reservation,
+            memory_limit: m.memory_limit,
+            memory_reservation: m.memory_reservation,
             created_at: m.created_at,
         }
     }
@@ -667,16 +675,17 @@ pub async fn update_mariadb(
         active.args = sea_orm::Set(Some(serde_json::json!(v)));
     }
     if let Some(v) = body.memory_reservation {
-        active.memory_reservation = sea_orm::Set(Some(v));
+        active.memory_reservation =
+            sea_orm::Set(super::validate_memory_limit("memory_reservation", v)?);
     }
     if let Some(v) = body.memory_limit {
-        active.memory_limit = sea_orm::Set(Some(v));
+        active.memory_limit = sea_orm::Set(super::validate_memory_limit("memory_limit", v)?);
     }
     if let Some(v) = body.cpu_reservation {
-        active.cpu_reservation = sea_orm::Set(Some(v));
+        active.cpu_reservation = sea_orm::Set(super::validate_cpu_limit("cpu_reservation", v)?);
     }
     if let Some(v) = body.cpu_limit {
-        active.cpu_limit = sea_orm::Set(Some(v));
+        active.cpu_limit = sea_orm::Set(super::validate_cpu_limit("cpu_limit", v)?);
     }
     let updated = sea_orm::ActiveModelTrait::update(active, &state.db)
         .await
@@ -706,6 +715,10 @@ mod tests {
             application_status: "done".into(),
             environment_id: "env-01".into(),
             server_id: Some("srv-01".into()),
+            cpu_limit: None,
+            cpu_reservation: None,
+            memory_limit: None,
+            memory_reservation: None,
             created_at: "2025-01-01T00:00:00Z".into(),
         };
         let val = serde_json::to_value(&resp).unwrap();
@@ -735,6 +748,10 @@ mod tests {
             application_status: "idle".into(),
             environment_id: "env-02".into(),
             server_id: None,
+            cpu_limit: None,
+            cpu_reservation: None,
+            memory_limit: None,
+            memory_reservation: None,
             created_at: "2025-06-01T00:00:00Z".into(),
         };
         let val = serde_json::to_value(&resp).unwrap();

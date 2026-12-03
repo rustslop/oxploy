@@ -18,19 +18,19 @@
 | RUN-004 | Published ports | DC | ✅ | Endpoint spec from the port table: `core/crates/oxploy-jobs/src/deploy.rs:2054` | — |
 | RUN-005 | Mounts: volume, bind, file | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1645` | — |
 | RUN-006 | Attach to chosen networks | DC | ✅ | Network attachments passed at `core/crates/oxploy-jobs/src/deploy.rs:1991` | — |
-| RUN-007 | CPU and memory limits and reservations | DC | ❌ | Columns unused; empty `Limit` at `core/crates/oxploy-jobs/src/deploy.rs:2037` | P04.S01 |
+| RUN-007 | CPU and memory limits and reservations | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `parse_cpu_nano_cpus` and `parse_memory_bytes` (`core/crates/oxploy-domain/src/swarm.rs`) convert cores and megabytes/Docker units for `build_service_spec` (`core/crates/oxploy-jobs/src/deploy.rs`), with 422 validation on save in `update_application`. Not yet verified: that is the final pass (D-21). | P04.S01 |
 | RUN-008 | Swap, swappiness, cpuset, CPU shares | C | ❌ | Coolify `limits_*`; no columns | P04.S06 |
-| RUN-009 | Swarm health check | D | ❌ | `health_check_swarm` stored, never read | P04.S01 |
-| RUN-010 | Swarm restart policy | D | ❌ | `restart_policy_swarm` ignored; hardcoded at `core/crates/oxploy-jobs/src/deploy.rs:2032` | P04.S01 |
-| RUN-011 | Swarm placement constraints | DC | ❌ | `placement_swarm` stored, never read | P04.S01 |
-| RUN-012 | Swarm update config | D | ❌ | `update_config_swarm` ignored; hardcoded at `core/crates/oxploy-jobs/src/deploy.rs:2005` | P04.S01 |
-| RUN-013 | Swarm rollback config | D | ❌ | `rollback_config_swarm` stored, never read | P04.S01 |
-| RUN-014 | Swarm mode: replicated or global | D | ❌ | `mode_swarm` ignored | P04.S01 |
-| RUN-015 | Swarm service labels | D | ❌ | `labels_swarm` stored, never read | P04.S01 |
-| RUN-016 | Swarm network overrides | D | ❌ | `network_swarm` stored, never read | P04.S01 |
-| RUN-017 | Stop grace period | D | ❌ | `stop_grace_period_swarm` stored, never read | P04.S01 |
-| RUN-018 | Ulimits | D | ❌ | `ulimits_swarm` stored, never read | P04.S01 |
-| RUN-019 | Endpoint spec override | D | ❌ | `endpoint_spec_swarm` stored, never read | P04.S01 |
+| RUN-009 | Swarm health check | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `health_check_swarm` is validated with 422 on save in `update_application` (`core/crates/oxploy-api/src/routers/application.rs`) and applied to `TaskSpecContainerSpec.health_check` in `build_service_spec` (`core/crates/oxploy-jobs/src/deploy.rs`). Not yet verified: that is the final pass (D-21). | P04.S01 |
+| RUN-010 | Swarm restart policy | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `restart_policy_swarm` is validated with 422 on save in `update_application` and applied to `TaskSpec.restart_policy` in `build_service_spec`, falling back to `ANY` only when empty. Not yet verified: that is the final pass (D-21). | P04.S01 |
+| RUN-011 | Swarm placement constraints | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `placement_swarm` (constraints, preferences, max replicas, platforms) is validated with 422 on save and applied to `TaskSpec.placement` in `build_service_spec`. Not yet verified: that is the final pass (D-21). | P04.S01 |
+| RUN-012 | Swarm update config | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `update_config_swarm` is validated with 422 on save and applied to `ServiceSpec.update_config` in `build_service_spec`, using zero-downtime defaults only when empty. Not yet verified: that is the final pass (D-21). | P04.S01 |
+| RUN-013 | Swarm rollback config | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `rollback_config_swarm` is validated with 422 on save and applied to `ServiceSpec.rollback_config` in `build_service_spec`. Not yet verified: that is the final pass (D-21). | P04.S01 |
+| RUN-014 | Swarm mode: replicated or global | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `mode_swarm` (`replicated`, `global`, `replicated_job`, `global_job`) is validated with 422 on save and applied to `ServiceSpec.mode` in `build_service_spec`, defaulting to replicated `app.replicas` when empty. Not yet verified: that is the final pass (D-21). | P04.S01 |
+| RUN-015 | Swarm service labels | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `labels_swarm` is validated with 422 on save and applied to `ServiceSpec.labels` (and merged under `com.oxploy.*` on container labels) in `build_service_spec`. Not yet verified: that is the final pass (D-21). | P04.S01 |
+| RUN-016 | Swarm network overrides | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `network_swarm` is validated with 422 on save and overrides `TaskSpec.networks` in `build_service_spec` when non-empty. Not yet verified: that is the final pass (D-21). | P04.S01 |
+| RUN-017 | Stop grace period | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `stop_grace_period_swarm` is validated (`>= 0`, 422 otherwise) on save and applied to `TaskSpecContainerSpec.stop_grace_period` in `build_service_spec` (preserving `Some(0)`). Not yet verified: that is the final pass (D-21). | P04.S01 |
+| RUN-018 | Ulimits | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `ulimits_swarm` is validated with 422 on save and applied to `TaskSpecContainerSpec.ulimits` in `build_service_spec`. Not yet verified: that is the final pass (D-21). | P04.S01 |
+| RUN-019 | Endpoint spec override | D | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `endpoint_spec_swarm` is validated with 422 on save and overrides `ServiceSpec.endpoint_spec` in `build_service_spec`. Not yet verified: that is the final pass (D-21). | P04.S01 |
 | RUN-020 | Custom command and args | DC | 🟡 | `core/crates/oxploy-jobs/src/deploy.rs:2018` passes the whole string as one argument | P04.S02 |
 | RUN-021 | HTTP health checks: path, port, method, code, timing | C | ❌ | Coolify `health_check_*`; nothing here | P04.S03 |
 | RUN-022 | Standalone Docker runtime, no Swarm | C | ❌ | Deploys always call `create_service` | P04.S04 |
@@ -48,7 +48,7 @@
 | RUN-034 | Mark running manually | D | ✅ | `POST /applications/{id}/mark-running` | — |
 | RUN-035 | Deployment success means the container is running | DC | ❌ | Live: a container that exits at once still reports `done` with replicas `0/1` | P04.S03 |
 | RUN-036 | Pause and unpause containers and stacks | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/deployment.rs`, `ref/komodo/client/core/rs/src/api/execute/stack.rs`. `unpause` only appears in a watcher today: `core/crates/oxploy-monitoring/src/container_watcher.rs` | P04.S09 |
-| RUN-037 | Saved CPU and memory limits are returned by the API | DC | ❌ | `PATCH /applications/{id}` takes `cpu_limit` and `memory_limit` and the entity stores them, but `ApplicationResponse` has neither field, so no answer carries them, and the admin form, which prefills from them, shows them empty after every reload. Found by the `app_limits_applied` scenario on the Docker test bed (P01.S03): the PATCH answered 200 and the application read back without them | P04.S01 |
+| RUN-037 | Saved CPU and memory limits are returned by the API | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: `ApplicationResponse` (`core/crates/oxploy-api/src/routers/application.rs`) now returns `cpu_limit`, `cpu_reservation`, `memory_limit`, `memory_reservation`, `replicas`, and all 11 `*_swarm` columns; all six database responses also return their resource limits. Not yet verified: that is the final pass (D-21). | P04.S01 |
 
 ## Steps
 
@@ -61,6 +61,7 @@
 - **Acceptance:** `docker service inspect` shows each configured value. An empty app produces today's defaults. Malformed JSON returns 422.
 - **Verify:** `cargo test -p oxploy-jobs build_service_spec && just e2e app_limits_applied`
 - **Size:** L
+- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first with snapshot tests for full and empty apps on `build_service_spec`, 422 rejection of malformed Swarm JSON and bad limits on `PATCH /applications/{id}`, and `just e2e app_limits_applied` plus database container limit inspection.
 
 ### P04.S02 — Fix command and args
 - **Features:** RUN-020

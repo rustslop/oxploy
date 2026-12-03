@@ -5,3 +5,7 @@ This product includes software translated from Dokploy
 (https://github.com/Dokploy/dokploy), Copyright Dokploy Technology, Inc.
 Dokploy content outside its /proprietary directories is licensed under the
 Apache License, Version 2.0; only such content was used.
+
+This product includes Sysbox installation logic adapted from Coolify
+(https://github.com/coollabsio/coolify, app/Actions/Server/InstallSysbox.php),
+licensed under the Apache License, Version 2.0.

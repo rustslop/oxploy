@@ -615,6 +615,7 @@ async fn run_application_deploy_with_contexts(
             let swarm_registry_auth =
                 registry_auth.filter(|ra| ra.is_valid()).map(RegistryAuth::to_auth_config);
             let deploy_outcome = Box::pin(create_or_update_swarm_service(
+                db,
                 docker,
                 app,
                 &service_name,
@@ -2511,7 +2512,180 @@ pub struct ServiceSpecContext<'a> {
     pub internal_port: Option<i32>,
 }
 
-fn build_resources(app: &oxploy_infra::db::entities::application::Model) -> TaskSpecResources {
+fn app_container_options(
+    app: &oxploy_infra::db::entities::application::Model,
+) -> oxploy_domain::container_options::AppContainerOptions<'_> {
+    oxploy_domain::container_options::AppContainerOptions {
+        limits_memory_swap: app.limits_memory_swap.as_deref(),
+        limits_memory_swappiness: app.limits_memory_swappiness,
+        limits_cpuset: app.limits_cpuset.as_deref(),
+        limits_cpu_shares: app.limits_cpu_shares,
+        custom_docker_run_options: app.custom_docker_run_options.as_deref(),
+        custom_labels: app.custom_labels.as_ref(),
+        custom_network_aliases: app.custom_network_aliases.as_ref(),
+        gpu_enabled: app.gpu_enabled,
+        gpu_driver: app.gpu_driver.as_deref(),
+        gpu_count: app.gpu_count.as_deref(),
+        gpu_device_ids: app.gpu_device_ids.as_ref(),
+        gpu_options: app.gpu_options.as_deref(),
+        container_runtime: app.container_runtime.as_deref(),
+        is_consistent_container_name_enabled: app.is_consistent_container_name_enabled,
+        custom_container_name: app.custom_container_name.as_deref(),
+    }
+}
+
+async fn load_allow_privileged_container_options(db: &DatabaseConnection) -> bool {
+    oxploy_infra::db::services::core::find_web_server_settings(db, "default")
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|s| s.allow_privileged_container_options)
+}
+
+fn append_gpu_env_vars(
+    env_vars: &HashMap<String, String>,
+    gpu: Option<&oxploy_domain::container_options::ValidatedGpuConfig>,
+    env_list: &mut Vec<String>,
+) {
+    let Some(gpu) = gpu else {
+        return;
+    };
+    if !gpu.driver.eq_ignore_ascii_case(oxploy_domain::container_options::DEFAULT_GPU_DRIVER) {
+        return;
+    }
+    if !env_vars.contains_key("NVIDIA_VISIBLE_DEVICES") {
+        let visible = if !gpu.device_ids.is_empty() {
+            gpu.device_ids.join(",")
+        } else {
+            match gpu.count {
+                Some(oxploy_domain::container_options::GpuCount::Exact(n)) => {
+                    (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(",")
+                }
+                Some(oxploy_domain::container_options::GpuCount::All) | None => "all".to_owned(),
+            }
+        };
+        env_list.push(format!("NVIDIA_VISIBLE_DEVICES={visible}"));
+    }
+    if !env_vars.contains_key("NVIDIA_DRIVER_CAPABILITIES") {
+        env_list.push("NVIDIA_DRIVER_CAPABILITIES=compute,utility".to_owned());
+    }
+}
+
+fn merge_ulimits(
+    existing: Option<Vec<bollard::service::ResourcesUlimits>>,
+    extra: &[oxploy_domain::container_options::ParsedUlimit],
+) -> Option<Vec<bollard::service::ResourcesUlimits>> {
+    let mut out = existing.unwrap_or_default();
+    for u in extra {
+        out.push(bollard::service::ResourcesUlimits {
+            name: Some(u.name.clone()),
+            soft: Some(u.soft),
+            hard: Some(u.hard),
+        });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn build_tmpfs_mounts(tmpfs: &[(String, String)]) -> Vec<Mount> {
+    tmpfs
+        .iter()
+        .map(|(target, opts)| {
+            let mut size_bytes = None;
+            let mut mode = None;
+            let mut parsed_opts: Vec<Vec<String>> = Vec::new();
+            for part in opts.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some((k, v)) = part.split_once('=') {
+                    if k == "size"
+                        && let Ok(bytes) = oxploy_domain::swarm::parse_memory_bytes(v)
+                    {
+                        size_bytes = Some(bytes);
+                        continue;
+                    }
+                    if k == "mode"
+                        && let Ok(m) = i64::from_str_radix(v.trim_start_matches('0'), 8)
+                    {
+                        mode = Some(m);
+                        continue;
+                    }
+                    parsed_opts.push(vec![k.to_owned(), v.to_owned()]);
+                } else {
+                    parsed_opts.push(vec![part.to_owned()]);
+                }
+            }
+            let tmpfs_options = (size_bytes.is_some()
+                || mode.is_some()
+                || !parsed_opts.is_empty())
+            .then(|| bollard::models::MountTmpfsOptions {
+                size_bytes,
+                mode,
+                options: (!parsed_opts.is_empty()).then_some(parsed_opts),
+            });
+            Mount {
+                target: Some(target.clone()),
+                typ: Some(bollard::models::MountTypeEnum::TMPFS),
+                tmpfs_options,
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+fn build_swarm_generic_resources(
+    gpu: Option<&oxploy_domain::container_options::ValidatedGpuConfig>,
+) -> Option<bollard::models::GenericResources> {
+    let gpu = gpu?;
+    let mut res = Vec::new();
+    if !gpu.device_ids.is_empty() {
+        for id in &gpu.device_ids {
+            res.push(bollard::models::GenericResourcesInner {
+                named_resource_spec: Some(bollard::models::GenericResourcesInnerNamedResourceSpec {
+                    kind: Some("NVIDIA-GPU".to_owned()),
+                    value: Some(id.clone()),
+                }),
+                discrete_resource_spec: None,
+            });
+        }
+    } else if let Some(oxploy_domain::container_options::GpuCount::Exact(n)) = gpu.count {
+        res.push(bollard::models::GenericResourcesInner {
+            discrete_resource_spec: Some(
+                bollard::models::GenericResourcesInnerDiscreteResourceSpec {
+                    kind: Some("NVIDIA-GPU".to_owned()),
+                    value: Some(n),
+                },
+            ),
+            named_resource_spec: None,
+        });
+    }
+    (!res.is_empty()).then_some(res)
+}
+
+fn build_standalone_device_requests(
+    gpu: Option<&oxploy_domain::container_options::ValidatedGpuConfig>,
+) -> Option<Vec<bollard::models::DeviceRequest>> {
+    let gpu = gpu?;
+    let count = if gpu.device_ids.is_empty() {
+        match gpu.count {
+            Some(oxploy_domain::container_options::GpuCount::Exact(n)) => Some(n),
+            Some(oxploy_domain::container_options::GpuCount::All) | None => Some(-1),
+        }
+    } else {
+        None
+    };
+    let options = (!gpu.options.is_empty())
+        .then(|| gpu.options.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+    Some(vec![bollard::models::DeviceRequest {
+        driver: Some(gpu.driver.clone()),
+        count,
+        device_ids: (!gpu.device_ids.is_empty()).then(|| gpu.device_ids.clone()),
+        capabilities: Some(vec![vec!["gpu".to_owned()]]),
+        options,
+    }])
+}
+
+fn build_resources(
+    app: &oxploy_infra::db::entities::application::Model,
+    validated: &oxploy_domain::container_options::ValidatedContainerOptions,
+) -> TaskSpecResources {
     let cpu_limit = app
         .cpu_limit
         .as_deref()
@@ -2538,17 +2712,19 @@ fn build_resources(app: &oxploy_infra::db::entities::application::Model) -> Task
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(|s| oxploy_domain::swarm::parse_memory_bytes(s).ok());
+    let pids = validated.run_options.pids_limit.filter(|&p| p > 0);
+    let generic_resources = build_swarm_generic_resources(validated.gpu.as_ref());
 
     TaskSpecResources {
         limits: Some(Limit {
             nano_cpus: cpu_limit,
             memory_bytes: memory_limit,
-            ..Default::default()
+            pids,
         }),
         reservations: Some(ResourceObject {
             nano_cpus: cpu_reservation,
             memory_bytes: memory_reservation,
-            ..Default::default()
+            generic_resources,
         }),
         ..Default::default()
     }
@@ -2866,17 +3042,42 @@ pub fn build_service_spec(
     networks: Vec<NetworkAttachmentConfig>,
     ctx: &ServiceSpecContext<'_>,
 ) -> ServiceSpec {
+    let validated = oxploy_domain::container_options::validate_container_options_for_runtime(
+        RuntimeTarget::Swarm,
+        &app_container_options(app),
+        false,
+    )
+    .unwrap_or_default();
+    build_service_spec_with_options(app, mounts, ports, networks, ctx, &validated)
+}
+
+fn build_service_spec_with_options(
+    app: &oxploy_infra::db::entities::application::Model,
+    mut mounts: Vec<Mount>,
+    ports: Vec<EndpointPortConfig>,
+    networks: Vec<NetworkAttachmentConfig>,
+    ctx: &ServiceSpecContext<'_>,
+    validated: &oxploy_domain::container_options::ValidatedContainerOptions,
+) -> ServiceSpec {
     let mut env_pairs: Vec<(&String, &String)> = ctx.env_vars.iter().collect();
     env_pairs.sort_by_key(|(a, _)| *a);
-    let env_list: Vec<String> = env_pairs.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let mut env_list: Vec<String> = env_pairs.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    append_gpu_env_vars(ctx.env_vars, validated.gpu.as_ref(), &mut env_list);
 
-    let user_labels = app
+    let mut merged_user_labels = app
         .labels_swarm
         .as_ref()
         .and_then(|v| oxploy_domain::swarm::parse_labels_swarm(v).ok())
-        .filter(|m| !m.is_empty());
+        .unwrap_or_default();
+    for (k, v) in &validated.custom_labels {
+        merged_user_labels.insert(k.clone(), v.clone());
+    }
+    for (k, v) in &validated.run_options.labels {
+        merged_user_labels.insert(k.clone(), v.clone());
+    }
+    let service_labels = (!merged_user_labels.is_empty()).then_some(merged_user_labels.clone());
 
-    let mut container_labels = user_labels.clone().unwrap_or_default();
+    let mut container_labels = merged_user_labels;
     container_labels.insert("com.oxploy.managed".to_owned(), "true".to_owned());
     container_labels.insert("com.oxploy.app-name".to_owned(), ctx.app_name.to_owned());
     container_labels.insert("com.oxploy.deployment-id".to_owned(), ctx.deployment_id.to_owned());
@@ -2901,31 +3102,88 @@ pub fn build_service_spec(
         .or_else(|| ports.first().and_then(|p| p.target_port).and_then(|p| i32::try_from(p).ok()));
     let hc_config = app_health_check_config(app);
 
+    let ro = &validated.run_options;
+    if !ro.tmpfs.is_empty() {
+        mounts.extend(build_tmpfs_mounts(&ro.tmpfs));
+    }
+
+    // Swarm ContainerSpec.Hosts uses `/etc/hosts` order: `IP hostname`.
+    let hosts = (!ro.extra_hosts.is_empty())
+        .then(|| ro.extra_hosts.iter().map(|(host, ip)| format!("{ip} {host}")).collect());
+    let dns_config = (!ro.dns.is_empty() || !ro.dns_search.is_empty() || !ro.dns_options.is_empty())
+        .then(|| bollard::models::TaskSpecContainerSpecDnsConfig {
+            nameservers: (!ro.dns.is_empty()).then(|| ro.dns.clone()),
+            search: (!ro.dns_search.is_empty()).then(|| ro.dns_search.clone()),
+            options: (!ro.dns_options.is_empty()).then(|| ro.dns_options.clone()),
+        });
+    let no_new_privileges = ro
+        .security_opt
+        .iter()
+        .filter_map(|opt| oxploy_domain::container_options::parse_no_new_privileges_opt(opt))
+        .next_back();
+    let privileges = no_new_privileges.map(|flag| {
+        bollard::models::TaskSpecContainerSpecPrivileges {
+            no_new_privileges: Some(flag),
+            ..Default::default()
+        }
+    });
+    let sysctls = (!ro.sysctls.is_empty())
+        .then(|| ro.sysctls.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+    let ulimits = merge_ulimits(build_ulimits(app.ulimits_swarm.as_ref()), &ro.ulimits);
+
     let container_spec = TaskSpecContainerSpec {
         image: Some(ctx.image_tag.to_owned()),
         env: Some(env_list),
         labels: Some(container_labels),
         command: parsed_command,
         args: parsed_args,
+        hostname: ro.hostname.clone(),
+        dir: ro.workdir.clone(),
+        user: ro.user.clone(),
+        groups: (!ro.group_add.is_empty()).then(|| ro.group_add.clone()),
+        privileges,
+        tty: ro.tty,
+        open_stdin: ro.open_stdin,
+        read_only: ro.read_only,
         mounts: (!mounts.is_empty()).then_some(mounts),
+        stop_signal: ro.stop_signal.clone(),
         stop_grace_period: app.stop_grace_period_swarm.filter(|&ns| ns >= 0),
         health_check: build_effective_health_check(app, hc_fallback_port),
-        ulimits: build_ulimits(app.ulimits_swarm.as_ref()),
+        hosts,
+        dns_config,
+        oom_score_adj: ro.oom_score_adj,
+        init: ro.init,
+        sysctls,
+        capability_add: (!ro.cap_add.is_empty()).then(|| ro.cap_add.clone()),
+        capability_drop: (!ro.cap_drop.is_empty()).then(|| ro.cap_drop.clone()),
+        ulimits,
         ..Default::default()
     };
 
+    let mut effective_networks = build_networks(app.network_swarm.as_ref(), networks);
+    if !validated.custom_network_aliases.is_empty() {
+        for net in &mut effective_networks {
+            let aliases = net.aliases.get_or_insert_with(Vec::new);
+            for alias in &validated.custom_network_aliases {
+                if !aliases.iter().any(|existing| existing == alias) {
+                    aliases.push(alias.clone());
+                }
+            }
+        }
+    }
+
     let task_spec = TaskSpec {
         container_spec: Some(container_spec),
-        networks: Some(build_networks(app.network_swarm.as_ref(), networks)),
+        networks: Some(effective_networks),
         restart_policy: Some(build_restart_policy(app.restart_policy_swarm.as_ref())),
         placement: build_placement(app.placement_swarm.as_ref()),
-        resources: Some(build_resources(app)),
+        resources: Some(build_resources(app, validated)),
         ..Default::default()
     };
 
     ServiceSpec {
         name: Some(ctx.service_name.to_owned()),
-        labels: user_labels,
+        labels: service_labels,
         mode: Some(build_service_mode(app.mode_swarm.as_ref(), ctx.replicas)),
         task_template: Some(task_spec),
         update_config: Some(build_update_config(
@@ -2955,9 +3213,10 @@ struct SwarmDeployOutcome {
 }
 
 /// Create or update a Docker Swarm service with zero-downtime rolling update.
-#[instrument(skip(docker, app, env_vars, job, networks, mounts, ports, registry_auth), fields(service_name = %service_name))]
+#[instrument(skip(db, docker, app, env_vars, job, networks, mounts, ports, registry_auth), fields(service_name = %service_name))]
 #[allow(clippy::too_many_arguments)]
 async fn create_or_update_swarm_service(
+    db: &DatabaseConnection,
     docker: &DockerClient,
     app: &oxploy_infra::db::entities::application::Model,
     service_name: &str,
@@ -2990,6 +3249,16 @@ async fn create_or_update_swarm_service(
             JobError::DeployFailed(format!("invalid application health check: {e}"))
         })?;
     }
+    let allow_privileged = load_allow_privileged_container_options(db).await;
+    let validated_options = oxploy_domain::container_options::validate_container_options_for_runtime(
+        RuntimeTarget::Swarm,
+        &app_container_options(app),
+        allow_privileged,
+    )
+    .map_err(|errs| {
+        let joined = errs.into_iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ");
+        JobError::DeployFailed(format!("invalid or Swarm-incompatible container options: {joined}"))
+    })?;
 
     let ctx = ServiceSpecContext {
         service_name,
@@ -3002,7 +3271,7 @@ async fn create_or_update_swarm_service(
         args: job.args.as_deref(),
         internal_port,
     };
-    let spec = build_service_spec(app, mounts, ports, networks, &ctx);
+    let spec = build_service_spec_with_options(app, mounts, ports, networks, &ctx, &validated_options);
 
     let hc_ref = spec
         .task_template
@@ -3692,6 +3961,7 @@ async fn ensure_standalone_network(docker: &DockerClient, network: &str) {
 
 /// Build the [`bollard::models::ContainerCreateBody`] for a standalone application container.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn build_standalone_container_body(
     app: &oxploy_infra::db::entities::application::Model,
     service_name: &str,
@@ -3703,16 +3973,24 @@ fn build_standalone_container_body(
     mounts: Vec<Mount>,
     ports: &[EndpointPortConfig],
     traefik_labels: HashMap<String, String>,
+    validated: &oxploy_domain::container_options::ValidatedContainerOptions,
 ) -> bollard::models::ContainerCreateBody {
     let mut env_pairs: Vec<(&String, &String)> = env_vars.iter().collect();
     env_pairs.sort_by_key(|(a, _)| *a);
-    let env_list: Vec<String> = env_pairs.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let mut env_list: Vec<String> = env_pairs.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    append_gpu_env_vars(env_vars, validated.gpu.as_ref(), &mut env_list);
 
     let mut labels = app
         .labels_swarm
         .as_ref()
         .and_then(|v| oxploy_domain::swarm::parse_labels_swarm(v).ok())
         .unwrap_or_default();
+    for (k, v) in &validated.custom_labels {
+        labels.insert(k.clone(), v.clone());
+    }
+    for (k, v) in &validated.run_options.labels {
+        labels.insert(k.clone(), v.clone());
+    }
     labels.extend(traefik_labels);
     labels.insert("com.oxploy.managed".to_owned(), "true".to_owned());
     labels.insert("com.oxploy.app-name".to_owned(), job.app_name.clone());
@@ -3773,36 +4051,99 @@ fn build_standalone_container_body(
         .as_deref()
         .and_then(|s| oxploy_domain::swarm::parse_memory_bytes(s).ok());
 
-    let ulimits = build_ulimits(app.ulimits_swarm.as_ref());
+    let ro = &validated.run_options;
+    let memory_swap = validated.memory_swap.or(ro.memory_swap);
+    let memory_swappiness = validated.memory_swappiness.or(ro.memory_swappiness);
+    let cpuset_cpus = validated.cpuset_cpus.clone().or_else(|| ro.cpuset_cpus.clone());
+    let cpu_shares = validated.cpu_shares.or(ro.cpu_shares);
+    let runtime = validated.container_runtime.clone().or_else(|| ro.runtime.clone());
+    let device_requests = build_standalone_device_requests(validated.gpu.as_ref());
+    let devices = (!ro.devices.is_empty()).then(|| {
+        ro.devices
+            .iter()
+            .map(|d| bollard::models::DeviceMapping {
+                path_on_host: Some(d.path_on_host.clone()),
+                path_in_container: Some(d.path_in_container.clone()),
+                cgroup_permissions: Some(d.cgroup_permissions.clone()),
+            })
+            .collect()
+    });
+    let extra_hosts = (!ro.extra_hosts.is_empty())
+        .then(|| ro.extra_hosts.iter().map(|(host, ip)| format!("{host}:{ip}")).collect());
+    let sysctls = (!ro.sysctls.is_empty())
+        .then(|| ro.sysctls.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+    let tmpfs = (!ro.tmpfs.is_empty())
+        .then(|| ro.tmpfs.iter().map(|(target, opts)| (target.clone(), opts.clone())).collect());
+    let ulimits = merge_ulimits(build_ulimits(app.ulimits_swarm.as_ref()), &ro.ulimits);
     let restart_policy = bollard::service::RestartPolicy {
         name: Some(bollard::service::RestartPolicyNameEnum::UNLESS_STOPPED),
         maximum_retry_count: Some(0),
     };
 
+    let effective_network_mode = ro
+        .network_mode
+        .clone()
+        .or_else(|| (!primary_network.is_empty()).then(|| primary_network.to_owned()));
+    let uses_isolated_network_mode = matches!(ro.network_mode.as_deref(), Some("host" | "none"));
+
     let host_config = bollard::service::HostConfig {
         mounts: (!mounts.is_empty()).then_some(mounts),
-        port_bindings: (!port_bindings.is_empty()).then_some(port_bindings),
-        network_mode: (!primary_network.is_empty()).then(|| primary_network.to_owned()),
+        port_bindings: (!port_bindings.is_empty() && !uses_isolated_network_mode)
+            .then_some(port_bindings),
+        network_mode: effective_network_mode,
         nano_cpus,
         memory,
         memory_reservation,
+        memory_swap,
+        memory_swappiness,
+        cpuset_cpus,
+        cpu_shares,
+        device_requests,
+        devices,
+        runtime,
+        init: ro.init,
+        readonly_rootfs: ro.read_only,
+        extra_hosts,
+        dns: (!ro.dns.is_empty()).then(|| ro.dns.clone()),
+        dns_search: (!ro.dns_search.is_empty()).then(|| ro.dns_search.clone()),
+        dns_options: (!ro.dns_options.is_empty()).then(|| ro.dns_options.clone()),
+        group_add: (!ro.group_add.is_empty()).then(|| ro.group_add.clone()),
+        cap_add: (!ro.cap_add.is_empty()).then(|| ro.cap_add.clone()),
+        cap_drop: (!ro.cap_drop.is_empty()).then(|| ro.cap_drop.clone()),
+        sysctls,
+        security_opt: (!ro.security_opt.is_empty()).then(|| ro.security_opt.clone()),
+        tmpfs,
+        oom_score_adj: ro.oom_score_adj,
+        oom_kill_disable: ro.oom_kill_disable,
+        pids_limit: ro.pids_limit,
+        shm_size: ro.shm_size,
+        ipc_mode: ro.ipc_mode.clone(),
+        pid_mode: ro.pid_mode.clone(),
+        uts_mode: ro.uts_mode.clone(),
+        privileged: ro.privileged,
         ulimits,
         restart_policy: Some(restart_policy),
         ..Default::default()
     };
 
     let mut endpoints_config = HashMap::new();
-    if !primary_network.is_empty() {
+    if !uses_isolated_network_mode && !primary_network.is_empty() {
+        let mut aliases = vec![job.app_name.clone(), service_name.to_owned()];
+        for alias in &validated.custom_network_aliases {
+            if !aliases.iter().any(|existing| existing == alias) {
+                aliases.push(alias.clone());
+            }
+        }
         endpoints_config.insert(
             primary_network.to_owned(),
             bollard::models::EndpointSettings {
-                aliases: Some(vec![job.app_name.clone(), service_name.to_owned()]),
+                aliases: Some(aliases),
                 ..Default::default()
             },
         );
     }
-    let networking_config =
-        bollard::models::NetworkingConfig { endpoints_config: Some(endpoints_config) };
+    let networking_config = (!endpoints_config.is_empty())
+        .then_some(bollard::models::NetworkingConfig { endpoints_config: Some(endpoints_config) });
 
     let stop_timeout = app
         .stop_grace_period_swarm
@@ -3815,11 +4156,17 @@ fn build_standalone_container_body(
         labels: Some(labels),
         entrypoint: parsed_command,
         cmd: parsed_args,
+        user: ro.user.clone(),
+        working_dir: ro.workdir.clone(),
+        hostname: ro.hostname.clone(),
+        stop_signal: ro.stop_signal.clone(),
+        tty: ro.tty,
+        open_stdin: ro.open_stdin,
         exposed_ports: (!exposed_ports.is_empty()).then_some(exposed_ports),
         healthcheck,
         stop_timeout,
         host_config: Some(host_config),
-        networking_config: Some(networking_config),
+        networking_config,
         ..Default::default()
     }
 }
@@ -4076,6 +4423,17 @@ async fn deploy_standalone_container(
         app.preview_wildcard.as_deref(),
     );
 
+    let allow_privileged = load_allow_privileged_container_options(db).await;
+    let validated_options = oxploy_domain::container_options::validate_container_options_for_runtime(
+        RuntimeTarget::Standalone,
+        &app_container_options(app),
+        allow_privileged,
+    )
+    .map_err(|errs| {
+        let joined = errs.into_iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ");
+        JobError::DeployFailed(format!("invalid standalone container options: {joined}"))
+    })?;
+
     let body = build_standalone_container_body(
         app,
         service_name,
@@ -4087,6 +4445,7 @@ async fn deploy_standalone_container(
         mounts,
         &published_ports,
         traefik_labels,
+        &validated_options,
     );
     let has_healthcheck = body.healthcheck.is_some();
     let readiness_timeout_secs = body.healthcheck.as_ref().map_or(
@@ -4102,13 +4461,37 @@ async fn deploy_standalone_container(
     );
     let log_path = Some(job.log_path.clone());
 
-    let short_deploy: String = job
-        .deployment_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(12)
-        .collect();
-    let container_name = format!("{service_name}-{short_deploy}");
+    let consistent_name = validated_options.is_consistent_container_name_enabled;
+    let container_name = if consistent_name {
+        validated_options
+            .custom_container_name
+            .clone()
+            .unwrap_or_else(|| service_name.to_owned())
+    } else {
+        let short_deploy: String = job
+            .deployment_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(12)
+            .collect();
+        format!("{service_name}-{short_deploy}")
+    };
+
+    if consistent_name {
+        append_log(
+            &log_path,
+            &format!(
+                "[standalone] consistent container name enabled ({container_name}); stopping existing container(s) before replacement"
+            ),
+        )
+        .await;
+        remove_old_standalone_containers(docker, &job.app_name, "", &log_path).await;
+        let _ = docker.stop_container(&container_name, Some(10)).await;
+        let _ = docker.remove_container(&container_name, true).await;
+    } else {
+        // Remove any stale container with the exact same deployment name before creating.
+        let _ = docker.remove_container(&container_name, true).await;
+    }
 
     append_log(
         &log_path,
@@ -4116,25 +4499,32 @@ async fn deploy_standalone_container(
     )
     .await;
 
-    // Remove any stale container with the exact same deployment name before creating.
-    let _ = docker.remove_container(&container_name, true).await;
-
     let new_container_id = docker
         .create_and_start_container_body(&container_name, body)
         .await
         .map_err(JobError::Infra)?;
 
+    let uses_isolated_network_mode =
+        matches!(validated_options.run_options.network_mode.as_deref(), Some("host" | "none"));
+
     // Attach any extra networks beyond the primary target network.
-    for net in &networks {
-        if let Some(target) = net.target.as_deref()
-            && target != primary_network
-        {
-            ensure_standalone_network(docker, target).await;
-            let aliases = net.aliases.clone().unwrap_or_default();
-            if let Err(e) =
-                docker.connect_container_to_network(target, &new_container_id, aliases).await
+    if !uses_isolated_network_mode {
+        for net in &networks {
+            if let Some(target) = net.target.as_deref()
+                && target != primary_network
             {
-                warn!(network = %target, error = %e, "failed to connect standalone container to extra network");
+                ensure_standalone_network(docker, target).await;
+                let mut aliases = net.aliases.clone().unwrap_or_default();
+                for alias in &validated_options.custom_network_aliases {
+                    if !aliases.iter().any(|existing| existing == alias) {
+                        aliases.push(alias.clone());
+                    }
+                }
+                if let Err(e) =
+                    docker.connect_container_to_network(target, &new_container_id, aliases).await
+                {
+                    warn!(network = %target, error = %e, "failed to connect standalone container to extra network");
+                }
             }
         }
     }

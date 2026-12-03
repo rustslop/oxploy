@@ -1186,6 +1186,7 @@ pub async fn create_web_server_settings(
         traefik_dashboard: Set(false),
         instance_timezone: Set(None),
         deployment_queue_limit: Set(25),
+        allow_privileged_container_options: Set(false),
     };
     model.insert(db).await
 }

@@ -152,6 +152,22 @@ pub struct Model {
     pub health_check_timeout: i32,
     pub health_check_retries: i32,
     pub health_check_start_period: i32,
+    /// Remaining container options (P04.S06: RUN-008, RUN-026..RUN-031).
+    pub limits_memory_swap: Option<String>,
+    pub limits_memory_swappiness: Option<i32>,
+    pub limits_cpuset: Option<String>,
+    pub limits_cpu_shares: Option<i32>,
+    pub custom_docker_run_options: Option<String>,
+    pub custom_labels: Option<Json>,
+    pub custom_network_aliases: Option<Json>,
+    pub gpu_enabled: bool,
+    pub gpu_driver: Option<String>,
+    pub gpu_count: Option<String>,
+    pub gpu_device_ids: Option<Json>,
+    pub gpu_options: Option<String>,
+    pub container_runtime: Option<String>,
+    pub is_consistent_container_name_enabled: bool,
+    pub custom_container_name: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

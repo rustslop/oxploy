@@ -51,6 +51,8 @@ pub struct Model {
     pub jump_server_id: Option<String>,
     /// Container runtime target for this server: `"swarm"` (default) or `"standalone"` (D-07, RUN-022).
     pub runtime_target: String,
+    /// Whether the Sysbox OCI runtime (`sysbox-runc`) is installed on this server (RUN-030).
+    pub sysbox_installed: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

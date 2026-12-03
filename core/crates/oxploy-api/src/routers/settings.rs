@@ -28,6 +28,10 @@ pub struct SettingsResponse {
     /// Instance timezone (IANA name) used by cron and display; defaults to
     /// UTC when unset (PLT-019).
     pub instance_timezone: String,
+    /// Explicit admin opt-in allowing privileged custom Docker run options such
+    /// as `--privileged`, `--device`, host namespaces, or dangerous capabilities
+    /// (RUN-026).
+    pub allow_privileged_container_options: bool,
 }
 
 /// Request body for updating platform settings.
@@ -56,6 +60,11 @@ pub struct UpdateSettingsRequest {
     /// IANA database so an invalid name is rejected, never stored (PLT-019).
     #[garde(skip)]
     pub instance_timezone: Option<String>,
+    /// Explicit admin opt-in allowing privileged custom Docker run options such
+    /// as `--privileged` (RUN-026).
+    #[garde(skip)]
+    #[serde(alias = "allow_privileged_containers")]
+    pub allow_privileged_container_options: Option<bool>,
 }
 
 /// Get platform settings.
@@ -79,6 +88,7 @@ pub async fn get_settings(
             enable_docker_cleanup: m.enable_docker_cleanup,
             traefik_dashboard: Some(m.traefik_dashboard),
             instance_timezone: effective_instance_timezone(m.instance_timezone.as_deref()),
+            allow_privileged_container_options: m.allow_privileged_container_options,
         })),
         None => Ok(Json(SettingsResponse {
             server_ip: None,
@@ -88,6 +98,7 @@ pub async fn get_settings(
             enable_docker_cleanup: false,
             traefik_dashboard: None,
             instance_timezone: oxploy_jobs::timezone::DEFAULT_INSTANCE_TIMEZONE.to_owned(),
+            allow_privileged_container_options: false,
         })),
     }
 }
@@ -167,6 +178,9 @@ pub async fn update_settings(
     if let Some(instance_timezone) = instance_timezone {
         active.instance_timezone = Set(Some(instance_timezone));
     }
+    if let Some(allow_privileged) = body.allow_privileged_container_options {
+        active.allow_privileged_container_options = Set(allow_privileged);
+    }
 
     let updated = if creating {
         use sea_orm::ActiveModelTrait;
@@ -194,6 +208,7 @@ pub async fn update_settings(
         enable_docker_cleanup: updated.enable_docker_cleanup,
         traefik_dashboard: Some(updated.traefik_dashboard),
         instance_timezone: effective_instance_timezone(updated.instance_timezone.as_deref()),
+        allow_privileged_container_options: updated.allow_privileged_container_options,
     }))
 }
 
@@ -1989,6 +2004,7 @@ mod tests {
             enable_docker_cleanup: true,
             traefik_dashboard: Some(true),
             instance_timezone: "Asia/Tokyo".to_string(),
+            allow_privileged_container_options: false,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["server_ip"], "192.168.1.1");
@@ -2009,6 +2025,7 @@ mod tests {
             enable_docker_cleanup: false,
             traefik_dashboard: None,
             instance_timezone: "UTC".to_string(),
+            allow_privileged_container_options: false,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert!(json["server_ip"].is_null());

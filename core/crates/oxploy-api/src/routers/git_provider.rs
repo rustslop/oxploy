@@ -410,6 +410,11 @@ pub(crate) async fn spawn_matching_previews(
             replicas: 1,
             enable_submodules: app.enable_submodules,
             clean_cache: app.clean_cache,
+            git_lfs_enabled: app.git_lfs_enabled,
+            git_shallow_clone_enabled: app.git_shallow_clone_enabled,
+            // A preview builds the head of the pull request branch, not the
+            // commit the application is pinned to.
+            git_commit_sha: None,
             app_name: subdomain.clone(),
             server_id: app.server_id.clone(),
             network_id: None,

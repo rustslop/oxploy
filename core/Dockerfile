@@ -169,9 +169,13 @@ ARG PACK_SHA_ARM64
 #   tini     — init process for zombie reaping (HEALTHCHECK children etc.)
 #   git-lfs  — LFS repos cloned by build jobs
 #   curl     — HEALTHCHECK + entrypoint probes
+#   git, openssh-client — the git CLI clones Git LFS repositories (P05.S05), and
+#   needs ssh for an SSH remote. git comes with git-lfs as a dependency; it is
+#   named here because the jobs call it.
 # (upstream Dockerfile parity)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl tini git-lfs \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl tini git git-lfs openssh-client \
     && rm -rf /var/lib/apt/lists/* \
     && git lfs install --skip-repo || true
 

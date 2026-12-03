@@ -62,7 +62,8 @@ use oxploy_infra::docker::DockerClient;
 use oxploy_infra::docker::swarm_service_name;
 use oxploy_infra::error::InfraError;
 use oxploy_infra::git::{
-    GitAuth, apply_patches, apply_patches_for_compose, clone_repo_with_options,
+    CloneOptions, GitAuth, apply_patches, apply_patches_for_compose, clone_repo_with_options,
+    clone_repository,
 };
 use oxploy_infra::process::ProcessExecutor;
 use oxploy_infra::server::{FileApi, ServerContext, build_and_target_servers_differ};
@@ -2432,11 +2433,18 @@ async fn clone_and_prepare(
         password: job.git_token.clone(),
     };
 
-    let branch = job.branch.clone();
-    let enable_submodules = job.enable_submodules;
+    // What the clone does beyond a plain one, for the deploy log (P05.S05).
+    let clone_notes = clone_notes(job);
+    let clone_options = CloneOptions {
+        branch: job.branch.clone(),
+        enable_submodules: job.enable_submodules,
+        shallow: job.git_shallow_clone_enabled,
+        git_lfs_enabled: job.git_lfs_enabled,
+        commit_sha: job.git_commit_sha.clone(),
+    };
     let clone_dir = build_dir.clone();
     let joined = tokio::task::spawn_blocking(move || {
-        clone_repo_with_options(&repo_url, &clone_dir, &auth, branch.as_deref(), enable_submodules)
+        clone_repository(&repo_url, &clone_dir, &auth, &clone_options)
     })
     .await
     .map_err(|e| JobError::Other(format!("clone task join error: {e}")))?;
@@ -2468,10 +2476,33 @@ async fn clone_and_prepare(
         commit = ?clone_result.commit_sha,
         "cloned repository"
     );
+    if !clone_notes.is_empty() {
+        append_log(
+            &Some(job.log_path.clone()),
+            &format!("Cloned {} ({clone_notes})", clone_result.default_branch),
+        )
+        .await;
+    }
 
     // If a build path is specified, use that subdirectory
     let resolved_dir = resolve_build_dir(&build_dir, job.build_path.as_deref())?;
     Ok(PreparedSource { build_dir: resolved_dir, commit_sha: clone_result.commit_sha })
+}
+
+/// How the job's clone differs from a plain full clone, as a list for the
+/// deploy log: `shallow`, `Git LFS` and the pinned `commit` (P05.S05).
+fn clone_notes(job: &DeployJob) -> String {
+    let mut notes = Vec::new();
+    if job.git_shallow_clone_enabled {
+        notes.push("shallow".to_owned());
+    }
+    if job.git_lfs_enabled {
+        notes.push("Git LFS".to_owned());
+    }
+    if let Some(sha) = &job.git_commit_sha {
+        notes.push(format!("commit {sha}"));
+    }
+    notes.join(", ")
 }
 
 /// Build a git URL from the job's repository, owner, and source type.
@@ -5231,6 +5262,9 @@ mod tests {
             replicas: 1,
             enable_submodules: false,
             clean_cache: None,
+            git_lfs_enabled: false,
+            git_shallow_clone_enabled: false,
+            git_commit_sha: None,
             app_name: "test-app".to_owned(),
             server_id: None,
             network_id: None,

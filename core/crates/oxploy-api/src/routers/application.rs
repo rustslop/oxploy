@@ -653,12 +653,17 @@ fn validate_nullable_build_option<F>(
     validator: F,
 ) -> Result<NullablePatch<String>, ApiError>
 where
-    F: FnOnce(&str) -> Result<Option<String>, oxploy_domain::build_options::BuildOptionValidationError>,
+    F: FnOnce(
+        &str,
+    )
+        -> Result<Option<String>, oxploy_domain::build_options::BuildOptionValidationError>,
 {
     match patch {
         NullablePatch::Unchanged => Ok(NullablePatch::Unchanged),
         NullablePatch::Set(None) => Ok(NullablePatch::Set(None)),
-        NullablePatch::Set(Some(raw)) => Ok(NullablePatch::Set(validator(&raw).map_err(build_opt_err)?)),
+        NullablePatch::Set(Some(raw)) => {
+            Ok(NullablePatch::Set(validator(&raw).map_err(build_opt_err)?))
+        }
     }
 }
 
@@ -3888,16 +3893,15 @@ pub async fn save_dockerfile_provider(
     Json(body): Json<SaveDockerfileProviderRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
-    let validated = oxploy_domain::build_options::validate_dockerfile_content(
-        &body.dockerfile_content,
-    )
-    .map_err(build_opt_err)?
-    .ok_or_else(|| {
-        super::field_validation_error(
-            "dockerfile_content",
-            "dockerfile_content must not be empty".to_owned(),
-        )
-    })?;
+    let validated =
+        oxploy_domain::build_options::validate_dockerfile_content(&body.dockerfile_content)
+            .map_err(build_opt_err)?
+            .ok_or_else(|| {
+                super::field_validation_error(
+                    "dockerfile_content",
+                    "dockerfile_content must not be empty".to_owned(),
+                )
+            })?;
 
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?

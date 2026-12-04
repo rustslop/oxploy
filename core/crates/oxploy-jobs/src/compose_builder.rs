@@ -279,6 +279,116 @@ pub fn default_compose_args(
     args
 }
 
+/// `docker` CLI argument vector for the start of a compose deploy that has
+/// its own build command (CMP-012): [`default_compose_args`] without
+/// `--build`.
+///
+/// The custom build command already made the images, with the flags it chose.
+/// A `--build` on the start would build again from the compose file alone and
+/// so replace an image that was built with other arguments or no cache. A
+/// Swarm stack deploy never builds and is returned as it is.
+#[must_use]
+pub fn default_start_args_after_build(
+    app_name: &str,
+    compose_file_rel: &str,
+    compose_type: &str,
+    env_file: Option<&str>,
+) -> Vec<String> {
+    let mut args = default_compose_args(app_name, compose_file_rel, compose_type, env_file);
+    if compose_type != "stack" {
+        args.retain(|arg| arg != "--build");
+    }
+    args
+}
+
+/// `docker` CLI argument vector that tears down a standalone compose project
+/// with its volumes, ahead of a fresh-volumes deploy (CMP-011).
+///
+/// It carries the same `-p`, `--env-file` and `-f` flags as
+/// [`default_compose_args`], so the teardown reads the very file the deploy
+/// then starts, and `--remove-orphans`, as the start does.
+#[must_use]
+pub fn fresh_volumes_args(
+    app_name: &str,
+    compose_file_rel: &str,
+    env_file: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec!["compose".to_owned(), "-p".to_owned(), app_name.to_owned()];
+    if let Some(env_file) = env_file {
+        args.push("--env-file".to_owned());
+        args.push(env_file.to_owned());
+    }
+    args.extend([
+        "-f".to_owned(),
+        compose_file_rel.to_owned(),
+        "down".to_owned(),
+        "--volumes".to_owned(),
+        "--remove-orphans".to_owned(),
+    ]);
+    args
+}
+
+// ---------------------------------------------------------------------------
+// Raw mode (CMP-013)
+// ---------------------------------------------------------------------------
+
+/// An option of a compose that raw mode cannot honor: the request field that
+/// sets it, and why the two do not go together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawModeConflict {
+    /// The API field that sets the option.
+    pub field: &'static str,
+    /// Why raw mode and the option cannot both be on.
+    pub reason: String,
+}
+
+/// The options of a compose that do nothing under raw mode.
+///
+/// Raw mode writes the compose file as it was given, so nothing may be
+/// suffixed, labelled or attached. An option that would do one of those is
+/// not skipped quietly: the API answers 422 with each entry, and a deploy
+/// stops on the first. Empty when raw mode is off, or when nothing conflicts.
+/// The arguments are the compose's `rawMode`, `randomize`,
+/// `isolatedDeployment` and `networkId` as they would stand after the change.
+#[must_use]
+pub fn raw_mode_conflicts(
+    raw_mode: bool,
+    randomize: bool,
+    isolated_deployment: bool,
+    network_id: Option<&str>,
+) -> Vec<RawModeConflict> {
+    if !raw_mode {
+        return Vec::new();
+    }
+    let mut conflicts = Vec::new();
+    if randomize {
+        conflicts.push(RawModeConflict {
+            field: "randomize",
+            reason: "raw mode deploys the compose file unchanged, so it cannot suffix service, \
+                     volume and network names; turn raw mode or randomize off"
+                .to_owned(),
+        });
+    }
+    if isolated_deployment {
+        conflicts.push(RawModeConflict {
+            field: "isolated_deployment",
+            reason: "raw mode deploys the compose file unchanged and leaves every network to \
+                     it, so there is no isolated network to create or connect the proxy to; \
+                     turn raw mode or isolated deployment off"
+                .to_owned(),
+        });
+    }
+    if network_id.is_some_and(|id| !id.trim().is_empty()) {
+        conflicts.push(RawModeConflict {
+            field: "network_id",
+            reason: "raw mode attaches no deploy-target network to the services and connects \
+                     no proxy to one; clear network_id or turn raw mode off"
+                .to_owned(),
+        });
+    }
+    conflicts
+}
+
 // ---------------------------------------------------------------------------
 // Domain label creation (task 2)
 // ---------------------------------------------------------------------------

@@ -1113,22 +1113,28 @@ async fn run_application_deploy_with_contexts(
 /// 1. Stamp the deployment's server scope (concurrency is enforced by `queue::claim`).
 /// 2. Resolve the compose source: clone the git repository for repo sources
 ///    (with patches applied to the compose file), or use the stored raw YAML.
-/// 3. Apply the randomization suffix (isolated deployments randomize with the
+/// 3. Refuse what this deploy cannot do as asked, before a file is written: a
+///    raw-mode compose with an option raw mode cannot honor, fresh volumes on
+///    a Swarm stack, or fresh volumes without the request's confirmation.
+/// 4. Apply the randomization suffix (isolated deployments randomize with the
 ///    suffix or app name instead of the plain suffix).
-/// 4. Inject Traefik domain labels and network attachments from the domain /
-///    `serviceNetworks` tables.
-/// 5. Write the merged compose file and (optionally) the `.env` file into
+/// 5. Inject Traefik domain labels and network attachments from the domain /
+///    `serviceNetworks` tables. Raw mode (CMP-013) does none of 4 and 5: the
+///    source is written as it came, and the proxy is the user's job.
+/// 6. Write the merged compose file and (optionally) the `.env` file into
 ///    `/etc/oxploy/compose/{app_name}/code`.
-/// 6. Ensure the isolated network exists when the deployment is isolated.
-/// 7. Optionally tear down volumes (`freshVolumes`).
-/// 8. Deploy via the sanitized custom command or the default `docker
+/// 7. Ensure the isolated network exists when the deployment is isolated.
+/// 8. Run the custom build command (CMP-012), sanitized like the start command.
+/// 9. Tear down volumes (`freshVolumes`, CMP-011) when the job says so twice.
+/// 10. Deploy via the sanitized custom command or the default `docker
 ///    compose/stack` invocation, streaming output into the deploy log.
 ///
-/// A cancel request is honoured until step 8 begins: the deploy then ends
-/// with [`JobError::Cancelled`], before anything of the running version is
-/// replaced. Step 8 itself, which builds images and recreates containers, is
-/// never interrupted: a `compose up` stopped half way leaves the service half
-/// deployed.
+/// A cancel request is honoured until step 8 begins, and again between a build
+/// that ran and step 9: the deploy then ends with [`JobError::Cancelled`],
+/// before anything of the running version is replaced. Steps 9 and 10, which
+/// delete volumes, build images and recreate containers, are never interrupted:
+/// a `compose up` stopped half way leaves the service half deployed, and a
+/// stop between `down --volumes` and `up` leaves it down with its data gone.
 #[instrument(skip(db, cancel), fields(
     deployment_id = %job.deployment_id,
     compose_id = %job.compose_id,
@@ -1237,8 +1243,42 @@ async fn run_compose_deploy_inner(
         resolve_compose_source(db, &compose, &compose_dir, &job.deployment_id, cancel).await?;
     cancel.check()?;
 
-    // 4. Parse compose YAML
-    let mut spec: ComposeSpecification = parse_compose(&source_yaml)?;
+    // 3. Refuse what cannot be done as asked, before a file is written.
+    if let Some(conflict) = crate::compose_builder::raw_mode_conflicts(
+        compose.raw_mode,
+        compose.randomize,
+        compose.isolated_deployment,
+        compose.network_id.as_deref(),
+    )
+    .first()
+    {
+        return Err(JobError::DeployFailed(format!(
+            "raw mode deploys the compose file unchanged, which \"{}\" contradicts: {}",
+            conflict.field, conflict.reason
+        )));
+    }
+    if job.fresh_volumes {
+        if !job.fresh_volumes_confirmed {
+            return Err(JobError::DeployFailed(
+                "fresh volumes was asked for without its confirmation: a deploy tears volumes \
+                 down only when the request says so (confirm_fresh_volumes)"
+                    .to_owned(),
+            ));
+        }
+        if is_stack {
+            return Err(JobError::DeployFailed(
+                "fresh volumes cannot run for a Swarm stack: `docker stack` has no \
+                 `down --volumes`"
+                    .to_owned(),
+            ));
+        }
+    }
+    let raw_mode = compose.raw_mode;
+
+    // 4. Parse compose YAML. Raw mode does not: a file `ComposeSpecification`
+    // cannot read still deploys as written, and Docker is the judge of it.
+    let mut spec: Option<ComposeSpecification> =
+        if raw_mode { None } else { Some(parse_compose(&source_yaml)?) };
 
     // 5. Randomization: isolated deployments use suffix-or-app-name as the
     // randomization key (upstream randomizeDeployableSpecificationFile).
@@ -1253,32 +1293,50 @@ async fn run_compose_deploy_inner(
     } else {
         suffix.clone()
     };
-    if !randomization_key.is_empty() {
-        apply_suffix(&mut spec, &randomization_key);
+    if let Some(spec) = spec.as_mut()
+        && !randomization_key.is_empty()
+    {
+        apply_suffix(spec, &randomization_key);
         info!(key = %randomization_key, "applied compose randomization suffix");
     }
 
     // 6. Domain label injection + service networks + target network (RUN-024).
+    // Raw mode injects nothing: the file routes its own traffic, and the
+    // domain rows are only counted, so the log says they were left out.
     let domains = load_compose_domains(db, &job.compose_id).await?;
-    let service_networks = resolve_service_networks(db, &compose.service_networks).await?;
     let target_network = resolve_target_network_for_server(
         db,
         compose.network_id.as_deref(),
         server_ctx.server_id(),
     )
     .await?;
-    crate::compose_builder::add_domains_to_compose(
-        &mut spec,
-        &job.app_name,
-        &domains,
-        &crate::compose_builder::DomainInjectionOptions {
-            compose_type: compose_type_str.to_owned(),
-            isolated: job.isolated_deployment,
-            isolated_network: randomization_key.clone(),
-            service_networks,
-            target_network: target_network.is_custom.then(|| target_network.name.clone()),
-        },
-    )?;
+    if let Some(spec) = spec.as_mut() {
+        let service_networks = resolve_service_networks(db, &compose.service_networks).await?;
+        crate::compose_builder::add_domains_to_compose(
+            spec,
+            &job.app_name,
+            &domains,
+            &crate::compose_builder::DomainInjectionOptions {
+                compose_type: compose_type_str.to_owned(),
+                isolated: job.isolated_deployment,
+                isolated_network: randomization_key.clone(),
+                service_networks,
+                target_network: target_network.is_custom.then(|| target_network.name.clone()),
+            },
+        )?;
+    } else {
+        let skipped = domains.iter().filter(|d| d.enabled).count();
+        if skipped > 0 {
+            append_log(
+                &Some(job.log_path.clone()),
+                &format!(
+                    "Raw mode: {skipped} domain row(s) of this compose are not injected; the \
+                     compose file routes its own traffic"
+                ),
+            )
+            .await;
+        }
+    }
 
     // 7. Write the merged compose file, materialize file mounts, and write
     // the .env file (task 4). `composePath` is user-controlled — re-check it
@@ -1286,7 +1344,11 @@ async fn run_compose_deploy_inner(
     // compose code dir (judge compose-templates round 10, finding 1).
     crate::compose_builder::ensure_relative_path(&compose_file_rel)?;
     tokio::fs::create_dir_all(&compose_dir).await.map_err(JobError::Io)?;
-    let compose_yaml = serialize_compose(&spec)?;
+    let compose_yaml = match &spec {
+        Some(spec) => serialize_compose(spec)?,
+        // Raw mode: the bytes that came in are the bytes that deploy.
+        None => source_yaml.clone(),
+    };
     let compose_file_path = compose_dir.join(&compose_file_rel);
     if let Some(parent) = compose_file_path.parent() {
         tokio::fs::create_dir_all(parent).await.map_err(JobError::Io)?;
@@ -1321,52 +1383,93 @@ async fn run_compose_deploy_inner(
 
     // 8. Isolated deployment network (task 6) or named deploy-target network (RUN-024):
     // ensure the network exists and connect the server's reverse proxy to it.
-    if job.isolated_deployment {
-        ensure_isolated_network(docker, &randomization_key, is_stack).await;
-        connect_traefik_to_network(&server_ctx, &randomization_key).await;
-    } else if target_network.is_custom {
-        let driver = if is_stack { "overlay" } else { target_network.driver.unwrap_or("bridge") };
-        if let Err(e) = docker
-            .ensure_network(
-                &target_network.name,
-                driver,
-                target_network.internal,
-                target_network.attachable || is_stack,
-            )
-            .await
-        {
-            warn!(network = %target_network.name, error = %e, "failed to ensure compose target network");
+    // Raw mode creates and connects nothing.
+    if !raw_mode {
+        if job.isolated_deployment {
+            ensure_isolated_network(docker, &randomization_key, is_stack).await;
+            connect_traefik_to_network(&server_ctx, &randomization_key).await;
+        } else if target_network.is_custom {
+            let driver =
+                if is_stack { "overlay" } else { target_network.driver.unwrap_or("bridge") };
+            if let Err(e) = docker
+                .ensure_network(
+                    &target_network.name,
+                    driver,
+                    target_network.internal,
+                    target_network.attachable || is_stack,
+                )
+                .await
+            {
+                warn!(network = %target_network.name, error = %e, "failed to ensure compose target network");
+            }
+            docker.connect_proxy_containers_to_network(&target_network.name).await;
         }
-        docker.connect_proxy_containers_to_network(&target_network.name).await;
     }
 
-    // 9. Fresh volumes (task 8): down --volumes before up (best-effort).
-    if job.fresh_volumes && !is_stack {
-        append_log(&Some(job.log_path.clone()), "Tearing down volumes (fresh deploy)").await;
-        let _ = run_docker_args(
+    // The last point a cancel request is honoured before images are built.
+    // A build only makes images, so the running version stays as it is.
+    cancel.check()?;
+
+    // 9. Custom build command (CMP-012): sanitized like the start command,
+    // and run before anything of the running stack is touched, so a failed
+    // build leaves it running.
+    if !compose.build_command.is_empty() {
+        let sanitized = crate::compose_builder::sanitize_command(&compose.build_command)?;
+        append_log(
+            &Some(job.log_path.clone()),
+            &format!("Running custom compose build command: docker {sanitized}"),
+        )
+        .await;
+        for args in crate::compose_builder::command_to_invocations(&sanitized) {
+            run_docker_args(&server_ctx, &args, Some(&compose_dir), &job.log_path).await?;
+        }
+        // A cancel that came in during the build is honoured here: the next
+        // steps delete volumes and replace the running version.
+        cancel.check()?;
+    }
+
+    // 10. Fresh volumes (CMP-011): `down --volumes` on the file that is about
+    // to deploy. A teardown that fails fails the deploy: going on would
+    // report a fresh deploy over the old data. The request's confirmation
+    // and the standalone type were checked at step 3.
+    if job.fresh_volumes {
+        append_log(
+            &Some(job.log_path.clone()),
+            &format!("Tearing down the volumes of {compose_file_rel} (fresh deploy)"),
+        )
+        .await;
+        run_docker_args(
             &server_ctx,
-            &["compose", "-p", &job.app_name, "down", "--volumes"]
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect::<Vec<_>>(),
+            &crate::compose_builder::fresh_volumes_args(
+                &job.app_name,
+                &compose_file_rel,
+                env_file_rel.as_deref(),
+            ),
             Some(&compose_dir),
             &job.log_path,
         )
-        .await;
+        .await?;
     }
 
-    // The last point a cancel request is honoured. Step 10 replaces the
-    // running version and is never interrupted.
-    cancel.check()?;
-
-    // 10. Deploy: custom command (task 5) or default invocation.
+    // 11. Deploy: custom command (task 5) or default invocation. After a
+    // custom build command the default start does not build again.
     let invocations: Vec<Vec<String>> = if compose.command.is_empty() {
-        vec![crate::compose_builder::default_compose_args(
-            &job.app_name,
-            &compose_file_rel,
-            compose_type_str,
-            env_file_rel.as_deref(),
-        )]
+        let args = if compose.build_command.is_empty() {
+            crate::compose_builder::default_compose_args(
+                &job.app_name,
+                &compose_file_rel,
+                compose_type_str,
+                env_file_rel.as_deref(),
+            )
+        } else {
+            crate::compose_builder::default_start_args_after_build(
+                &job.app_name,
+                &compose_file_rel,
+                compose_type_str,
+                env_file_rel.as_deref(),
+            )
+        };
+        vec![args]
     } else {
         let sanitized = crate::compose_builder::sanitize_command(&compose.command)?;
         append_log(
@@ -1381,12 +1484,22 @@ async fn run_compose_deploy_inner(
         run_docker_args(&server_ctx, &args, Some(&compose_dir), &job.log_path).await?;
     }
 
-    // Count services for the result
-    let service_count = spec.services.as_ref().map_or(0, |s| s.len());
+    // Count services for the result. Raw mode did not parse the file, so the
+    // count is read only when the file happens to parse.
+    let parsed_services = spec.as_ref().map_or_else(
+        || parse_compose(&source_yaml).ok().and_then(|s| s.services).map(|services| services.len()),
+        |spec| spec.services.as_ref().map(|services| services.len()),
+    );
+    let service_count = parsed_services.unwrap_or(0);
+    let services_note = match (parsed_services, raw_mode) {
+        (Some(count), false) => format!("{count} services"),
+        (Some(count), true) => format!("raw mode, {count} services"),
+        (None, _) => "raw mode, service count not read".to_owned(),
+    };
 
     append_log(
         &Some(job.log_path.clone()),
-        &format!("Compose deployment completed ({service_count} services)"),
+        &format!("Compose deployment completed ({services_note})"),
     )
     .await;
 

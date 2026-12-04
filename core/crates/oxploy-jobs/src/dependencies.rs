@@ -302,6 +302,7 @@ async fn queue_compose(
         server_id: compose.server_id.clone(),
         log_path,
         fresh_volumes: false,
+        fresh_volumes_confirmed: false,
         data_dir: data_dir.to_owned(),
     };
     let new_job = NewJob::new(JobKind::ComposeDeploy, &job, job.server_id.as_deref(), actor)

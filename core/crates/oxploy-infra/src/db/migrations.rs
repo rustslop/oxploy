@@ -58,6 +58,7 @@ mod m20261204_000002_create_build;
 mod m20261204_000003_create_builder;
 mod m20261204_000004_create_cloud_builder_instance;
 mod m20261204_000005_create_ci_token;
+mod m20261204_000006_add_compose_build_command_and_raw_mode;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -117,6 +118,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261204_000003_create_builder::Migration),
             Box::new(m20261204_000004_create_cloud_builder_instance::Migration),
             Box::new(m20261204_000005_create_ci_token::Migration),
+            Box::new(m20261204_000006_add_compose_build_command_and_raw_mode::Migration),
         ]
     }
 }

@@ -654,13 +654,16 @@ pub async fn deploy_template(
         generate_compose_from_processed(&name, &processed)
     };
 
-    // Create the compose service in the database
+    // Create the compose service in the database. It holds the file Oxploy
+    // made from the template, so it is `raw` and its deploy deploys that file
+    // (CMP-030).
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         name.clone(),
         name.clone(),
         environment_id,
         compose_content,
+        oxploy_infra::db::entities::enums::SourceTypeCompose::Raw,
     )
     .await?;
 

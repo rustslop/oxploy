@@ -394,12 +394,20 @@ pub async fn create_compose(
             })?
     };
 
+    // The source type is stored as the row is made: the row never exists as
+    // GitHub-backed while the request meant another source.
+    let source_type = body
+        .compose_source_type
+        .as_deref()
+        .and_then(parse_source_type)
+        .unwrap_or(oxploy_infra::db::entities::enums::SourceTypeCompose::Github);
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),
         body.name.clone(), // app_name
         environment_id,
         body.compose_content.unwrap_or_default(),
+        source_type,
     )
     .await?;
 
@@ -419,13 +427,6 @@ pub async fn create_compose(
     }
     if let Some(ref repo_url) = body.repo_url {
         active.repository = Set(repo_url.split('/').last().map(|s| s.to_string()));
-    }
-    // Persist the git source fields (compose-templates task 1/11:
-    // `source_type` survives create so the deploy pipeline can clone).
-    if let Some(ref source) = body.compose_source_type
-        && let Some(parsed) = parse_source_type(source)
-    {
-        active.source_type = Set(parsed);
     }
     if let Some(repository) = body.repository {
         active.repository = Set(Some(repository));
@@ -3894,12 +3895,15 @@ pub async fn deploy_template(
         true,
     )?;
 
+    // The compose holds the file this request resolved, so it is `raw` and
+    // its deploy deploys that file: nothing is cloned (CMP-030).
     let mut compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),
         body.name,
         environment_id,
         resolved,
+        oxploy_infra::db::entities::enums::SourceTypeCompose::Raw,
     )
     .await?;
 
@@ -4073,12 +4077,15 @@ pub async fn import_compose(
         true,
     )?;
 
+    // The compose holds the imported file, so it is `raw` and its deploy
+    // deploys that file: nothing is cloned (CMP-030).
     let mut compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),
         body.name,
         environment_id,
         body.compose_content,
+        oxploy_infra::db::entities::enums::SourceTypeCompose::Raw,
     )
     .await?;
 

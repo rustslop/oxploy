@@ -637,15 +637,19 @@ pub async fn remove_application_server(
 
 /// Create a new compose service inside an environment.
 ///
-/// Defaults to GitHub source and Docker Compose type. Most fields are set to
-/// sensible empty/zero defaults.
-#[instrument(skip(db), fields(compose_name = %name, app_name = %app_name))]
+/// The caller names the source type, which is stored as the row is made. A
+/// compose that holds its file in Oxploy is `Raw`, and its deploy deploys the
+/// stored file; every other source type deploys a file of the repository it
+/// clones. Defaults to Docker Compose type. Most fields are set to sensible
+/// empty/zero defaults.
+#[instrument(skip(db), fields(compose_name = %name, app_name = %app_name, source_type = ?source_type))]
 pub async fn create_compose(
     db: &DatabaseConnection,
     name: String,
     app_name: String,
     environment_id: String,
     compose_file: String,
+    source_type: SourceTypeCompose,
 ) -> Result<compose::Model, DbErr> {
     let model = compose::ActiveModel {
         compose_id: Set(generate_id()),
@@ -655,7 +659,7 @@ pub async fn create_compose(
         env: Set(None),
         compose_file: Set(compose_file),
         refresh_token: Set(None),
-        source_type: Set(SourceTypeCompose::Github),
+        source_type: Set(source_type),
         compose_type: Set(ComposeType::DockerCompose),
         repository: Set(None),
         owner: Set(None),
@@ -2236,6 +2240,7 @@ mod test_support {
             "my-stack".into(),
             environment.environment_id.clone(),
             "version: '3'\nservices: {}".into(),
+            SourceTypeCompose::Github,
         )
         .await
         .expect("failed to create compose");

@@ -634,6 +634,53 @@ pub fn named_volumes(yaml: &str) -> Result<Vec<String>, JobError> {
     Ok(volumes.into_iter().collect())
 }
 
+/// Declare at the top level every named volume a service mounts that the file
+/// does not declare (CMP-026).
+///
+/// Returns the names declared, sorted. A bind path, an anonymous volume and a
+/// source a variable fills in are left alone.
+pub fn declare_implicit_volumes(spec: &mut ComposeSpecification) -> Vec<String> {
+    let Some(services) = spec.services.as_ref() else {
+        return Vec::new();
+    };
+    let undeclared: std::collections::BTreeSet<String> = services
+        .values()
+        .flat_map(|service| service.volumes.iter().flatten())
+        .filter_map(named_volume_source)
+        .filter(|source| {
+            !spec.volumes.as_ref().is_some_and(|volumes| volumes.contains_key(*source))
+        })
+        .map(str::to_owned)
+        .collect();
+    let declared: Vec<String> = undeclared.into_iter().collect();
+    let volumes = spec.volumes.get_or_insert_with(std::collections::HashMap::new);
+    for name in &declared {
+        volumes.entry(name.clone()).or_default();
+    }
+    declared
+}
+
+fn named_volume_source(mount: &serde_yaml::Value) -> Option<&str> {
+    let source = match mount {
+        serde_yaml::Value::String(text) => {
+            let text = text.trim();
+            if mount_source_is_path(text) {
+                return None;
+            }
+            text.split_once(':').map(|(source, _)| source.trim())?
+        }
+        serde_yaml::Value::Mapping(map) => {
+            let kind = map.get("type").and_then(serde_yaml::Value::as_str).unwrap_or_default();
+            if !kind.is_empty() && kind != "volume" {
+                return None;
+            }
+            map.get("source").and_then(serde_yaml::Value::as_str)?.trim()
+        }
+        _ => return None,
+    };
+    (!source.is_empty() && !mount_source_is_path(source) && !source.contains('$')).then_some(source)
+}
+
 // ---------------------------------------------------------------------------
 // Several compose files (CMP-017)
 // ---------------------------------------------------------------------------

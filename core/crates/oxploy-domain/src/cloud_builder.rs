@@ -145,18 +145,24 @@ pub struct BuilderDefinition<'a> {
     pub has_credentials: bool,
 }
 
+#[allow(clippy::expect_used)]
 static NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$").expect("regex literal is known-valid")
 });
+#[allow(clippy::expect_used)]
 static REGION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[a-z]{2}(-[a-z]+)+-[0-9]$").expect("regex literal is known-valid")
 });
+#[allow(clippy::expect_used)]
 static INSTANCE_TYPE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z0-9]+\.[a-z0-9]+$").expect("regex literal is known-valid"));
+#[allow(clippy::expect_used)]
 static RESOURCE_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z]+-[0-9a-f]{8,17}$").expect("regex literal is known-valid"));
+#[allow(clippy::expect_used)]
 static KEY_PAIR_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[!-~]{1,255}$").expect("regex literal is known-valid"));
+#[allow(clippy::expect_used)]
 static SSH_USER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[a-z_][a-z0-9_-]{0,31}$").expect("regex literal is known-valid")
 });
@@ -175,7 +181,7 @@ pub fn validate_builder(builder: &BuilderDefinition<'_>) -> Result<(), BuilderEr
     }
     match builder_type {
         BuilderType::Server => {
-            if server_id.map(str::trim).unwrap_or_default().is_empty() {
+            if server_id.map_or_default(str::trim).is_empty() {
                 return Err(BuilderError(
                     "server_id: a server builder needs the server it builds on".to_owned(),
                 ));
@@ -232,8 +238,7 @@ pub fn validate_builder(builder: &BuilderDefinition<'_>) -> Result<(), BuilderEr
                     "key_pair_name: must be 1 to 255 characters without spaces".to_owned(),
                 ));
             }
-            if aws.assign_public_ip
-                && aws.subnet_id.as_deref().map(str::trim).unwrap_or_default().is_empty()
+            if aws.assign_public_ip && aws.subnet_id.as_deref().map_or_default(str::trim).is_empty()
             {
                 return Err(BuilderError(
                     "subnet_id: assign_public_ip needs a subnet, as the address is given to the \

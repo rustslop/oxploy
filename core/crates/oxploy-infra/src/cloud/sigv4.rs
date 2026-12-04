@@ -17,7 +17,7 @@ const SIGNED_HEADERS: &str = "content-type;host;x-amz-content-sha256;x-amz-date"
 
 /// The headers a signed request carries besides its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SignedRequest {
+pub struct SignedRequest {
     /// `x-amz-date`.
     pub date: String,
     /// `x-amz-content-sha256`.
@@ -28,7 +28,7 @@ pub(crate) struct SignedRequest {
 
 /// The keys and the place a request is signed for.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct SigV4<'a> {
+pub struct SigV4<'a> {
     /// The access key id.
     pub access_key_id: &'a str,
     /// The secret access key.

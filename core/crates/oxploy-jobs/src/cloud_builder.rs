@@ -385,8 +385,8 @@ impl Drop for Ongoing {
             return;
         }
         self.ended = true;
-        let Ongoing { db, row, aws, provider, log, instance, ended: _ } = self;
-        let mut left = Ongoing {
+        let Self { db, row, aws, provider, log, instance, ended: _ } = self;
+        let mut left = Self {
             db: db.clone(),
             row: row.clone(),
             aws: aws.clone(),
@@ -489,14 +489,14 @@ impl CloudSession {
             &format!("Cloud instance {} is up at {}", instance.id, instance.address),
         )
         .await;
-        let connected = connect(
+        let connected = Box::pin(connect(
             db,
             &ongoing.aws,
             &instance,
             &ongoing.row.lease_id,
             ongoing.log.as_deref(),
             cancel,
-        )
+        ))
         .await;
         let server = match connected {
             Ok(server) => server,
@@ -576,18 +576,15 @@ pub async fn terminate_leftovers_with(
         if run_is_live(db, &row).await? {
             continue;
         }
-        let builder = match find_builder_by_id(db, &row.builder_id).await? {
-            Some(builder) => builder,
-            None => {
-                let message = format!(
-                    "builder \"{}\" no longer exists, so its instance {} cannot be asked to end: \
-                     end it in the cloud's console",
-                    row.builder_name,
-                    row.cloud_instance_id.as_deref().unwrap_or("of this run")
-                );
-                write(db, &row, row.status, Some(message)).await?;
-                continue;
-            }
+        let Some(builder) = find_builder_by_id(db, &row.builder_id).await? else {
+            let message = format!(
+                "builder \"{}\" no longer exists, so its instance {} cannot be asked to end: \
+                 end it in the cloud's console",
+                row.builder_name,
+                row.cloud_instance_id.as_deref().unwrap_or("of this run")
+            );
+            write(db, &row, row.status, Some(message)).await?;
+            continue;
         };
         let made = provider_for(&builder)
             .and_then(|provider| aws_settings_of(&builder).map(|aws| (provider, aws)));

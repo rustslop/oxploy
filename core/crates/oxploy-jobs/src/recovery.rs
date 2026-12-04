@@ -24,6 +24,11 @@
 //! job was put on the queue, or they were work that runs off the queue, such as
 //! a scheduled command.
 //!
+//! A cloud instance that a builder started for a run is terminated by
+//! [`crate::cloud_builder::terminate_leftovers`], at boot and in each sweep.
+//! The run that asked for it stopped with the server, or with its worker, and
+//! nothing else ends it.
+//!
 //! [`remove_unheld_clones`] runs in each sweep after [`recover_stale`]. A
 //! worker that died removes nothing, so what its deploy left under the temp
 //! dir stays there until the job's end is read there: once no job that names
@@ -98,6 +103,9 @@ pub struct Found {
     /// The `deployment` rows that were `running`, that no job names, and that
     /// are now `cancelled`.
     pub never_resumed: u64,
+    /// The cloud instances that a builder started for runs which no worker
+    /// holds, and that are now terminated.
+    pub cloud_instances_terminated: usize,
 }
 
 /// A held job whose heartbeat is missing or older than [`STALE_AFTER`]. The
@@ -235,6 +243,11 @@ pub async fn sweep(db: &DatabaseConnection) -> Result<Recovered, QueueError> {
         error!(error = %e, "what the deploys no worker runs left under the temp dir could not be looked for; it is looked for again");
     }
     crate::transfer::recover_interrupted_transfers(db, &recovered.failed).await;
+    // After recovery, so that the job of a worker that has just gone stale
+    // is read as no longer held, and its cloud instance is ended.
+    if let Err(e) = crate::cloud_builder::terminate_leftovers(db).await {
+        error!(error = %e, "the cloud instances that no run holds could not all be looked for; it is looked for again");
+    }
     notify_failed(db, &recovered.failed).await;
     Ok(recovered)
 }
@@ -539,7 +552,13 @@ pub async fn cancel_never_resumed(db: &DatabaseConnection) -> Result<u64, QueueE
 }
 
 /// What the server found when it started, and what it did with it: the jobs
-/// whose worker stopped, and the deployments that nothing can resume.
+/// whose worker stopped, the deployments that nothing can resume, and the
+/// cloud instances of the runs that stopped.
+///
+/// The instances are looked for after the jobs are recovered, so that a job
+/// put back on the queue is no longer held: nothing is live here, and every
+/// instance that is left is ended. A run of the job that follows starts its
+/// own.
 ///
 /// # Errors
 ///
@@ -548,5 +567,22 @@ pub async fn cancel_never_resumed(db: &DatabaseConnection) -> Result<u64, QueueE
 pub async fn at_boot(db: &DatabaseConnection) -> Result<Found, QueueError> {
     let jobs = recover_stale(db).await?;
     let never_resumed = cancel_never_resumed(db).await?;
-    Ok(Found { jobs, never_resumed })
+    let cloud_instances_terminated = end_leftover_cloud_instances(db).await;
+    Ok(Found { jobs, never_resumed, cloud_instances_terminated })
+}
+
+/// Terminate the cloud instances that belong to no live run, and say how
+/// many ended. A look that fails is logged: the next sweep makes it again.
+async fn end_leftover_cloud_instances(db: &DatabaseConnection) -> usize {
+    match crate::cloud_builder::terminate_leftovers(db).await {
+        Ok(ended) => ended,
+        Err(e) => {
+            warn!(
+                error = %e,
+                "the cloud instances that no run holds could not all be looked for; the next \
+                 sweep looks again"
+            );
+            0
+        }
+    }
 }

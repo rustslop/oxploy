@@ -8,6 +8,7 @@ pub mod build_resource;
 pub mod cancel;
 pub mod catchup;
 pub mod cleanup;
+pub mod cloud_builder;
 pub mod compose_builder;
 pub mod concurrency;
 pub mod db_deploy;

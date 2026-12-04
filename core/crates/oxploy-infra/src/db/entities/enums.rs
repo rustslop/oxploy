@@ -846,6 +846,96 @@ pub enum ServerTypeEnum {
     Build,
 }
 
+/// What a builder is (BLD-022, P05.S14).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "builder_type")]
+#[serde(rename_all = "snake_case")]
+pub enum BuilderTypeEnum {
+    /// A server Oxploy reaches over SSH.
+    #[sea_orm(string_value = "server")]
+    Server,
+    /// An EC2 instance that exists for one run of a build.
+    #[sea_orm(string_value = "aws")]
+    Aws,
+}
+
+/// What became of a cloud instance a builder started (BLD-022, P05.S14).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "cloud_instance_status")]
+#[serde(rename_all = "snake_case")]
+pub enum CloudInstanceStatus {
+    /// Asked for, and the provider has not answered yet.
+    #[sea_orm(string_value = "starting")]
+    Starting,
+    /// Started, and the run that asked for it has not ended.
+    #[sea_orm(string_value = "up")]
+    Up,
+    /// The run ended, and the provider has not confirmed the termination.
+    #[sea_orm(string_value = "terminating")]
+    Terminating,
+    /// Terminated, or gone before it was asked to.
+    #[sea_orm(string_value = "terminated")]
+    Terminated,
+}
+
+impl BuilderTypeEnum {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Aws => "aws",
+        }
+    }
+}
+
+impl fmt::Display for BuilderTypeEnum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl CloudInstanceStatus {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Up => "up",
+            Self::Terminating => "terminating",
+            Self::Terminated => "terminated",
+        }
+    }
+}
+
+impl fmt::Display for CloudInstanceStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Schedule type enum.
 #[derive(
     Debug,

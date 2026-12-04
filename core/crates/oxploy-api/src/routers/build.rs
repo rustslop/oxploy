@@ -24,10 +24,10 @@ use oxploy_domain::build_resource::{
 };
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::build;
-use oxploy_infra::db::entities::enums::JobKind;
+use oxploy_infra::db::entities::enums::{BuilderTypeEnum, JobKind};
 use oxploy_infra::db::services::core::{find_environment_by_id, generate_id};
 use oxploy_infra::db::services::infra::{
-    count_build_followers, find_build_by_id, find_builds, find_registry_by_id,
+    count_build_followers, find_build_by_id, find_builder_by_id, find_builds, find_registry_by_id,
 };
 use oxploy_jobs::build_resource::{self, BuildMonthlyStats, BuildVersion};
 use oxploy_jobs::job::BuildJob;
@@ -53,6 +53,9 @@ pub struct BuildResponse {
     pub environment_id: String,
     /// The server a run builds on; `None` is the one Oxploy runs on.
     pub build_server_id: Option<String>,
+    /// The builder a run builds on (BLD-022): a server, or a cloud instance
+    /// that exists for one run. Not set together with `build_server_id`.
+    pub builder_id: Option<String>,
     /// The registry the image is pushed to; `None` leaves it on the server
     /// that built it.
     pub registry_id: Option<String>,
@@ -83,6 +86,7 @@ impl From<build::Model> for BuildResponse {
             description: m.description,
             environment_id: m.environment_id,
             build_server_id: m.build_server_id,
+            builder_id: m.builder_id,
             registry_id: m.registry_id,
             image_name: m.image_name.clone(),
             config: serde_json::from_value(m.config.clone()).unwrap_or_default(),
@@ -111,6 +115,8 @@ pub struct CreateBuildRequest {
     /// The environment the build belongs to.
     pub environment_id: String,
     pub build_server_id: Option<String>,
+    /// The builder a run builds on, instead of `build_server_id`.
+    pub builder_id: Option<String>,
     pub registry_id: Option<String>,
     pub image_name: Option<String>,
     /// The source and the builder.
@@ -132,6 +138,8 @@ pub struct UpdateBuildRequest {
     pub description: Option<String>,
     #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
     pub build_server_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    pub builder_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
     pub registry_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
@@ -199,6 +207,52 @@ fn check(definition: &BuildDefinition<'_>) -> Result<(), ApiError> {
     })
 }
 
+/// A build names at most one place to build on, and its builder must be
+/// one that can run it: an AWS builder's instance is terminated after each
+/// run, so the build has to push its image to a registry.
+async fn builder_check(
+    state: &AppState,
+    build_server_id: Option<&str>,
+    builder_id: Option<&str>,
+    has_registry: bool,
+) -> Result<Option<BuilderTypeEnum>, ApiError> {
+    if let Some(builder_id) = builder_id {
+        if build_server_id.is_some() {
+            return Err(field_validation_error(
+                "builder_id",
+                "a build names either build_server_id or builder_id, not both".to_owned(),
+            ));
+        }
+        let builder = find_builder_by_id(&state.db, builder_id).await?.ok_or_else(|| {
+            field_validation_error("builder_id", format!("builder {builder_id} not found"))
+        })?;
+        if builder.builder_type == BuilderTypeEnum::Aws && !has_registry {
+            return Err(field_validation_error(
+                "registry_id",
+                "a build on an aws builder needs a registry: the instance is terminated after \
+                 each run, and nowhere else keeps the image"
+                    .to_owned(),
+            ));
+        }
+        return Ok(Some(builder.builder_type));
+    }
+    Ok(None)
+}
+
+/// The server a run of the build waits its turn on: the build's own, or a
+/// server builder's. An AWS builder's run has an instance of its own.
+async fn queue_server(state: &AppState, row: &build::Model) -> Result<Option<String>, ApiError> {
+    let Some(builder_id) = row.builder_id.as_deref() else {
+        return Ok(row.build_server_id.clone());
+    };
+    let builder =
+        find_builder_by_id(&state.db, builder_id).await?.ok_or_else(|| not_found(builder_id))?;
+    if builder.builder_type == BuilderTypeEnum::Server {
+        return Ok(Some(oxploy_jobs::cloud_builder::server_of(&builder).map_err(job_error)?));
+    }
+    Ok(None)
+}
+
 async fn registry_exists(state: &AppState, registry_id: Option<&str>) -> Result<(), ApiError> {
     if let Some(registry_id) = registry_id
         && find_registry_by_id(&state.db, registry_id).await?.is_none()
@@ -260,6 +314,14 @@ pub async fn create_build(
     let registry_id = body.registry_id.and_then(non_empty);
     registry_exists(&state, registry_id.as_deref()).await?;
     let platforms = platforms_or_422(&body.platforms)?;
+    let builder_id = body.builder_id.and_then(non_empty);
+    builder_check(
+        &state,
+        body.build_server_id.as_deref(),
+        builder_id.as_deref(),
+        registry_id.is_some(),
+    )
+    .await?;
     check(&BuildDefinition {
         name: &name,
         spec: &body.config,
@@ -283,6 +345,7 @@ pub async fn create_build(
         description: Set(body.description.and_then(non_empty)),
         environment_id: Set(body.environment_id.trim().to_owned()),
         build_server_id: Set(body.build_server_id.and_then(non_empty)),
+        builder_id: Set(builder_id),
         registry_id: Set(registry_id),
         image_name: Set(body.image_name.and_then(non_empty)),
         config: Set(encoded(&body.config)?),
@@ -349,6 +412,14 @@ pub async fn update_build(
         Some(platforms) => platforms_or_422(&platforms)?,
         None => build_resource::platforms_of(&row).map_err(job_error)?,
     };
+    let build_server_id = body
+        .build_server_id
+        .map_or_else(|| row.build_server_id.clone(), |server_id| server_id.and_then(non_empty));
+    let builder_id = body
+        .builder_id
+        .map_or_else(|| row.builder_id.clone(), |builder_id| builder_id.and_then(non_empty));
+    builder_check(&state, build_server_id.as_deref(), builder_id.as_deref(), registry_id.is_some())
+        .await?;
     check(&BuildDefinition {
         name: &row.name,
         spec: &spec,
@@ -362,9 +433,8 @@ pub async fn update_build(
     if let Some(description) = body.description {
         active.description = Set(Some(description));
     }
-    if let Some(build_server_id) = body.build_server_id {
-        active.build_server_id = Set(build_server_id.and_then(non_empty));
-    }
+    active.build_server_id = Set(build_server_id);
+    active.builder_id = Set(builder_id);
     active.registry_id = Set(registry_id);
     if body.image_name.is_some() {
         active.image_name = Set(image_name);
@@ -440,6 +510,7 @@ pub async fn deploy_build(
             row.name, active.status
         )));
     }
+    let server_id = queue_server(&state, &row).await?;
     let payload = BuildJob {
         build_id: row.build_id,
         build_name: row.name,
@@ -448,7 +519,7 @@ pub async fn deploy_build(
     let new_job = oxploy_jobs::queue::NewJob::new(
         JobKind::Build,
         &payload,
-        row.build_server_id.as_deref(),
+        server_id.as_deref(),
         actor_of(&auth),
     )?;
     let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await?;

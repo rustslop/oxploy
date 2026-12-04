@@ -374,6 +374,35 @@ impl ServerContext {
         })
     }
 
+    /// A context for a server that is not in the database: an SSH session
+    /// that is open already, which `server_id` names from here on.
+    ///
+    /// The instance a cloud builder starts is one (BLD-022): it exists for
+    /// a single run of a build, so it is never saved as a server. The
+    /// session is this context's alone, and [`Self::close`] disconnects it.
+    /// A build asks no runtime target of its machine, so it reads
+    /// [`RuntimeTarget::Standalone`], as a machine with Docker alone is.
+    ///
+    /// # Errors
+    ///
+    /// [`InfraError`] when the Docker socket of the server cannot be
+    /// reached through the session.
+    #[instrument(skip_all, fields(server_id))]
+    pub async fn from_ssh(server_id: String, ssh: Arc<SshClient>) -> Result<Self, InfraError> {
+        let docker =
+            DockerClient::connect_via_shared_ssh_socket(Arc::clone(&ssh), REMOTE_DOCKER_SOCKET)
+                .await?;
+        Ok(Self {
+            server_id: Some(server_id),
+            runtime_target: RuntimeTarget::Standalone,
+            docker,
+            executor: ServerExecutor::Remote(Arc::clone(&ssh)),
+            files: ServerFiles::Remote(RemoteFileApi::new(Arc::clone(&ssh))),
+            ssh: Some(ssh),
+            pooled_ssh: false,
+        })
+    }
+
     /// Container runtime target configured for this server (D-07).
     #[must_use]
     pub fn runtime_target(&self) -> RuntimeTarget {

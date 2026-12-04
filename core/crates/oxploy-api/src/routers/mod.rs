@@ -14,6 +14,7 @@ pub mod backup;
 pub mod billing;
 pub mod bitbucket;
 pub mod build;
+pub mod builder;
 pub mod certificate;
 pub mod cluster;
 pub mod compose;
@@ -437,6 +438,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/task-templates/{id}", get(task::get_template).delete(task::delete_template))
         .route("/task-templates/{id}/run", post(task::run_template))
         // Builds as a resource (BLD-019, BLD-020, BLD-021, BLD-023)
+        // Builders: the machines builds run on (BLD-022)
+        .route("/builders", get(builder::list_builders).post(builder::create_builder))
+        .route(
+            "/builders/{id}",
+            get(builder::get_builder)
+                .patch(builder::update_builder)
+                .delete(builder::delete_builder),
+        )
         .route("/builds", get(build::list_builds).post(build::create_build))
         .route(
             "/builds/{id}",

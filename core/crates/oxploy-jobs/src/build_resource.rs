@@ -11,6 +11,10 @@
 //! [`BuildContext`]. A build for several platforms is a manifest list, which
 //! the daemon's image store does not take: the builders that run `docker
 //! build` then go through Buildx and push as they build.
+//!
+//! A build builds on its server, or on the builder it names (BLD-022): a
+//! server, or a cloud instance that exists for one run, which
+//! [`crate::cloud_builder`] starts and terminates around [`build_run`].
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,9 +24,9 @@ use oxploy_domain::build_resource::{
 };
 use oxploy_domain::types::BuildType;
 use oxploy_infra::db::entities::build;
-use oxploy_infra::db::entities::enums::{JobKind, JobStatus};
+use oxploy_infra::db::entities::enums::{BuilderTypeEnum, JobKind, JobStatus};
 use oxploy_infra::db::entities::job;
-use oxploy_infra::db::services::infra::find_build_by_id;
+use oxploy_infra::db::services::infra::{find_build_by_id, find_builder_by_id};
 use oxploy_infra::docker::DockerClient;
 use oxploy_infra::docker::registry_auth::normalize_registry_address;
 use oxploy_infra::server::ServerContext;
@@ -37,6 +41,7 @@ use crate::JobError;
 use crate::JobResult;
 use crate::build as image_build;
 use crate::cancel::CancelScope;
+use crate::cloud_builder::{self, CloudRun};
 use crate::deploy::{
     BuildContext, RegistryAuth, append_log, clone_and_prepare, prepare_inline_dockerfile,
     push_image_on_server, resolve_git_ssh_key, resolve_registry_auth,
@@ -356,6 +361,12 @@ struct Run<'a> {
 /// can give up, this can too: each step runs through `cancel`, so a run
 /// asked to stop ends with [`JobError::Cancelled`].
 ///
+/// The build runs on its server, or on the builder it names, which is a
+/// server or a cloud instance that exists for this run ([`run_on_builder`]).
+/// `attempt` is which run of the job this is, from one: a cloud instance is
+/// recorded under it, so that the sweep can end the ones of a run whose
+/// worker stopped.
+///
 /// # Errors
 ///
 /// [`JobError::NotFound`] when the build no longer exists, and what the
@@ -365,6 +376,7 @@ pub async fn run_build(
     db: &DatabaseConnection,
     run_id: &str,
     payload: BuildJob,
+    attempt: i32,
     cancel: &CancelScope,
 ) -> JobResult<BuildRunResult> {
     let row = find_build_by_id(db, &payload.build_id)
@@ -391,9 +403,6 @@ pub async fn run_build(
     let registry_auth =
         resolve_registry_auth(db, row.registry_id.as_deref(), row.registry_id.is_some()).await?;
 
-    let server_ctx = ServerContext::resolve(db, row.build_server_id.as_deref())
-        .await
-        .map_err(JobError::Infra)?;
     let run = Run {
         id: run_id,
         log,
@@ -404,9 +413,61 @@ pub async fn run_build(
         repository: image_repository(&row, registry_auth.as_ref()),
         registry_auth,
     };
+    if let Some(builder_id) = row.builder_id.as_deref() {
+        return run_on_builder(db, run_id, attempt, &run, builder_id, cancel).await;
+    }
+    let server_ctx = ServerContext::resolve(db, row.build_server_id.as_deref())
+        .await
+        .map_err(JobError::Infra)?;
     let result = Box::pin(build_run(db, &server_ctx, &run, cancel)).await;
     server_ctx.close().await;
     result
+}
+
+/// Run on the builder the build names (BLD-022).
+///
+/// A server builder is the build's server, as `build_server_id` names one.
+/// A cloud builder starts an instance for this run, connects to it, and
+/// terminates it however the run ends ([`cloud_builder::CloudSession`]).
+///
+/// # Errors
+///
+/// [`JobError::NotFound`] when the builder no longer exists, and what the
+/// server, the cloud and [`build_run`] return.
+async fn run_on_builder(
+    db: &DatabaseConnection,
+    run_id: &str,
+    attempt: i32,
+    run: &Run<'_>,
+    builder_id: &str,
+    cancel: &CancelScope,
+) -> JobResult<BuildRunResult> {
+    let builder = find_builder_by_id(db, builder_id).await?.ok_or_else(|| JobError::NotFound {
+        resource_type: "builder".to_owned(),
+        id: builder_id.to_owned(),
+    })?;
+    if builder.builder_type == BuilderTypeEnum::Server {
+        let server_id = cloud_builder::server_of(&builder)?;
+        let server_ctx =
+            ServerContext::resolve(db, Some(&server_id)).await.map_err(JobError::Infra)?;
+        let result = Box::pin(build_run(db, &server_ctx, run, cancel)).await;
+        server_ctx.close().await;
+        return result;
+    }
+    let provider = cloud_builder::provider_of(&builder)?;
+    let cloud = CloudRun { job_id: run_id, attempt, builder: &builder, log: run.log.as_deref() };
+    let session = cloud_builder::CloudSession::start(db, &cloud, provider, cancel).await?;
+    let built = build_run(db, session.server(), run, cancel).await;
+    let instance = session.instance_id().to_owned();
+    let ended = session.end().await;
+    match (built, ended) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Ok(_), Err(e)) => Err(JobError::Other(format!(
+            "the build ended well, but its cloud instance {instance} was not terminated: {e}. \
+             The next sweep asks again"
+        ))),
+        (Err(e), _) => Err(e),
+    }
 }
 
 async fn build_run(

@@ -167,6 +167,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
                 requeued = found.jobs.requeued.len(),
                 failed = found.jobs.failed.len(),
                 cancelled_deployments = found.never_resumed,
+                terminated_cloud_instances = found.cloud_instances_terminated,
                 "recovered what the previous run of the server left"
             );
             if !found.jobs.failed.is_empty() {

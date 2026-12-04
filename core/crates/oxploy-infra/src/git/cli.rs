@@ -5,14 +5,18 @@
 //! `git_lfs_enabled` comes here; every other clone stays on git2. The CLI
 //! runs from an argument vector and never through a shell, and a credential
 //! reaches it only through the child's environment, where the user running
-//! Oxploy alone can read it. The LFS filter is set on the command line, so
-//! the clone does not depend on `git lfs install` having run for this user.
+//! Oxploy alone can read it. The credential helper answers the host of the
+//! clone alone, and a submodule on another host is refused before anything
+//! is fetched from it (SRC-013). The LFS filter is set on the command line,
+//! so the clone does not depend on `git lfs install` having run for this
+//! user.
 
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::operations::{Endpoint, check_submodule_host};
 use super::{CloneOptions, CloneResult, GitAuth};
 use crate::error::InfraError;
 
@@ -22,12 +26,23 @@ const ENV_GIT_USER: &str = "OXPLOY_GIT_USER";
 /// Where the credential helper reads the password or token from.
 const ENV_GIT_PASSWORD: &str = "OXPLOY_GIT_PASSWORD";
 
+/// Where the credential helper reads the host it may answer for from: the
+/// host of the clone's URL, as the URL writes it.
+const ENV_GIT_HOST: &str = "OXPLOY_GIT_HOST";
+
+/// Set when the clone is over HTTPS. The helper then answers over HTTPS
+/// alone.
+const ENV_GIT_HTTPS: &str = "OXPLOY_GIT_HTTPS";
+
 /// The user git2 falls back to when neither the URL nor the auth names one.
 const DEFAULT_GIT_USER: &str = "git";
 
-/// A git credential helper that answers from its environment. Its text holds
-/// no secret: the two fixed names above are all it reads.
-const CREDENTIAL_HELPER: &str = "!f() { if test \"$1\" = get; then printf 'username=%s\\npassword=%s\\n' \"$OXPLOY_GIT_USER\" \"$OXPLOY_GIT_PASSWORD\"; fi; }; f";
+/// A git credential helper that answers from its environment, to the host of
+/// the clone alone. git describes the connection it asks for on the helper's
+/// input, with `host=` and `protocol=` lines, and the helper answers only
+/// when they are the clone's own. Its text holds no secret: the fixed names
+/// above are all it reads.
+const CREDENTIAL_HELPER: &str = "!f() { if test \"$1\" = get; then h=; p=; while IFS= read -r line; do case \"$line\" in host=*) h=\"${line#host=}\";; protocol=*) p=\"${line#protocol=}\";; esac; done; if test \"$h\" = \"$OXPLOY_GIT_HOST\" && { test -z \"$OXPLOY_GIT_HTTPS\" || test \"$p\" = https; }; then printf 'username=%s\\npassword=%s\\n' \"$OXPLOY_GIT_USER\" \"$OXPLOY_GIT_PASSWORD\"; fi; fi; }; f";
 
 /// What `git lfs install` would write, so the clone needs no global config.
 const LFS_FILTER: [&str; 4] = [
@@ -74,10 +89,21 @@ struct CliSetup {
     ssh_command: String,
     /// The `-c` settings every command of the clone starts with.
     config: Vec<String>,
+    /// What the credential helper answers, for the clone's host alone.
+    helper: Option<Helper>,
+}
+
+/// What the credential helper of a clone answers, and to whom.
+struct Helper {
     /// The username for the credential helper.
-    git_user: Option<String>,
+    user: String,
     /// The password or token for the credential helper.
-    password: Option<String>,
+    password: String,
+    /// The host of the clone's URL, as the URL writes it: the only host the
+    /// helper answers.
+    host: String,
+    /// Whether the clone is over HTTPS, which the helper then answers alone.
+    https_only: bool,
 }
 
 impl CliSetup {
@@ -111,30 +137,37 @@ impl CliSetup {
         };
 
         let mut config = Vec::new();
-        let mut git_user = None;
-        let mut password = None;
+        let mut helper = None;
         if let Some(secret) = auth.password.as_deref().filter(|secret| !secret.is_empty()) {
             // A user and a password written into the URL are used as they
-            // are; git does not ask a helper for them.
+            // are; git does not ask a helper for them. The helper is bound to
+            // the host of the clone, so it is set up for an HTTP(S) URL that
+            // names one alone.
             let url_userinfo = http_url_userinfo(url);
-            if !url_userinfo.is_some_and(|(_, has_password)| has_password) {
-                git_user = Some(
-                    url_userinfo
-                        .map(|(user, _)| user)
-                        .or(auth.username.as_deref())
-                        .unwrap_or(DEFAULT_GIT_USER)
-                        .to_owned(),
-                );
+            if !url_userinfo.is_some_and(|(_, has_password)| has_password)
+                && let Some(endpoint) = Endpoint::parse(url).filter(|endpoint| endpoint.is_http())
+            {
+                let user = url_userinfo
+                    .map(|(user, _)| user)
+                    .or(auth.username.as_deref())
+                    .unwrap_or(DEFAULT_GIT_USER)
+                    .to_owned();
                 // An empty helper first, so whatever the host has configured
                 // is not asked.
                 config.push("credential.helper=".to_owned());
                 config.push(format!("credential.helper={CREDENTIAL_HELPER}"));
-                password = Some(secret.to_owned());
+                let https_only = endpoint.is_https();
+                helper = Some(Helper {
+                    user,
+                    password: secret.to_owned(),
+                    host: endpoint.host,
+                    https_only,
+                });
             }
         }
         config.extend(LFS_FILTER.iter().map(|setting| (*setting).to_owned()));
 
-        Ok(Self { ssh_command, config, git_user, password })
+        Ok(Self { ssh_command, config, helper })
     }
 
     /// `git`, set up for this clone.
@@ -146,11 +179,13 @@ impl CliSetup {
         command.env("GIT_TERMINAL_PROMPT", "0");
         command.env_remove("GIT_LFS_SKIP_SMUDGE");
         command.env("GIT_SSH_COMMAND", &self.ssh_command);
-        if let Some(git_user) = &self.git_user {
-            command.env(ENV_GIT_USER, git_user);
-        }
-        if let Some(password) = &self.password {
-            command.env(ENV_GIT_PASSWORD, password);
+        if let Some(helper) = &self.helper {
+            command.env(ENV_GIT_USER, &helper.user);
+            command.env(ENV_GIT_PASSWORD, &helper.password);
+            command.env(ENV_GIT_HOST, &helper.host);
+            if helper.https_only {
+                command.env(ENV_GIT_HTTPS, "1");
+            }
         }
         command
     }
@@ -158,8 +193,8 @@ impl CliSetup {
     /// `text` with the secrets of this clone taken out.
     fn redact(&self, text: &str) -> String {
         let text = redact_url_passwords(text);
-        match &self.password {
-            Some(password) => text.replace(password.as_str(), "***"),
+        match &self.helper {
+            Some(helper) => text.replace(helper.password.as_str(), "***"),
             None => text,
         }
     }
@@ -190,12 +225,6 @@ fn clone_with_key(
     if let Some(branch) = &options.branch {
         command.arg("-b").arg(branch);
     }
-    if options.enable_submodules {
-        command.arg("--recurse-submodules");
-        if options.shallow {
-            command.arg("--shallow-submodules");
-        }
-    }
     run(&setup, command.arg("--").arg(url).arg(target_path), None)?;
 
     let checked_out =
@@ -206,7 +235,10 @@ fn clone_with_key(
     }
 
     if let Some(sha) = options.commit_sha.as_deref() {
-        pin(&setup, target_path, options, sha)?;
+        pin(&setup, target_path, sha)?;
+    }
+    if options.enable_submodules {
+        update_submodules(&setup, target_path, url, options.shallow)?;
     }
 
     let commit_sha = run(&setup, setup.git().args(["rev-parse", "HEAD"]), in_clone)?;
@@ -239,12 +271,7 @@ fn clone_with_key(
 
 /// Check out the pinned commit `sha` of the clone in `target_path`, fetching
 /// what the clone lacks first.
-fn pin(
-    setup: &CliSetup,
-    target_path: &Path,
-    options: &CloneOptions,
-    sha: &str,
-) -> Result<(), InfraError> {
+fn pin(setup: &CliSetup, target_path: &Path, sha: &str) -> Result<(), InfraError> {
     let in_clone = Some(target_path);
     let holds = || {
         let object = format!("{sha}^{{commit}}");
@@ -272,15 +299,90 @@ fn pin(
     }
     run(setup, setup.git().args(["checkout", "--detach", sha]), in_clone)?;
 
-    if options.enable_submodules {
-        let mut submodules = setup.git();
-        submodules.args(["submodule", "update", "--init", "--recursive"]);
-        if options.shallow {
-            submodules.arg("--depth=1");
+    Ok(())
+}
+
+/// Bring in the submodules of the clone in `target_path`, whose URL is
+/// `url`, one level at a time: `git submodule update --recursive` in
+/// everything but the order. At each level the submodules are refused when
+/// one of them is on another host than the clone, before anything is
+/// fetched from any of them (SRC-013). The submodules follow the commit the
+/// clone has checked out, so they are brought in once, after a pinned
+/// checkout.
+fn update_submodules(
+    setup: &CliSetup,
+    target_path: &Path,
+    url: &str,
+    shallow: bool,
+) -> Result<(), InfraError> {
+    let mut level = vec![target_path.to_path_buf()];
+    while let Some(dir) = level.pop() {
+        let in_dir = Some(dir.as_path());
+        // `git submodule init` writes the URL of every submodule this level
+        // holds to the repository's config, as an absolute one.
+        run(setup, setup.git().args(["submodule", "init"]), in_dir)?;
+        let submodules: Vec<(String, String)> = config_entries(setup, &dir, None)?
+            .into_iter()
+            .filter_map(|(key, value)| Some((submodule_name(&key, ".url")?.to_owned(), value)))
+            .collect();
+        if submodules.is_empty() {
+            continue;
         }
-        run(setup, &mut submodules, in_clone)?;
+        let paths: Vec<(String, String)> = config_entries(setup, &dir, Some(".gitmodules"))?
+            .into_iter()
+            .filter_map(|(key, value)| Some((submodule_name(&key, ".path")?.to_owned(), value)))
+            .collect();
+
+        for (name, sub_url) in &submodules {
+            check_submodule_host(name, url, sub_url)?;
+        }
+        let mut update = setup.git();
+        update.args(["submodule", "update", "--init"]);
+        if shallow {
+            update.arg("--depth=1");
+        }
+        run(setup, &mut update, in_dir)?;
+
+        for (name, _) in submodules {
+            // A submodule whose `.gitmodules` entry names no path sits at its name.
+            let path = paths
+                .iter()
+                .find_map(|(other, path)| (other == &name).then_some(path.as_str()))
+                .unwrap_or(name.as_str());
+            level.push(dir.join(path));
+        }
     }
     Ok(())
+}
+
+/// The entries of a repository's own config in `dir`, or of the file `file`
+/// in it, as `(key, value)`.
+fn config_entries(
+    setup: &CliSetup,
+    dir: &Path,
+    file: Option<&str>,
+) -> Result<Vec<(String, String)>, InfraError> {
+    let mut command = setup.git();
+    command.args(["config", "--list", "-z"]);
+    match file {
+        Some(file) => {
+            command.arg("--file").arg(file);
+        }
+        None => {
+            command.arg("--local");
+        }
+    }
+    let listed = run(setup, &mut command, Some(dir))?;
+    Ok(listed
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect())
+}
+
+/// The name of the submodule a `submodule.<name>.<key>` entry is about.
+fn submodule_name<'a>(key: &'a str, with: &str) -> Option<&'a str> {
+    key.strip_prefix("submodule.")?.strip_suffix(with)
 }
 
 /// The files Git LFS tracks in the clone that are still pointers.

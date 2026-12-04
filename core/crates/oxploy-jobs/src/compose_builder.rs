@@ -13,6 +13,9 @@ use oxploy_domain::compose::ComposeSpecification;
 use oxploy_infra::db::entities::enums::CertificateType;
 
 use crate::JobError;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// The Traefik entrypoint used for plain HTTP.
@@ -299,18 +302,18 @@ pub fn default_compose_args(
     compose_file_rel: &str,
     compose_type: &str,
     env_file: Option<&str>,
+    extra_files: &[String],
 ) -> Vec<String> {
     if compose_type == "stack" {
-        return [
+        let mut args = vec![
             "stack".to_owned(),
             "deploy".to_owned(),
             "-c".to_owned(),
             compose_file_rel.to_owned(),
-            app_name.to_owned(),
-            "--prune".to_owned(),
-            "--with-registry-auth".to_owned(),
-        ]
-        .to_vec();
+        ];
+        args.extend(extra_files.iter().flat_map(|file| ["-c".to_owned(), file.clone()]));
+        args.extend([app_name.to_owned(), "--prune".to_owned(), "--with-registry-auth".to_owned()]);
+        return args;
     }
     let mut args = vec!["compose".to_owned(), "-p".to_owned(), app_name.to_owned()];
     if let Some(env_file) = env_file {
@@ -325,7 +328,25 @@ pub fn default_compose_args(
         "--build".to_owned(),
         "--remove-orphans".to_owned(),
     ]);
+    args.extend(extra_files.iter().flat_map(|file| ["-f".to_owned(), file.clone()]));
     args
+}
+
+/// Narrow the default start of a compose project to `services` (CMP-018).
+///
+/// `up` gets them and `--no-deps`, so every other service is left as it is,
+/// stopped or running. A Swarm stack cannot be narrowed, nor a command that is
+/// not the default start, and both come back as they are.
+#[must_use]
+pub fn only_services_args(args: Vec<String>, services: &[String]) -> Vec<String> {
+    let position = args.iter().position(|arg| arg == "up");
+    let Some(position) = position.filter(|_| args.iter().any(|arg| arg == "compose")) else {
+        return args;
+    };
+    let mut narrowed = args;
+    narrowed.insert(position + 1, "--no-deps".to_owned());
+    narrowed.extend(services.iter().cloned());
+    narrowed
 }
 
 /// `docker` CLI argument vector for the start of a compose deploy that has
@@ -342,8 +363,10 @@ pub fn default_start_args_after_build(
     compose_file_rel: &str,
     compose_type: &str,
     env_file: Option<&str>,
+    extra_files: &[String],
 ) -> Vec<String> {
-    let mut args = default_compose_args(app_name, compose_file_rel, compose_type, env_file);
+    let mut args =
+        default_compose_args(app_name, compose_file_rel, compose_type, env_file, extra_files);
     if compose_type != "stack" {
         args.retain(|arg| arg != "--build");
     }
@@ -361,6 +384,7 @@ pub fn fresh_volumes_args(
     app_name: &str,
     compose_file_rel: &str,
     env_file: Option<&str>,
+    extra_files: &[String],
 ) -> Vec<String> {
     let mut args = vec!["compose".to_owned(), "-p".to_owned(), app_name.to_owned()];
     if let Some(env_file) = env_file {
@@ -374,6 +398,33 @@ pub fn fresh_volumes_args(
         "--volumes".to_owned(),
         "--remove-orphans".to_owned(),
     ]);
+    args.extend(extra_files.iter().flat_map(|file| ["-f".to_owned(), file.clone()]));
+    args
+}
+
+/// `docker compose run` of one service of a compose project (CMP-019).
+///
+/// A one-off container with the service's image, environment, volumes and
+/// networks, removed when it exits. `files` are the compose files the stack
+/// was deployed from, relative to the directory the command runs in, and
+/// `command` is the service's command as separate words, so no shell reads
+/// them.
+#[must_use]
+pub fn oneoff_run_args(
+    app_name: &str,
+    files: &[String],
+    env_file: Option<&str>,
+    service: &str,
+    command: &[String],
+) -> Vec<String> {
+    let mut args = vec!["compose".to_owned(), "-p".to_owned(), app_name.to_owned()];
+    if let Some(env_file) = env_file {
+        args.push("--env-file".to_owned());
+        args.push(env_file.to_owned());
+    }
+    args.extend(files.iter().flat_map(|file| ["-f".to_owned(), file.clone()]));
+    args.extend(["run".to_owned(), "--rm".to_owned(), "-T".to_owned(), service.to_owned()]);
+    args.extend(command.iter().cloned());
     args
 }
 
@@ -398,13 +449,15 @@ pub struct RawModeConflict {
 /// not skipped quietly: the API answers 422 with each entry, and a deploy
 /// stops on the first. Empty when raw mode is off, or when nothing conflicts.
 /// The arguments are the compose's `rawMode`, `randomize`,
-/// `isolatedDeployment` and `networkId` as they would stand after the change.
+/// `isolatedDeployment`, `networkId` and `onlyIfChanged` as they would stand
+/// after the change.
 #[must_use]
 pub fn raw_mode_conflicts(
     raw_mode: bool,
     randomize: bool,
     isolated_deployment: bool,
     network_id: Option<&str>,
+    only_if_changed: bool,
 ) -> Vec<RawModeConflict> {
     if !raw_mode {
         return Vec::new();
@@ -435,7 +488,291 @@ pub fn raw_mode_conflicts(
                 .to_owned(),
         });
     }
+    if only_if_changed {
+        conflicts.push(RawModeConflict {
+            field: "only_if_changed",
+            reason: "raw mode does not read the compose file, so it cannot tell which service \
+                     changed; turn raw mode or only_if_changed off"
+                .to_owned(),
+        });
+    }
     conflicts
+}
+
+// ---------------------------------------------------------------------------
+// Several compose files (CMP-017)
+// ---------------------------------------------------------------------------
+
+/// The service keys whose values `docker compose -f a -f b` joins instead of
+/// replacing.
+const JOINED_KEYS: [&str; 6] = ["ports", "expose", "external_links", "dns", "dns_search", "tmpfs"];
+
+/// The service keys that merge per key in either form, `KEY=VALUE` lines or a
+/// mapping.
+const KEYED_KEYS: [&str; 2] = ["environment", "labels"];
+
+/// Merge compose files as `docker compose -f first -f second` reads them
+/// (CMP-017).
+///
+/// The first file is the base and every later one adds what it alone names
+/// and overrides what both name. Mappings merge key by key, the keys of
+/// [`JOINED_KEYS`] are joined, `environment` and `labels` merge per key in
+/// either form, and anything else is replaced.
+///
+/// # Errors
+///
+/// [`JobError::DeployFailed`] when a file is not YAML, is not a mapping, or
+/// cannot be written back.
+pub fn merge_compose_files(files: &[&str]) -> Result<String, JobError> {
+    let mut merged: Option<serde_yaml::Value> = None;
+    for (index, file) in files.iter().enumerate() {
+        let mut value: serde_yaml::Value = serde_yaml::from_str(file).map_err(|e| {
+            JobError::DeployFailed(format!("compose file {} is not YAML: {e}", index + 1))
+        })?;
+        value.apply_merge().map_err(|e| {
+            JobError::DeployFailed(format!(
+                "compose file {} has a merge key that cannot be resolved: {e}",
+                index + 1
+            ))
+        })?;
+        if value.is_null() {
+            continue;
+        }
+        if !value.is_mapping() {
+            return Err(JobError::DeployFailed(format!(
+                "compose file {} is not a mapping: it holds {}",
+                index + 1,
+                yaml_kind(&value)
+            )));
+        }
+        merged = Some(match merged {
+            None => value,
+            Some(base) => merge_yaml(base, value, None),
+        });
+    }
+    let merged = merged.unwrap_or_else(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+    serde_yaml::to_string(&merged).map_err(|e| {
+        JobError::DeployFailed(format!("the merged compose files cannot be written: {e}"))
+    })
+}
+
+/// The word for what a YAML value holds, for an error.
+fn yaml_kind(value: &serde_yaml::Value) -> &'static str {
+    match value {
+        serde_yaml::Value::Null => "nothing",
+        serde_yaml::Value::Bool(_) => "a boolean",
+        serde_yaml::Value::Number(_) => "a number",
+        serde_yaml::Value::String(_) => "a string",
+        serde_yaml::Value::Sequence(_) => "a list",
+        serde_yaml::Value::Mapping(_) => "a mapping",
+        serde_yaml::Value::Tagged(_) => "a tagged value",
+    }
+}
+
+/// Merge `over` onto `base` under the key `key`, which is `None` at the root.
+fn merge_yaml(
+    base: serde_yaml::Value,
+    over: serde_yaml::Value,
+    key: Option<&str>,
+) -> serde_yaml::Value {
+    if key.is_some_and(|key| KEYED_KEYS.contains(&key)) {
+        let base_lines = keyed_lines(&base);
+        let over_lines = keyed_lines(&over);
+        if let (Some(base), Some(over)) = (base_lines, over_lines) {
+            return merge_mappings(base, over);
+        }
+    }
+    match (base, over) {
+        (serde_yaml::Value::Mapping(base), serde_yaml::Value::Mapping(over)) => {
+            merge_mappings(base, over)
+        }
+        (serde_yaml::Value::Sequence(base), serde_yaml::Value::Sequence(over))
+            if key.is_some_and(|key| JOINED_KEYS.contains(&key)) =>
+        {
+            let mut joined = base;
+            joined.extend(over);
+            serde_yaml::Value::Sequence(joined)
+        }
+        (_, over) => over,
+    }
+}
+
+/// Merge two mappings key by key: a key only `over` names is added, and one
+/// both name is merged by [`merge_yaml`].
+fn merge_mappings(base: serde_yaml::Mapping, over: serde_yaml::Mapping) -> serde_yaml::Value {
+    let mut out = base;
+    for (name, value) in over {
+        let merged = match out.get(&name) {
+            Some(previous) => merge_yaml(previous.clone(), value, name.as_str()),
+            None => value,
+        };
+        out.insert(name, merged);
+    }
+    serde_yaml::Value::Mapping(out)
+}
+
+/// An `environment` or `labels` value as a mapping, whichever form it was
+/// written in: `KEY=VALUE` lines become keys and values, and a bare `KEY`
+/// takes no value here, so the base keeps its own. `None` when it is written
+/// in neither form.
+fn keyed_lines(value: &serde_yaml::Value) -> Option<serde_yaml::Mapping> {
+    match value {
+        serde_yaml::Value::Mapping(map) => Some(map.clone()),
+        serde_yaml::Value::Sequence(lines) => {
+            let mut map = serde_yaml::Mapping::new();
+            for line in lines {
+                let serde_yaml::Value::String(line) = line else {
+                    return None;
+                };
+                match line.split_once('=') {
+                    Some((key, value)) => {
+                        map.insert(
+                            serde_yaml::Value::String(key.to_owned()),
+                            serde_yaml::Value::String(value.to_owned()),
+                        );
+                    }
+                    None => {
+                        map.insert(
+                            serde_yaml::Value::String(line.to_owned()),
+                            serde_yaml::Value::Null,
+                        );
+                    }
+                }
+            }
+            Some(map)
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Change tracking (CMP-018)
+// ---------------------------------------------------------------------------
+
+/// The hash of every service of a resolved compose file, and of what lies
+/// outside `services` (CMP-018). A deploy stores it, and the next one compares
+/// its own against it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceHashes {
+    /// Per service name, as the deployed file names it: the hash of the
+    /// service's resolved definition.
+    pub services: BTreeMap<String, String>,
+    /// The hash of everything outside `services`.
+    pub root: String,
+}
+
+/// What a deploy does, given the services the last one started (CMP-018).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangePlan {
+    /// No service differs from the last deploy: nothing is started.
+    Unchanged,
+    /// Only these services differ: only they are started again.
+    Only(Vec<String>),
+    /// A full deploy.
+    Everything,
+}
+
+/// Hash every service of `spec`, the resolved compose file a deploy is about
+/// to write (CMP-018).
+///
+/// The hash covers each service's definition as it stands after the files were
+/// merged and the suffix, labels and networks applied, and, for a service that
+/// refers to a variable, the `.env` content the file is read with, so that a
+/// changed variable is a change too.
+///
+/// # Errors
+///
+/// [`JobError::DeployFailed`] when a service cannot be written as YAML.
+pub fn hash_compose_services(
+    spec: &ComposeSpecification,
+    env_file_content: Option<&str>,
+) -> Result<ServiceHashes, JobError> {
+    let env_digest = env_file_content.map(digest);
+    let mut services = BTreeMap::new();
+    if let Some(definitions) = spec.services.as_ref() {
+        for (name, service) in definitions {
+            let value = serde_yaml::to_value(service).map_err(|e| {
+                JobError::DeployFailed(format!("service {name} cannot be hashed: {e}"))
+            })?;
+            services.insert(name.clone(), hashed(&value, env_digest.as_deref())?);
+        }
+    }
+    let mut root = spec.clone();
+    root.services = None;
+    let value = serde_yaml::to_value(&root)
+        .map_err(|e| JobError::DeployFailed(format!("the compose file cannot be hashed: {e}")))?;
+    Ok(ServiceHashes { services, root: hashed(&value, env_digest.as_deref())? })
+}
+
+/// The hash of one value, with the `.env` digest mixed in when the value
+/// refers to a variable.
+fn hashed(value: &serde_yaml::Value, env_digest: Option<&str>) -> Result<String, JobError> {
+    let canonical = canonical(value);
+    let mut text = serde_yaml::to_string(&canonical)
+        .map_err(|e| JobError::DeployFailed(format!("a value cannot be hashed: {e}")))?;
+    if text.contains('$')
+        && let Some(env_digest) = env_digest
+    {
+        text.push_str(".env ");
+        text.push_str(env_digest);
+    }
+    Ok(digest(&text))
+}
+
+/// The same value in the same order every time: mapping keys sorted by name.
+fn canonical(value: &serde_yaml::Value) -> serde_yaml::Value {
+    match value {
+        serde_yaml::Value::Mapping(map) => {
+            let mut entries: Vec<(String, serde_yaml::Value)> = map
+                .iter()
+                .map(|(key, value)| (key.as_str().unwrap_or_default().to_owned(), canonical(value)))
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            serde_yaml::Value::Mapping(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (serde_yaml::Value::String(key), value))
+                    .collect(),
+            )
+        }
+        serde_yaml::Value::Sequence(items) => {
+            serde_yaml::Value::Sequence(items.iter().map(canonical).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// The sha256 of `text`, as hex.
+fn digest(text: &str) -> String {
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(text.as_bytes()) {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// What a deploy of `current` does against the services the last one started
+/// (CMP-018).
+///
+/// Without a record of the last deploy the deploy is a full one, as it is when
+/// something outside `services` changed, since that may reach every service.
+/// Otherwise the services whose hash differs are the only ones started again,
+/// and none is when they all match.
+#[must_use]
+pub fn change_plan(current: &ServiceHashes, previous: Option<&ServiceHashes>) -> ChangePlan {
+    let Some(previous) = previous else {
+        return ChangePlan::Everything;
+    };
+    if previous.root != current.root {
+        return ChangePlan::Everything;
+    }
+    let changed: Vec<String> = current
+        .services
+        .iter()
+        .filter(|(name, hash)| previous.services.get(*name) != Some(hash))
+        .map(|(name, _)| name.clone())
+        .collect();
+    if changed.is_empty() { ChangePlan::Unchanged } else { ChangePlan::Only(changed) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1008,7 +1345,7 @@ mod tests {
     #[test]
     fn default_args_compose_type_includes_env_file() {
         let args =
-            default_compose_args("app", "docker-compose.yml", "docker-compose", Some(".env"));
+            default_compose_args("app", "docker-compose.yml", "docker-compose", Some(".env"), &[]);
         assert_eq!(&args[..3], &["compose", "-p", "app"]);
         assert!(args.contains(&"--env-file".to_owned()));
         assert!(args.windows(2).any(|w| w == ["-f", "docker-compose.yml"]));
@@ -1017,7 +1354,7 @@ mod tests {
 
     #[test]
     fn default_args_stack_type() {
-        let args = default_compose_args("app", "compose.yaml", "stack", None);
+        let args = default_compose_args("app", "compose.yaml", "stack", None, &[]);
         assert_eq!(args[0], "stack");
         assert!(args.contains(&"--prune".to_owned()));
         assert!(args.contains(&"--with-registry-auth".to_owned()));

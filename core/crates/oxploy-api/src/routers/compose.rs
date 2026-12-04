@@ -42,10 +42,15 @@ pub struct ComposeResponse {
     pub build_command: String,
     /// Whether the compose file deploys exactly as given, with no labels or networks (CMP-013).
     pub raw_mode: bool,
+    /// The compose files applied after the compose file, in order (CMP-017).
+    pub compose_files: Vec<String>,
+    /// Whether a deploy starts nothing when no service changed since the last one (CMP-018).
+    pub only_if_changed: bool,
 }
 
 impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
     fn from(m: oxploy_infra::db::entities::compose::Model) -> Self {
+        let compose_files = m.extra_compose_files();
         let repo_url = match (&m.owner, &m.repository) {
             (Some(owner), Some(repo)) => Some(format!("https://github.com/{owner}/{repo}")),
             _ => None,
@@ -67,6 +72,8 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
             updated_at: m.updated_at,
             build_command: m.build_command,
             raw_mode: m.raw_mode,
+            compose_files,
+            only_if_changed: m.only_if_changed,
         }
     }
 }
@@ -196,6 +203,51 @@ pub struct CreateComposeRequest {
     /// networks, no suffix (CMP-013).
     #[garde(skip)]
     pub raw_mode: Option<bool>,
+    /// The compose files applied after the compose file, in order (CMP-017):
+    /// each overrides the one before it, as `docker compose -f a -f b` reads
+    /// them. A path is relative to the compose code directory.
+    #[garde(skip)]
+    pub compose_files: Option<Vec<String>>,
+    /// Start nothing on a deploy where no service changed since the last one,
+    /// and only the services that did (CMP-018).
+    #[garde(skip)]
+    pub only_if_changed: Option<bool>,
+}
+
+/// The most compose files a compose lists after its own.
+const MAX_EXTRA_COMPOSE_FILES: usize = 16;
+
+/// The longest path a listed compose file may have.
+const MAX_COMPOSE_FILE_PATH: usize = 255;
+
+/// The compose files a request lists after the compose file (CMP-017).
+///
+/// Each is checked as `composePath` is: a relative path inside the compose code
+/// directory. The same file is not listed twice.
+fn validate_compose_files(files: &[String]) -> Result<Vec<String>, ApiError> {
+    let invalid = |reason: String| super::field_validation_error("compose_files", reason);
+    if files.len() > MAX_EXTRA_COMPOSE_FILES {
+        return Err(invalid(format!(
+            "at most {MAX_EXTRA_COMPOSE_FILES} compose files can follow the compose file, not {}",
+            files.len()
+        )));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for file in files {
+        if file.trim().is_empty()
+            || file.len() > MAX_COMPOSE_FILE_PATH
+            || oxploy_jobs::compose_builder::ensure_relative_path(file).is_err()
+        {
+            return Err(invalid(format!(
+                "compose file {file:?} is not a path inside the compose code directory: use a \
+                 relative path of at most {MAX_COMPOSE_FILE_PATH} characters with no '..' in it"
+            )));
+        }
+        if !seen.insert(file) {
+            return Err(invalid(format!("compose file {file:?} is listed twice")));
+        }
+    }
+    Ok(files.to_vec())
 }
 
 /// The 422 that answers a compose build command the deploy would refuse
@@ -218,12 +270,14 @@ fn reject_raw_mode_conflicts(
     randomize: bool,
     isolated_deployment: bool,
     network_id: Option<&str>,
+    only_if_changed: bool,
 ) -> Result<(), ApiError> {
     match oxploy_jobs::compose_builder::raw_mode_conflicts(
         raw_mode,
         randomize,
         isolated_deployment,
         network_id,
+        only_if_changed,
     )
     .first()
     {
@@ -259,7 +313,15 @@ pub async fn create_compose(
         .await?;
     let build_command = body.build_command.as_deref().map(validate_build_command).transpose()?;
     let raw_mode = body.raw_mode.unwrap_or(false);
-    reject_raw_mode_conflicts(raw_mode, false, false, resolved_network_id.as_deref())?;
+    let only_if_changed = body.only_if_changed.unwrap_or(false);
+    let compose_files = body.compose_files.as_deref().map(validate_compose_files).transpose()?;
+    reject_raw_mode_conflicts(
+        raw_mode,
+        false,
+        false,
+        resolved_network_id.as_deref(),
+        only_if_changed,
+    )?;
 
     // Resolve the environment the compose is parented to: an explicit
     // `environment_id` wins (validated to exist); otherwise the project's
@@ -360,6 +422,10 @@ pub async fn create_compose(
         active.build_command = Set(command);
     }
     active.raw_mode = Set(raw_mode);
+    active.only_if_changed = Set(only_if_changed);
+    if let Some(files) = compose_files {
+        active.compose_files = Set(Some(serde_json::json!(files)));
+    }
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
     Ok(Json(ComposeResponse::from(updated)))
@@ -444,6 +510,14 @@ pub struct UpdateComposeRequest {
     /// networks, no suffix (CMP-013).
     #[garde(skip)]
     pub raw_mode: Option<bool>,
+    /// The compose files applied after the compose file, in order (CMP-017).
+    /// An empty list removes them all.
+    #[garde(skip)]
+    pub compose_files: Option<Vec<String>>,
+    /// Start nothing on a deploy where no service changed since the last one,
+    /// and only the services that did (CMP-018).
+    #[garde(skip)]
+    pub only_if_changed: Option<bool>,
 }
 
 /// Parse a `sourceType` string into the compose source enum.
@@ -503,7 +577,9 @@ pub async fn update_compose(
         body.randomize.unwrap_or(existing.randomize),
         existing.isolated_deployment,
         requested_network_id,
+        body.only_if_changed.unwrap_or(existing.only_if_changed),
     )?;
+    let compose_files = body.compose_files.as_deref().map(validate_compose_files).transpose()?;
 
     let existing_server_id = existing.server_id.clone();
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
@@ -579,6 +655,17 @@ pub async fn update_compose(
     }
     if let Some(raw_mode) = body.raw_mode {
         active.raw_mode = Set(raw_mode);
+    }
+    if let Some(files) = compose_files {
+        active.compose_files = Set(Some(serde_json::json!(files)));
+    }
+    if let Some(only_if_changed) = body.only_if_changed {
+        // The first deploy under the option is a full one: what a deploy
+        // started before it was turned on is not known to match (CMP-018).
+        if only_if_changed {
+            active.service_hashes = Set(None);
+        }
+        active.only_if_changed = Set(only_if_changed);
     }
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
@@ -1208,6 +1295,9 @@ pub async fn stop(
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     active.compose_status =
         Set(if stop_success { ApplicationStatus::Idle } else { ApplicationStatus::Error });
+    // A stopped stack is gone, so the next deploy starts everything again,
+    // whatever a deploy before the stop recorded (CMP-018).
+    active.service_hashes = Set(None);
     oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
 
     Ok(Json(serde_json::json!({"ok": true, "stopped": stop_success})))
@@ -1253,8 +1343,23 @@ pub async fn start(
         return deploy(auth, State(state), Path(id), None).await.map(|(_status, body)| body);
     }
 
+    let mut start_args = vec![
+        "compose".to_owned(),
+        "-p".to_owned(),
+        app_name.clone(),
+        "-f".to_owned(),
+        compose_file_rel.clone(),
+    ];
+    // Raw mode deploys every listed compose file as it is, so the start
+    // reads them all; anything else was merged into the one file (CMP-017).
+    if existing.raw_mode {
+        start_args.extend(
+            existing.extra_compose_files().iter().flat_map(|file| ["-f".to_owned(), file.clone()]),
+        );
+    }
+    start_args.extend(["up".to_owned(), "-d".to_owned()]);
     let start_result = tokio::process::Command::new("docker")
-        .args(["compose", "-p", &app_name, "-f", &compose_file_rel, "up", "-d"])
+        .args(&start_args)
         .current_dir(&compose_dir)
         .output()
         .await;
@@ -1777,6 +1882,392 @@ pub async fn restart_service(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     Ok(Json(service_action(&state, &id, &service, ServiceAction::Restart).await?))
+}
+
+// ---------------------------------------------------------------------------
+// One-off run of one service (CMP-019)
+// ---------------------------------------------------------------------------
+
+/// The most words a one-off command has.
+const MAX_RUN_COMMAND_WORDS: usize = 64;
+
+/// The longest word a one-off command has.
+const MAX_RUN_COMMAND_WORD: usize = 4096;
+
+/// The most characters of a one-off command's output that an error repeats.
+const RUN_ERROR_OUTPUT_LIMIT: usize = 2000;
+
+/// What a one-off run of a service is asked to run (CMP-019).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunServiceRequest {
+    /// The command, as the separate words Docker passes to the service's
+    /// entrypoint. To let a shell parse a line, name the shell:
+    /// `["sh", "-c", "..."]`.
+    pub command: Vec<String>,
+}
+
+/// A one-off command as Docker takes it: at least one word, and none empty,
+/// oversized or holding a NUL byte.
+fn validate_run_command(command: &[String]) -> Result<(), ApiError> {
+    let invalid = |reason: String| super::field_validation_error("command", reason);
+    if command.is_empty() {
+        return Err(invalid(
+            "a one-off run needs a command: the words Docker passes to the service's entrypoint"
+                .to_owned(),
+        ));
+    }
+    if command.len() > MAX_RUN_COMMAND_WORDS {
+        return Err(invalid(format!(
+            "a one-off command has at most {MAX_RUN_COMMAND_WORDS} words, not {}",
+            command.len()
+        )));
+    }
+    if let Some(word) = command
+        .iter()
+        .find(|word| word.is_empty() || word.len() > MAX_RUN_COMMAND_WORD || word.contains('\0'))
+    {
+        return Err(invalid(format!(
+            "the word {word:?} of the command is empty, holds a NUL byte, or is longer than \
+             {MAX_RUN_COMMAND_WORD} characters"
+        )));
+    }
+    Ok(())
+}
+
+/// The compose files a stack was deployed from, and the `.env` file they are
+/// read with (CMP-017).
+///
+/// The paths are relative to the compose code directory: the one file a deploy
+/// wrote, or in raw mode every listed file, each as it was given.
+fn deployed_compose_files(
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Result<(Vec<String>, Option<String>), ApiError> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+    let main = if matches!(compose.source_type, SourceTypeCompose::Raw)
+        || compose.compose_path.is_empty()
+    {
+        "docker-compose.yml".to_owned()
+    } else {
+        compose.compose_path.clone()
+    };
+    let mut files = vec![main];
+    if compose.raw_mode {
+        files.extend(compose.extra_compose_files());
+    }
+    for file in &files {
+        if oxploy_jobs::compose_builder::ensure_relative_path(file).is_err() {
+            return Err(ApiError::BadRequest(format!(
+                "compose file {file} rejected: it must be a relative path inside the compose code \
+                 directory"
+            )));
+        }
+    }
+    let env_file = compose.create_env_file.then(|| ".env".to_owned());
+    Ok((files, env_file))
+}
+
+/// The end of what a one-off command printed, cut to a character boundary.
+fn command_tail(output: &oxploy_infra::process::ProcessOutput) -> String {
+    let text = format!("{}{}", output.stdout, output.stderr);
+    if text.len() <= RUN_ERROR_OUTPUT_LIMIT {
+        return text;
+    }
+    let mut start = text.len() - RUN_ERROR_OUTPUT_LIMIT;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
+}
+
+/// [`run_service`] on the daemon `ctx` reaches: the files must be on that
+/// server, and the command's words go to Docker as they are.
+async fn run_in_service(
+    ctx: &oxploy_infra::server::ServerContext,
+    compose: &oxploy_infra::db::entities::compose::Model,
+    compose_dir: &std::path::Path,
+    files: &[String],
+    env_file: Option<&str>,
+    service: &str,
+    command: &[String],
+) -> Result<serde_json::Value, ApiError> {
+    use oxploy_infra::server::context::FileApi;
+
+    for file in files {
+        if !ctx.files().exists(&compose_dir.join(file)).await? {
+            return Err(ApiError::NotFound(format!(
+                "compose {} has no file {file} on its server: deploy it first",
+                compose.app_name
+            )));
+        }
+    }
+    let args = oxploy_jobs::compose_builder::oneoff_run_args(
+        &compose.app_name,
+        files,
+        env_file,
+        service,
+        command,
+    );
+    let output = oxploy_jobs::deploy::run_docker_capture(ctx, &args, compose_dir)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("docker compose run could not run: {e}")))?;
+    if output.success() {
+        return Ok(serde_json::json!({
+            "ok": true,
+            "service": service,
+            "exit_code": 0,
+            "stdout": output.stdout,
+            "stderr": output.stderr
+        }));
+    }
+    Err(ApiError::Upstream(format!(
+        "the command exited with {} in service {service} of compose {}: {}",
+        output.exit_code,
+        compose.app_name,
+        command_tail(&output)
+    )))
+}
+
+/// Run a command once in a service of a compose stack (CMP-019).
+///
+/// `docker compose run --rm` of the service, in the compose's code directory
+/// on its own server and with the files the stack was deployed from: a new
+/// container with the service's image, environment, volumes and networks,
+/// removed when the command ends. The service need not be running. The
+/// command's words reach Docker as arguments, and Oxploy puts no shell of its
+/// own in between. A command that exits non-zero is a failure, and the answer
+/// repeats what it printed.
+///
+/// Only a compose project can: a Swarm stack has no one-off container and
+/// answers `422`. A stack that was never deployed has no files to run from,
+/// and is a `404`.
+#[instrument(skip_all, fields(compose_id = %id, service = %service))]
+pub async fn run_service(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, service)): Path<(String, String)>,
+    Json(body): Json<RunServiceRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use oxploy_infra::db::entities::enums::ComposeType;
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
+    validate_service_name(&service)?;
+    validate_run_command(&body.command)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+    if compose.compose_type == ComposeType::Stack {
+        return Err(super::field_validation_error(
+            "compose_type",
+            "a one-off run is docker compose run, which a Swarm stack has nothing of; its \
+             services have no container to run beside"
+                .to_owned(),
+        ));
+    }
+    let (files, env_file) = deployed_compose_files(&compose)?;
+    let compose_dir = std::path::PathBuf::from(&state.config.data_dir)
+        .join(oxploy_domain::constants::COMPOSE_PATH)
+        .join(&compose.app_name)
+        .join("code");
+
+    let ctx = state.resolve_server(compose.server_id.as_deref()).await?;
+    let outcome = run_in_service(
+        &ctx,
+        &compose,
+        &compose_dir,
+        &files,
+        env_file.as_deref(),
+        &service,
+        &body.command,
+    )
+    .await;
+    ctx.close().await;
+    outcome.map(Json)
+}
+
+// ---------------------------------------------------------------------------
+// An edit of a Git-backed compose, committed (CMP-020)
+// ---------------------------------------------------------------------------
+
+/// An edit of one file of a Git-backed compose, to be committed (CMP-020).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitComposeRequest {
+    /// The file in the repository, relative to its root. The compose file
+    /// itself when left out.
+    pub path: Option<String>,
+    /// The file's whole content after the edit.
+    pub content: String,
+    /// The commit message. One that names the file is written when left out.
+    pub message: Option<String>,
+}
+
+/// The credentials a GitHub compose pushes with.
+///
+/// An installation access token of the App its provider account is for. `None`
+/// when the compose has no such account, and the push is made without one.
+async fn github_push_credentials(
+    db: &sea_orm::DatabaseConnection,
+    github_id: Option<&str>,
+) -> Result<Option<(String, String)>, ApiError> {
+    use sea_orm::EntityTrait;
+
+    let Some(github_id) = github_id.filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(account) =
+        oxploy_infra::db::entities::github::Entity::find_by_id(github_id.to_owned())
+            .one(db)
+            .await?
+    else {
+        return Ok(None);
+    };
+    let (Some(app_id), Some(key), Some(installation)) =
+        (account.github_app_id, account.github_private_key, account.github_installation_id)
+    else {
+        return Ok(None);
+    };
+    let installation = installation.parse::<u64>().map_err(|_| {
+        ApiError::Upstream(format!(
+            "the GitHub account {github_id} holds an installation id that is not a number"
+        ))
+    })?;
+    let token =
+        oxploy_providers::github::installation_access_token(i64::from(app_id), &key, installation)
+            .await
+            .map_err(|e| ApiError::Upstream(format!("GitHub gave no installation token: {e}")))?;
+    Ok(Some(("x-access-token".to_owned(), token)))
+}
+
+/// What a committed edit came to.
+struct CommittedEdit {
+    /// The full SHA of the new commit.
+    commit: String,
+    /// The branch it was pushed to.
+    branch: String,
+}
+
+/// Clone the repository, write the file, commit it and push, all inside
+/// `work_dir`, which the caller removes.
+fn commit_edit_and_push(
+    spec: super::patch::PatchCloneSpec,
+    path: &str,
+    content: &str,
+    message: &str,
+    work_dir: &std::path::Path,
+) -> Result<CommittedEdit, ApiError> {
+    use oxploy_infra::git::operations as git;
+
+    git::clone_repository(&spec.repo_url, work_dir, &spec.auth, &spec.options).map_err(|e| {
+        ApiError::Upstream(format!("the repository of the compose cannot be cloned: {e}"))
+    })?;
+    let file = work_dir.join(path);
+    let written = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&file, content));
+    if let Err(e) = written {
+        return Err(ApiError::Internal(format!("the edited file cannot be written: {e}")));
+    }
+    let repo = git::open_repo(work_dir)?;
+    let commit = git::commit(&repo, message)
+        .map_err(|e| ApiError::Upstream(format!("the edit cannot be committed: {e}")))?;
+    let branch = git::current_branch_name(&repo)?;
+    git::push(&repo, &spec.auth).map_err(|e| {
+        ApiError::Upstream(format!(
+            "the commit could not be pushed to branch {branch}; the account needs write access \
+             to the repository: {e}"
+        ))
+    })?;
+    Ok(CommittedEdit { commit, branch })
+}
+
+/// Save an edit of a file of a Git-backed compose as a commit (CMP-020).
+///
+/// The repository is cloned on the compose's branch, the file is written, and
+/// the commit is pushed to the same branch with the compose's credentials: the
+/// token of its GitLab, Gitea or Bitbucket provider, the installation token of
+/// its GitHub App, or the SSH key of a plain Git URL. A repository that
+/// refuses the push is a failure, and nothing is committed. The next deploy
+/// clones the commit.
+///
+/// A compose that holds its file in Oxploy (`raw` source) has no repository
+/// to commit to, and answers `422`.
+#[instrument(skip_all, fields(compose_id = %id))]
+pub async fn commit(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<CommitComposeRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+    auth.require_permission(Action::Update, ResourceType::Compose)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+    if matches!(compose.source_type, SourceTypeCompose::Raw) {
+        return Err(super::field_validation_error(
+            "compose_source_type",
+            format!(
+                "compose {} holds its file in Oxploy, so there is no repository to commit to; \
+                 save it with compose_content instead",
+                compose.app_name
+            ),
+        ));
+    }
+    let path = body.path.unwrap_or_else(|| {
+        if compose.compose_path.is_empty() {
+            "docker-compose.yml".to_owned()
+        } else {
+            compose.compose_path.clone()
+        }
+    });
+    validate_compose_path(&path)?;
+    let message = body
+        .message
+        .map(|message| message.trim().to_owned())
+        .filter(|message| !message.is_empty())
+        .unwrap_or_else(|| format!("oxploy: update {path}"));
+
+    let mut spec = super::patch::resolve_compose_clone_spec(&state.db, &compose).await?;
+    // The whole history, so that the push carries every parent the new
+    // commit names.
+    spec.options.shallow = false;
+    if matches!(compose.source_type, SourceTypeCompose::Github)
+        && let Some((user, token)) =
+            github_push_credentials(&state.db, compose.github_id.as_deref()).await?
+    {
+        spec.auth.username = Some(user);
+        spec.auth.password = Some(token);
+    }
+
+    let work_dir =
+        std::env::temp_dir().join(format!("oxploy-compose-commit-{}", ulid::Ulid::new()));
+    let (task_path, task_message, task_work_dir) =
+        (path.clone(), message.clone(), work_dir.clone());
+    let task = tokio::task::spawn_blocking(move || {
+        commit_edit_and_push(spec, &task_path, &body.content, &task_message, &task_work_dir)
+    });
+    let result = match task.await {
+        Ok(result) => result,
+        Err(e) => Err(ApiError::Internal(format!("the commit task failed: {e}"))),
+    };
+    let _ = tokio::fs::remove_dir_all(&work_dir).await;
+    let committed = result?;
+
+    tracing::info!(
+        compose_id = %compose.compose_id,
+        commit = %committed.commit,
+        branch = %committed.branch,
+        path = %path,
+        "an edit of a compose file was committed and pushed"
+    );
+    Ok(Json(serde_json::json!({
+        "commit": committed.commit,
+        "branch": committed.branch,
+        "path": path,
+        "message": message
+    })))
 }
 
 // ---------------------------------------------------------------------------
@@ -2379,6 +2870,7 @@ pub async fn randomize_compose(
         body.randomize.unwrap_or(existing.randomize),
         existing.isolated_deployment,
         existing.network_id.as_deref(),
+        existing.only_if_changed,
     )?;
 
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
@@ -2420,6 +2912,7 @@ pub async fn isolated_deployment(
         existing.randomize,
         body.isolated_deployment.unwrap_or(existing.isolated_deployment),
         existing.network_id.as_deref(),
+        existing.only_if_changed,
     )?;
 
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
@@ -3367,6 +3860,9 @@ mod tests {
             create_env_file: true,
             build_command: String::new(),
             raw_mode: false,
+            compose_files: None,
+            only_if_changed: false,
+            service_hashes: None,
         }
     }
 

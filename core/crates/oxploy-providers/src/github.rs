@@ -460,3 +460,70 @@ fn verify_github_signature(
         })
     }
 }
+
+// ---------------------------------------------------------------------------
+// Installation access token
+// ---------------------------------------------------------------------------
+
+/// Mint an installation access token of a GitHub App, which lets git push to
+/// the repositories the installation can reach.
+///
+/// The token is asked for with a request signed as the App itself, and lives
+/// for the hour GitHub gives it. `private_key_pem` is the PEM body stored on
+/// the `github` entity.
+#[instrument(skip_all, fields(app_id, installation_id))]
+pub async fn installation_access_token(
+    app_id: i64,
+    private_key_pem: &str,
+    installation_id: u64,
+) -> Result<String, ProviderError> {
+    #[derive(Serialize)]
+    struct AppJwt {
+        iat: u64,
+        exp: u64,
+        iss: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Token {
+        token: String,
+    }
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let claims = AppJwt { iat: now, exp: now.saturating_add(600), iss: app_id.to_string() };
+    let signed = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_rsa_pem(private_key_pem.as_bytes()).map_err(|e| {
+            ProviderError::Auth {
+                provider: "github".to_owned(),
+                reason: format!("invalid GitHub App private key: {e}"),
+            }
+        })?,
+    )
+    .map_err(|e| ProviderError::Auth { provider: "github".to_owned(), reason: e.to_string() })?;
+
+    let url = format!("https://api.github.com/app/installations/{installation_id}/access_tokens");
+    let response = reqwest::Client::new()
+        .post(&url)
+        .bearer_auth(signed)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .header(reqwest::header::USER_AGENT, "oxploy")
+        .send()
+        .await
+        .map_err(|e| crate::error::reqwest_to_provider_error("github", e))?;
+    let status = response.status().as_u16();
+    let body =
+        response.text().await.map_err(|e| crate::error::reqwest_to_provider_error("github", e))?;
+    if !(200..300).contains(&status) {
+        return Err(ProviderError::Api { provider: "github".to_owned(), status, message: body });
+    }
+    let token: Token = serde_json::from_str(&body).map_err(|e| ProviderError::Parse {
+        provider: "github".to_owned(),
+        reason: e.to_string(),
+    })?;
+    Ok(token.token)
+}

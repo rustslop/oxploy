@@ -28,16 +28,18 @@
 | CMP-014 | Start, stop, restart one service | C | 🟡 | Implemented in the commit of P06.S02 on 2026-12-04: `POST /compose/{id}/services/{service}/start`, `/stop` and `/restart` (`core/crates/oxploy-api/src/routers/compose.rs`) act through the compose's own `ServerContext`, on the containers that carry the `com.docker.compose.project` and `com.docker.compose.service` labels for a compose project, and on the Swarm service `<stack>_<service>` for a Swarm stack, where stop scales to zero and keeps the replica count in a label, start scales it back and restart is a forced update that rolls that service alone. A service Docker holds nothing of is a `404` naming the stack's services, and the stack's own status is left as it is. Not yet verified: that is the final pass (D-21). | P06.S02 |
 | CMP-015 | Per-service logs | DC | 🟡 | Implemented in the commit of P06.S02 on 2026-12-04: `GET /compose/{id}/logs?service=<name>` reads one service instead of the stack's first container, from the first container carrying that service's compose labels for a compose project and from the Swarm service `<stack>_<service>`, gathered from every node, for a Swarm stack. `GET /ws/compose-service-logs/{id}?service=<name>` (`core/crates/oxploy-api/src/ws.rs`) follows the same source from the compose's own server over one tunnel. A `404` names the stack's services. Not yet verified: that is the final pass (D-21). | P06.S02 |
 | CMP-016 | Compose patches | D | ✅ | Clone path applies patches: `core/crates/oxploy-jobs/src/deploy.rs:67` | — |
-| CMP-017 | Combine several compose files | K | ❌ | `ref/komodo/docsite/docs/resources.md` | P06.S06 |
-| CMP-018 | Deploy only if changed, and restart only changed services | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/stack.rs` | P06.S06 |
-| CMP-019 | Run a one-off command from a stack service | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/stack.rs` | P06.S06 |
-| CMP-020 | Edit a Git-backed compose file in the UI and commit it back | K | ❌ | `ref/komodo/client/core/rs/src/api/write/stack.rs` | P06.S06 |
+| CMP-017 | Combine several compose files | K | 🟡 | Implemented in the commit of P06.S06 on 2026-12-04: `compose.compose_files` (forward migration `m20261204_000007`) is an ordered list of paths relative to the compose code directory, set on create and update and each checked like `composePath`; the deploy reads every one after the compose file, from the clone or from a file mount, and merges them as `docker compose -f a -f b` reads them (`merge_compose_files` in `core/crates/oxploy-jobs/src/compose_builder.rs`) before the suffix, labels and networks, while raw mode hands Docker every file with its own `-f` and changes no byte. Not yet verified: that is the final pass (D-21). | P06.S06 |
+| CMP-018 | Deploy only if changed, and restart only changed services | K | 🟡 | Implemented in the commit of P06.S06 on 2026-12-04: `compose.only_if_changed` (same migration) makes a deploy hash every service of the resolved file, after the merge, suffix, labels and networks and with the `.env` content mixed into a service that refers to a variable, and store the hashes in `compose.service_hashes`; a deploy whose hashes all match starts nothing, and one where some differ runs `docker compose up -d --no-deps` on those services alone, while a Swarm stack and a custom start command deploy in full. No stored hashes, a change outside `services`, a stop, a clone or turning the option on makes the next deploy a full one. Not yet verified: that is the final pass (D-21). | P06.S06 |
+| CMP-019 | Run a one-off command from a stack service | K | 🟡 | Implemented in the commit of P06.S06 on 2026-12-04: `POST /compose/{id}/services/{service}/run` with `{"command": ["...words..."]}` runs `docker compose run --rm -T` in the compose's code directory on its own server, from the files the stack was deployed from, and answers with the exit code and the output; a non-zero exit is a failure that repeats what the command printed. A Swarm stack answers `422` and a stack with no deployed file `404`. Not yet verified: that is the final pass (D-21). | P06.S06 |
+| CMP-020 | Edit a Git-backed compose file in the UI and commit it back | K | 🟡 | Implemented in the commit of P06.S06 on 2026-12-04: `POST /compose/{id}/commit` with `{path, content, message}` clones a Git-backed compose's repository on its branch into a temporary directory, writes the file, commits it as `oxploy` and pushes it with the compose's credentials: the token of its GitLab, Gitea or Bitbucket provider, an installation token of its GitHub App (`installation_access_token` in `core/crates/oxploy-providers/src/github.rs`), or the SSH key of a plain Git URL. A `raw` compose answers `422`, and a refused push is a failure. Not yet verified: that is the final pass (D-21). | P06.S06 |
 | CMP-021 | Compose validation and a security policy | T | ❌ | `ref/temps/crates/temps-presets/src/compose_security.rs`, `ref/temps/docs/features/compose-security-policies.md` | P06.S07 |
 | CMP-022 | Adopt a compose project already on a server | K | ❌ | `ref/komodo/client/core/rs/src/api/read/docker.rs` | P06.S07 |
 | CMP-023 | Move a stateless stack to another server | P | ❌ | `ref/pier/crates/pier-core/src/api/migration.rs` | P06.S07 |
 | CMP-024 | Confirm field for deleting a compose with its volumes | O | ❌ | `DELETE /compose/{id}?delete_volumes=true` removes the stack's named volumes with no confirm field, which the Security rule in `docs/engineering.md` asks of every destructive action (found in P06.S01) | P06.S09 |
 | CMP-025 | Whole-stack stop, start and delete honor the compose's server | O | ❌ | `POST /compose/{id}/stop` and `/start` (`core/crates/oxploy-api/src/routers/compose.rs:975`, `:1040`) and the teardown of `DELETE /compose/{id}` (`:635`) run the `docker` CLI on the Oxploy host, and `start` reads the local data dir, whatever `compose.server_id` is, so a compose on a remote server is stopped, started and removed on the wrong daemon (found in P06.S02) | P06.S10 |
 | CMP-026 | Named volumes a Coolify compose leaves implicit | C | ❌ | `ref/coolify/templates/compose/uptime-kuma.yaml` mounts `uptime-kuma-data:/app/data` and declares no top-level `volumes:`; Coolify's parser declares such volumes and here nothing does, so `docker compose up` refuses the project (found in P06.S03) | P06.S11 |
+| CMP-027 | Magic variables and `load-services` read what a deploy deploys | O | ❌ | `materialize_magic_variables` and `load_services` (`core/crates/oxploy-api/src/routers/compose.rs`) read the stored `compose_file`, which a Git-backed compose never deploys, so its `SERVICE_*` variables get no value, and `converted-compose` merges no `compose_files` before the first deploy (found in P06.S06) | P06.S13 |
+| CMP-028 | Patch editor reads a private GitHub compose | O | ❌ | `resolve_github_auth_and_url` (`core/crates/oxploy-api/src/routers/patch.rs`) gives the clone no credential and consults no `github_id`, so `POST /compose/{id}/patches/ensure-repo` cannot read a private GitHub compose, while `POST /compose/{id}/commit` mints the App installation token for its push only (found in P06.S06) | P06.S14 |
 
 ### Service templates
 
@@ -116,6 +118,7 @@
 - **Acceptance:** A no-change deploy starts nothing. Changing one service restarts only it. An edit appears as a commit in a local Git repo.
 - **Verify:** `just e2e compose_workflow`
 - **Size:** M
+- **Implemented:** 2026-12-04. Verification is deferred to the final pass (D-21). Check first that two `POST /compose/{id}/deploy` with `only_if_changed` start nothing the second time and that changing one service restarts only it, and that `POST /compose/{id}/commit` on a compose whose `custom_git_url` is a local bare repository leaves a new commit there; the runner has no `compose_workflow` scenario yet, and neither the merge of several files nor the one-off run's argument passing has run against Docker.
 
 ### P06.S07 — Compose safety and adoption
 - **Features:** CMP-021, CMP-022, CMP-023
@@ -168,4 +171,20 @@
 - **Do:** Match the prompt of `POST /compose/ai/suggest` against the one catalog, bundled and remote, so it works with no network. Return each suggestion's `format` and have `POST /compose/ai/deploy` pass it through, so the template that was suggested is the one deployed.
 - **Acceptance:** With no network, a prompt names a bundled template and `/compose/ai/deploy` deploys that template.
 - **Verify:** `just e2e ai_suggest_bundled`
+- **Size:** S
+
+### P06.S13 — Read what a deploy deploys
+- **Features:** CMP-027
+- **Depends on:** P06.S06
+- **Do:** Have the magic-variable scan at deploy start and `GET /compose/{id}/load-services` read the file a deploy would deploy: the clone for a Git-backed compose, with `compose_files` merged. Make `GET /compose/{id}/converted-compose` merge `compose_files` too when the stack was never deployed.
+- **Acceptance:** A Git-backed compose with a `SERVICE_PASSWORD_*` variable gets its value on the first deploy.
+- **Verify:** `just e2e compose_git_magic`
+- **Size:** S
+
+### P06.S14 — Clone a GitHub compose with its App token
+- **Features:** CMP-028
+- **Depends on:** P06.S06
+- **Do:** Have `resolve_compose_clone_spec` in `core/crates/oxploy-api/src/routers/patch.rs` clone a GitHub compose with an installation token of its App, as `POST /compose/{id}/commit` pushes with, so the patch editor reads a private repository.
+- **Acceptance:** `POST /compose/{id}/patches/ensure-repo` on a private GitHub compose lists its files.
+- **Verify:** `just e2e compose_github_patch_repo`
 - **Size:** S

@@ -399,6 +399,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/services/{service}/start", post(compose::start_service))
         .route("/compose/{id}/services/{service}/stop", post(compose::stop_service))
         .route("/compose/{id}/services/{service}/restart", post(compose::restart_service))
+        .route("/compose/{id}/services/{service}/run", post(compose::run_service))
+        .route("/compose/{id}/commit", post(compose::commit))
         .route("/compose/{id}/redeploy", post(compose::redeploy))
         .route("/compose/{id}/cancel-deployment", post(compose::cancel_deployment))
         .route("/compose/{id}/clean-queues", post(compose::clean_queues))

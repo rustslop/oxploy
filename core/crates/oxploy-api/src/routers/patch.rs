@@ -647,7 +647,7 @@ pub(crate) async fn resolve_app_clone_spec(
     Ok(PatchCloneSpec { repo_url, auth, options })
 }
 
-async fn resolve_compose_clone_spec(
+pub(crate) async fn resolve_compose_clone_spec(
     db: &sea_orm::DatabaseConnection,
     comp: &compose::Model,
 ) -> Result<PatchCloneSpec, ApiError> {

@@ -699,6 +699,9 @@ pub async fn create_compose(
         create_env_file: Set(true),
         build_command: Set(String::new()),
         raw_mode: Set(false),
+        compose_files: Set(None),
+        only_if_changed: Set(false),
+        service_hashes: Set(None),
     };
 
     model.insert(db).await

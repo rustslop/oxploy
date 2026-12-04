@@ -1142,6 +1142,10 @@ async fn clone_primary_row(
             if !same_server {
                 m.service_networks = None;
             }
+            // The clone has deployed nothing, so no service of it is known to
+            // be running: its first deploy under only_if_changed is a full one
+            // (CMP-018).
+            m.service_hashes = None;
             m.created_at = now.clone();
             m.updated_at = now;
             let active: compose::ActiveModel = m.into();

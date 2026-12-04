@@ -67,7 +67,8 @@
 | SRC-008 | Git LFS | C | 🟡 | Implemented in the commit of P05.S05 on 2026-12-03: the `git_lfs_enabled` application option (forward migration `m20261203_000011`) sends the clone through the `git` CLI (`core/crates/oxploy-infra/src/git/cli.rs`), which sets the LFS filter on its command line and fails the deploy when a tracked file is still a pointer. Not yet verified: that is the final pass (D-21). | P05.S05 |
 | SRC-009 | Shallow clone | C | 🟡 | Implemented in the commit of P05.S05 on 2026-12-03: `git_shallow_clone_enabled` is on by default and gives a git2 clone a depth of one (`CloneOptions::shallow` in `core/crates/oxploy-infra/src/git/operations.rs`) and a CLI clone `--depth=1 --shallow-submodules`. Not yet verified: that is the final pass (D-21). | P05.S05 |
 | SRC-010 | Clone a specific commit | C | 🟡 | Implemented in the commit of P05.S05 on 2026-12-03: `git_commit_sha` (4 to 64 hex digits, else 422) is checked out detached after the clone, and when a shallow clone does not hold it the whole history is fetched; a manual preview deploy pins the `commit_sha` of its request the same way. Not yet verified: that is the final pass (D-21). | P05.S05 |
-| SRC-011 | The patch editor and the preset detection read a private GitHub application | O | ❌ | `resolve_app_clone_spec` (`core/crates/oxploy-api/src/routers/patch.rs`) gives a GitHub application's clone no credential and consults no `github_id`, so `POST /applications/{id}/patches/ensure-repo` and `POST /applications/{id}/detect-preset` (`core/crates/oxploy-api/src/routers/preset.rs`) cannot read a private repository, as the compose's clone could not before CMP-028 (found in P06.S14) | P05.S18 |
+| SRC-011 | The patch editor and the preset detection read a private GitHub application | O | 🟡 | Implemented in the commit of P05.S18 on 2026-12-04: `resolve_app_clone_spec` (`core/crates/oxploy-api/src/routers/patch.rs`) gives a GitHub application that has a `github_id` the `x-access-token` and installation token of its App that `github_app_credentials` mints, as a compose has since CMP-028, so `POST /applications/{id}/patches/ensure-repo` and `POST /applications/{id}/detect-preset` (`core/crates/oxploy-api/src/routers/preset.rs`) clone a private repository; without an App account the clone goes unauthenticated, and a token GitHub does not give fails the request. Not yet verified: that is the final pass (D-21). | P05.S18 |
+| SRC-012 | A deploy clones a private GitHub application with its App token | O | ❌ | Found in P05.S18: the clone of a deploy takes its only HTTPS credential from `git_token` (`core/crates/oxploy-jobs/src/job.rs`), which every job the API makes leaves empty (`core/crates/oxploy-api/src/routers/application.rs`, `core/crates/oxploy-api/src/routers/git_provider.rs`, `core/crates/oxploy-api/src/routers/preview_deployment.rs`), and `build_git_url` (`core/crates/oxploy-jobs/src/deploy.rs`) gives `https://github.com/{owner}/{repo}.git` with no token. A deploy, a preview deploy or a build of a private GitHub application therefore cannot be cloned, although its patch editor and preset detection read it (SRC-011), and SRC-003's clone with a provider token does not hold for a GitHub App | P05.S19 |
 
 ### Builders
 
@@ -272,3 +273,13 @@
 - **Acceptance:** `POST /applications/{id}/patches/ensure-repo` on a private GitHub application lists its files.
 - **Verify:** `just e2e app_github_patch_repo`
 - **Size:** S
+- **Implemented:** 2026-12-04. Verification is deferred to the final pass (D-21). Check first that the runner gets an `app_github_patch_repo` scenario, which it does not have yet, and that `POST /applications/{id}/patches/ensure-repo` on an application whose `github_id` names a GitHub App installed on a private repository answers `200` with its directory listing showing the repository's files, that `POST /applications/{id}/detect-preset` on it answers a preset, and that neither works without an App account.
+
+### P05.S19 — Clone a private GitHub application for its deploy with its App token
+- **Features:** SRC-012
+- **Depends on:** P05.S18
+- **Files:** `core/crates/oxploy-jobs/src/deploy.rs`, `core/crates/oxploy-api/src/routers/application.rs`
+- **Do:** Have the clone of a deploy, a preview deploy or a build of a GitHub application that has a `github_id` carry an installation token of its App, minted when the job runs from the application's GitHub account as `github_app_credentials` in `core/crates/oxploy-api/src/routers/patch.rs` mints one: no token goes into the job payload.
+- **Acceptance:** `POST /applications/{id}/deploy` on a private GitHub application clones the repository and deploys, and the job's payload holds no token.
+- **Verify:** `just e2e app_github_deploy`
+- **Size:** M

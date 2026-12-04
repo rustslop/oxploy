@@ -47,6 +47,7 @@
 | CMP-033 | A compose delete says when the teardown on its server failed | O | ❌ | `DELETE /compose/{id}` (`remove_compose_artifacts` in `core/crates/oxploy-api/src/routers/compose.rs`) tears the stack down best-effort and answers `{"ok": true}` when its server cannot be reached or `docker compose down --volumes` fails there, then deletes the row: the containers and the volumes the request confirmed deleting stay on the server, and nothing is left to retry from. The answer was the same before the teardown moved to the compose's server, where it is now more often missed (found in P06.S10) | P06.S19 |
 | CMP-034 | A deploy by token gives a compose its magic variables | O | ❌ | `deploy_by_token` (`core/crates/oxploy-api/src/routers/compose.rs:1514`) creates the deployment and enqueues the job without `materialize_magic_variables`, which only `start_compose_deploy` and the template and import deploys run, so a compose first deployed through `POST /compose-deploy/{refreshToken}` gets no value for a `SERVICE_*` variable it names (found in P06.S13) | P06.S20 |
 | CMP-035 | `converted-compose` finds the deployed file of a raw compose with a `composePath` | O | ❌ | A `raw` compose's deploy writes its file to `docker-compose.yml` whatever `composePath` says (`resolve_compose_source`, `core/crates/oxploy-jobs/src/deploy.rs:1836`), while `get_converted_compose` (`core/crates/oxploy-api/src/routers/compose.rs:3254`) looks for the deployed file at `composePath`, so for a raw compose with a `composePath` of its own it never finds the deployed file and answers the file a deploy would deploy, with no suffix (found in P06.S13) | P06.S21 |
+| CMP-036 | A deploy clones a private GitHub compose with its App token | O | ❌ | Found in P05.S18: `resolve_compose_source` (`core/crates/oxploy-jobs/src/deploy.rs`) clones a Git-backed compose afresh for its deploy with the owner as the user and no password, so the deploy of a private GitHub compose cannot clone it, although its patch editor and the read of the file a deploy deploys clone it with the installation token of its App (CMP-027, CMP-028) | P06.S22 |
 
 ### Service templates
 
@@ -264,4 +265,13 @@
 - **Do:** Have `GET /compose/{id}/converted-compose` look for the deployed file where a deploy wrote it: `docker-compose.yml` for a `raw` compose, as `deployed_compose_files` does, and `composePath` for a Git-backed one.
 - **Acceptance:** A raw compose with a `composePath` of its own answers its deployed file, with the suffix, after a deploy.
 - **Verify:** `just e2e compose_converted_raw_path`
+- **Size:** S
+
+### P06.S22 — Clone a private GitHub compose for its deploy with its App token
+- **Features:** CMP-036
+- **Depends on:** P06.S14
+- **Files:** `core/crates/oxploy-jobs/src/deploy.rs`
+- **Do:** Have the clone `resolve_compose_source` makes for a deploy carry an installation token of the GitHub App that a compose's `github_id` names, as its patch editor clones with (CMP-028) and as a deploy of an application is to (SRC-012): minted when the job runs, with no token in the job payload.
+- **Acceptance:** `POST /compose/{id}/deploy` on a private GitHub compose clones the repository and deploys.
+- **Verify:** `just e2e compose_github_deploy`
 - **Size:** S

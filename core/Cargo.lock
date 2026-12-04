@@ -4383,6 +4383,7 @@ dependencies = [
  "oxploy-infra",
  "oxploy-monitoring",
  "oxploy-notifications",
+ "oxploy-providers",
  "oxploy-test-support",
  "sea-orm",
  "serde",

@@ -79,6 +79,7 @@ impl Seen {
             id: item.child_text("instanceId")?.to_owned(),
             state: item
                 .child("instanceState")
+                .or_else(|| item.child("currentState"))
                 .and_then(|state| state.child_text("name"))
                 .unwrap_or("unknown")
                 .to_owned(),

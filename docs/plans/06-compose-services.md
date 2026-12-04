@@ -32,14 +32,16 @@
 | CMP-018 | Deploy only if changed, and restart only changed services | K | 🟡 | Implemented in the commit of P06.S06 on 2026-12-04: `compose.only_if_changed` (same migration) makes a deploy hash every service of the resolved file, after the merge, suffix, labels and networks and with the `.env` content mixed into a service that refers to a variable, and store the hashes in `compose.service_hashes`; a deploy whose hashes all match starts nothing, and one where some differ runs `docker compose up -d --no-deps` on those services alone, while a Swarm stack and a custom start command deploy in full. No stored hashes, a change outside `services`, a stop, a clone or turning the option on makes the next deploy a full one. Not yet verified: that is the final pass (D-21). | P06.S06 |
 | CMP-019 | Run a one-off command from a stack service | K | 🟡 | Implemented in the commit of P06.S06 on 2026-12-04: `POST /compose/{id}/services/{service}/run` with `{"command": ["...words..."]}` runs `docker compose run --rm -T` in the compose's code directory on its own server, from the files the stack was deployed from, and answers with the exit code and the output; a non-zero exit is a failure that repeats what the command printed. A Swarm stack answers `422` and a stack with no deployed file `404`. Not yet verified: that is the final pass (D-21). | P06.S06 |
 | CMP-020 | Edit a Git-backed compose file in the UI and commit it back | K | 🟡 | Implemented in the commit of P06.S06 on 2026-12-04: `POST /compose/{id}/commit` with `{path, content, message}` clones a Git-backed compose's repository on its branch into a temporary directory, writes the file, commits it as `oxploy` and pushes it with the compose's credentials: the token of its GitLab, Gitea or Bitbucket provider, an installation token of its GitHub App (`installation_access_token` in `core/crates/oxploy-providers/src/github.rs`), or the SSH key of a plain Git URL. A `raw` compose answers `422`, and a refused push is a failure. Not yet verified: that is the final pass (D-21). | P06.S06 |
-| CMP-021 | Compose validation and a security policy | T | ❌ | `ref/temps/crates/temps-presets/src/compose_security.rs`, `ref/temps/docs/features/compose-security-policies.md` | P06.S07 |
-| CMP-022 | Adopt a compose project already on a server | K | ❌ | `ref/komodo/client/core/rs/src/api/read/docker.rs` | P06.S07 |
-| CMP-023 | Move a stateless stack to another server | P | ❌ | `ref/pier/crates/pier-core/src/api/migration.rs` | P06.S07 |
+| CMP-021 | Compose validation and a security policy | T | 🟡 | Implemented in the commit of P06.S07 on 2026-12-04: every compose deploy validates the merged file before anything is written (`compose_file_problems` in `core/crates/oxploy-jobs/src/compose_builder.rs`, the domain's `validate_compose` wired into `run_compose_deploy`), and `POST /compose/{id}/deploy`, `/redeploy` and `/compose-deploy/{token}` answer `422` and queue nothing for a file held in Oxploy that is invalid. A project's policy (`GET` and `PUT /projects/{id}/compose-policy`, forward migration `m20261204_000008`) turns on refusals of privileged mode, host networking and host mounts; the worker checks it on every file a deploy reads, raw mode and Git clones included, and refuses what it cannot see into (a variable in a guarded field, `extends` with a `file`, `include`). Not yet verified: that is the final pass (D-21). | P06.S07 |
+| CMP-022 | Adopt a compose project already on a server | K | 🟡 | Implemented in the commit of P06.S07 on 2026-12-04: `GET /compose/discover?server_id=` lists the compose projects and Swarm stacks of a server from Docker's labels, and `POST /compose/adopt` (`core/crates/oxploy-api/src/routers/compose_discovery.rs`) copies the compose file Docker recorded, the `.env` of its directory (each value encrypted under a data key) and the `env_file`, config and secret files it reads into a new `raw` compose with the same project name and server, `idle` until a deploy. A Swarm stack answers `501`, a project Docker holds nothing of `404`, one Oxploy has already `409`; the build files of a service that builds its image stay on the server and are named in `skipped`. Not yet verified: that is the final pass (D-21). | P06.S07 |
+| CMP-023 | Move a stateless stack to another server | P | 🟡 | Implemented in the commit of P06.S07 on 2026-12-04: `POST /compose/{id}/move-stateless` (`core/crates/oxploy-api/src/routers/transfer.rs`) queues the `resource_transfer` move job with the volume copy and the source-data removal both off, and answers `422` naming the volumes, queuing nothing, when the stack has any: one declared in a file Oxploy holds (`named_volumes` in `core/crates/oxploy-jobs/src/compose_builder.rs`) or one labeled with the project on its server. Not yet verified: that is the final pass (D-21). | P06.S07 |
 | CMP-024 | Confirm field for deleting a compose with its volumes | O | ❌ | `DELETE /compose/{id}?delete_volumes=true` removes the stack's named volumes with no confirm field, which the Security rule in `docs/engineering.md` asks of every destructive action (found in P06.S01) | P06.S09 |
 | CMP-025 | Whole-stack stop, start and delete honor the compose's server | O | ❌ | `POST /compose/{id}/stop` and `/start` (`core/crates/oxploy-api/src/routers/compose.rs:975`, `:1040`) and the teardown of `DELETE /compose/{id}` (`:635`) run the `docker` CLI on the Oxploy host, and `start` reads the local data dir, whatever `compose.server_id` is, so a compose on a remote server is stopped, started and removed on the wrong daemon (found in P06.S02) | P06.S10 |
 | CMP-026 | Named volumes a Coolify compose leaves implicit | C | ❌ | `ref/coolify/templates/compose/uptime-kuma.yaml` mounts `uptime-kuma-data:/app/data` and declares no top-level `volumes:`; Coolify's parser declares such volumes and here nothing does, so `docker compose up` refuses the project (found in P06.S03) | P06.S11 |
 | CMP-027 | Magic variables and `load-services` read what a deploy deploys | O | ❌ | `materialize_magic_variables` and `load_services` (`core/crates/oxploy-api/src/routers/compose.rs`) read the stored `compose_file`, which a Git-backed compose never deploys, so its `SERVICE_*` variables get no value, and `converted-compose` merges no `compose_files` before the first deploy (found in P06.S06) | P06.S13 |
 | CMP-028 | Patch editor reads a private GitHub compose | O | ❌ | `resolve_github_auth_and_url` (`core/crates/oxploy-api/src/routers/patch.rs`) gives the clone no credential and consults no `github_id`, so `POST /compose/{id}/patches/ensure-repo` cannot read a private GitHub compose, while `POST /compose/{id}/commit` mints the App installation token for its push only (found in P06.S06) | P06.S14 |
+| CMP-029 | YAML merge keys in a compose file | O | ❌ | `parse_compose` (`core/crates/oxploy-domain/src/compose/mod.rs`) does not resolve `<<: *anchor`, so a service that takes its `image` from an anchor is written without it, and the validation of P06.S07 refuses the file with "must specify either 'image' or 'build'" (found in P06.S07) | P06.S15 |
+| CMP-030 | A template or imported compose deploys the file Oxploy holds | O | ❌ | `create_compose` stores the source type `github` (`core/crates/oxploy-infra/src/db/services/core.rs:658`) and `POST /compose/templates/deploy` and `/compose/import` never change it, so their deploys clone `https://github.com//.git` instead of reading the stored file (found in P06.S07) | P06.S16 |
 
 ### Service templates
 
@@ -127,6 +129,7 @@
 - **Acceptance:** A privileged service is refused under the policy with a clear reason. An adopted project can be redeployed. A stack with a named volume gets `422` on move.
 - **Verify:** `just e2e compose_policy compose_adopt compose_move`
 - **Size:** M
+- **Implemented:** 2026-12-04. Verification is deferred to the final pass (D-21). Check first that the runner gets `compose_policy`, `compose_adopt` and `compose_move` scenarios, which it does not have yet, and that `PUT /projects/{id}/compose-policy` with `refuse_privileged` makes `POST /compose/{id}/deploy` of a privileged service answer `422` naming the service, that `POST /compose/adopt` followed by `POST /compose/{id}/deploy` replaces the adopted containers under the same project name, and that `POST /compose/{id}/move-stateless` of a stack with a named volume is a `422`.
 
 ### P06.S08 — Honest template registry unavailability
 - **Features:** TPL-012
@@ -187,4 +190,22 @@
 - **Do:** Have `resolve_compose_clone_spec` in `core/crates/oxploy-api/src/routers/patch.rs` clone a GitHub compose with an installation token of its App, as `POST /compose/{id}/commit` pushes with, so the patch editor reads a private repository.
 - **Acceptance:** `POST /compose/{id}/patches/ensure-repo` on a private GitHub compose lists its files.
 - **Verify:** `just e2e compose_github_patch_repo`
+- **Size:** S
+
+### P06.S15 — Resolve YAML merge keys when a compose file is parsed
+- **Features:** CMP-029
+- **Depends on:** P06.S07
+- **Files:** `core/crates/oxploy-domain/src/compose/mod.rs`
+- **Do:** Have `parse_compose` resolve merge keys (`<<:`) before it reads a file, so a service that takes fields from an anchor keeps them and the validation reads the merged service.
+- **Acceptance:** A compose whose service is `<<: *base` deploys with the base image, and the deployed file still carries it.
+- **Verify:** `cargo test -p oxploy-domain merge_`
+- **Size:** S
+
+### P06.S16 — Deploy a template or imported compose from the file Oxploy holds
+- **Features:** CMP-030
+- **Depends on:** nothing
+- **Files:** `core/crates/oxploy-api/src/routers/compose.rs`, `core/crates/oxploy-infra/src/db/services/core.rs`
+- **Do:** Give `create_compose` a source type, and have `POST /compose/templates/deploy`, `POST /compose/ai/deploy` and `POST /compose/import` create their compose as `raw`, so that its deploy reads the stored file.
+- **Acceptance:** A compose deployed from a bundled template runs from the stored file, and no clone is attempted.
+- **Verify:** `just e2e template_bundled_deploy`
 - **Size:** S

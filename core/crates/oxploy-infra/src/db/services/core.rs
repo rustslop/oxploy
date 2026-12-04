@@ -17,8 +17,8 @@ use crate::db::entities::enums::{
     ServerStatus, ServerTypeEnum, ShellType, SourceType, SourceTypeCompose,
 };
 use crate::db::entities::{
-    application, application_server, compose, deployment, environment, member, organization,
-    project, schedule, server, service_dependency, web_server_settings,
+    application, application_server, compose, compose_policy, deployment, environment, member,
+    organization, project, schedule, server, service_dependency, web_server_settings,
 };
 
 // ---------------------------------------------------------------------------
@@ -204,6 +204,7 @@ pub async fn delete_project(
         .filter(service_dependency::Column::ProjectId.eq(project_id))
         .exec(db)
         .await?;
+    compose_policy::Entity::delete_by_id(project_id.to_owned()).exec(db).await?;
     project::Entity::delete_by_id(project_id.to_owned()).exec(db).await
 }
 

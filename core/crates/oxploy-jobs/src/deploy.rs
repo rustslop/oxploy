@@ -1115,7 +1115,9 @@ async fn run_application_deploy_with_contexts(
 ///    (with patches applied to the compose file), or use the stored raw YAML.
 /// 3. Refuse what this deploy cannot do as asked, before a file is written: a
 ///    raw-mode compose with an option raw mode cannot honor, fresh volumes on
-///    a Swarm stack, or fresh volumes without the request's confirmation.
+///    a Swarm stack, fresh volumes without the request's confirmation, a
+///    service the project's compose policy refuses (CMP-021), or a file no
+///    deploy can start.
 /// 4. Apply the randomization suffix (isolated deployments randomize with the
 ///    suffix or app name instead of the plain suffix).
 /// 5. Inject Traefik domain labels and network attachments from the domain /
@@ -1309,6 +1311,43 @@ async fn run_compose_deploy_inner(
     // The files Docker is pointed at besides the one this deploy writes:
     // only raw mode has more than one.
     let docker_extra_files: Vec<String> = if raw_mode { extra_files } else { Vec::new() };
+
+    // 3c. The project's compose policy, then the file itself (CMP-021), before
+    // a file is written. The policy reads every file raw mode hands to Docker,
+    // since it changes none of them; the validation reads only what is parsed.
+    let policy = compose_policy_of(db, &compose).await?;
+    if policy.refuses_anything() {
+        let files: Vec<&str> = if raw_mode {
+            std::iter::once(source_yaml.as_str())
+                .chain(extra_yaml.iter().map(String::as_str))
+                .collect()
+        } else {
+            vec![source_yaml.as_str()]
+        };
+        let mut reasons = Vec::new();
+        for file in &files {
+            reasons.extend(
+                crate::compose_builder::policy_violations(file, &policy)?
+                    .iter()
+                    .map(|violation| violation.reason()),
+            );
+        }
+        if !reasons.is_empty() {
+            return Err(JobError::DeployFailed(format!(
+                "the project's compose policy refuses this deploy: {}",
+                crate::compose_builder::joined_reasons(&reasons)
+            )));
+        }
+    }
+    if !raw_mode {
+        let problems = crate::compose_builder::compose_file_problems(&source_yaml);
+        if !problems.is_empty() {
+            return Err(JobError::DeployFailed(format!(
+                "the compose file is not valid, so nothing was deployed: {}",
+                crate::compose_builder::joined_reasons(&problems)
+            )));
+        }
+    }
 
     // 4. Parse compose YAML. Raw mode does not: a file `ComposeSpecification`
     // cannot read still deploys as written, and Docker is the judge of it.
@@ -1688,6 +1727,29 @@ async fn store_service_hashes(
             warn!(compose_id, error = %e, "failed to store the service hashes of a compose");
         }
     }
+}
+
+/// The compose policy of the project `compose` is in through its
+/// environment (CMP-021). A project with no policy refuses nothing.
+async fn compose_policy_of(
+    db: &DatabaseConnection,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> JobResult<oxploy_domain::compose::policy::ComposePolicy> {
+    use oxploy_infra::db::entities::{compose_policy, environment};
+    use sea_orm::EntityTrait;
+
+    let Some(environment) = environment::Entity::find_by_id(compose.environment_id.clone())
+        .one(db)
+        .await
+        .map_err(JobError::Database)?
+    else {
+        return Ok(oxploy_domain::compose::policy::ComposePolicy::default());
+    };
+    Ok(compose_policy::Entity::find_by_id(environment.project_id)
+        .one(db)
+        .await
+        .map_err(JobError::Database)?
+        .map_or_else(oxploy_domain::compose::policy::ComposePolicy::default, Into::into))
 }
 
 /// Compose code directory: `{data_dir}/compose/{app_name}/code`

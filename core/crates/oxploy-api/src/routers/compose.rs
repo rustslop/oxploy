@@ -754,7 +754,8 @@ fn requested_delete_volumes(params: &DeleteComposeParams) -> Result<bool, ApiErr
 /// Full cleanup (compose-templates task 3): disconnect the isolated network
 /// from dokploy-traefik, `docker compose down` (optionally `--volumes`) or
 /// `docker stack rm`, remove the compose code directory, then delete the DB
-/// rows — no orphan containers/volumes/networks remain.
+/// rows — no orphan containers/volumes/networks remain. All of it on the
+/// compose's own server (CMP-025).
 ///
 /// `delete_volumes` is true only for a request that confirmed it
 /// ([`requested_delete_volumes`]); the refusal comes before the teardown, so
@@ -772,46 +773,106 @@ pub async fn delete_compose(
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
     let delete_volumes = requested_delete_volumes(&params)?;
-    remove_compose_artifacts(&compose, delete_volumes, &state.config.data_dir).await;
+    remove_compose_artifacts(&state, &compose, delete_volumes).await;
 
     oxploy_infra::db::services::core::delete_compose(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+/// `docker args...` on the daemon `ctx` reaches, in no directory of its own.
+///
+/// On the Oxploy host the arguments reach the process through `Command::arg`.
+/// On another server they are POSIX single-quoted words of one shell command
+/// of its executor, as the `docker` commands of a deploy are.
+async fn docker_on_server(
+    ctx: &oxploy_infra::server::ServerContext,
+    args: &[&str],
+) -> Result<oxploy_infra::process::ProcessOutput, oxploy_infra::error::InfraError> {
+    use oxploy_infra::process::ProcessExecutor as _;
+
+    if ctx.is_local() {
+        let output = ctx
+            .docker()
+            .cli_command()
+            .args(args)
+            .output()
+            .await
+            .map_err(oxploy_infra::error::InfraError::Io)?;
+        return Ok(oxploy_infra::process::ProcessOutput {
+            exit_code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
+    let quoted = args.iter().map(|arg| super::sh_quote(arg)).collect::<Vec<_>>();
+    ctx.executor().exec(&format!("docker {}", quoted.join(" "))).await
+}
+
+/// `{data_dir}/compose/{app_name}`, if `app_name` names a directory inside
+/// the data dir. It is user-controlled at creation, so the path goes through
+/// `OxployPath` and nothing outside `{data_dir}/compose` can be removed.
+fn compose_root(data_dir: &str, app_name: &str) -> Option<std::path::PathBuf> {
+    match oxploy_domain::path::OxployPath::new(data_dir).and_then(|base| {
+        base.resolve(&format!("{}/{}", oxploy_domain::constants::COMPOSE_PATH, app_name))
+    }) {
+        Ok(path) => Some(path),
+        Err(e) => {
+            tracing::warn!(app_name = %app_name, error = %e, "compose dir path rejected");
+            None
+        }
+    }
+}
+
 /// Tear down a compose's docker artifacts and on-disk code directory
-/// (best-effort per step; mirrors upstream `removeCompose`).
+/// (best-effort per step; mirrors upstream `removeCompose`), on the server
+/// the compose belongs to (CMP-025).
+///
+/// A server that cannot be reached does not stop the cleanup or the row
+/// delete, as a docker failure never did: the reason is logged, and what the
+/// server still holds stays there.
 // Complexity is inherent: teardown must try every artifact cleanup even when earlier steps fail.
 async fn remove_compose_artifacts(
+    state: &AppState,
     compose: &oxploy_infra::db::entities::compose::Model,
     delete_volumes: bool,
-    data_dir: &str,
 ) {
+    use oxploy_infra::db::entities::enums::ComposeType;
+
     let app_name = &compose.app_name;
-    let is_stack =
-        matches!(compose.compose_type, oxploy_infra::db::entities::enums::ComposeType::Stack);
+    let ctx = match state.resolve_server(compose.server_id.as_deref()).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            tracing::warn!(
+                app_name = %app_name,
+                server_id = ?compose.server_id,
+                error = %e,
+                "failed to reach the server of a compose during delete (continuing cleanup)"
+            );
+            if let Some(root) = compose_root(&state.config.data_dir, app_name) {
+                remove_compose_dir(&root).await;
+            }
+            return;
+        }
+    };
 
     // Disconnect the compose network from the managed proxy container
-    // (canonical name shared with every oxploy-traefik flow; isolated
-    // deployments attach it on deploy).
-    let _ = tokio::process::Command::new("docker")
-        .args(["network", "disconnect", app_name, oxploy_traefik::TRAEFIK_CONTAINER_NAME])
-        .output()
-        .await;
+    // (isolated deployments attach it on deploy).
+    ctx.docker().disconnect_proxy_containers_from_network(app_name).await;
 
-    let down_result = if is_stack {
-        tokio::process::Command::new("docker").args(["stack", "rm", app_name]).output().await
+    let down_result = if compose.compose_type == ComposeType::Stack {
+        docker_on_server(&ctx, &["stack", "rm", app_name]).await
     } else {
         let mut args = vec!["compose", "-p", app_name, "down"];
         if delete_volumes {
             args.push("--volumes");
         }
-        tokio::process::Command::new("docker").args(&args).output().await
+        docker_on_server(&ctx, &args).await
     };
     match down_result {
-        Ok(output) if !output.status.success() => {
+        Ok(output) if !output.success() => {
             tracing::warn!(
                 app_name = %app_name,
-                stderr = %String::from_utf8_lossy(&output.stderr),
+                stderr = %output.stderr,
                 "compose down failed during delete (continuing cleanup)"
             );
         }
@@ -821,23 +882,27 @@ async fn remove_compose_artifacts(
         _ => {}
     }
 
-    // Remove the compose code directory. The app_name is user-controlled at
-    // creation; route the path through OxployPath so nothing outside
-    // {data_dir}/compose can be deleted.
-    let compose_root = oxploy_domain::path::OxployPath::new(data_dir).and_then(|base| {
-        base.resolve(&format!("{}/{}", oxploy_domain::constants::COMPOSE_PATH, app_name))
-    });
-    let compose_root = match compose_root {
-        Ok(path) => path,
-        Err(e) => {
-            tracing::warn!(app_name = %app_name, error = %e, "compose dir path rejected");
-            return;
-        }
-    };
-    if let Err(e) = tokio::fs::remove_dir_all(&compose_root).await
+    // A deploy prepares the code directory on the Oxploy host and copies it
+    // to a remote server, so that server holds a copy to remove as well.
+    if !ctx.is_local()
+        && let Some(root) = compose_root(&state.config.data_dir, app_name)
+        && let Err(e) = ctx.remove_dir_all_if_exists(&root).await
+    {
+        tracing::warn!(path = %root.display(), error = %e, "failed to remove compose dir on its server");
+    }
+    ctx.close().await;
+
+    if let Some(root) = compose_root(&state.config.data_dir, app_name) {
+        remove_compose_dir(&root).await;
+    }
+}
+
+/// Remove the compose directory `root` from the Oxploy host, if it is there.
+async fn remove_compose_dir(root: &std::path::Path) {
+    if let Err(e) = tokio::fs::remove_dir_all(root).await
         && e.kind() != std::io::ErrorKind::NotFound
     {
-        tracing::warn!(path = %compose_root.display(), error = %e, "failed to remove compose dir");
+        tracing::warn!(path = %root.display(), error = %e, "failed to remove compose dir");
     }
 }
 
@@ -1337,11 +1402,13 @@ pub async fn deploy_by_token(
     })))
 }
 
-/// Stop a compose service.
+/// Stop a compose service, on its own server (CMP-025).
 ///
-/// `docker compose stop` keeps the containers (compose-templates task 7);
-/// stack compose types use the destructive `docker stack rm` (the only
-/// stop primitive Swarm offers).
+/// A compose project has its containers stopped through Docker, which keeps
+/// them (CMP-010); a Swarm stack has none to keep and is removed with
+/// `docker stack rm` through the server's executor, the only stop primitive
+/// Swarm offers. The answer says whether the server's daemon did it, and a
+/// failure marks the compose `error` and is logged.
 #[instrument(skip_all)]
 pub async fn stop(
     auth: AuthUser,
@@ -1353,45 +1420,80 @@ pub async fn stop(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    let app_name = &existing.app_name;
-    let is_stack =
-        matches!(existing.compose_type, oxploy_infra::db::entities::enums::ComposeType::Stack);
+    let stopped = stop_stack(&state, &existing).await;
 
-    let stop_result = if is_stack {
-        tokio::process::Command::new("docker").args(["stack", "rm", app_name]).output().await
-    } else {
-        tokio::process::Command::new("docker")
-            .args(["compose", "-p", app_name, "stop"])
-            .output()
-            .await
-    };
-
-    let stop_success = match stop_result {
-        Ok(output) => output.status.success(),
-        Err(e) => {
-            tracing::error!(app_name = %app_name, error = %e, "failed to execute docker stop command");
-            false
-        }
-    };
-
-    use oxploy_infra::db::entities::enums::ApplicationStatus;
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     active.compose_status =
-        Set(if stop_success { ApplicationStatus::Idle } else { ApplicationStatus::Error });
+        Set(if stopped { ApplicationStatus::Idle } else { ApplicationStatus::Error });
     // A stopped stack is gone, so the next deploy starts everything again,
     // whatever a deploy before the stop recorded (CMP-018).
     active.service_hashes = Set(None);
     oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
 
-    Ok(Json(serde_json::json!({"ok": true, "stopped": stop_success})))
+    Ok(Json(serde_json::json!({"ok": true, "stopped": stopped})))
 }
 
-/// Start a previously stopped compose service.
+/// [`stop`] on the server the compose belongs to: whether its daemon stopped
+/// the stack.
 ///
-/// `docker compose up -d` from the stored compose files — containers are
-/// revived, not re-created (compose-templates task 7). Falls back to a full
-/// deploy when the code directory does not exist yet (raw compose that was
-/// never deployed).
+/// The context is closed whatever becomes of the action. A server that
+/// cannot be reached and a daemon that refuses count the same: the stack is
+/// left as it is and the reason is logged.
+async fn stop_stack(
+    state: &AppState,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> bool {
+    use oxploy_infra::db::entities::enums::ComposeType;
+
+    let ctx = match state.resolve_server(compose.server_id.as_deref()).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            tracing::error!(
+                app_name = %compose.app_name,
+                server_id = ?compose.server_id,
+                error = %e,
+                "failed to reach the server of a compose to stop it"
+            );
+            return false;
+        }
+    };
+    let result = match compose.compose_type {
+        ComposeType::DockerCompose => Box::pin(stop_stack_containers(&ctx, compose)).await,
+        ComposeType::Stack => {
+            docker_on_server(&ctx, &["stack", "rm", &compose.app_name]).await.and_then(exited_well)
+        }
+    };
+    ctx.close().await;
+    match result {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::error!(app_name = %compose.app_name, error = %e, "failed to stop a compose stack on its server");
+            false
+        }
+    }
+}
+
+/// `Ok` when the command behind `output` exited 0, else what it printed.
+fn exited_well(
+    output: oxploy_infra::process::ProcessOutput,
+) -> Result<(), oxploy_infra::error::InfraError> {
+    if output.success() {
+        return Ok(());
+    }
+    Err(oxploy_infra::error::InfraError::OperationFailed(format!(
+        "exited with {}: {}",
+        output.exit_code,
+        output.stderr.trim()
+    )))
+}
+
+/// Start a previously stopped compose service, on its own server (CMP-025).
+///
+/// A compose project has its containers started through Docker: they are
+/// revived, not re-created (CMP-010). Nothing else can be started that way.
+/// A Swarm stack was removed by its stop, and a project Docker holds no
+/// container of was never deployed or was taken down: both get a full deploy,
+/// which materializes the compose directory on the server first.
 #[instrument(skip_all)]
 pub async fn start(
     auth: AuthUser,
@@ -1403,65 +1505,133 @@ pub async fn start(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    let app_name = existing.app_name.clone();
-    let compose_dir = std::path::PathBuf::from(&state.config.data_dir)
-        .join(oxploy_domain::constants::COMPOSE_PATH)
-        .join(&app_name)
-        .join("code");
-    let compose_file_rel = if existing.compose_path.is_empty() {
-        "docker-compose.yml".to_owned()
+    use oxploy_infra::db::entities::enums::ComposeType;
+    let outcome = if existing.compose_type == ComposeType::Stack {
+        StackStart::Gone
     } else {
-        existing.compose_path.clone()
+        start_stack(&state, &existing).await
     };
-    // Defense in depth: a legacy invalid composePath never reaches a path
-    // join (deploy would already reject it with an error).
-    if oxploy_jobs::compose_builder::ensure_relative_path(&compose_file_rel).is_err() {
-        return Err(ApiError::BadRequest(format!("composePath rejected: {compose_file_rel}")));
-    }
-
-    if !compose_dir.join(&compose_file_rel).exists() {
-        // Never deployed (or raw without files): a full deploy materializes
-        // the compose directory first.
-        tracing::info!(compose_id = %id, "compose files missing, falling back to full deploy");
+    if outcome == StackStart::Gone {
+        tracing::info!(compose_id = %id, "nothing of the stack on its server to start, falling back to full deploy");
         return deploy(auth, State(state), Path(id), None).await.map(|(_status, body)| body);
     }
 
-    let mut start_args = vec![
-        "compose".to_owned(),
-        "-p".to_owned(),
-        app_name.clone(),
-        "-f".to_owned(),
-        compose_file_rel.clone(),
-    ];
-    // Raw mode deploys every listed compose file as it is, so the start
-    // reads them all; anything else was merged into the one file (CMP-017).
-    if existing.raw_mode {
-        start_args.extend(
-            existing.extra_compose_files().iter().flat_map(|file| ["-f".to_owned(), file.clone()]),
-        );
-    }
-    start_args.extend(["up".to_owned(), "-d".to_owned()]);
-    let start_result = tokio::process::Command::new("docker")
-        .args(&start_args)
-        .current_dir(&compose_dir)
-        .output()
-        .await;
-
-    let start_success = match start_result {
-        Ok(output) => output.status.success(),
-        Err(e) => {
-            tracing::error!(app_name = %app_name, error = %e, "failed to execute docker start command");
-            false
-        }
-    };
-
-    use oxploy_infra::db::entities::enums::ApplicationStatus;
+    let start_success = outcome == StackStart::Started;
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     active.compose_status =
         Set(if start_success { ApplicationStatus::Done } else { ApplicationStatus::Error });
     oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
 
     Ok(Json(serde_json::json!({"ok": true, "started": start_success})))
+}
+
+/// What [`start`] found on the compose's server.
+#[derive(Debug, PartialEq, Eq)]
+enum StackStart {
+    /// The stack's containers were started.
+    Started,
+    /// The server holds no container of the stack to start.
+    Gone,
+    /// The server or its daemon did not start them; the reason is logged.
+    Failed,
+}
+
+/// [`start`] on the server a compose project belongs to, for a compose
+/// project; the context is closed whatever becomes of the action.
+async fn start_stack(
+    state: &AppState,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> StackStart {
+    let ctx = match state.resolve_server(compose.server_id.as_deref()).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            tracing::error!(
+                app_name = %compose.app_name,
+                server_id = ?compose.server_id,
+                error = %e,
+                "failed to reach the server of a compose to start it"
+            );
+            return StackStart::Failed;
+        }
+    };
+    let result = start_stack_containers(&ctx, compose).await;
+    ctx.close().await;
+    match result {
+        Ok(true) => StackStart::Started,
+        Ok(false) => StackStart::Gone,
+        Err(e) => {
+            tracing::error!(app_name = %compose.app_name, error = %e, "failed to start a compose stack on its server");
+            StackStart::Failed
+        }
+    }
+}
+
+/// Every container of the compose project `compose` on the daemon `ctx`
+/// reaches, stopped ones included, in the order Docker lists them. A compose
+/// one-off (`docker compose run`) is not part of the stack and is left out.
+async fn stack_containers(
+    ctx: &oxploy_infra::server::ServerContext,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Result<Vec<String>, oxploy_infra::error::InfraError> {
+    let project = format!("com.docker.compose.project={}", compose.app_name);
+    Ok(ctx
+        .docker()
+        .list_containers_by_label(&project)
+        .await?
+        .iter()
+        .filter(|container| {
+            container
+                .labels
+                .as_ref()
+                .is_none_or(|labels| labels.get(COMPOSE_ONEOFF_LABEL).is_none_or(|v| v != "True"))
+        })
+        .filter_map(|container| container.id.clone())
+        .collect())
+}
+
+/// Stop every container of the compose project `compose` through Docker.
+///
+/// They are stopped in the order Docker lists them, newest first. Compose
+/// creates a service's dependencies before it, so that takes a dependent
+/// down before what it depends on, as `docker compose stop` does. A stack
+/// Docker holds no container of is stopped already.
+async fn stop_stack_containers(
+    ctx: &oxploy_infra::server::ServerContext,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Result<(), oxploy_infra::error::InfraError> {
+    for cid in stack_containers(ctx, compose).await? {
+        ctx.docker().stop_container(&cid, Some(SERVICE_STOP_TIMEOUT_SECS)).await.map_err(|e| {
+            oxploy_infra::error::InfraError::OperationFailed(format!(
+                "failed to stop container {cid} of compose {}: {e}",
+                compose.app_name
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+/// Start every container of the compose project `compose` through Docker.
+///
+/// They are started oldest first, the reverse of the order Docker lists them
+/// in, so a dependency comes up before what depends on it, as `docker
+/// compose start` does. `Ok(false)` when the stack has no container there.
+async fn start_stack_containers(
+    ctx: &oxploy_infra::server::ServerContext,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Result<bool, oxploy_infra::error::InfraError> {
+    let mut containers = stack_containers(ctx, compose).await?;
+    if containers.is_empty() {
+        return Ok(false);
+    }
+    for cid in containers.drain(..).rev() {
+        ctx.docker().start_container_by_name(&cid).await.map_err(|e| {
+            oxploy_infra::error::InfraError::OperationFailed(format!(
+                "failed to start container {cid} of compose {}: {e}",
+                compose.app_name
+            ))
+        })?;
+    }
+    Ok(true)
 }
 
 /// A pause or an unpause of a compose stack: the same request in two

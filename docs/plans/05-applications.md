@@ -67,6 +67,7 @@
 | SRC-008 | Git LFS | C | 🟡 | Implemented in the commit of P05.S05 on 2026-12-03: the `git_lfs_enabled` application option (forward migration `m20261203_000011`) sends the clone through the `git` CLI (`core/crates/oxploy-infra/src/git/cli.rs`), which sets the LFS filter on its command line and fails the deploy when a tracked file is still a pointer. Not yet verified: that is the final pass (D-21). | P05.S05 |
 | SRC-009 | Shallow clone | C | 🟡 | Implemented in the commit of P05.S05 on 2026-12-03: `git_shallow_clone_enabled` is on by default and gives a git2 clone a depth of one (`CloneOptions::shallow` in `core/crates/oxploy-infra/src/git/operations.rs`) and a CLI clone `--depth=1 --shallow-submodules`. Not yet verified: that is the final pass (D-21). | P05.S05 |
 | SRC-010 | Clone a specific commit | C | 🟡 | Implemented in the commit of P05.S05 on 2026-12-03: `git_commit_sha` (4 to 64 hex digits, else 422) is checked out detached after the clone, and when a shallow clone does not hold it the whole history is fetched; a manual preview deploy pins the `commit_sha` of its request the same way. Not yet verified: that is the final pass (D-21). | P05.S05 |
+| SRC-011 | The patch editor and the preset detection read a private GitHub application | O | ❌ | `resolve_app_clone_spec` (`core/crates/oxploy-api/src/routers/patch.rs`) gives a GitHub application's clone no credential and consults no `github_id`, so `POST /applications/{id}/patches/ensure-repo` and `POST /applications/{id}/detect-preset` (`core/crates/oxploy-api/src/routers/preset.rs`) cannot read a private repository, as the compose's clone could not before CMP-028 (found in P06.S14) | P05.S18 |
 
 ### Builders
 
@@ -261,4 +262,13 @@
 - **Do:** Found in P04.S10; the rows have the evidence. Reuse the `preview_deployment` row of a pull request instead of inserting a second one with the same `app_name`: write its branch and title again, set its status back to `idle`, and let the new deploy supersede the one running. Write `isPreviewDeployment` and `previewDeploymentId` on the deployment row of a preview deploy.
 - **Acceptance:** A PR opened, then pushed to again, rebuilds one preview under the same id and subdomain and the webhook answers 200 both times; `GET /deployments/type/preview` lists that deploy.
 - **Verify:** `just e2e preview_lifecycle`
+- **Size:** S
+
+### P05.S18 — Clone a GitHub application with its App token
+- **Features:** SRC-011
+- **Depends on:** P05.S10, P05.S15
+- **Files:** `core/crates/oxploy-api/src/routers/patch.rs`
+- **Do:** Have `resolve_app_clone_spec` in `core/crates/oxploy-api/src/routers/patch.rs` clone a GitHub application with an installation token of its App, through the `github_app_credentials` that P06.S14 put in the same file for a compose, so the patch editor and `POST /applications/{id}/detect-preset` read a private repository.
+- **Acceptance:** `POST /applications/{id}/patches/ensure-repo` on a private GitHub application lists its files.
+- **Verify:** `just e2e app_github_patch_repo`
 - **Size:** S

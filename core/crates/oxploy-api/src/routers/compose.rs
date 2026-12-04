@@ -779,6 +779,11 @@ fn requested_delete_volumes(
 /// ([`requested_delete_volumes`]); the refusal comes before the teardown, so
 /// an unconfirmed delete, or one that asks for the volumes of a Swarm stack
 /// (CMP-032), removes no container, no code directory and no row.
+///
+/// The row goes only once the compose's server answered for the stack
+/// (CMP-033): a server that cannot be reached, or whose daemon did not take
+/// the stack down, is a failure naming that server, and the row stays with
+/// everything the server holds so that the same request can be made again.
 #[instrument(skip_all)]
 pub async fn delete_compose(
     auth: AuthUser,
@@ -792,7 +797,7 @@ pub async fn delete_compose(
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
     let delete_volumes = requested_delete_volumes(&params, &compose)?;
-    remove_compose_artifacts(&state, &compose, delete_volumes).await;
+    remove_compose_artifacts(&state, &compose, delete_volumes).await?;
 
     oxploy_infra::db::services::core::delete_compose(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
@@ -846,31 +851,38 @@ fn compose_root(data_dir: &str, app_name: &str) -> Option<std::path::PathBuf> {
 /// (best-effort per step; mirrors upstream `removeCompose`), on the server
 /// the compose belongs to (CMP-025).
 ///
-/// A server that cannot be reached does not stop the cleanup or the row
-/// delete, as a docker failure never did: the reason is logged, and what the
-/// server still holds stays there.
-// Complexity is inherent: teardown must try every artifact cleanup even when earlier steps fail.
+/// Taking the stack down is the one step that is not best-effort: the daemon
+/// of the compose's server has to answer for it before anything is removed
+/// (CMP-033). A server that cannot be reached, or whose daemon fails to take
+/// the stack down, is a failure naming that server, and the code directories
+/// stay with the row the caller keeps, so that the request can be made again.
+/// A `docker` that exits 0 took the stack down or found nothing of it:
+/// either way the server holds none of it, and that is no failure.
+///
+/// The failure repeats what `docker` printed when it ran and exited badly,
+/// as a one-off run does (CMP-019). Why a server could not be reached or
+/// its `docker` could not be run stays in the log, as every infrastructure
+/// error does.
 async fn remove_compose_artifacts(
     state: &AppState,
     compose: &oxploy_infra::db::entities::compose::Model,
     delete_volumes: bool,
-) {
+) -> Result<(), ApiError> {
     use oxploy_infra::db::entities::enums::ComposeType;
 
     let app_name = &compose.app_name;
     let ctx = match state.resolve_server(compose.server_id.as_deref()).await {
         Ok(ctx) => ctx,
         Err(e) => {
-            tracing::warn!(
+            tracing::error!(
                 app_name = %app_name,
                 server_id = ?compose.server_id,
                 error = %e,
-                "failed to reach the server of a compose during delete (continuing cleanup)"
+                "failed to reach the server of a compose during delete"
             );
-            if let Some(root) = compose_root(&state.config.data_dir, app_name) {
-                remove_compose_dir(&root).await;
-            }
-            return;
+            return Err(
+                teardown_failed(state, compose, "the server cannot be reached".to_owned()).await
+            );
         }
     };
 
@@ -878,7 +890,7 @@ async fn remove_compose_artifacts(
     // (isolated deployments attach it on deploy).
     ctx.docker().disconnect_proxy_containers_from_network(app_name).await;
 
-    let down_result = if compose.compose_type == ComposeType::Stack {
+    let down = if compose.compose_type == ComposeType::Stack {
         docker_on_server(&ctx, &["stack", "rm", app_name]).await
     } else {
         let mut args = vec!["compose", "-p", app_name, "down"];
@@ -887,18 +899,28 @@ async fn remove_compose_artifacts(
         }
         docker_on_server(&ctx, &args).await
     };
-    match down_result {
-        Ok(output) if !output.success() => {
-            tracing::warn!(
-                app_name = %app_name,
-                stderr = %output.stderr,
-                "compose down failed during delete (continuing cleanup)"
-            );
+    let not_down = match down {
+        Ok(output) if output.success() => None,
+        Ok(output) => {
+            Some(format!("docker exited with {}: {}", output.exit_code, output.stderr.trim()))
         }
         Err(e) => {
-            tracing::warn!(app_name = %app_name, error = %e, "docker unavailable during delete");
+            tracing::error!(
+                app_name = %app_name,
+                error = %e,
+                "docker could not be run on the server of a compose during delete"
+            );
+            Some("docker could not be run on it".to_owned())
         }
-        _ => {}
+    };
+    if let Some(reason) = not_down {
+        ctx.close().await;
+        tracing::error!(
+            app_name = %app_name,
+            reason = %reason,
+            "the stack of a compose stayed on its server during delete"
+        );
+        return Err(teardown_failed(state, compose, reason).await);
     }
 
     // A deploy prepares the code directory on the Oxploy host and copies it
@@ -914,6 +936,38 @@ async fn remove_compose_artifacts(
     if let Some(root) = compose_root(&state.config.data_dir, app_name) {
         remove_compose_dir(&root).await;
     }
+    Ok(())
+}
+
+/// The failure a delete answers when the stack of `compose` did not come down
+/// on its server (CMP-033): it names the server and says why, and that the
+/// compose is kept.
+async fn teardown_failed(
+    state: &AppState,
+    compose: &oxploy_infra::db::entities::compose::Model,
+    reason: String,
+) -> ApiError {
+    ApiError::Upstream(format!(
+        "the stack of compose {} was not torn down on {}: {reason}; the compose is kept so that \
+         the delete can be made again",
+        compose.app_name,
+        compose_server_label(&state.db, compose.server_id.as_deref()).await
+    ))
+}
+
+/// How the server a compose belongs to is named in an answer: by its name, or
+/// by its id when it has no row, and `the local server` when it is the one
+/// Oxploy itself runs on.
+async fn compose_server_label(db: &sea_orm::DatabaseConnection, server_id: Option<&str>) -> String {
+    if oxploy_infra::server::is_local_server_id(server_id) {
+        return "the local server".to_owned();
+    }
+    let id = server_id.unwrap_or_default();
+    oxploy_infra::db::services::core::find_server_by_id(db, id)
+        .await
+        .ok()
+        .flatten()
+        .map_or_else(|| id.to_owned(), |server| server.name)
 }
 
 /// Remove the compose directory `root` from the Oxploy host, if it is there.

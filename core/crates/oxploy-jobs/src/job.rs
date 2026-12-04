@@ -149,6 +149,12 @@ pub struct ComposeDeployJob {
     /// Tear down volumes before deploying (`down --volumes`, upstream
     /// `freshVolumes`; compose-templates task 8).
     pub fresh_volumes: bool,
+    /// The request said `fresh_volumes` and meant it (CMP-011). The worker
+    /// tears volumes down only when this and `fresh_volumes` are both set.
+    /// A job saved before this field existed has it missing, which reads as
+    /// false, so that job never destroys volumes.
+    #[serde(default)]
+    pub fresh_volumes_confirmed: bool,
     /// Canonical data directory (shared with the API's `AppConfig::data_dir`)
     /// — roots the compose code dir.
     pub data_dir: String,
@@ -603,6 +609,7 @@ mod tests {
             server_id: None,
             log_path: "/tmp/compose.log".to_string(),
             fresh_volumes: false,
+            fresh_volumes_confirmed: false,
             data_dir: "/var/lib/oxploy".to_string(),
         };
         let json = serde_json::to_string(&job).unwrap();

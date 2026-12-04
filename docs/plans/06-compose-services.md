@@ -22,9 +22,9 @@
 | CMP-008 | Custom command, sanitized | DC | ✅ | `core/crates/oxploy-jobs/src/compose_builder.rs:128` | — |
 | CMP-009 | Load services, mounts, converted file | D | ✅ | `GET /compose/{id}/load-services`, `/load-mounts`, `/converted-compose` | — |
 | CMP-010 | Stop and start without destroying | DC | ✅ | `core/crates/oxploy-api/src/routers/compose.rs:786` | — |
-| CMP-011 | Fresh-volumes deploy | D | ❌ | No option to run `down --volumes` first | P06.S01 |
-| CMP-012 | Separate custom build command | C | ❌ | Coolify `docker_compose_custom_build_command` | P06.S01 |
-| CMP-013 | Raw mode with no injected changes | C | 🟡 | Raw YAML still gets network and label changes | P06.S01 |
+| CMP-011 | Fresh-volumes deploy | D | 🟡 | Implemented in the commit of P06.S01 on 2026-12-04: `POST /compose/{id}/deploy` and `/redeploy` take `fresh_volumes` only together with `confirm_fresh_volumes: true`; without it, or on a Swarm stack, the answer is 422 and nothing is queued. The job carries the confirmation, and the worker runs `docker compose -p <app> -f <compose path> down --volumes --remove-orphans` on the deployed file only when both are set; a failed teardown now fails the deploy instead of being skipped. Not yet verified: that is the final pass (D-21). | P06.S01 |
+| CMP-012 | Separate custom build command | C | 🟡 | Implemented in the commit of P06.S01 on 2026-12-04: `compose.build_command` (forward migration `m20261204_000006`) is set on create and update, goes through the start command's `sanitize_command` (422 at save time, and again in the pipeline), and runs in the compose directory before the teardown and the start. After it the default start drops `--build`, so a second build from the compose file alone cannot replace what the custom command built. Not yet verified: that is the final pass (D-21). | P06.S01 |
+| CMP-013 | Raw mode with no injected changes | C | 🟡 | Implemented in the commit of P06.S01 on 2026-12-04: `compose.raw_mode` (same migration) makes the pipeline write the resolved source bytes as they came — no parse, suffix, domain labels, network attachments or network creation — and the converted-compose endpoint returns that file unchanged. Raw mode together with `randomize`, `isolated_deployment` or `network_id` is a 422 at save time and a failed deploy in the worker, never silently ignored. Not yet verified: that is the final pass (D-21). | P06.S01 |
 | CMP-014 | Start, stop, restart one service | C | ❌ | Coolify `/services/{uuid}/applications/{app_uuid}/start`; whole stack only | P06.S02 |
 | CMP-015 | Per-service logs | DC | 🟡 | `GET /compose/{id}/logs` covers the stack | P06.S02 |
 | CMP-016 | Compose patches | D | ✅ | Clone path applies patches: `core/crates/oxploy-jobs/src/deploy.rs:67` | — |
@@ -35,6 +35,7 @@
 | CMP-021 | Compose validation and a security policy | T | ❌ | `ref/temps/crates/temps-presets/src/compose_security.rs`, `ref/temps/docs/features/compose-security-policies.md` | P06.S07 |
 | CMP-022 | Adopt a compose project already on a server | K | ❌ | `ref/komodo/client/core/rs/src/api/read/docker.rs` | P06.S07 |
 | CMP-023 | Move a stateless stack to another server | P | ❌ | `ref/pier/crates/pier-core/src/api/migration.rs` | P06.S07 |
+| CMP-024 | Confirm field for deleting a compose with its volumes | O | ❌ | `DELETE /compose/{id}?delete_volumes=true` removes the stack's named volumes with no confirm field, which the Security rule in `docs/engineering.md` asks of every destructive action (found in P06.S01) | P06.S09 |
 
 ### Service templates
 
@@ -64,6 +65,7 @@
 - **Acceptance:** Fresh-volumes wipes data only when confirmed. Raw mode's deployed file is byte-identical to the input.
 - **Verify:** `just e2e compose_options`
 - **Size:** S
+- **Implemented:** 2026-12-04. Verification is deferred to the final pass (D-21). Check first that a raw-mode deploy leaves the file in the compose code dir byte-identical to the stored compose, and that `fresh_volumes` without `confirm_fresh_volumes` queues nothing and leaves the volumes alone.
 
 ### P06.S02 — Per-service operations
 - **Features:** CMP-014, CMP-015
@@ -124,4 +126,13 @@
 - **Do:** Make the remote template registry base URL configurable (`--templates-registry` / `OXPLOY_TEMPLATES_REGISTRY`, clap default `DEFAULT_REGISTRY_URL` — the Oxploy host is not deployed yet, see REP-004) and read it from `AppConfig` in every registry-backed compose endpoint. Stop faking success when it cannot be reached: the list endpoint answers 502 unless a local `{data_dir}/templates` catalog can serve the request, and tags answer 502 instead of an empty array. Regenerate `docs/configuration.md`.
 - **Acceptance:** With an unreachable registry and no local catalog, list and tags return an upstream error naming the registry URL and the override; with a local catalog present, the list still serves it; list, tags and preview all fetch the configured URL, and the flag/env default matches `DEFAULT_REGISTRY_URL`.
 - **Verify:** `cargo test -p oxploy-api --test templates_registry_tests && cargo test -p oxploy-cli`
+- **Size:** S
+
+### P06.S09 — Confirm before a compose delete removes volumes
+- **Features:** CMP-024
+- **Depends on:** nothing
+- **Files:** `core/crates/oxploy-api/src/routers/compose.rs`
+- **Do:** Add `confirm_delete_volumes` to `DELETE /compose/{id}`. `delete_volumes=true` without `confirm_delete_volumes=true` answers 422 and removes nothing: not the containers, not the code directory, not the row.
+- **Acceptance:** `delete_volumes=true` without the confirm answers 422 and the stack still runs with its volumes; with it, the volumes are gone.
+- **Verify:** `just e2e compose_delete_confirm`
 - **Size:** S

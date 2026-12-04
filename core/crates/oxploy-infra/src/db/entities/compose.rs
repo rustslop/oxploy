@@ -77,6 +77,15 @@ pub struct Model {
     /// Generate a `.env` file on deploy (upstream 0180).
     #[sea_orm(column_name = "createEnvFile")]
     pub create_env_file: bool,
+    /// Compose command of its own that builds the images before the stack
+    /// starts (CMP-012; Coolify `docker_compose_custom_build_command`). Empty
+    /// means the start command builds.
+    #[sea_orm(column_name = "buildCommand")]
+    pub build_command: String,
+    /// Deploy the compose file exactly as it was given: no domain labels, no
+    /// networks, no suffix, and the proxy is the user's job (CMP-013).
+    #[sea_orm(column_name = "rawMode")]
+    pub raw_mode: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

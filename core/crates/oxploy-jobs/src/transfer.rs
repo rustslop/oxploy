@@ -1130,6 +1130,7 @@ async fn start_target_workload(
                 server_id: target_server_arg,
                 log_path: deploy_log,
                 fresh_volumes: false,
+                fresh_volumes_confirmed: false,
                 data_dir: data_dir.to_owned(),
             };
             Box::pin(crate::deploy::run_compose_deploy(db, compose_job, cancel)).await?;

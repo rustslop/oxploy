@@ -38,6 +38,10 @@ pub struct ComposeResponse {
     pub compose_content: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Compose command that builds the images before the stack starts (CMP-012); empty when the start command builds.
+    pub build_command: String,
+    /// Whether the compose file deploys exactly as given, with no labels or networks (CMP-013).
+    pub raw_mode: bool,
 }
 
 impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
@@ -61,6 +65,8 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
             compose_content: Some(m.compose_file),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
+            build_command: m.build_command,
+            raw_mode: m.raw_mode,
         }
     }
 }
@@ -182,6 +188,50 @@ pub struct CreateComposeRequest {
     pub compose_path: Option<String>,
     #[garde(skip)]
     pub enable_submodules: Option<bool>,
+    /// Compose command that builds the images before the stack starts
+    /// (CMP-012). Sanitized like the start command, here at save time.
+    #[garde(skip)]
+    pub build_command: Option<String>,
+    /// Deploy the compose file exactly as given: no domain labels, no
+    /// networks, no suffix (CMP-013).
+    #[garde(skip)]
+    pub raw_mode: Option<bool>,
+}
+
+/// The 422 that answers a compose build command the deploy would refuse
+/// (CMP-012): it goes through the start command's sanitizer, so a shell
+/// character is refused when it is saved and not only when a deploy fails.
+fn validate_build_command(command: &str) -> Result<String, ApiError> {
+    oxploy_jobs::compose_builder::sanitize_command(command).map_err(|err| match err {
+        oxploy_jobs::JobError::DeployFailed(reason) => {
+            super::field_validation_error("build_command", reason)
+        }
+        other => super::field_validation_error("build_command", other.to_string()),
+    })
+}
+
+/// Answer 422 when a compose would be raw mode with an option raw mode cannot
+/// honor (CMP-013). The arguments are the values the compose would have after
+/// the change.
+fn reject_raw_mode_conflicts(
+    raw_mode: bool,
+    randomize: bool,
+    isolated_deployment: bool,
+    network_id: Option<&str>,
+) -> Result<(), ApiError> {
+    match oxploy_jobs::compose_builder::raw_mode_conflicts(
+        raw_mode,
+        randomize,
+        isolated_deployment,
+        network_id,
+    )
+    .first()
+    {
+        Some(conflict) => {
+            Err(super::field_validation_error(conflict.field, conflict.reason.clone()))
+        }
+        None => Ok(()),
+    }
 }
 
 /// Create a new compose service.
@@ -207,6 +257,9 @@ pub async fn create_compose(
             body.network_id.as_deref(),
         )
         .await?;
+    let build_command = body.build_command.as_deref().map(validate_build_command).transpose()?;
+    let raw_mode = body.raw_mode.unwrap_or(false);
+    reject_raw_mode_conflicts(raw_mode, false, false, resolved_network_id.as_deref())?;
 
     // Resolve the environment the compose is parented to: an explicit
     // `environment_id` wins (validated to exist); otherwise the project's
@@ -303,6 +356,10 @@ pub async fn create_compose(
     if let Some(enable_submodules) = body.enable_submodules {
         active.enable_submodules = Set(enable_submodules);
     }
+    if let Some(command) = build_command {
+        active.build_command = Set(command);
+    }
+    active.raw_mode = Set(raw_mode);
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
     Ok(Json(ComposeResponse::from(updated)))
@@ -379,6 +436,14 @@ pub struct UpdateComposeRequest {
     pub suffix: Option<String>,
     #[garde(skip)]
     pub create_env_file: Option<bool>,
+    /// Compose command that builds the images before the stack starts
+    /// (CMP-012). Sanitized like the start command, here at save time.
+    #[garde(skip)]
+    pub build_command: Option<String>,
+    /// Deploy the compose file exactly as given: no domain labels, no
+    /// networks, no suffix (CMP-013).
+    #[garde(skip)]
+    pub raw_mode: Option<bool>,
 }
 
 /// Parse a `sourceType` string into the compose source enum.
@@ -430,6 +495,15 @@ pub async fn update_compose(
             requested_network_id,
         )
         .await?;
+    let build_command = body.build_command.as_deref().map(validate_build_command).transpose()?;
+    // Raw mode cannot suffix, label or attach: a change that would leave it
+    // with an option that does one of those is refused, not ignored (CMP-013).
+    reject_raw_mode_conflicts(
+        body.raw_mode.unwrap_or(existing.raw_mode),
+        body.randomize.unwrap_or(existing.randomize),
+        existing.isolated_deployment,
+        requested_network_id,
+    )?;
 
     let existing_server_id = existing.server_id.clone();
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
@@ -499,6 +573,12 @@ pub async fn update_compose(
     }
     if let Some(create_env_file) = body.create_env_file {
         active.create_env_file = Set(create_env_file);
+    }
+    if let Some(command) = build_command {
+        active.build_command = Set(command);
+    }
+    if let Some(raw_mode) = body.raw_mode {
+        active.raw_mode = Set(raw_mode);
     }
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
@@ -603,15 +683,60 @@ async fn remove_compose_artifacts(
 /// Request body for deploying a compose service (all fields optional so a
 /// bare POST works, upstream parity).
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeployComposeRequest {
     /// Tear down volumes before deploying (`freshVolumes`,
     /// compose-templates task 8).
     #[serde(default)]
     pub fresh_volumes: bool,
+    /// Says that `fresh_volumes` is meant (CMP-011). The teardown deletes
+    /// every named volume of the stack, so a deploy that asks for it without
+    /// this is refused and touches nothing.
+    #[serde(default)]
+    pub confirm_fresh_volumes: bool,
+}
+
+/// The fresh-volumes decision of a deploy request (CMP-011).
+///
+/// `docker compose down --volumes` deletes every named volume of the stack, so
+/// the flag counts only when the request confirms it, and only a standalone
+/// compose can do it: `docker stack` has no such command, and the option is
+/// refused rather than skipped (D-08).
+fn requested_fresh_volumes(
+    body: &Option<Json<DeployComposeRequest>>,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Result<bool, ApiError> {
+    let Some(Json(request)) = body else {
+        return Ok(false);
+    };
+    if !request.fresh_volumes {
+        return Ok(false);
+    }
+    if !request.confirm_fresh_volumes {
+        return Err(super::field_validation_error(
+            "confirm_fresh_volumes",
+            "fresh_volumes deletes every named volume of this stack (docker compose down \
+             --volumes); send confirm_fresh_volumes: true to say you mean it"
+                .to_owned(),
+        ));
+    }
+    if matches!(compose.compose_type, oxploy_infra::db::entities::enums::ComposeType::Stack) {
+        return Err(super::field_validation_error(
+            "fresh_volumes",
+            "fresh volumes is not supported on a Swarm stack: docker stack has no \
+             down --volumes; switch the compose to the docker-compose type or leave the flag out"
+                .to_owned(),
+        ));
+    }
+    Ok(true)
 }
 
 /// Enqueue a durable compose deploy job for a created deployment record.
 /// Shared by the deploy / redeploy / template / import paths.
+///
+/// `fresh_volumes` is what [`requested_fresh_volumes`] returned: true only
+/// for a request that confirmed it. The job says so twice, and the worker
+/// tears volumes down only when both are set.
 ///
 /// The job goes into `tx`, the transaction that is to hold the deployment
 /// record and whatever else must exist only with the job, so that a job the
@@ -637,6 +762,7 @@ pub(crate) async fn enqueue_compose_deploy(
         server_id: compose.server_id.clone(),
         log_path: deployment.log_path.clone(),
         fresh_volumes,
+        fresh_volumes_confirmed: fresh_volumes,
         data_dir: state.config.data_dir.clone(),
     };
 
@@ -666,6 +792,9 @@ pub(crate) async fn enqueue_compose_deploy(
 /// its deployment record, mark the compose running, and enqueue the job.
 /// Returns `(deployment_id, job_id)`. A saved task of this kind runs this
 /// too (JOB-018).
+///
+/// `fresh_volumes` is true only for a request that confirmed it
+/// ([`requested_fresh_volumes`]); every other caller passes false.
 ///
 /// All three writes are one transaction: a job the queue refuses, as the 429
 /// of `deployment_queue_limit` does, leaves no deployment row behind and the
@@ -716,7 +845,7 @@ pub async fn deploy(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    let fresh_volumes = body.is_some_and(|Json(b)| b.fresh_volumes);
+    let fresh_volumes = requested_fresh_volumes(&body, &compose)?;
     let (deployment_id, job_id) =
         start_compose_deploy(&state, &compose, fresh_volumes, crate::routers::actor_of(&auth))
             .await?;
@@ -1511,17 +1640,24 @@ pub async fn get_converted_compose(
         None => compose.compose_file.clone(),
     };
 
-    let content = match oxploy_domain::compose::parse_compose(&source) {
-        Ok(mut spec) => {
-            if compose.randomize && !compose.suffix.is_empty() {
-                oxploy_domain::compose::apply_suffix(&mut spec, &compose.suffix);
+    // Raw mode converts nothing (CMP-013): what was deployed is what was
+    // given, so the parse-and-reserialize round trip is skipped, as it would
+    // hand back a file that is not the one on disk.
+    let content = if compose.raw_mode {
+        source
+    } else {
+        match oxploy_domain::compose::parse_compose(&source) {
+            Ok(mut spec) => {
+                if compose.randomize && !compose.suffix.is_empty() {
+                    oxploy_domain::compose::apply_suffix(&mut spec, &compose.suffix);
+                }
+                match oxploy_domain::compose::serialize_compose(&spec) {
+                    Ok(merged) => merged,
+                    Err(_) => source,
+                }
             }
-            match oxploy_domain::compose::serialize_compose(&spec) {
-                Ok(merged) => merged,
-                Err(_) => source,
-            }
+            Err(_) => source,
         }
-        Err(_) => source,
     };
 
     Ok(Json(serde_json::json!({
@@ -1548,6 +1684,15 @@ pub async fn randomize_compose(
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    // Randomizing a raw-mode compose would change the file it deploys as it
+    // was given, so that pair is refused here too (CMP-013).
+    reject_raw_mode_conflicts(
+        existing.raw_mode,
+        body.randomize.unwrap_or(existing.randomize),
+        existing.isolated_deployment,
+        existing.network_id.as_deref(),
+    )?;
 
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     if let Some(v) = body.randomize {
@@ -1580,6 +1725,15 @@ pub async fn isolated_deployment(
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    // An isolated deployment needs its own network and proxy connection,
+    // which raw mode creates for nothing: the pair is refused (CMP-013).
+    reject_raw_mode_conflicts(
+        existing.raw_mode,
+        existing.randomize,
+        body.isolated_deployment.unwrap_or(existing.isolated_deployment),
+        existing.network_id.as_deref(),
+    )?;
 
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     if let Some(v) = body.isolated_deployment {
@@ -2310,6 +2464,8 @@ mod tests {
             service_networks: None,
             icon: None,
             create_env_file: true,
+            build_command: String::new(),
+            raw_mode: false,
         }
     }
 

@@ -1035,6 +1035,191 @@ async fn magic_server_ip(state: &AppState, server_id: Option<&str>) -> Result<St
     Ok(settings.unwrap_or_else(|| "127.0.0.1".to_owned()))
 }
 
+/// The compose code directory of `compose` on the Oxploy host, where a deploy
+/// of a compose that holds its file in Oxploy writes its file mounts. `None`
+/// when the name of the compose resolves to no directory inside the data dir.
+fn compose_code_dir(
+    state: &AppState,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Option<std::path::PathBuf> {
+    compose_root(&state.config.data_dir, &compose.app_name).map(|root| root.join("code"))
+}
+
+/// The path of the compose file inside its code directory: `composePath`, or
+/// `docker-compose.yml` when none is set.
+fn compose_file_rel(compose: &oxploy_infra::db::entities::compose::Model) -> String {
+    if compose.compose_path.is_empty() {
+        "docker-compose.yml".to_owned()
+    } else {
+        compose.compose_path.clone()
+    }
+}
+
+/// Whether two paths name the same file of the compose code directory.
+fn same_compose_file(left: &str, right: &str) -> bool {
+    fn parts(path: &str) -> Vec<std::path::Component<'_>> {
+        std::path::Path::new(path.trim_start_matches('/'))
+            .components()
+            .filter(|part| !matches!(part, std::path::Component::CurDir))
+            .collect()
+    }
+    parts(left) == parts(right)
+}
+
+/// What a deploy writes over the compose file `rel` before it reads it
+/// (CMP-017): the content of the last file mount of the compose whose path
+/// names that file. `None` when no file mount does.
+fn file_mount_content(
+    mounts: &[oxploy_infra::db::entities::mount::Model],
+    rel: &str,
+) -> Option<String> {
+    use oxploy_infra::db::entities::enums::MountType;
+    mounts
+        .iter()
+        .filter(|mount| matches!(mount.mount_type, MountType::File))
+        .filter_map(|mount| {
+            let path = mount.file_path.as_deref().filter(|path| !path.is_empty())?;
+            let escapes = std::path::Path::new(path)
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir));
+            (!escapes).then_some((path, mount.content.as_deref()))
+        })
+        .rfind(|(path, _)| same_compose_file(path, rel))
+        .map(|(_, content)| content.unwrap_or_default().to_owned())
+}
+
+/// `main`, with the compose files listed after the compose file merged in the
+/// way a deploy merges them (CMP-017): each is what a file mount of that path
+/// holds, else the file `dir` holds, which is the clone of a Git-backed
+/// compose or the code directory of one that holds its file in Oxploy. Raw
+/// mode is given to Docker as written, every file with its own `-f`, so
+/// nothing is merged into it.
+async fn merged_compose_source(
+    state: &AppState,
+    compose: &oxploy_infra::db::entities::compose::Model,
+    main: String,
+    dir: Option<&std::path::Path>,
+) -> Result<String, ApiError> {
+    let extra = compose.extra_compose_files();
+    if extra.is_empty() || compose.raw_mode {
+        return Ok(main);
+    }
+    let mounts = oxploy_infra::db::services::infra::find_mounts_by_service(
+        &state.db,
+        oxploy_infra::db::entities::enums::ServiceType::Compose,
+        &compose.compose_id,
+    )
+    .await?;
+    let mut files = vec![main];
+    for rel in &extra {
+        if oxploy_jobs::compose_builder::ensure_relative_path(rel).is_err() {
+            return Err(ApiError::BadRequest(format!(
+                "compose file {rel} rejected: it must be a relative path inside the compose code \
+                 directory"
+            )));
+        }
+        let content = match file_mount_content(&mounts, rel) {
+            Some(content) => content,
+            None => match dir {
+                Some(dir) => tokio::fs::read_to_string(dir.join(rel)).await.map_err(|e| {
+                    super::field_validation_error(
+                        "compose_files",
+                        format!(
+                            "compose file {rel} cannot be read from the compose code directory: \
+                             {e}. A repository must hold it, and a compose written in Oxploy needs \
+                             it as a file mount"
+                        ),
+                    )
+                })?,
+                None => {
+                    return Err(super::field_validation_error(
+                        "compose_files",
+                        format!(
+                            "compose file {rel} cannot be read from the compose code directory. A \
+                             repository must hold it, and a compose written in Oxploy needs it as \
+                             a file mount"
+                        ),
+                    ));
+                }
+            },
+        };
+        files.push(content);
+    }
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    oxploy_jobs::compose_builder::merge_compose_files(&files)
+        .map_err(|e| super::field_validation_error("compose_files", e.to_string()))
+}
+
+/// Clone the repository of a Git-backed compose into a new temporary
+/// directory, on its branch and with its enabled patches applied, as its
+/// deploy clones it. The caller removes the directory.
+async fn clone_compose_repository(
+    state: &AppState,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Result<std::path::PathBuf, ApiError> {
+    use oxploy_infra::git::operations as git;
+
+    let spec = super::patch::resolve_compose_clone_spec(&state.db, compose).await?;
+    let dir = std::env::temp_dir().join(format!("oxploy-compose-read-{}", ulid::Ulid::new()));
+    let clone_dir = dir.clone();
+    let cloned = tokio::task::spawn_blocking(move || {
+        git::clone_repository(&spec.repo_url, &clone_dir, &spec.auth, &spec.options)
+    })
+    .await;
+    let clone: Result<std::path::PathBuf, ApiError> = match cloned {
+        Err(e) => Err(ApiError::Internal(format!("the clone task failed: {e}"))),
+        Ok(Err(e)) => {
+            Err(ApiError::Upstream(format!("the repository of the compose cannot be cloned: {e}")))
+        }
+        Ok(Ok(_)) => {
+            oxploy_infra::git::apply_patches_for_compose(&dir, &state.db, &compose.compose_id)
+                .await
+                .map_err(ApiError::from)
+                .map(|_| dir.clone())
+        }
+    };
+    if clone.is_err() {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+    clone
+}
+
+/// The file a deploy of `compose` would deploy, as one string (CMP-027).
+///
+/// A compose that holds its file in Oxploy deploys that file. A Git-backed one
+/// deploys a file of its repository: [`clone_compose_repository`] clones it,
+/// and the file at `composePath` (`docker-compose.yml` when none is set) is
+/// read from the clone. The compose files listed after the compose file are
+/// then merged in as the deploy merges them ([`merged_compose_source`]).
+///
+/// What this reads is a snapshot: the worker of the deploy clones again. A
+/// repository that cannot be cloned, or a file that is nowhere to be read, is
+/// an error rather than a file guessed at.
+async fn deployable_compose(
+    state: &AppState,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Result<String, ApiError> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+    if matches!(compose.source_type, SourceTypeCompose::Raw) {
+        let dir = compose_code_dir(state, compose);
+        return merged_compose_source(state, compose, compose.compose_file.clone(), dir.as_deref())
+            .await;
+    }
+    let rel = compose_file_rel(compose);
+    validate_compose_path(&rel)?;
+    let clone = clone_compose_repository(state, compose).await?;
+    let source = match tokio::fs::read_to_string(clone.join(&rel)).await {
+        Ok(source) => merged_compose_source(state, compose, source, Some(clone.as_path())).await,
+        Err(e) => Err(super::field_validation_error(
+            "compose_path",
+            format!("the repository of the compose on its branch holds no compose file {rel}: {e}"),
+        )),
+    };
+    let _ = tokio::fs::remove_dir_all(&clone).await;
+    source
+}
+
 /// Give a compose its magic variables before its deploy is queued (TPL-005,
 /// TPL-007).
 ///
@@ -1051,6 +1236,10 @@ async fn magic_server_ip(state: &AppState, server_id: Option<&str>) -> Result<St
 /// their own password. Raw mode asks for the file as it was written and gets
 /// nothing here.
 ///
+/// `source` is the file a deploy of the compose would deploy
+/// ([`deployable_compose`]), which the caller reads before the transaction
+/// opens: cloning a repository is no work to do under a row lock.
+///
 /// A compose whose magic variables could not reach their containers is
 /// refused rather than deployed without them: they resolve from the `.env`
 /// file.
@@ -1058,6 +1247,7 @@ async fn materialize_magic_variables(
     tx: &sea_orm::DatabaseTransaction,
     state: &AppState,
     compose_id: &str,
+    source: &str,
 ) -> Result<oxploy_infra::db::entities::compose::Model, ApiError> {
     use oxploy_infra::db::entities::{compose, domain, enums::DomainType};
     use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
@@ -1074,7 +1264,7 @@ async fn materialize_magic_variables(
         return Ok(current);
     }
     // A file that does not parse is left to the deploy pipeline, which says why.
-    let Ok(scan) = oxploy_templates::magic::scan_compose(&current.compose_file) else {
+    let Ok(scan) = oxploy_templates::magic::scan_compose(source) else {
         return Ok(current);
     };
     if scan.variables.is_empty() {
@@ -1243,7 +1433,10 @@ fn keep_env_encryption(
 /// compose keeps the status it had (JOB-022).
 ///
 /// A file held in Oxploy that its project's policy refuses, or that no deploy
-/// could start, is a `422` before the transaction opens (CMP-021).
+/// could start, is a `422` before the transaction opens (CMP-021). The file a
+/// deploy would deploy is read there too, clone included (CMP-027): a
+/// repository that cannot be cloned, or a listed compose file that is nowhere
+/// to be read, fails the request and queues nothing.
 #[instrument(skip_all, fields(compose_id = %compose.compose_id, app_name = %compose.app_name))]
 pub async fn start_compose_deploy(
     state: &AppState,
@@ -1255,9 +1448,11 @@ pub async fn start_compose_deploy(
 
     ensure_deployable(state, compose).await?;
 
+    let source = deployable_compose(state, compose).await?;
+
     let id = compose.compose_id.clone();
     let tx = state.db.begin().await?;
-    let compose = &materialize_magic_variables(&tx, state, &id).await?;
+    let compose = &materialize_magic_variables(&tx, state, &id, &source).await?;
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &tx,
         format!("compose-deploy-{}", compose.app_name),
@@ -2965,6 +3160,10 @@ pub async fn move_compose(
 }
 
 /// Load services defined in the compose file.
+///
+/// The file is the one a deploy would deploy (CMP-027): the file a compose
+/// that holds it in Oxploy stores, or the file of its repository's clone for a
+/// Git-backed compose, with the compose files listed after it merged in.
 #[instrument(skip_all)]
 pub async fn load_services(
     auth: AuthUser,
@@ -2976,8 +3175,8 @@ pub async fn load_services(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    let compose_content = &compose.compose_file;
-    let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(compose_content);
+    let compose_content = deployable_compose(&state, &compose).await?;
+    let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(&compose_content);
     let services = parsed
         .ok()
         .and_then(|v| v.get("services").cloned())
@@ -3045,30 +3244,31 @@ pub async fn get_converted_compose(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    // Prefer the deployed file in the code directory (carries domain labels);
-    // fall back to the stored raw file.
+    // Prefer the deployed file in the code directory (carries domain labels).
+    // A stack that was never deployed has none to read: the file a deploy
+    // would deploy stands in, its compose files merged (CMP-027).
     let compose_dir = std::path::PathBuf::from(&state.config.data_dir)
         .join(oxploy_domain::constants::COMPOSE_PATH)
         .join(&compose.app_name)
         .join("code");
-    let rel = if compose.compose_path.is_empty() {
-        "docker-compose.yml".to_owned()
-    } else {
-        compose.compose_path.clone()
-    };
-    let source = match oxploy_jobs::compose_builder::ensure_relative_path(&rel)
+    let rel = compose_file_rel(&compose);
+    let deployed = match oxploy_jobs::compose_builder::ensure_relative_path(&rel)
         .ok()
         .map(|()| compose_dir.join(&rel))
         .filter(|path| path.exists())
     {
         Some(path) => match tokio::fs::read_to_string(&path).await {
-            Ok(content) => content,
+            Ok(content) => Some(content),
             Err(e) => {
                 tracing::warn!(path = %path.display(), error = %e, "failed to read deployed compose file");
-                compose.compose_file.clone()
+                None
             }
         },
-        None => compose.compose_file.clone(),
+        None => None,
+    };
+    let source = match deployed {
+        Some(content) => content,
+        None => deployable_compose(&state, &compose).await?,
     };
 
     // Raw mode converts nothing (CMP-013): what was deployed is what was
@@ -3782,7 +3982,11 @@ pub async fn deploy_template(
         use sea_orm::TransactionTrait;
 
         let tx = state.db.begin().await?;
-        let compose = &materialize_magic_variables(&tx, &state, &compose.compose_id).await?;
+        // The compose was created by this request from this file, which is
+        // the file its deploy deploys.
+        let compose =
+            &materialize_magic_variables(&tx, &state, &compose.compose_id, &compose.compose_file)
+                .await?;
         let deployment = oxploy_infra::db::services::core::create_deployment(
             &tx,
             format!("template-deploy-{}", compose.app_name),
@@ -3936,7 +4140,11 @@ pub async fn import_compose(
         use sea_orm::TransactionTrait;
 
         let tx = state.db.begin().await?;
-        let compose = &materialize_magic_variables(&tx, &state, &compose.compose_id).await?;
+        // The compose was created by this request from this file, which is
+        // the file its deploy deploys.
+        let compose =
+            &materialize_magic_variables(&tx, &state, &compose.compose_id, &compose.compose_file)
+                .await?;
         let deployment = oxploy_infra::db::services::core::create_deployment(
             &tx,
             format!("import-deploy-{}", compose.app_name),

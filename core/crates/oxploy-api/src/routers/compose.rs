@@ -292,13 +292,13 @@ fn reject_raw_mode_conflicts(
 /// project's policy refuses and, when `validate` is set, what no deploy could
 /// start (CMP-021). Nothing is queued for a file refused here.
 fn refuse_undeployable(
-    policy: &oxploy_domain::compose::policy::ComposePolicy,
+    policy: oxploy_domain::compose::policy::ComposePolicy,
     content: &str,
     validate: bool,
 ) -> Result<(), ApiError> {
     let mut reasons = Vec::new();
     if policy.refuses_anything() {
-        let violations = oxploy_jobs::compose_builder::policy_violations(content, policy)
+        let violations = oxploy_jobs::compose_builder::policy_violations(content, &policy)
             .map_err(|e| super::field_validation_error("compose_content", e.to_string()))?;
         reasons.extend(violations.iter().map(|violation| violation.reason()));
     }
@@ -330,7 +330,7 @@ pub(crate) async fn ensure_deployable(
     }
     let policy = super::compose_policy::of_compose(&state.db, compose).await?;
     let whole_file = !compose.raw_mode && compose.extra_compose_files().is_empty();
-    refuse_undeployable(&policy, &compose.compose_file, whole_file)
+    refuse_undeployable(policy, &compose.compose_file, whole_file)
 }
 
 /// Create a new compose service.
@@ -1135,10 +1135,11 @@ fn keep_env_encryption(
     Ok(kept.join("\n"))
 }
 
-/// Start a compose deployment the way the manual deploy route does: create
-/// its deployment record, mark the compose running, and enqueue the job.
-/// Returns `(deployment_id, job_id)`. A saved task of this kind runs this
-/// too (JOB-018).
+/// Start a compose deployment the way the manual deploy route does (JOB-018).
+///
+/// It creates the deployment record, marks the compose running and enqueues
+/// the job, and returns `(deployment_id, job_id)`. A saved task of this kind
+/// runs this too.
 ///
 /// `fresh_volumes` is true only for a request that confirmed it
 /// ([`requested_fresh_volumes`]); every other caller passes false.
@@ -3533,7 +3534,7 @@ pub async fn deploy_template(
     // The policy of the project and the validation hold before the compose
     // exists, so a refused file leaves no row behind (CMP-021).
     refuse_undeployable(
-        &super::compose_policy::of_project(&state.db, &body.project_id).await?,
+        super::compose_policy::of_project(&state.db, &body.project_id).await?,
         &resolved,
         true,
     )?;
@@ -3708,7 +3709,7 @@ pub async fn import_compose(
     // The policy of the project and the validation hold before the compose
     // exists, so a refused file leaves no row behind (CMP-021).
     refuse_undeployable(
-        &super::compose_policy::of_project(&state.db, &body.project_id).await?,
+        super::compose_policy::of_project(&state.db, &body.project_id).await?,
         &body.compose_content,
         true,
     )?;

@@ -506,10 +506,11 @@ pub fn raw_mode_conflicts(
 /// The most reasons one refusal names.
 const MAX_GIVEN_REASONS: usize = 5;
 
-/// Why no deploy can start the compose file `yaml`, one line per reason
-/// (CMP-021): a file that cannot be read, a service with neither an image nor
-/// a build, a `container_name` two services share, a cycle of `depends_on`.
-/// Empty when the file is one a deploy can start.
+/// Why no deploy can start the compose file `yaml` (CMP-021).
+///
+/// One line per reason: a file that cannot be read, a service with neither an
+/// image nor a build, a `container_name` two services share, a cycle of
+/// `depends_on`. Empty when the file is one a deploy can start.
 #[must_use]
 pub fn compose_file_problems(yaml: &str) -> Vec<String> {
     let spec = match oxploy_domain::compose::parse_compose(yaml) {
@@ -548,7 +549,7 @@ pub fn joined_reasons(reasons: &[String]) -> String {
     let mut joined = reasons.iter().take(MAX_GIVEN_REASONS).cloned().collect::<Vec<_>>().join("; ");
     let rest = reasons.len().saturating_sub(MAX_GIVEN_REASONS);
     if rest > 0 {
-        joined.push_str(&format!("; and {rest} more"));
+        let _ = write!(joined, "; and {rest} more");
     }
     joined
 }

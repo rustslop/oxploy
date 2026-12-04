@@ -431,11 +431,7 @@ pub fn check_policy_yaml(
     let mut document: Value = serde_yaml::from_str(yaml).map_err(|e| {
         DomainError::InvalidComposeYaml(format!("the compose file is not YAML: {e}"))
     })?;
-    document.apply_merge().map_err(|e| {
-        DomainError::InvalidComposeYaml(format!(
-            "the compose file has a merge key that cannot be resolved: {e}"
-        ))
-    })?;
+    super::resolve_merge_keys(&mut document)?;
     if !document.is_mapping() {
         return Err(DomainError::InvalidComposeYaml(
             "the compose file is not a mapping, so its services cannot be checked".to_owned(),

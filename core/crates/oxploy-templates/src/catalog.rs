@@ -12,8 +12,9 @@
 //!   registry serves ([`crate::registry`]).
 //!
 //! This module holds no I/O beyond the embedded file: [`bundled`] decodes it
-//! once, and [`filter`] is the search over any list of [`CatalogEntry`]. The
-//! remote list and its disk cache live in [`crate::registry`].
+//! once, and [`filter`] and [`suggest`] are the search, and the ranking of a
+//! prompt, over any list of [`CatalogEntry`]. The remote list and its disk
+//! cache live in [`crate::registry`].
 //!
 //! The catalog of Pier is licensed under the AGPL and is not used.
 
@@ -202,6 +203,42 @@ pub fn pick<'a>(
         .find(|entry| entry.id == id && format.is_none_or(|format| entry.format == format))
 }
 
+/// A catalog entry a prompt named, and how well it matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Suggestion<'a> {
+    /// The entry that matched.
+    pub entry: &'a CatalogEntry,
+    /// How many words of the prompt the entry carries.
+    pub score: usize,
+}
+
+/// The entries a prompt names, best first and at most `limit` of them.
+///
+/// Every word of the prompt longer than two characters is a term. An entry
+/// matches when its id, name, description or tags carries a term, in either
+/// case, and its score is the number of terms it carries; an entry carrying
+/// none is not suggested. Entries with one score keep the order of the list,
+/// so the list's own priority decides between equals.
+#[must_use]
+pub fn suggest<'a>(entries: &'a [CatalogEntry], prompt: &str, limit: usize) -> Vec<Suggestion<'a>> {
+    let terms: Vec<String> = prompt
+        .split_whitespace()
+        .filter(|word| word.len() > 2)
+        .map(str::to_lowercase)
+        .collect();
+    let mut suggestions: Vec<Suggestion<'a>> = entries
+        .iter()
+        .filter_map(|entry| {
+            let haystack = haystack(entry);
+            let score = terms.iter().filter(|term| haystack.contains(term.as_str())).count();
+            (score > 0).then_some(Suggestion { entry, score })
+        })
+        .collect();
+    suggestions.sort_by(|a, b| b.score.cmp(&a.score));
+    suggestions.truncate(limit);
+    suggestions
+}
+
 fn decode(json: &str) -> Result<Vec<BundledTemplate>, String> {
     let raw: BTreeMap<String, RawBundledTemplate> =
         serde_json::from_str(json).map_err(|e| format!("invalid catalog JSON: {e}"))?;
@@ -270,14 +307,17 @@ fn matches(entry: &CatalogEntry, query: &CatalogQuery) -> bool {
     }
     let search = blank_as_none(query.search.as_deref()).map(str::to_lowercase);
     if let Some(search) = search {
-        let haystack =
-            format!("{} {} {} {}", entry.id, entry.name, entry.description, entry.tags.join(" "))
-                .to_lowercase();
+        let haystack = haystack(entry);
         if !search.split_whitespace().all(|term| haystack.contains(term)) {
             return false;
         }
     }
     true
+}
+
+/// Everything a search or a prompt is matched against, in one case.
+fn haystack(entry: &CatalogEntry) -> String {
+    format!("{} {} {} {}", entry.id, entry.name, entry.description, entry.tags.join(" ")).to_lowercase()
 }
 
 /// A trimmed, non-empty value, else `None`.

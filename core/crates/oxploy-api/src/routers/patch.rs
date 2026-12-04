@@ -536,10 +536,10 @@ fn resolve_github_auth_and_url(
     Ok((format!("https://github.com/{owner}/{repo}.git"), auth))
 }
 
-/// The credentials a GitHub compose is cloned and pushed with: the username
-/// git takes for a GitHub App, and an installation access token of the App its
-/// provider account is for. `None` when the compose has no such account, and
-/// the repository is read without one.
+/// The credentials a GitHub compose or application is cloned with, and a
+/// compose is pushed with: the username git takes for a GitHub App, and an
+/// installation access token of the App its provider account is for. `None`
+/// when the entity has no such account, and the repository is read without one.
 async fn github_app_credentials(
     db: &sea_orm::DatabaseConnection,
     github_id: Option<&str>,
@@ -599,11 +599,20 @@ pub(crate) async fn resolve_app_clone_spec(
             (url, branch, auth)
         }
         SourceType::Github => {
-            let (url, auth) = resolve_github_auth_and_url(
+            let (url, mut auth) = resolve_github_auth_and_url(
                 non_empty(app.owner.as_deref()),
                 non_empty(app.repository.as_deref()),
                 "application",
             )?;
+            // An application of a GitHub App is cloned with an installation
+            // token of that App, as a compose is, so a private repository is
+            // read. Without an account the clone goes unauthenticated.
+            if let Some((username, token)) =
+                github_app_credentials(db, app.github_id.as_deref()).await?
+            {
+                auth.username = Some(username);
+                auth.password = Some(token);
+            }
             (url, non_empty(app.branch.as_deref()).map(str::to_owned), auth)
         }
         SourceType::Gitlab => {

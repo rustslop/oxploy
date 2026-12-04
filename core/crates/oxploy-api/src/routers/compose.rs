@@ -1619,11 +1619,11 @@ async fn start_stack_containers(
     ctx: &oxploy_infra::server::ServerContext,
     compose: &oxploy_infra::db::entities::compose::Model,
 ) -> Result<bool, oxploy_infra::error::InfraError> {
-    let mut containers = stack_containers(ctx, compose).await?;
+    let containers = stack_containers(ctx, compose).await?;
     if containers.is_empty() {
         return Ok(false);
     }
-    for cid in containers.drain(..).rev() {
+    for cid in containers.into_iter().rev() {
         ctx.docker().start_container_by_name(&cid).await.map_err(|e| {
             oxploy_infra::error::InfraError::OperationFailed(format!(
                 "failed to start container {cid} of compose {}: {e}",

@@ -2986,3 +2986,45 @@ pub async fn count_build_followers(db: &DatabaseConnection, build_id: &str) -> R
         .count(db)
         .await
 }
+
+// ===========================================================================
+// Builder (P05.S14, BLD-022)
+// ===========================================================================
+
+/// The builder with that id.
+#[instrument(skip(db), fields(builder_id = %id))]
+pub async fn find_builder_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<crate::db::entities::builder::Model>, DbErr> {
+    crate::db::entities::builder::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// Every builder, by name.
+pub async fn find_builders(
+    db: &DatabaseConnection,
+) -> Result<Vec<crate::db::entities::builder::Model>, DbErr> {
+    use sea_orm::QueryOrder;
+
+    crate::db::entities::builder::Entity::find()
+        .order_by_asc(crate::db::entities::builder::Column::Name)
+        .all(db)
+        .await
+}
+
+/// How many cloud instances the builder has that are not terminated.
+pub async fn count_live_cloud_instances(
+    db: &DatabaseConnection,
+    builder_id: &str,
+) -> Result<u64, DbErr> {
+    use sea_orm::PaginatorTrait;
+
+    crate::db::entities::cloud_builder_instance::Entity::find()
+        .filter(crate::db::entities::cloud_builder_instance::Column::BuilderId.eq(builder_id))
+        .filter(
+            crate::db::entities::cloud_builder_instance::Column::Status
+                .ne(crate::db::entities::enums::CloudInstanceStatus::Terminated),
+        )
+        .count(db)
+        .await
+}

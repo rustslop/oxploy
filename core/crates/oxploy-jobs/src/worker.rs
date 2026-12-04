@@ -224,7 +224,8 @@ impl QueueDispatcher {
                 let payload: BuildJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid build payload: {e}")))?;
                 Ok(output(
-                    Box::pin(build_resource::run_build(db, &job.id, payload, cancel)).await?,
+                    Box::pin(build_resource::run_build(db, &job.id, payload, job.attempt, cancel))
+                        .await?,
                 )?)
             }
         }

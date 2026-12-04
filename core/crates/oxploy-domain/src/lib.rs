@@ -36,6 +36,7 @@
 //! - [`rollback`] - Rollback snapshot metadata and retention rules
 //! - [`service_dependency`] - Project-scoped service dependency graph validation and cascade ordering
 //! - [`entity`] - Domain entity structs (Application, Server, Deployment, etc.)
+//! - [`cloud_builder`] - Builders: a server, or a cloud instance that exists for one run
 
 #![warn(missing_docs)]
 
@@ -43,6 +44,7 @@ pub mod build_options;
 pub mod build_resource;
 pub mod build_type;
 pub mod cdn;
+pub mod cloud_builder;
 pub mod command;
 pub mod compose;
 pub mod constants;

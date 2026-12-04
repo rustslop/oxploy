@@ -31,6 +31,8 @@ chrono = { workspace = true }
 futures-core = "0.3"
 futures-util = { workspace = true }
 sha2 = { workspace = true }
+hmac = { workspace = true }
+reqwest = { workspace = true }
 tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

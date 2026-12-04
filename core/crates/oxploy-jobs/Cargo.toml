@@ -10,7 +10,6 @@ repository.workspace = true
 oxploy-domain = { path = "../oxploy-domain" }
 oxploy-infra = { path = "../oxploy-infra" }
 oxploy-auth = { path = "../oxploy-auth" }
-oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-notifications = { path = "../oxploy-notifications" }
 oxploy-monitoring = { path = "../oxploy-monitoring" }
 tokio = { workspace = true, features = ["process", "fs"] }

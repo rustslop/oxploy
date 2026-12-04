@@ -55,6 +55,8 @@ mod m20261203_000015_add_image_update;
 mod m20261203_000016_create_service_dependency;
 mod m20261204_000001_add_build_job_kind;
 mod m20261204_000002_create_build;
+mod m20261204_000003_create_builder;
+mod m20261204_000004_create_cloud_builder_instance;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -111,6 +113,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261203_000016_create_service_dependency::Migration),
             Box::new(m20261204_000001_add_build_job_kind::Migration),
             Box::new(m20261204_000002_create_build::Migration),
+            Box::new(m20261204_000003_create_builder::Migration),
+            Box::new(m20261204_000004_create_cloud_builder_instance::Migration),
         ]
     }
 }

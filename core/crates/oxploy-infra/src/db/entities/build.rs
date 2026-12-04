@@ -22,6 +22,10 @@ pub struct Model {
     /// The server a run builds on; `None` is the one Oxploy runs on.
     #[sea_orm(column_name = "buildServerId")]
     pub build_server_id: Option<String>,
+    /// The builder a run builds on, which is a server or a cloud instance
+    /// that exists for one run (BLD-022). Not both this and `build_server_id`.
+    #[sea_orm(column_name = "builderId")]
+    pub builder_id: Option<String>,
     #[sea_orm(column_name = "registryId")]
     pub registry_id: Option<String>,
     /// The image name, when the build's name is not used as one.

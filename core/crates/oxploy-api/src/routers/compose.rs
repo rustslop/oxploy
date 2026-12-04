@@ -288,6 +288,51 @@ fn reject_raw_mode_conflicts(
     }
 }
 
+/// The 422 that answers a deploy of the compose file `content`: what its
+/// project's policy refuses and, when `validate` is set, what no deploy could
+/// start (CMP-021). Nothing is queued for a file refused here.
+fn refuse_undeployable(
+    policy: &oxploy_domain::compose::policy::ComposePolicy,
+    content: &str,
+    validate: bool,
+) -> Result<(), ApiError> {
+    let mut reasons = Vec::new();
+    if policy.refuses_anything() {
+        let violations = oxploy_jobs::compose_builder::policy_violations(content, policy)
+            .map_err(|e| super::field_validation_error("compose_content", e.to_string()))?;
+        reasons.extend(violations.iter().map(|violation| violation.reason()));
+    }
+    if validate {
+        reasons.extend(oxploy_jobs::compose_builder::compose_file_problems(content));
+    }
+    if reasons.is_empty() {
+        Ok(())
+    } else {
+        Err(super::field_validation_error(
+            "compose_content",
+            oxploy_jobs::compose_builder::joined_reasons(&reasons),
+        ))
+    }
+}
+
+/// Refuse a deploy of `compose` before anything is queued, when the file a
+/// deploy would read is held in Oxploy (CMP-021): the project's policy and,
+/// for a file that is the whole stack, the validation. A Git-backed compose is
+/// read by its worker, which refuses there; a compose with files of its own is
+/// validated on the merge the worker makes.
+pub(crate) async fn ensure_deployable(
+    state: &AppState,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+    if !matches!(compose.source_type, SourceTypeCompose::Raw) {
+        return Ok(());
+    }
+    let policy = super::compose_policy::of_compose(&state.db, compose).await?;
+    let whole_file = !compose.raw_mode && compose.extra_compose_files().is_empty();
+    refuse_undeployable(&policy, &compose.compose_file, whole_file)
+}
+
 /// Create a new compose service.
 #[instrument(skip_all)]
 pub async fn create_compose(
@@ -1101,14 +1146,19 @@ fn keep_env_encryption(
 /// All three writes are one transaction: a job the queue refuses, as the 429
 /// of `deployment_queue_limit` does, leaves no deployment row behind and the
 /// compose keeps the status it had (JOB-022).
+///
+/// A file held in Oxploy that its project's policy refuses, or that no deploy
+/// could start, is a `422` before the transaction opens (CMP-021).
 #[instrument(skip_all, fields(compose_id = %compose.compose_id, app_name = %compose.app_name))]
-pub(crate) async fn start_compose_deploy(
+pub async fn start_compose_deploy(
     state: &AppState,
     compose: &oxploy_infra::db::entities::compose::Model,
     fresh_volumes: bool,
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<(String, String), ApiError> {
     use sea_orm::TransactionTrait;
+
+    ensure_deployable(state, compose).await?;
 
     let id = compose.compose_id.clone();
     let tx = state.db.begin().await?;
@@ -1198,6 +1248,9 @@ pub async fn deploy_by_token(
             .await?
             .ok_or_else(|| ApiError::NotFound("compose not found".to_owned()))?,
     };
+    // A file held in Oxploy that its project's policy refuses, or that no
+    // deploy could start, is refused before a deployment row exists (CMP-021).
+    ensure_deployable(&state, &compose).await?;
 
     // Watch-path filtering: a push that touches no watched path does not
     // deploy; without changed files, deploy.
@@ -3477,6 +3530,14 @@ pub async fn deploy_template(
             ApiError::Internal(format!("no environment found for project {}", body.project_id))
         })?;
 
+    // The policy of the project and the validation hold before the compose
+    // exists, so a refused file leaves no row behind (CMP-021).
+    refuse_undeployable(
+        &super::compose_policy::of_project(&state.db, &body.project_id).await?,
+        &resolved,
+        true,
+    )?;
+
     let mut compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),
@@ -3643,6 +3704,14 @@ pub async fn import_compose(
         .ok_or_else(|| {
             ApiError::Internal(format!("no environment found for project {}", body.project_id))
         })?;
+
+    // The policy of the project and the validation hold before the compose
+    // exists, so a refused file leaves no row behind (CMP-021).
+    refuse_undeployable(
+        &super::compose_policy::of_project(&state.db, &body.project_id).await?,
+        &body.compose_content,
+        true,
+    )?;
 
     let mut compose = oxploy_infra::db::services::core::create_compose(
         &state.db,

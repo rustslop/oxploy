@@ -98,10 +98,14 @@ pub fn validate_compose(spec: &ComposeSpecification) -> Result<(), Vec<Validatio
             errors.push(ValidationError::MissingImageOrBuild { name: name.clone() });
         }
 
-        // Validate label keys
+        // Validate label keys. A key a variable fills in is left to Compose:
+        // Docker reads the key only after the variable is resolved.
         if let Some(labels) = &svc.labels {
             let label_keys = extract_label_keys(labels);
             for key in &label_keys {
+                if key.contains('$') {
+                    continue;
+                }
                 if let Err(reason) = validate_label_key(key) {
                     errors.push(ValidationError::InvalidLabel {
                         service: name.clone(),

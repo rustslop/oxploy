@@ -29,3 +29,11 @@ templates/service-templates.json, commit
 8cbc55b3ca7d2da44227ac9146a82ab28ed80c29), Copyright Coolify Contributors,
 licensed under the Apache License, Version 2.0. It is vendored unmodified and
 embedded in the binary; its origin and checksum are recorded next to it.
+
+The compose security policy (core/crates/oxploy-domain/src/compose/policy.rs)
+takes the idea and the subject of three checks from Temps
+(https://github.com/gotempsh/temps, docs/features/compose-security-policies.md
+and crates/temps-presets/src/compose_security.rs), Copyright Temps
+Contributors, licensed under the MIT or the Apache License, Version 2.0: the
+checks of a privileged container, of host networking and of a bind mount. No
+code was taken; the checks were written for Oxploy.

@@ -8,6 +8,7 @@
 
 pub mod configs;
 pub mod network;
+pub mod policy;
 pub mod randomize;
 pub mod root;
 pub mod root_network;

@@ -500,6 +500,140 @@ pub fn raw_mode_conflicts(
 }
 
 // ---------------------------------------------------------------------------
+// Validation and the project's policy (CMP-021)
+// ---------------------------------------------------------------------------
+
+/// The most reasons one refusal names.
+const MAX_GIVEN_REASONS: usize = 5;
+
+/// Why no deploy can start the compose file `yaml`, one line per reason
+/// (CMP-021): a file that cannot be read, a service with neither an image nor
+/// a build, a `container_name` two services share, a cycle of `depends_on`.
+/// Empty when the file is one a deploy can start.
+#[must_use]
+pub fn compose_file_problems(yaml: &str) -> Vec<String> {
+    let spec = match oxploy_domain::compose::parse_compose(yaml) {
+        Ok(spec) => spec,
+        Err(e) => return vec![format!("the compose file cannot be read: {e}")],
+    };
+    match oxploy_domain::compose::validation::validate_compose(&spec) {
+        Ok(()) => Vec::new(),
+        Err(errors) => errors.iter().map(ToString::to_string).collect(),
+    }
+}
+
+/// What the compose file `yaml` does that `policy` refuses (CMP-021).
+///
+/// A policy with no check on refuses nothing and does not read the file.
+///
+/// # Errors
+///
+/// [`JobError::DeployFailed`] when the file is not one the policy can read:
+/// what cannot be read cannot be checked, and a deploy of it is refused.
+pub fn policy_violations(
+    yaml: &str,
+    policy: &oxploy_domain::compose::policy::ComposePolicy,
+) -> Result<Vec<oxploy_domain::compose::policy::PolicyViolation>, JobError> {
+    oxploy_domain::compose::policy::check_policy_yaml(yaml, policy).map_err(|e| {
+        JobError::DeployFailed(format!(
+            "the compose file cannot be checked against the project's policy: {e}"
+        ))
+    })
+}
+
+/// `reasons` as one sentence: the first few as they are, then how many more
+/// there are.
+#[must_use]
+pub fn joined_reasons(reasons: &[String]) -> String {
+    let mut joined = reasons.iter().take(MAX_GIVEN_REASONS).cloned().collect::<Vec<_>>().join("; ");
+    let rest = reasons.len().saturating_sub(MAX_GIVEN_REASONS);
+    if rest > 0 {
+        joined.push_str(&format!("; and {rest} more"));
+    }
+    joined
+}
+
+/// Whether the `source` of a mount is a path rather than a volume: Compose
+/// reads one that starts with a dot, a slash or a tilde as a path.
+fn mount_source_is_path(source: &str) -> bool {
+    let source = source.trim();
+    source.starts_with(['.', '/', '~'])
+        || (source.len() >= 3
+            && source.as_bytes()[0].is_ascii_alphabetic()
+            && source.as_bytes()[1] == b':')
+}
+
+/// The named volumes the compose file `yaml` uses (CMP-023): every one it
+/// declares at the top level, and every one a service mounts. Sorted, each
+/// once.
+///
+/// # Errors
+///
+/// [`JobError::DeployFailed`] when the file is not a YAML mapping: what
+/// cannot be read cannot be told apart from a stack that has a volume.
+pub fn named_volumes(yaml: &str) -> Result<Vec<String>, JobError> {
+    let mut document: serde_yaml::Value = serde_yaml::from_str(yaml).map_err(|e| {
+        JobError::DeployFailed(format!(
+            "the compose file is not YAML, so its volumes cannot be read: {e}"
+        ))
+    })?;
+    document.apply_merge().map_err(|e| {
+        JobError::DeployFailed(format!(
+            "the compose file has a merge key that cannot be resolved: {e}"
+        ))
+    })?;
+    let Some(root) = document.as_mapping() else {
+        return Err(JobError::DeployFailed(
+            "the compose file is not a mapping, so its volumes cannot be read".to_owned(),
+        ));
+    };
+    let key = |name: &str| serde_yaml::Value::String(name.to_owned());
+    let mut volumes = std::collections::BTreeSet::new();
+    if let Some(serde_yaml::Value::Mapping(declared)) = root.get(&key("volumes")) {
+        for name in declared.keys() {
+            volumes.insert(name.as_str().unwrap_or_default().to_owned());
+        }
+    }
+    if let Some(serde_yaml::Value::Mapping(services)) = root.get(&key("services")) {
+        let mounts_of = services
+            .values()
+            .filter_map(serde_yaml::Value::as_mapping)
+            .filter_map(|service| service.get(&key("volumes")));
+        for mounts in mounts_of {
+            let serde_yaml::Value::Sequence(mounts) = mounts else {
+                continue;
+            };
+            for mount in mounts {
+                let source = match mount {
+                    serde_yaml::Value::String(text) => {
+                        text.split(':').next().unwrap_or_default().trim()
+                    }
+                    serde_yaml::Value::Mapping(map) => {
+                        let kind =
+                            map.get(&key("type")).and_then(serde_yaml::Value::as_str).unwrap_or("");
+                        let Some(source) =
+                            map.get(&key("source")).and_then(serde_yaml::Value::as_str)
+                        else {
+                            continue;
+                        };
+                        // A bind, a tmpfs or an npipe mounts no volume.
+                        if !kind.is_empty() && kind != "volume" {
+                            continue;
+                        }
+                        source
+                    }
+                    _ => continue,
+                };
+                if !source.is_empty() && !mount_source_is_path(source) {
+                    volumes.insert(source.to_owned());
+                }
+            }
+        }
+    }
+    Ok(volumes.into_iter().collect())
+}
+
+// ---------------------------------------------------------------------------
 // Several compose files (CMP-017)
 // ---------------------------------------------------------------------------
 

@@ -19,6 +19,8 @@ pub mod certificate;
 pub mod ci_token;
 pub mod cluster;
 pub mod compose;
+pub mod compose_discovery;
+pub mod compose_policy;
 pub mod custom_role;
 pub mod dependencies;
 pub mod deployment;
@@ -239,6 +241,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(dependencies::list_project).post(dependencies::add),
         )
         .route("/projects/{id}/dependencies/{dependency_id}", delete(dependencies::remove))
+        .route(
+            "/projects/{id}/compose-policy",
+            get(compose_policy::get_policy).put(compose_policy::update_policy),
+        )
         .route("/projects/{id}/home-stats", get(project::project_home_stats))
         .route("/projects/search", get(project::search_projects))
         .route("/projects/onboarding/status", get(project::get_onboarding_status))
@@ -385,6 +391,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Compose
         .route("/compose", get(compose::list_composes).post(compose::create_compose))
         .route("/compose/search", get(compose::search))
+        .route("/compose/discover", get(compose_discovery::discover))
+        .route("/compose/adopt", post(compose_discovery::adopt_project))
         .route(
             "/compose/{id}",
             get(compose::get_compose)
@@ -412,6 +420,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/move", post(compose::move_compose))
         .route("/compose/{id}/clone", post(transfer::clone_compose))
         .route("/compose/{id}/move-server", post(transfer::move_compose_server))
+        .route("/compose/{id}/move-stateless", post(transfer::move_compose_stateless))
         .route(
             "/compose/{id}/dependencies",
             get(dependencies::list_compose).post(dependencies::add_compose),

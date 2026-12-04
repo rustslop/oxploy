@@ -39,6 +39,7 @@ use oxploy_infra::db::services::infra::{
     find_active_resource_transfer_for, find_libsql_by_id, find_mariadb_by_id, find_mongo_by_id,
     find_mysql_by_id, find_postgres_by_id, find_redis_by_id, find_resource_transfer_by_id,
 };
+use oxploy_infra::server::ServerContext;
 use oxploy_jobs::job::ResourceTransferJob;
 use oxploy_jobs::queue::{NewJob, enqueue_in};
 use sea_orm::sea_query::Expr;
@@ -153,6 +154,14 @@ pub struct GenericMoveRequest {
     pub copy_volume_data: bool,
     #[serde(default = "default_true")]
     pub remove_source_data: bool,
+}
+
+/// Request body for `POST /compose/{id}/move-stateless` (CMP-023).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveStatelessRequest {
+    /// Target server ID (`None`, `""`, or `"local"` targets the local Oxploy host).
+    pub target_server_id: Option<String>,
 }
 
 /// Response returned by clone endpoints.
@@ -931,7 +940,6 @@ async fn move_resource_impl(
         load_source_basics(&state.db, kind, id).await?;
     let source_canon = canonical_server_id(source_server_id.as_deref());
     let target_canon = canonical_server_id(req.target_server_id.as_deref());
-
     validate_move_servers(source_canon.as_deref(), target_canon.as_deref())
         .map_err(|e| super::field_validation_error("target_server_id", e.to_string()))?;
     validate_target_deploy_server(&state.db, target_canon.as_deref()).await?;
@@ -957,6 +965,57 @@ async fn move_resource_impl(
         )));
     }
 
+    enqueue_move(
+        auth,
+        state,
+        MovePlan {
+            kind,
+            id: id.to_owned(),
+            app_name,
+            source_server_id: source_canon,
+            target_server_id: target_canon,
+            environment_id: env_id,
+            original_replicas: replicas,
+            copy_volumes: req.copy_volume_data,
+            remove_source_data: req.remove_source_data,
+        },
+    )
+    .await
+}
+
+/// A move ready to be queued: its request is validated.
+struct MovePlan {
+    kind: TransferResourceKind,
+    id: String,
+    app_name: String,
+    source_server_id: Option<String>,
+    target_server_id: Option<String>,
+    environment_id: String,
+    /// The replica count the source is started again with when the move
+    /// fails before the target is verified.
+    original_replicas: i32,
+    copy_volumes: bool,
+    remove_source_data: bool,
+}
+
+/// Record a move and queue its `resource_transfer` job, in one transaction.
+async fn enqueue_move(
+    auth: &AuthUser,
+    state: &AppState,
+    plan: MovePlan,
+) -> Result<(StatusCode, Json<TransferResponse>), ApiError> {
+    let MovePlan {
+        kind,
+        id,
+        app_name,
+        source_server_id: source_canon,
+        target_server_id: target_canon,
+        environment_id: env_id,
+        original_replicas: replicas,
+        copy_volumes,
+        remove_source_data,
+    } = plan;
+
     let transfer_id = generate_id();
     let log_path =
         format!("{}/transfers/{transfer_id}.log", state.config.data_dir.trim_end_matches('/'));
@@ -973,8 +1032,8 @@ async fn move_resource_impl(
         target_server_id: Set(target_canon.clone()),
         target_id: Set(None),
         target_app_name: Set(None),
-        copy_volumes: Set(req.copy_volume_data),
-        remove_source_data: Set(req.remove_source_data),
+        copy_volumes: Set(copy_volumes),
+        remove_source_data: Set(remove_source_data),
         status: Set(TransferStatus::Queued.as_str().to_owned()),
         phase: Set(TransferPhase::Pending.as_str().to_owned()),
         copied_volumes: Set(Some(serde_json::json!([]))),
@@ -1007,6 +1066,117 @@ async fn move_resource_impl(
     tx.commit().await?;
 
     Ok((StatusCode::ACCEPTED, Json(TransferResponse::from_model(inserted, Some(queued.id)))))
+}
+
+/// The named volumes of a compose stack, from its file and from its server
+/// (CMP-023).
+///
+/// The file counts when Oxploy holds it: every volume it declares at the top
+/// level, and every mount of a volume a service makes. The server counts
+/// always: a volume Docker labeled with the project, or with the stack.
+async fn named_volumes(
+    db: &sea_orm::DatabaseConnection,
+    compose_id: &str,
+    app_name: &str,
+    server_id: Option<&str>,
+) -> Result<Vec<String>, ApiError> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+    use std::collections::BTreeSet;
+
+    let compose = find_compose_by_id(db, compose_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
+    let mut volumes = BTreeSet::new();
+    if matches!(compose.source_type, SourceTypeCompose::Raw) {
+        match oxploy_jobs::compose_builder::named_volumes(&compose.compose_file) {
+            Ok(declared) => volumes.extend(declared),
+            Err(e) => {
+                return Err(super::field_validation_error(
+                    "volumes",
+                    format!(
+                        "a stateless move has to know whether the compose declares a named volume: {e}"
+                    ),
+                ));
+            }
+        }
+    }
+
+    let ctx = ServerContext::resolve(db, server_id).await?;
+    let on_server = async {
+        let mut found = Vec::new();
+        for label in ["com.docker.compose.project", "com.docker.stack.namespace"] {
+            found.extend(ctx.docker().list_volumes_by_label(label, app_name).await?);
+        }
+        Ok::<Vec<String>, ApiError>(found)
+    }
+    .await;
+    ctx.close().await;
+    volumes.extend(on_server?);
+    Ok(volumes.into_iter().collect())
+}
+
+/// `POST /compose/{id}/move-stateless`: move a compose stack that has no
+/// named volume to another server (CMP-023).
+///
+/// Nothing of the stack is copied and nothing on the source server is deleted
+/// but its containers: the job of `/move-server` runs with both off. A stack
+/// with a named volume, in the file Oxploy holds or on its server, is a `422`
+/// that names the volumes, and nothing is queued; such a stack moves with
+/// `POST /compose/{id}/move-server`, which streams its volumes to the target.
+#[instrument(skip_all, fields(compose_id = %id))]
+pub async fn move_compose_stateless(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MoveStatelessRequest>,
+) -> Result<(StatusCode, Json<TransferResponse>), ApiError> {
+    let res_type = ResourceType::Compose;
+    auth.require_permission(Action::Update, res_type)?;
+    auth.require_permission(Action::Execute, res_type)?;
+
+    let (source_server_id, _name, app_name, env_id, _) =
+        load_source_basics(&state.db, TransferResourceKind::Compose, &id).await?;
+    let source_canon = canonical_server_id(source_server_id.as_deref());
+    let target_canon = canonical_server_id(body.target_server_id.as_deref());
+
+    validate_move_servers(source_canon.as_deref(), target_canon.as_deref())
+        .map_err(|e| super::field_validation_error("target_server_id", e.to_string()))?;
+    validate_target_deploy_server(&state.db, target_canon.as_deref()).await?;
+    let volumes = named_volumes(&state.db, &id, &app_name, source_canon.as_deref()).await?;
+    if !volumes.is_empty() {
+        return Err(super::field_validation_error(
+            "volumes",
+            format!(
+                "compose {app_name} has named volume(s) and cannot move without them: {}. Move \
+                 it with POST /compose/{id}/move-server, which streams its volumes to the \
+                 target",
+                volumes.join(", ")
+            ),
+        ));
+    }
+    if let Some(active) = find_active_resource_transfer_for(&state.db, "compose", &id).await? {
+        return Err(ApiError::Conflict(format!(
+            "transfer {} is already {} for compose {id}",
+            active.transfer_id, active.status
+        )));
+    }
+
+    enqueue_move(
+        &auth,
+        &state,
+        MovePlan {
+            kind: TransferResourceKind::Compose,
+            id,
+            app_name,
+            source_server_id: source_canon,
+            target_server_id: target_canon,
+            environment_id: env_id,
+            original_replicas: 1,
+            copy_volumes: false,
+            remove_source_data: false,
+        },
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------

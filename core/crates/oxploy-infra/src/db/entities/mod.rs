@@ -16,6 +16,7 @@ pub mod certificate;
 pub mod ci_token;
 pub mod cloud_builder_instance;
 pub mod compose;
+pub mod compose_policy;
 pub mod cron_entry;
 pub mod custom_notification;
 pub mod custom_role;

@@ -3981,16 +3981,24 @@ pub async fn import_compose(
 
 /// `POST /compose/ai/suggest` — suggest deployment variants for a prompt.
 ///
-/// Matches the prompt against the template registry (name / description /
-/// tags) and returns the candidate templates with their variables, ready for
-/// `/compose/ai/deploy`. (Upstream routes this through a configured AI
-/// provider; the registry matcher is the deterministic fallback when no
-/// provider is configured — declared deviation, see STATE.md.)
+/// Matches the prompt against the one catalog that `GET /compose/templates`
+/// lists: the templates bundled with the binary, the local catalog and the
+/// remote registry's list, fresh or cached. A prompt therefore names a
+/// bundled template with no network. Each suggestion carries its `format`,
+/// which `/compose/ai/deploy` takes back, so the template that was suggested
+/// is the one deployed. A registry that cannot be reached is not an error
+/// here, as it is not in the listing: the bundled templates are still
+/// matched, and `remote` says what became of the rest. (Upstream routes this
+/// through a configured AI provider; the catalog matcher is the deterministic
+/// fallback when no provider is configured — declared deviation.)
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiSuggestRequest {
     pub prompt: String,
 }
+
+/// How many suggestions one prompt returns at most.
+const AI_SUGGESTION_LIMIT: usize = 5;
 
 #[instrument(skip_all)]
 pub async fn ai_suggest(
@@ -4000,40 +4008,23 @@ pub async fn ai_suggest(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
-    let prompt = body.prompt.to_lowercase();
-    let terms: Vec<&str> =
-        prompt.split_whitespace().filter(|w| w.len() > 2).collect::<Vec<_>>().clone();
+    let (entries, remote) = catalog_listing(&state, false).await;
+    let suggestions = oxploy_templates::catalog::suggest(&entries, &body.prompt, AI_SUGGESTION_LIMIT);
+    let suggestions = suggestions
+        .into_iter()
+        .map(|suggestion| {
+            serde_json::json!({
+                "templateId": suggestion.entry.id,
+                "name": suggestion.entry.name,
+                "description": suggestion.entry.description,
+                "tags": suggestion.entry.tags,
+                "format": suggestion.entry.format,
+                "score": suggestion.score,
+            })
+        })
+        .collect::<Vec<_>>();
 
-    let registry_url = state.config.templates_registry_url.clone();
-    let templates =
-        oxploy_templates::registry::fetch_templates_list(&registry_url).await.map_err(|e| {
-            ApiError::Upstream(format!(
-                "template registry {registry_url} is unreachable ({e}); point \
-                 OXPLOY_TEMPLATES_REGISTRY at a reachable registry"
-            ))
-        })?;
-
-    let mut suggestions = Vec::new();
-    for template in templates {
-        let haystack =
-            format!("{} {} {}", template.name, template.description, template.tags.join(" "))
-                .to_lowercase();
-        let score = terms.iter().filter(|t| haystack.contains(*t)).count();
-        if score > 0 {
-            suggestions.push(serde_json::json!({
-                "templateId": template.id,
-                "name": template.name,
-                "description": template.description,
-                "tags": template.tags,
-                "score": score,
-            }));
-        }
-    }
-    suggestions.sort_by_key(|s| s.get("score").and_then(|v| v.as_i64()).unwrap_or(0));
-    suggestions.reverse();
-    suggestions.truncate(5);
-
-    Ok(Json(serde_json::json!({ "suggestions": suggestions })))
+    Ok(Json(serde_json::json!({ "suggestions": suggestions, "remote": remote })))
 }
 
 /// `POST /compose/ai/deploy` — deploy a suggested variant.
@@ -4041,6 +4032,11 @@ pub async fn ai_suggest(
 #[serde(deny_unknown_fields)]
 pub struct AiDeployRequest {
     pub template_id: String,
+    /// The `format` of the suggestion, as `/compose/ai/suggest` returned it,
+    /// so the template that was suggested is the one deployed. Without it the
+    /// registry's template is deployed, and the bundled one when the registry
+    /// is unreachable or has no such template.
+    pub format: Option<TemplateFormat>,
     pub name: String,
     pub project_id: String,
     #[serde(default)]
@@ -4060,7 +4056,7 @@ pub async fn ai_deploy(
         name: body.name,
         project_id: body.project_id,
         template_id: Some(body.template_id),
-        format: None,
+        format: body.format,
         compose_content: None,
         variables: body.variables,
         server_ip: body.server_ip,

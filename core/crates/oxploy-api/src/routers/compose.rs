@@ -723,6 +723,30 @@ pub struct DeleteComposeParams {
     /// Tear down docker volumes with the stack (upstream `deleteVolumes`).
     #[serde(default)]
     pub delete_volumes: bool,
+    /// Says that `delete_volumes` is meant (CMP-024). The teardown deletes
+    /// every named volume of the stack with its data, so a delete that asks
+    /// for it without this is refused and removes nothing.
+    #[serde(default)]
+    pub confirm_delete_volumes: bool,
+}
+
+/// The volume decision of a delete request (CMP-024).
+///
+/// `docker compose down --volumes` deletes every named volume of the stack, so
+/// the flag counts only when the request confirms it.
+fn requested_delete_volumes(params: &DeleteComposeParams) -> Result<bool, ApiError> {
+    if !params.delete_volumes {
+        return Ok(false);
+    }
+    if !params.confirm_delete_volumes {
+        return Err(super::field_validation_error(
+            "confirm_delete_volumes",
+            "delete_volumes removes every named volume of this stack with its data; send \
+             confirm_delete_volumes: true to say you mean it"
+                .to_owned(),
+        ));
+    }
+    Ok(true)
 }
 
 /// Delete a compose service by ID.
@@ -731,6 +755,10 @@ pub struct DeleteComposeParams {
 /// from dokploy-traefik, `docker compose down` (optionally `--volumes`) or
 /// `docker stack rm`, remove the compose code directory, then delete the DB
 /// rows — no orphan containers/volumes/networks remain.
+///
+/// `delete_volumes` is true only for a request that confirmed it
+/// ([`requested_delete_volumes`]); the refusal comes before the teardown, so
+/// an unconfirmed delete removes no container, no code directory and no row.
 #[instrument(skip_all)]
 pub async fn delete_compose(
     auth: AuthUser,
@@ -743,7 +771,8 @@ pub async fn delete_compose(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    remove_compose_artifacts(&compose, params.delete_volumes, &state.config.data_dir).await;
+    let delete_volumes = requested_delete_volumes(&params)?;
+    remove_compose_artifacts(&compose, delete_volumes, &state.config.data_dir).await;
 
     oxploy_infra::db::services::core::delete_compose(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))

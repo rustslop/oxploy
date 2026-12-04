@@ -14,3 +14,10 @@ This product includes build preset detection modelled on the presets of Temps
 (https://github.com/gotempsh/temps, crates/temps-presets), Copyright Temps
 Contributors, licensed under the MIT or the Apache License, Version 2.0: the
 order in which frameworks are detected and the default commands of its presets.
+
+The magic variables of compose templates (core/crates/oxploy-templates/src/magic.rs)
+follow the behaviour of Coolify (https://github.com/coollabsio/coolify,
+bootstrap/helpers/parsers.php, services.php and shared.php), Copyright Coolify
+Contributors, licensed under the Apache License, Version 2.0: which
+`SERVICE_*` names a compose may use and what each is filled with. No code was
+taken; the behaviour was read and rebuilt.

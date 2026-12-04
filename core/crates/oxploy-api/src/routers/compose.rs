@@ -788,6 +788,221 @@ pub(crate) async fn enqueue_compose_deploy(
     Ok(queued.id)
 }
 
+/// The IP address that answers for the server a compose deploys on. A remote
+/// server has its own; the local host takes the one from the web server
+/// settings, and `127.0.0.1` when none is set.
+async fn magic_server_ip(state: &AppState, server_id: Option<&str>) -> Result<String, ApiError> {
+    if !oxploy_infra::server::is_local_server_id(server_id)
+        && let Some(server) = oxploy_infra::db::services::core::find_server_by_id(
+            &state.db,
+            server_id.unwrap_or_default(),
+        )
+        .await?
+    {
+        return Ok(server.ip_address);
+    }
+    let settings = oxploy_infra::db::entities::web_server_settings::Entity::find()
+        .one(&state.db)
+        .await?
+        .and_then(|settings| settings.server_ip)
+        .filter(|ip| !ip.trim().is_empty());
+    Ok(settings.unwrap_or_else(|| "127.0.0.1".to_owned()))
+}
+
+/// Give a compose its magic variables before its deploy is queued (TPL-005,
+/// TPL-007).
+///
+/// A Coolify-style compose names what it needs: `- SERVICE_PASSWORD_DB`,
+/// `- SERVICE_URL_APP_3000`, `${SERVICE_USER_POSTGRES}` inside a value. The
+/// first deploy that starts gives each name its value, and no later one does:
+/// a value that `env` already holds is reused, so a redeploy never rotates a
+/// password. A new credential goes into `env` as a `KEY=enc:...` line, plain
+/// text when no data key is configured, as every encrypted column is. Each
+/// host or URL name gets a domain row on the service that declares it.
+///
+/// The caller's transaction holds every write, and the compose row is locked
+/// until it commits, so two deploys that start together cannot each make
+/// their own password. Raw mode asks for the file as it was written and gets
+/// nothing here.
+///
+/// A compose whose magic variables could not reach their containers is
+/// refused rather than deployed without them: they resolve from the `.env`
+/// file.
+async fn materialize_magic_variables(
+    tx: &sea_orm::DatabaseTransaction,
+    state: &AppState,
+    compose_id: &str,
+) -> Result<oxploy_infra::db::entities::compose::Model, ApiError> {
+    use oxploy_infra::db::entities::{compose, domain, enums::DomainType};
+    use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
+    use std::collections::HashMap;
+
+    let Some(mut current) = compose::Entity::find_by_id(compose_id.to_owned())
+        .lock(sea_orm::sea_query::LockType::Update)
+        .one(tx)
+        .await?
+    else {
+        return Err(ApiError::NotFound(format!("compose {compose_id} not found")));
+    };
+    if current.raw_mode {
+        return Ok(current);
+    }
+    // A file that does not parse is left to the deploy pipeline, which says why.
+    let Ok(scan) = oxploy_templates::magic::scan_compose(&current.compose_file) else {
+        return Ok(current);
+    };
+    if scan.variables.is_empty() {
+        return Ok(current);
+    }
+    if !current.create_env_file {
+        return Err(super::field_validation_error(
+            "create_env_file",
+            format!(
+                "this compose names {} magic variable(s), which reach their containers through \
+                 the .env file; turn create_env_file on to deploy it",
+                scan.variables.len()
+            ),
+        ));
+    }
+
+    let mut existing: HashMap<String, String> = HashMap::new();
+    for (key, value) in
+        oxploy_domain::env::parse_stored_env(current.env.as_deref().unwrap_or_default())
+    {
+        existing
+            .insert(key, crate::crypto::decrypt_value(state.encryption_key.as_deref(), &value)?);
+    }
+    let server_ip = magic_server_ip(state, current.server_id.as_deref()).await?;
+    let resolution = oxploy_templates::magic::resolve(
+        &scan,
+        &oxploy_templates::magic::MagicContext {
+            app_name: &current.app_name,
+            server_ip: &server_ip,
+        },
+        &existing,
+    );
+
+    let mut env_text = current.env.clone().unwrap_or_default();
+    let mut env_changed = false;
+    for row in resolution.env.iter().filter(|row| row.generated) {
+        let value = if row.secret {
+            crate::crypto::encrypt_value(state.encryption_key.as_deref(), &row.value)?
+        } else {
+            row.value.clone()
+        };
+        if !env_text.is_empty() && !env_text.ends_with('\n') {
+            env_text.push('\n');
+        }
+        env_text.push_str(&row.key);
+        env_text.push('=');
+        env_text.push_str(&value);
+        env_text.push('\n');
+        env_changed = true;
+    }
+
+    let domains = domain::Entity::find()
+        .filter(domain::Column::ComposeId.eq(current.compose_id.clone()))
+        .all(tx)
+        .await?;
+    // A row without a key is numbered by its place at deploy time, so the
+    // next key clears both the highest key and the number of rows.
+    let mut next_key = domains
+        .iter()
+        .filter_map(|row| row.unique_config_key)
+        .max()
+        .unwrap_or(0)
+        .max(i32::try_from(domains.len()).unwrap_or(i32::MAX))
+        .saturating_add(1);
+    for magic in &resolution.domains {
+        if domains.iter().any(|row| row.host == magic.host && row.path == magic.path) {
+            continue;
+        }
+        domain::ActiveModel {
+            domain_id: Set(oxploy_infra::db::services::core::generate_id()),
+            host: Set(magic.host.clone()),
+            https: Set(false),
+            port: Set(magic.port.map(i32::from)),
+            service_name: Set(Some(magic.service_name.clone())),
+            path: Set(magic.path.clone()),
+            domain_type: Set(Some(DomainType::Compose)),
+            unique_config_key: Set(Some(next_key)),
+            created_at: Set(chrono::Utc::now().to_rfc3339()),
+            compose_id: Set(Some(current.compose_id.clone())),
+            certificate_type: Set(oxploy_infra::db::entities::enums::CertificateType::None),
+            strip_path: Set(false),
+            enabled: Set(true),
+            forward_auth_enabled: Set(false),
+            ..Default::default()
+        }
+        .insert(tx)
+        .await
+        .map_err(|e| {
+            ApiError::Internal(format!("failed to create a magic variable domain: {e}"))
+        })?;
+        next_key = next_key.saturating_add(1);
+    }
+
+    if env_changed {
+        let mut active: compose::ActiveModel = current.clone().into();
+        active.env = Set(Some(env_text));
+        current = oxploy_infra::db::services::core::update_compose(tx, active).await?;
+    }
+    Ok(current)
+}
+
+/// A stored env blob with its encrypted values in the clear. Lines that hold
+/// no encrypted value stay as they are.
+fn reveal_env(state: &AppState, env: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(env) = env else {
+        return Ok(None);
+    };
+    let mut revealed = Vec::new();
+    for line in env.lines() {
+        let Some((key, value)) =
+            line.split_once('=').filter(|(_, value)| value.starts_with("enc:"))
+        else {
+            revealed.push(line.to_owned());
+            continue;
+        };
+        let plain = crate::crypto::decrypt_value(state.encryption_key.as_deref(), value)?;
+        revealed.push(format!("{key}={plain}"));
+    }
+    Ok(Some(revealed.join("\n")))
+}
+
+/// Encrypt again, in a saved env blob, every value that the stored blob held
+/// encrypted. A reader sees those values in the clear; saving what was read
+/// must not store them so.
+fn keep_env_encryption(
+    state: &AppState,
+    stored: Option<&str>,
+    saved: String,
+) -> Result<String, ApiError> {
+    let Some(stored) = stored else {
+        return Ok(saved);
+    };
+    let encrypted: Vec<&str> = stored
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(_, value)| value.starts_with("enc:"))
+        .map(|(key, _)| key.trim())
+        .collect();
+    if encrypted.is_empty() {
+        return Ok(saved);
+    }
+    let mut kept = Vec::new();
+    for line in saved.lines() {
+        match line.split_once('=') {
+            Some((key, value)) if encrypted.contains(&key.trim()) => kept.push(format!(
+                "{key}={}",
+                crate::crypto::encrypt_value(state.encryption_key.as_deref(), value)?
+            )),
+            _ => kept.push(line.to_owned()),
+        }
+    }
+    Ok(kept.join("\n"))
+}
+
 /// Start a compose deployment the way the manual deploy route does: create
 /// its deployment record, mark the compose running, and enqueue the job.
 /// Returns `(deployment_id, job_id)`. A saved task of this kind runs this
@@ -810,6 +1025,7 @@ pub(crate) async fn start_compose_deploy(
 
     let id = compose.compose_id.clone();
     let tx = state.db.begin().await?;
+    let compose = &materialize_magic_variables(&tx, state, &id).await?;
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &tx,
         format!("compose-deploy-{}", compose.app_name),
@@ -2253,8 +2469,13 @@ pub async fn save_environment(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
+    let stored_env = existing.env.clone();
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
-    active.env = Set(Some(super::normalized_env(&body.env_vars)?));
+    active.env = Set(Some(keep_env_encryption(
+        &state,
+        stored_env.as_deref(),
+        super::normalized_env(&body.env_vars)?,
+    )?));
     oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
 
     Ok(Json(serde_json::json!({"ok": true})))
@@ -2262,7 +2483,8 @@ pub async fn save_environment(
 
 /// Read a compose service's stored environment variables, as `KEY=VALUE` lines.
 ///
-/// Values can be secrets, so this needs update permission, not just read.
+/// Values can be secrets, so this needs update permission, not just read. A
+/// value that is stored encrypted comes back in the clear for that reader.
 #[instrument(skip_all)]
 pub async fn get_environment(
     auth: AuthUser,
@@ -2273,7 +2495,8 @@ pub async fn get_environment(
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
-    Ok(Json(serde_json::json!({"env": existing.env.unwrap_or_default()})))
+    let env = reveal_env(&state, existing.env.as_deref())?;
+    Ok(Json(serde_json::json!({"env": env.unwrap_or_default()})))
 }
 
 // ---------------------------------------------------------------------------
@@ -2601,6 +2824,7 @@ pub async fn deploy_template(
         use sea_orm::TransactionTrait;
 
         let tx = state.db.begin().await?;
+        let compose = &materialize_magic_variables(&tx, &state, &compose.compose_id).await?;
         let deployment = oxploy_infra::db::services::core::create_deployment(
             &tx,
             format!("template-deploy-{}", compose.app_name),
@@ -2746,6 +2970,7 @@ pub async fn import_compose(
         use sea_orm::TransactionTrait;
 
         let tx = state.db.begin().await?;
+        let compose = &materialize_magic_variables(&tx, &state, &compose.compose_id).await?;
         let deployment = oxploy_infra::db::services::core::create_deployment(
             &tx,
             format!("import-deploy-{}", compose.app_name),

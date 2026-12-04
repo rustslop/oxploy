@@ -16,6 +16,7 @@ pub mod bitbucket;
 pub mod build;
 pub mod builder;
 pub mod certificate;
+pub mod ci_token;
 pub mod cluster;
 pub mod compose;
 pub mod custom_role;
@@ -46,6 +47,7 @@ pub mod overview;
 pub mod patch;
 pub mod port;
 pub mod postgres;
+pub mod preset;
 pub mod preview_deployment;
 pub mod project;
 pub mod proxy_sync;
@@ -290,6 +292,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(application::list_applications).post(application::create_application),
         )
         .route("/applications/search", get(application::search))
+        .route(
+            "/applications/{id}/ci-tokens",
+            get(ci_token::list_ci_tokens).post(ci_token::create_ci_token),
+        )
+        .route("/applications/{id}/ci-tokens/{token_id}", delete(ci_token::revoke_ci_token))
+        .route("/applications/{id}/detect-preset", post(preset::detect_preset))
+        .route("/ci/images", post(ci_token::register_image))
         .route(
             "/applications/{id}",
             get(application::get_application)

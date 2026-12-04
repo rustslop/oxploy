@@ -41,6 +41,7 @@
 #![warn(missing_docs)]
 
 pub mod build_options;
+pub mod build_preset;
 pub mod build_resource;
 pub mod build_type;
 pub mod cdn;

@@ -414,7 +414,7 @@ pub async fn run_build(
         registry_auth,
     };
     if let Some(builder_id) = row.builder_id.as_deref() {
-        return run_on_builder(db, run_id, attempt, &run, builder_id, cancel).await;
+        return Box::pin(run_on_builder(db, run_id, attempt, &run, builder_id, cancel)).await;
     }
     let server_ctx = ServerContext::resolve(db, row.build_server_id.as_deref())
         .await
@@ -456,8 +456,9 @@ async fn run_on_builder(
     }
     let provider = cloud_builder::provider_of(&builder)?;
     let cloud = CloudRun { job_id: run_id, attempt, builder: &builder, log: run.log.as_deref() };
-    let session = cloud_builder::CloudSession::start(db, &cloud, provider, cancel).await?;
-    let built = build_run(db, session.server(), run, cancel).await;
+    let session =
+        Box::pin(cloud_builder::CloudSession::start(db, &cloud, provider, cancel)).await?;
+    let built = Box::pin(build_run(db, session.server(), run, cancel)).await;
     let instance = session.instance_id().to_owned();
     let ended = session.end().await;
     match (built, ended) {

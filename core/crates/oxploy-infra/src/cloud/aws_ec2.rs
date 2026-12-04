@@ -279,16 +279,15 @@ impl AwsEc2 {
     /// asked EC2 to end.
     async fn end_once(&self, lease: &LeasedInstance<'_>) -> Result<String, InfraError> {
         let region = lease.spec.region;
-        let ids: Vec<String> = match lease.cloud_instance_id {
-            Some(id) => vec![id.to_owned()],
-            None => {
-                let started = self.by_token(region, lease.client_token).await?;
-                if started.iter().all(Seen::ending) {
-                    // Nothing runs for the token any more, or it is on its way out.
-                    return Ok(started_id(&started, lease.client_token));
-                }
-                started.iter().filter(|seen| !seen.ending()).map(|seen| seen.id.clone()).collect()
+        let ids: Vec<String> = if let Some(id) = lease.cloud_instance_id {
+            vec![id.to_owned()]
+        } else {
+            let started = self.by_token(region, lease.client_token).await?;
+            if started.iter().all(Seen::ending) {
+                // Nothing runs for the token any more, or it is on its way out.
+                return Ok(started_id(&started, lease.client_token));
             }
+            started.iter().filter(|seen| !seen.ending()).map(|seen| seen.id.clone()).collect()
         };
         let id = ids.first().cloned().unwrap_or_else(|| lease.client_token.to_owned());
         if ids.is_empty() {
@@ -321,7 +320,7 @@ impl AwsEc2 {
         if states.iter().any(|seen| !seen.ending()) {
             return Err(InfraError::OperationFailed(format!(
                 "EC2 did not end {id}: it is {}",
-                states.first().map_or("still there".to_owned(), |seen| seen.state.clone())
+                states.first().map_or_else(|| "still there".to_owned(), |seen| seen.state.clone())
             )));
         }
         Ok(id)

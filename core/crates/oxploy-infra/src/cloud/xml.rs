@@ -11,7 +11,7 @@ use crate::error::InfraError;
 pub struct Node {
     name: String,
     text: String,
-    children: Vec<Node>,
+    children: Vec<Self>,
 }
 
 impl Node {
@@ -38,7 +38,6 @@ impl Node {
     }
 
     /// Every child of that name.
-    #[must_use]
     pub fn children_named(&self, name: &str) -> impl Iterator<Item = &Self> {
         self.children.iter().filter(move |child| child.name == name)
     }

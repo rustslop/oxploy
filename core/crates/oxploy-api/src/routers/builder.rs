@@ -374,9 +374,10 @@ pub async fn update_builder(
         .then(|| aws_settings_of(&row))
         .transpose()
         .map_err(job_error)?;
-    let server_id = body.server_id.map_or(stored_server.unwrap_or_default(), |server_id| {
-        server_id.and_then(non_empty).unwrap_or_default()
-    });
+    let server_id = body.server_id.map_or_else(
+        || stored_server.unwrap_or_default(),
+        |server_id| server_id.and_then(non_empty).unwrap_or_default(),
+    );
     let aws = body.aws.or(stored_aws);
     let credentials = credentials_of(body.access_key_id, body.secret_access_key)?;
     check(&BuilderDefinition {

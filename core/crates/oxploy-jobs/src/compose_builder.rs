@@ -235,6 +235,55 @@ pub fn build_env_file_content(
     content
 }
 
+/// A stored env blob with its encrypted values in the clear, for the `.env`
+/// file (P06.S03).
+///
+/// A value stored as `enc:...` is decrypted, and is written single-quoted
+/// when a character of it would otherwise be read by the `.env` parser. Lines
+/// that hold no encrypted value stay as they are.
+///
+/// # Errors
+///
+/// [`JobError::DeployFailed`] when a stored value cannot be decrypted. Writing
+/// the ciphertext instead would hand the container a password that is not its
+/// own, so the deploy stops here.
+pub fn decrypt_env_values(env: Option<&str>) -> Result<Option<String>, JobError> {
+    let Some(env) = env.filter(|env| env.contains(ENV_VALUE_PREFIX)) else {
+        return Ok(env.map(str::to_owned));
+    };
+    let mut plain = Vec::new();
+    for line in env.lines() {
+        let Some((key, value)) =
+            line.split_once('=').filter(|(_, value)| value.starts_with(ENV_VALUE_PREFIX))
+        else {
+            plain.push(line.to_owned());
+            continue;
+        };
+        let value = crate::secrets::decrypt_stored(value).map_err(|e| {
+            JobError::DeployFailed(format!("the stored value of {key} cannot be decrypted: {e}"))
+        })?;
+        plain.push(env_file_line(key, &value));
+    }
+    Ok(Some(plain.join("\n")))
+}
+
+/// The prefix of an encrypted value at rest (`oxploy_api::crypto`).
+const ENV_VALUE_PREFIX: &str = "enc:";
+
+/// One `.env` line: the value as it is, or single-quoted when the parser would
+/// otherwise interpolate it, cut it at a comment, or read its quotes.
+fn env_file_line(key: &str, value: &str) -> String {
+    let quoted = value.is_empty()
+        || value.starts_with(char::is_whitespace)
+        || value.ends_with(char::is_whitespace)
+        || value.contains(['$', '#', '\'', '"', '\\', '`']);
+    if quoted {
+        format!("{key}='{}'", value.replace('\'', r"'\''"))
+    } else {
+        format!("{key}={value}")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Default docker args (task 1/4/8)
 // ---------------------------------------------------------------------------

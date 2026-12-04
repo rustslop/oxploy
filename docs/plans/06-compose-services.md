@@ -37,6 +37,7 @@
 | CMP-023 | Move a stateless stack to another server | P | ❌ | `ref/pier/crates/pier-core/src/api/migration.rs` | P06.S07 |
 | CMP-024 | Confirm field for deleting a compose with its volumes | O | ❌ | `DELETE /compose/{id}?delete_volumes=true` removes the stack's named volumes with no confirm field, which the Security rule in `docs/engineering.md` asks of every destructive action (found in P06.S01) | P06.S09 |
 | CMP-025 | Whole-stack stop, start and delete honor the compose's server | O | ❌ | `POST /compose/{id}/stop` and `/start` (`core/crates/oxploy-api/src/routers/compose.rs:975`, `:1040`) and the teardown of `DELETE /compose/{id}` (`:635`) run the `docker` CLI on the Oxploy host, and `start` reads the local data dir, whatever `compose.server_id` is, so a compose on a remote server is stopped, started and removed on the wrong daemon (found in P06.S02) | P06.S10 |
+| CMP-026 | Named volumes a Coolify compose leaves implicit | C | ❌ | `ref/coolify/templates/compose/uptime-kuma.yaml` mounts `uptime-kuma-data:/app/data` and declares no top-level `volumes:`; Coolify's parser declares such volumes and here nothing does, so `docker compose up` refuses the project (found in P06.S03) | P06.S11 |
 
 ### Service templates
 
@@ -46,9 +47,9 @@
 | TPL-002 | Dokploy registry fetch | D | ✅ | `core/crates/oxploy-templates/src/registry.rs` (meta.json + blueprints fetch, id validation, logo data-URLs; 145 lib tests). The shipped default host is not deployed — the URL is configurable and unavailability is honest since TPL-012 | — |
 | TPL-003 | List, preview, deploy, import | D | ✅ | `GET /templates`, `POST /compose/templates/deploy`, `POST /compose/import` | — |
 | TPL-004 | Template bookmarks | D | ✅ | `POST /users/me/bookmarks/{template_id}` | — |
-| TPL-005 | Coolify magic variables | C | ❌ | `SERVICE_FQDN_*`, `SERVICE_URL_*`, `SERVICE_PASSWORD_*`, `SERVICE_USER_*`, `SERVICE_BASE64_*`; nothing parses these | P06.S03 |
+| TPL-005 | Coolify magic variables | C | 🟡 | Implemented in the commit of P06.S03 on 2026-12-04: `core/crates/oxploy-templates/src/magic.rs` reads a compose for every `SERVICE_*` form — the password, user, base64, real-base64, hex and Supabase commands, each with an optional size, and `FQDN` and `URL` with a name that may hold underscores and a port suffix — as a bare entry, as a declared path and as a `$NAME` or `${NAME` reference in a value or a build argument. Every deploy start runs it inside the deploy transaction under a row lock and makes only what `compose.env` does not hold yet. Not yet verified: that is the final pass (D-21). | P06.S03 |
 | TPL-006 | Coolify catalog of 353 services | C | ❌ | Not imported | P06.S04 |
-| TPL-007 | Generated credentials stored and shown | C | ❌ | Coolify keeps them as env rows; here they exist only in the rendered file | P06.S03 |
+| TPL-007 | Generated credentials stored and shown | C | 🟡 | Implemented in the commit of P06.S03 on 2026-12-04: new values are stored as `compose.env` rows, credentials as `KEY=enc:...` under `OXPLOY_DATA_KEY` and in plain text without one, as every encrypted column is; the worker decrypts them before it writes `.env` and fails the deploy rather than write a ciphertext, `GET /compose/{id}/environment` shows them in the clear and `POST /compose/{id}/save-environment` keeps them encrypted. Each `FQDN` or `URL` name also gets a domain row on the service that declares it, at `sslip.io` of the compose's server, with the port of the key, else of the `# port:` header, else the first one the service publishes. Not yet verified: that is the final pass (D-21). | P06.S03 |
 | TPL-008 | Detect databases inside a service, for backups | C | ❌ | Coolify `ServiceDatabase`; compose backups need manual setup | P06.S05 |
 | TPL-009 | Catalog refresh | C | ❌ | Coolify `PullTemplatesFromCDN` | P06.S04 |
 | TPL-010 | Template search and categories | DC | 🟡 | Tags exist: `GET /compose/templates/tags`; no category filter | P06.S04 |
@@ -86,6 +87,7 @@
 - **Acceptance:** Redeploying keeps generated passwords. `uptime-kuma.yaml` deploys with a working domain, with no manual config.
 - **Verify:** `cargo test -p oxploy-templates magic_ && just e2e template_coolify_uptime_kuma`
 - **Size:** L
+- **Implemented:** 2026-12-04. Verification is deferred to the final pass (D-21). The table tests and the `template_coolify_uptime_kuma` scenario were not written in this phase, and the scenario needs CMP-026 first: `uptime-kuma.yaml` mounts a volume it never declares. Check first that `POST /compose/templates/deploy` with `uptime-kuma.yaml` as `compose_content` gives the container its `SERVICE_URL_UPTIMEKUMA_3001`, a domain row on port 3001 that answers, and the same rows after `POST /compose/{id}/redeploy`.
 
 ### P06.S04 — One catalog
 - **Features:** TPL-006, TPL-009, TPL-010, TPL-011
@@ -146,4 +148,14 @@
 - **Do:** Make `POST /compose/{id}/stop`, `POST /compose/{id}/start` and the teardown of `DELETE /compose/{id}` resolve the compose's `ServerContext`, as the per-service routes of P06.S02 do, and act on that server's daemon: stop and start the stack's containers through Docker for a compose project, and run `docker stack rm` through the server's executor for a Swarm stack.
 - **Acceptance:** A compose on server B stops, starts and is removed on B, and nothing changes on server A or on the Oxploy host.
 - **Verify:** `just e2e compose_remote_stop_start`
+- **Size:** S
+
+### P06.S11 — Declare the volumes a Coolify compose leaves implicit
+- **Features:** CMP-026
+- **Depends on:** P03.S02
+- **Files:** `core/crates/oxploy-jobs/src/deploy.rs`
+- **Refs:** `ref/coolify/bootstrap/helpers/parsers.php`, `ref/coolify/templates/compose/uptime-kuma.yaml`
+- **Do:** After the compose file is parsed, declare at the top level every named volume a service mounts that the file does not declare, before the suffix is applied, so a Coolify catalog file deploys as written. A bind path is not a named volume and is left alone.
+- **Acceptance:** `uptime-kuma.yaml` mounts `uptime-kuma-data` with no top-level `volumes:`, and `docker compose up` creates the volume instead of refusing the project.
+- **Verify:** `just e2e compose_implicit_volumes`
 - **Size:** S

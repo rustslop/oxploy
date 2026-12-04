@@ -1359,7 +1359,7 @@ async fn run_compose_deploy_inner(
     let env_file_rel = if compose.create_env_file {
         let content = crate::compose_builder::build_env_file_content(
             &job.app_name,
-            compose.env.as_deref(),
+            crate::compose_builder::decrypt_env_values(compose.env.as_deref())?.as_deref(),
             job.randomize,
             &suffix,
         );

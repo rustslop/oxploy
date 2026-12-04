@@ -2549,43 +2549,6 @@ pub struct CommitComposeRequest {
     pub message: Option<String>,
 }
 
-/// The credentials a GitHub compose pushes with.
-///
-/// An installation access token of the App its provider account is for. `None`
-/// when the compose has no such account, and the push is made without one.
-async fn github_push_credentials(
-    db: &sea_orm::DatabaseConnection,
-    github_id: Option<&str>,
-) -> Result<Option<(String, String)>, ApiError> {
-    use sea_orm::EntityTrait;
-
-    let Some(github_id) = github_id.filter(|id| !id.is_empty()) else {
-        return Ok(None);
-    };
-    let Some(account) =
-        oxploy_infra::db::entities::github::Entity::find_by_id(github_id.to_owned())
-            .one(db)
-            .await?
-    else {
-        return Ok(None);
-    };
-    let (Some(app_id), Some(key), Some(installation)) =
-        (account.github_app_id, account.github_private_key, account.github_installation_id)
-    else {
-        return Ok(None);
-    };
-    let installation = installation.parse::<u64>().map_err(|_| {
-        ApiError::Upstream(format!(
-            "the GitHub account {github_id} holds an installation id that is not a number"
-        ))
-    })?;
-    let token =
-        oxploy_providers::github::installation_access_token(i64::from(app_id), &key, installation)
-            .await
-            .map_err(|e| ApiError::Upstream(format!("GitHub gave no installation token: {e}")))?;
-    Ok(Some(("x-access-token".to_owned(), token)))
-}
-
 /// What a committed edit came to.
 struct CommittedEdit {
     /// The full SHA of the new commit.
@@ -2681,13 +2644,6 @@ pub async fn commit(
     // The whole history, so that the push carries every parent the new
     // commit names.
     spec.options.shallow = false;
-    if matches!(compose.source_type, SourceTypeCompose::Github)
-        && let Some((user, token)) =
-            github_push_credentials(&state.db, compose.github_id.as_deref()).await?
-    {
-        spec.auth.username = Some(user);
-        spec.auth.password = Some(token);
-    }
 
     let work_dir =
         std::env::temp_dir().join(format!("oxploy-compose-commit-{}", ulid::Ulid::new()));

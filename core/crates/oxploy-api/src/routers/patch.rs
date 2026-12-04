@@ -536,6 +536,41 @@ fn resolve_github_auth_and_url(
     Ok((format!("https://github.com/{owner}/{repo}.git"), auth))
 }
 
+/// The credentials a GitHub compose is cloned and pushed with: the username
+/// git takes for a GitHub App, and an installation access token of the App its
+/// provider account is for. `None` when the compose has no such account, and
+/// the repository is read without one.
+async fn github_app_credentials(
+    db: &sea_orm::DatabaseConnection,
+    github_id: Option<&str>,
+) -> Result<Option<(String, String)>, ApiError> {
+    let Some(github_id) = github_id.filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(account) =
+        oxploy_infra::db::entities::github::Entity::find_by_id(github_id.to_owned())
+            .one(db)
+            .await?
+    else {
+        return Ok(None);
+    };
+    let (Some(app_id), Some(key), Some(installation)) =
+        (account.github_app_id, account.github_private_key, account.github_installation_id)
+    else {
+        return Ok(None);
+    };
+    let installation = installation.parse::<u64>().map_err(|_| {
+        ApiError::Upstream(format!(
+            "the GitHub account {github_id} holds an installation id that is not a number"
+        ))
+    })?;
+    let token =
+        oxploy_providers::github::installation_access_token(i64::from(app_id), &key, installation)
+            .await
+            .map_err(|e| ApiError::Upstream(format!("GitHub gave no installation token: {e}")))?;
+    Ok(Some(("x-access-token".to_owned(), token)))
+}
+
 pub(crate) async fn resolve_app_clone_spec(
     db: &sea_orm::DatabaseConnection,
     app: &application::Model,
@@ -674,11 +709,20 @@ pub(crate) async fn resolve_compose_clone_spec(
             (url, branch, auth)
         }
         SourceTypeCompose::Github => {
-            let (url, auth) = resolve_github_auth_and_url(
+            let (url, mut auth) = resolve_github_auth_and_url(
                 non_empty(comp.owner.as_deref()),
                 non_empty(comp.repository.as_deref()),
                 "compose",
             )?;
+            // A compose of a GitHub App is cloned with an installation token
+            // of that App, as its commit is pushed, so a private repository is
+            // read. Without an account the clone goes unauthenticated.
+            if let Some((username, token)) =
+                github_app_credentials(db, comp.github_id.as_deref()).await?
+            {
+                auth.username = Some(username);
+                auth.password = Some(token);
+            }
             (url, non_empty(comp.branch.as_deref()).map(str::to_owned), auth)
         }
         SourceTypeCompose::Gitlab => {

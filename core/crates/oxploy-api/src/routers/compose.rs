@@ -4009,7 +4009,8 @@ pub async fn ai_suggest(
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
     let (entries, remote) = catalog_listing(&state, false).await;
-    let suggestions = oxploy_templates::catalog::suggest(&entries, &body.prompt, AI_SUGGESTION_LIMIT);
+    let suggestions =
+        oxploy_templates::catalog::suggest(&entries, &body.prompt, AI_SUGGESTION_LIMIT);
     let suggestions = suggestions
         .into_iter()
         .map(|suggestion| {

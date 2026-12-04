@@ -221,11 +221,8 @@ pub struct Suggestion<'a> {
 /// so the list's own priority decides between equals.
 #[must_use]
 pub fn suggest<'a>(entries: &'a [CatalogEntry], prompt: &str, limit: usize) -> Vec<Suggestion<'a>> {
-    let terms: Vec<String> = prompt
-        .split_whitespace()
-        .filter(|word| word.len() > 2)
-        .map(str::to_lowercase)
-        .collect();
+    let terms: Vec<String> =
+        prompt.split_whitespace().filter(|word| word.len() > 2).map(str::to_lowercase).collect();
     let mut suggestions: Vec<Suggestion<'a>> = entries
         .iter()
         .filter_map(|entry| {
@@ -234,7 +231,7 @@ pub fn suggest<'a>(entries: &'a [CatalogEntry], prompt: &str, limit: usize) -> V
             (score > 0).then_some(Suggestion { entry, score })
         })
         .collect();
-    suggestions.sort_by(|a, b| b.score.cmp(&a.score));
+    suggestions.sort_by_key(|suggestion| std::cmp::Reverse(suggestion.score));
     suggestions.truncate(limit);
     suggestions
 }
@@ -317,7 +314,8 @@ fn matches(entry: &CatalogEntry, query: &CatalogQuery) -> bool {
 
 /// Everything a search or a prompt is matched against, in one case.
 fn haystack(entry: &CatalogEntry) -> String {
-    format!("{} {} {} {}", entry.id, entry.name, entry.description, entry.tags.join(" ")).to_lowercase()
+    format!("{} {} {} {}", entry.id, entry.name, entry.description, entry.tags.join(" "))
+        .to_lowercase()
 }
 
 /// A trimmed, non-empty value, else `None`.

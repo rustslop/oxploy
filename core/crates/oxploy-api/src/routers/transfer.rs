@@ -1026,7 +1026,7 @@ async fn enqueue_move(
         transfer_id: Set(transfer_id.clone()),
         operation: Set(TransferOperation::Move.as_str().to_owned()),
         resource_type: Set(kind.as_str().to_owned()),
-        source_id: Set(id.to_owned()),
+        source_id: Set(id),
         source_app_name: Set(app_name.clone()),
         source_server_id: Set(source_canon),
         target_server_id: Set(target_canon.clone()),

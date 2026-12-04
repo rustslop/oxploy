@@ -156,10 +156,8 @@ fn written(value: &Value) -> std::borrow::Cow<'_, str> {
         Value::Bool(on) => on.to_string().into(),
         Value::Number(number) => number.to_string().into(),
         Value::Null => "null".into(),
-        other => match serde_yaml::to_string(other) {
-            Ok(text) => text.into(),
-            Err(_) => format!("{other:?}").into(),
-        },
+        other => serde_yaml::to_string(other)
+            .map_or_else(|_| format!("{other:?}").into(), |text| text.into()),
     }
 }
 
@@ -204,7 +202,7 @@ pub fn check_policy(document: &Value, policy: &ComposePolicy) -> Vec<PolicyViola
         for (name, service) in services {
             let Some(service) = service.as_mapping() else { continue };
             let name = name.as_str().unwrap_or_default();
-            check_service(&mut violations, policy, name, service);
+            check_service(&mut violations, *policy, name, service);
         }
     }
 
@@ -228,7 +226,7 @@ pub fn check_policy(document: &Value, policy: &ComposePolicy) -> Vec<PolicyViola
 /// Check one service.
 fn check_service(
     violations: &mut Vec<PolicyViolation>,
-    policy: &ComposePolicy,
+    policy: ComposePolicy,
     name: &str,
     service: &Mapping,
 ) {

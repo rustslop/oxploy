@@ -722,6 +722,8 @@ pub async fn update_compose(
 #[derive(Debug, Default, Deserialize)]
 pub struct DeleteComposeParams {
     /// Tear down docker volumes with the stack (upstream `deleteVolumes`).
+    /// Only a standalone compose can: on a Swarm stack the request is refused
+    /// (CMP-032), since `docker stack rm` removes no volume.
     #[serde(default)]
     pub delete_volumes: bool,
     /// Says that `delete_volumes` is meant (CMP-024). The teardown deletes
@@ -734,8 +736,14 @@ pub struct DeleteComposeParams {
 /// The volume decision of a delete request (CMP-024).
 ///
 /// `docker compose down --volumes` deletes every named volume of the stack, so
-/// the flag counts only when the request confirms it.
-fn requested_delete_volumes(params: &DeleteComposeParams) -> Result<bool, ApiError> {
+/// the flag counts only when the request confirms it, and only a standalone
+/// compose can do it: `docker stack rm` removes no volume, so a delete that
+/// asks for the volumes of a Swarm stack is refused rather than answered with
+/// them left (CMP-032, as a fresh-volumes deploy is, D-08).
+fn requested_delete_volumes(
+    params: &DeleteComposeParams,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Result<bool, ApiError> {
     if !params.delete_volumes {
         return Ok(false);
     }
@@ -744,6 +752,15 @@ fn requested_delete_volumes(params: &DeleteComposeParams) -> Result<bool, ApiErr
             "confirm_delete_volumes",
             "delete_volumes removes every named volume of this stack with its data; send \
              confirm_delete_volumes: true to say you mean it"
+                .to_owned(),
+        ));
+    }
+    if matches!(compose.compose_type, oxploy_infra::db::entities::enums::ComposeType::Stack) {
+        return Err(super::field_validation_error(
+            "delete_volumes",
+            "deleting volumes is not supported on a Swarm stack: docker stack has no \
+             down --volumes; switch the compose to the docker-compose type or leave the \
+             flag out"
                 .to_owned(),
         ));
     }
@@ -760,7 +777,8 @@ fn requested_delete_volumes(params: &DeleteComposeParams) -> Result<bool, ApiErr
 ///
 /// `delete_volumes` is true only for a request that confirmed it
 /// ([`requested_delete_volumes`]); the refusal comes before the teardown, so
-/// an unconfirmed delete removes no container, no code directory and no row.
+/// an unconfirmed delete, or one that asks for the volumes of a Swarm stack
+/// (CMP-032), removes no container, no code directory and no row.
 #[instrument(skip_all)]
 pub async fn delete_compose(
     auth: AuthUser,
@@ -773,7 +791,7 @@ pub async fn delete_compose(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    let delete_volumes = requested_delete_volumes(&params)?;
+    let delete_volumes = requested_delete_volumes(&params, &compose)?;
     remove_compose_artifacts(&state, &compose, delete_volumes).await;
 
     oxploy_infra::db::services::core::delete_compose(&state.db, &id).await?;

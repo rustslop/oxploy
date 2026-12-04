@@ -2459,23 +2459,31 @@ fn validate_run_command(command: &[String]) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The one compose file a deploy of `compose` wrote, relative to its code
+/// directory (CMP-035).
+///
+/// A `raw` compose's deploy stores its file as `docker-compose.yml`, whatever
+/// `composePath` says. A Git-backed one is cloned into the code directory, and
+/// its file is at `composePath`, `docker-compose.yml` when none is set.
+fn deployed_compose_file(compose: &oxploy_infra::db::entities::compose::Model) -> String {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+    if matches!(compose.source_type, SourceTypeCompose::Raw) || compose.compose_path.is_empty() {
+        "docker-compose.yml".to_owned()
+    } else {
+        compose.compose_path.clone()
+    }
+}
+
 /// The compose files a stack was deployed from, and the `.env` file they are
 /// read with (CMP-017).
 ///
 /// The paths are relative to the compose code directory: the one file a deploy
-/// wrote, or in raw mode every listed file, each as it was given.
+/// wrote ([`deployed_compose_file`]), or in raw mode every listed file, each as
+/// it was given.
 fn deployed_compose_files(
     compose: &oxploy_infra::db::entities::compose::Model,
 ) -> Result<(Vec<String>, Option<String>), ApiError> {
-    use oxploy_infra::db::entities::enums::SourceTypeCompose;
-    let main = if matches!(compose.source_type, SourceTypeCompose::Raw)
-        || compose.compose_path.is_empty()
-    {
-        "docker-compose.yml".to_owned()
-    } else {
-        compose.compose_path.clone()
-    };
-    let mut files = vec![main];
+    let mut files = vec![deployed_compose_file(compose)];
     if compose.raw_mode {
         files.extend(compose.extra_compose_files());
     }
@@ -3265,6 +3273,10 @@ pub async fn fetch_source_type(
 
 /// Get the converted (randomized + domain-merged) compose content
 /// (compose-templates task 2: `getConvertedCompose` returns the merged file).
+///
+/// The deployed file is read from where a deploy wrote it
+/// ([`deployed_compose_file`]): `docker-compose.yml` for a `raw` compose, its
+/// `composePath` for a Git-backed one.
 #[instrument(skip_all)]
 pub async fn get_converted_compose(
     auth: AuthUser,
@@ -3283,7 +3295,7 @@ pub async fn get_converted_compose(
         .join(oxploy_domain::constants::COMPOSE_PATH)
         .join(&compose.app_name)
         .join("code");
-    let rel = compose_file_rel(&compose);
+    let rel = deployed_compose_file(&compose);
     let deployed = match oxploy_jobs::compose_builder::ensure_relative_path(&rel)
         .ok()
         .map(|()| compose_dir.join(&rel))

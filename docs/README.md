@@ -23,14 +23,14 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 587 | 170 | 148 | 269 | 29% |
+| **All reference features** | 587 | 170 | 149 | 268 | 29% |
 | Dokploy | 302 | 168 | 92 | 42 | 56% |
-| Coolify | 331 | 118 | 100 | 113 | 36% |
+| Coolify | 331 | 118 | 101 | 112 | 36% |
 | Komodo | 79 | 27 | 16 | 36 | 34% |
 | Pier | 107 | 56 | 11 | 40 | 52% |
 | Temps | 128 | 34 | 10 | 84 | 27% |
 | Ployer | 38 | 20 | 6 | 12 | 53% |
-| Oxploy engineering (O) | 127 | 71 | 37 | 19 | 56% |
+| Oxploy engineering (O) | 128 | 71 | 37 | 20 | 55% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -44,7 +44,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 18 | 0 | 10% | 35 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 38 | 7 | 31 | 0 | 18% | 51 | P00, P01, P02, P03 |
 | P05 | [Applications and builds](plans/05-applications.md) | 17 | 71 | 29 | 37 | 5 | 41% | 67 | P00, P01, P02, P03, P04, P10 |
-| P06 | [Compose and one-click services](plans/06-compose-services.md) | 9 | 36 | 16 | 5 | 15 | 44% | 23 | P00, P01, P02, P03, P04, P08 |
+| P06 | [Compose and one-click services](plans/06-compose-services.md) | 10 | 37 | 16 | 6 | 15 | 43% | 24 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 7 | 33 | 12 | 4 | 17 | 36% | 48 | P00, P01, P02, P03, P04, P09 |
 | P08 | [Backups and restore](plans/08-backups.md) | 6 | 24 | 8 | 4 | 12 | 33% | 23 | P00, P01, P02, P03, P07, P13 |
 | P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 12 | 49 | 18 | 3 | 28 | 37% | 52 | P00, P01, P02, P03, P04, P11, P13 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 648 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 649 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

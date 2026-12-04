@@ -25,8 +25,8 @@
 | CMP-011 | Fresh-volumes deploy | D | 🟡 | Implemented in the commit of P06.S01 on 2026-12-04: `POST /compose/{id}/deploy` and `/redeploy` take `fresh_volumes` only together with `confirm_fresh_volumes: true`; without it, or on a Swarm stack, the answer is 422 and nothing is queued. The job carries the confirmation, and the worker runs `docker compose -p <app> -f <compose path> down --volumes --remove-orphans` on the deployed file only when both are set; a failed teardown now fails the deploy instead of being skipped. Not yet verified: that is the final pass (D-21). | P06.S01 |
 | CMP-012 | Separate custom build command | C | 🟡 | Implemented in the commit of P06.S01 on 2026-12-04: `compose.build_command` (forward migration `m20261204_000006`) is set on create and update, goes through the start command's `sanitize_command` (422 at save time, and again in the pipeline), and runs in the compose directory before the teardown and the start. After it the default start drops `--build`, so a second build from the compose file alone cannot replace what the custom command built. Not yet verified: that is the final pass (D-21). | P06.S01 |
 | CMP-013 | Raw mode with no injected changes | C | 🟡 | Implemented in the commit of P06.S01 on 2026-12-04: `compose.raw_mode` (same migration) makes the pipeline write the resolved source bytes as they came — no parse, suffix, domain labels, network attachments or network creation — and the converted-compose endpoint returns that file unchanged. Raw mode together with `randomize`, `isolated_deployment` or `network_id` is a 422 at save time and a failed deploy in the worker, never silently ignored. Not yet verified: that is the final pass (D-21). | P06.S01 |
-| CMP-014 | Start, stop, restart one service | C | ❌ | Coolify `/services/{uuid}/applications/{app_uuid}/start`; whole stack only | P06.S02 |
-| CMP-015 | Per-service logs | DC | 🟡 | `GET /compose/{id}/logs` covers the stack | P06.S02 |
+| CMP-014 | Start, stop, restart one service | C | 🟡 | Implemented in the commit of P06.S02 on 2026-12-04: `POST /compose/{id}/services/{service}/start`, `/stop` and `/restart` (`core/crates/oxploy-api/src/routers/compose.rs`) act through the compose's own `ServerContext`, on the containers that carry the `com.docker.compose.project` and `com.docker.compose.service` labels for a compose project, and on the Swarm service `<stack>_<service>` for a Swarm stack, where stop scales to zero and keeps the replica count in a label, start scales it back and restart is a forced update that rolls that service alone. A service Docker holds nothing of is a `404` naming the stack's services, and the stack's own status is left as it is. Not yet verified: that is the final pass (D-21). | P06.S02 |
+| CMP-015 | Per-service logs | DC | 🟡 | Implemented in the commit of P06.S02 on 2026-12-04: `GET /compose/{id}/logs?service=<name>` reads one service instead of the stack's first container, from the first container carrying that service's compose labels for a compose project and from the Swarm service `<stack>_<service>`, gathered from every node, for a Swarm stack. `GET /ws/compose-service-logs/{id}?service=<name>` (`core/crates/oxploy-api/src/ws.rs`) follows the same source from the compose's own server over one tunnel. A `404` names the stack's services. Not yet verified: that is the final pass (D-21). | P06.S02 |
 | CMP-016 | Compose patches | D | ✅ | Clone path applies patches: `core/crates/oxploy-jobs/src/deploy.rs:67` | — |
 | CMP-017 | Combine several compose files | K | ❌ | `ref/komodo/docsite/docs/resources.md` | P06.S06 |
 | CMP-018 | Deploy only if changed, and restart only changed services | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/stack.rs` | P06.S06 |
@@ -36,6 +36,7 @@
 | CMP-022 | Adopt a compose project already on a server | K | ❌ | `ref/komodo/client/core/rs/src/api/read/docker.rs` | P06.S07 |
 | CMP-023 | Move a stateless stack to another server | P | ❌ | `ref/pier/crates/pier-core/src/api/migration.rs` | P06.S07 |
 | CMP-024 | Confirm field for deleting a compose with its volumes | O | ❌ | `DELETE /compose/{id}?delete_volumes=true` removes the stack's named volumes with no confirm field, which the Security rule in `docs/engineering.md` asks of every destructive action (found in P06.S01) | P06.S09 |
+| CMP-025 | Whole-stack stop, start and delete honor the compose's server | O | ❌ | `POST /compose/{id}/stop` and `/start` (`core/crates/oxploy-api/src/routers/compose.rs:975`, `:1040`) and the teardown of `DELETE /compose/{id}` (`:635`) run the `docker` CLI on the Oxploy host, and `start` reads the local data dir, whatever `compose.server_id` is, so a compose on a remote server is stopped, started and removed on the wrong daemon (found in P06.S02) | P06.S10 |
 
 ### Service templates
 
@@ -75,6 +76,7 @@
 - **Acceptance:** Restarting one service leaves the others' container IDs unchanged.
 - **Verify:** `just e2e compose_service_ops`
 - **Size:** S
+- **Implemented:** 2026-12-04. Verification is deferred to the final pass (D-21). Check first that the runner gets a `compose_service_ops` scenario, which it does not have yet, and that `POST /compose/{id}/services/{service}/restart` leaves the other services' container IDs unchanged, that stop then start brings back the same container ID on a compose project and the same replica count on a Swarm stack, and that both act on a remote server's daemon.
 
 ### P06.S03 — Magic variables
 - **Features:** TPL-005, TPL-007
@@ -135,4 +137,13 @@
 - **Do:** Add `confirm_delete_volumes` to `DELETE /compose/{id}`. `delete_volumes=true` without `confirm_delete_volumes=true` answers 422 and removes nothing: not the containers, not the code directory, not the row.
 - **Acceptance:** `delete_volumes=true` without the confirm answers 422 and the stack still runs with its volumes; with it, the volumes are gone.
 - **Verify:** `just e2e compose_delete_confirm`
+- **Size:** S
+
+### P06.S10 — Whole-stack stop, start and delete on the compose's server
+- **Features:** CMP-025
+- **Depends on:** P06.S02
+- **Files:** `core/crates/oxploy-api/src/routers/compose.rs`
+- **Do:** Make `POST /compose/{id}/stop`, `POST /compose/{id}/start` and the teardown of `DELETE /compose/{id}` resolve the compose's `ServerContext`, as the per-service routes of P06.S02 do, and act on that server's daemon: stop and start the stack's containers through Docker for a compose project, and run `docker stack rm` through the server's executor for a Swarm stack.
+- **Acceptance:** A compose on server B stops, starts and is removed on B, and nothing changes on server A or on the Oxploy host.
+- **Verify:** `just e2e compose_remote_stop_start`
 - **Size:** S

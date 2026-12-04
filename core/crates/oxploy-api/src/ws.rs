@@ -5,6 +5,7 @@
 //! Endpoints:
 //! - `/ws/terminal` — interactive SSH terminal via russh PTY (bidirectional)
 //! - `/ws/docker-container-logs` — container log streaming via bollard (server -> client)
+//! - `/ws/compose-service-logs` — log stream of one service of a compose stack (server -> client)
 //! - `/ws/docker-container-terminal` — interactive container exec via bollard (bidirectional)
 //! - `/ws/listen-deployment` — deployment log file streaming (server -> client)
 //! - `/ws/listen-docker-stats-monitoring` — container stats via bollard (server -> client)
@@ -191,6 +192,17 @@ pub struct ContainerLogsQuery {
     /// Target server ID (optional; resolved from the container's owning resource when omitted).
     #[serde(default)]
     pub server_id: Option<String>,
+    /// Number of historical lines to tail (default 500).
+    pub tail: Option<u64>,
+    /// Optional UNIX timestamp lower bound.
+    pub since: Option<i64>,
+}
+
+/// Query parameters for `/ws/compose-service-logs/{id}`.
+#[derive(Debug, Default, Deserialize)]
+pub struct ComposeServiceLogsQuery {
+    /// Service name as Docker knows it: the key in the deployed compose file (CMP-015).
+    pub service: String,
     /// Number of historical lines to tail (default 500).
     pub tail: Option<u64>,
     /// Optional UNIX timestamp lower bound.
@@ -736,10 +748,48 @@ async fn stream_container_logs(
             return;
         }
     };
+    pump_logs(
+        socket,
+        state,
+        ctx,
+        LogSource::Container(container_id),
+        query.tail,
+        query.since,
+        reauth,
+    )
+    .await;
+}
 
+/// Where a followed log stream comes from: one container, or a Swarm service,
+/// whose logs the manager gathers from every node it runs on.
+#[derive(Debug, Clone)]
+pub(crate) enum LogSource {
+    /// A container's ID.
+    Container(String),
+    /// A Swarm service's ID.
+    Service(String),
+}
+
+/// The log stream itself: the logs of `source` on the server `ctx` reaches,
+/// which is closed when the stream ends, however it ends.
+async fn pump_logs(
+    mut socket: WebSocket,
+    state: AppState,
+    ctx: ServerContext,
+    source: LogSource,
+    tail: Option<u64>,
+    since: Option<i64>,
+    reauth: Option<WsCredential>,
+) {
     {
-        let log_stream =
-            ctx.docker().container_logs(&container_id, query.tail.unwrap_or(500), query.since);
+        let log_stream = match &source {
+            LogSource::Container(id) => {
+                StreamExt::left_stream(ctx.docker().container_logs(id, tail.unwrap_or(500), since))
+            }
+            LogSource::Service(id) => {
+                StreamExt::right_stream(ctx.docker().service_logs(id, tail.unwrap_or(500), since))
+            }
+        };
         let mut stream = std::pin::pin!(log_stream);
         let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
         let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
@@ -799,6 +849,33 @@ async fn stream_container_logs(
     }
 
     ctx.close().await;
+}
+
+/// Upgrade HTTP to WebSocket for the log stream of one service of a compose
+/// stack (CMP-015).
+///
+/// `service` names the service as Docker knows it: the key in the deployed
+/// compose file. A compose project streams its first container's logs and a
+/// Swarm stack its service's logs, from the compose's own server, with one
+/// tunnel for the life of the connection. A service Docker holds nothing of
+/// fails the handshake with a `404` that names the services the stack does
+/// have.
+#[instrument(skip(ws, state, auth, headers))]
+pub async fn compose_service_logs_ws(
+    auth: AuthUser,
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(compose_id): Path<String>,
+    Query(query): Query<ComposeServiceLogsQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    let (ctx, source) =
+        crate::routers::compose::service_log_source(&state, &compose_id, &query.service).await?;
+    let reauth = WsCredential::from_headers(&headers);
+    Ok(ws.on_upgrade(move |socket| {
+        pump_logs(socket, state, ctx, source, query.tail, query.since, reauth)
+    }))
 }
 
 // ---------------------------------------------------------------------------

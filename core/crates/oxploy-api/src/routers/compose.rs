@@ -1185,6 +1185,385 @@ async fn switch_containers(
 }
 
 // ---------------------------------------------------------------------------
+// One service of a stack (CMP-014, CMP-015)
+// ---------------------------------------------------------------------------
+
+/// Label that marks a container `docker compose run` started. Such a
+/// container is not part of the stack, and is left alone.
+const COMPOSE_ONEOFF_LABEL: &str = "com.docker.compose.oneoff";
+
+/// Label on a Swarm service that was scaled to zero to stop it, holding the
+/// replica count `start` brings it back with.
+const REPLICAS_BEFORE_STOP_LABEL: &str = "com.oxploy.replicas-before-stop";
+
+/// Seconds Docker gives a container to exit before it is killed, as the
+/// application lifecycle gives it.
+const SERVICE_STOP_TIMEOUT_SECS: i64 = 10;
+
+/// What the per-service routes do to one service of a stack (CMP-014).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServiceAction {
+    /// Start the service's containers, or scale its Swarm service back.
+    Start,
+    /// Stop the service's containers, or scale its Swarm service to zero.
+    Stop,
+    /// Restart the service's containers, or roll its Swarm service.
+    Restart,
+}
+
+impl ServiceAction {
+    /// The word for the route, for the answer and for a failure.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+        }
+    }
+}
+
+/// A compose service name as Docker knows it: the key of a service in the
+/// deployed compose file. Answer 422 for anything else.
+fn validate_service_name(service: &str) -> Result<(), ApiError> {
+    let valid = !service.is_empty()
+        && service.len() <= 128
+        && !service.starts_with('-')
+        && service.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if valid {
+        Ok(())
+    } else {
+        Err(super::field_validation_error(
+            "service",
+            format!(
+                "service {service:?} is not a compose service name: use letters, digits, '-', '_' \
+                 and '.', and do not start with '-'"
+            ),
+        ))
+    }
+}
+
+/// Whether `container` is one of the service `service` of the compose
+/// project `compose`: it carries both of their labels, and a compose one-off
+/// (`docker compose run`) does not count.
+fn is_service_container(
+    container: &bollard::models::ContainerSummary,
+    compose: &oxploy_infra::db::entities::compose::Model,
+    service: &str,
+) -> bool {
+    let Some(labels) = container.labels.as_ref() else {
+        return false;
+    };
+    let carries = |key: &str, value: &str| labels.get(key).is_some_and(|found| found == value);
+    !carries(COMPOSE_ONEOFF_LABEL, "True")
+        && carries("com.docker.compose.project", &compose.app_name)
+        && carries("com.docker.compose.service", service)
+}
+
+/// The Swarm service of the stack `compose` that runs its service `service`:
+/// a stack names them `<stack>_<service>`.
+fn stack_service_name(
+    compose: &oxploy_infra::db::entities::compose::Model,
+    service: &str,
+) -> String {
+    format!("{}_{}", compose.app_name, service)
+}
+
+/// Every container of the service `service` of a compose project on the
+/// daemon `ctx` reaches, stopped ones included.
+async fn service_containers(
+    ctx: &oxploy_infra::server::ServerContext,
+    compose: &oxploy_infra::db::entities::compose::Model,
+    service: &str,
+) -> Result<Vec<String>, ApiError> {
+    let project = format!("com.docker.compose.project={}", compose.app_name);
+    Ok(ctx
+        .docker()
+        .list_containers_by_label(&project)
+        .await?
+        .iter()
+        .filter(|container| is_service_container(container, compose, service))
+        .filter_map(|container| container.id.clone())
+        .collect())
+}
+
+/// The service names of `compose` as Docker holds them on the daemon `ctx`
+/// reaches: one per container label for a compose project, one per Swarm
+/// service of a stack.
+async fn known_services(
+    ctx: &oxploy_infra::server::ServerContext,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Result<Vec<String>, ApiError> {
+    use oxploy_infra::db::entities::enums::ComposeType;
+    let mut names: Vec<String> = match compose.compose_type {
+        ComposeType::DockerCompose => ctx
+            .docker()
+            .list_containers_by_label(&format!("com.docker.compose.project={}", compose.app_name))
+            .await?
+            .iter()
+            .filter(|container| {
+                container.labels.as_ref().is_none_or(|labels| {
+                    labels.get(COMPOSE_ONEOFF_LABEL).is_none_or(|v| v != "True")
+                })
+            })
+            .filter_map(|container| {
+                container.labels.as_ref()?.get("com.docker.compose.service").cloned()
+            })
+            .collect(),
+        ComposeType::Stack => {
+            let mut filters = std::collections::HashMap::new();
+            filters.insert(
+                "label".to_owned(),
+                vec![format!("com.docker.stack.namespace={}", compose.app_name)],
+            );
+            let prefix = format!("{}_", compose.app_name);
+            ctx.docker()
+                .list_services(Some(filters))
+                .await?
+                .iter()
+                .filter_map(|service| service.spec.as_ref()?.name.as_deref())
+                .filter_map(|name| name.strip_prefix(prefix.as_str()))
+                .map(str::to_owned)
+                .collect()
+        }
+    };
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// The `404` for a service that Docker holds nothing of on the compose's
+/// daemon: it names the services the compose does have, as Docker names them,
+/// so a service name that a randomization suffixed is seen as such.
+async fn unknown_service(
+    ctx: &oxploy_infra::server::ServerContext,
+    compose: &oxploy_infra::db::entities::compose::Model,
+    service: &str,
+) -> ApiError {
+    let known = match known_services(ctx, compose).await {
+        Ok(known) => known,
+        Err(e) => {
+            tracing::warn!(error = ?e, "failed to list the services of a compose");
+            Vec::new()
+        }
+    };
+    let hint = if known.is_empty() {
+        "Docker holds no service of it yet, so deploy it first".to_owned()
+    } else {
+        format!("its services are {}", known.join(", "))
+    };
+    ApiError::NotFound(format!(
+        "service {service} is not part of compose {}: {hint}",
+        compose.app_name
+    ))
+}
+
+/// [`ServiceAction`] on a compose project: on the containers of the service
+/// and on nothing else, so its dependencies are left as they are.
+async fn compose_service_action(
+    ctx: &oxploy_infra::server::ServerContext,
+    compose: &oxploy_infra::db::entities::compose::Model,
+    service: &str,
+    action: ServiceAction,
+) -> Result<(), ApiError> {
+    let ids = service_containers(ctx, compose, service).await?;
+    if ids.is_empty() {
+        return Err(unknown_service(ctx, compose, service).await);
+    }
+    for cid in &ids {
+        let docker = ctx.docker();
+        let result = match action {
+            ServiceAction::Start => docker.start_container_by_name(cid).await,
+            ServiceAction::Stop => {
+                docker.stop_container(cid, Some(SERVICE_STOP_TIMEOUT_SECS)).await
+            }
+            ServiceAction::Restart => {
+                docker.restart_container(cid, Some(SERVICE_STOP_TIMEOUT_SECS)).await
+            }
+        };
+        result.map_err(|e| {
+            ApiError::Upstream(format!(
+                "failed to {} container {cid} of service {service}: {e}",
+                action.name()
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+/// How many tasks the spec of a Swarm service asks for, when it asks by
+/// count. A service in Swarm's global or job mode has none, and can be
+/// neither stopped nor started by scaling it.
+fn service_replicas(spec: &bollard::models::ServiceSpec) -> Option<i64> {
+    spec.mode.as_ref()?.replicated.as_ref()?.replicas.or(Some(1))
+}
+
+/// Set the replica count of a Swarm service spec.
+fn set_service_replicas(spec: &mut bollard::models::ServiceSpec, replicas: i64) {
+    spec.mode = Some(bollard::service::ServiceSpecMode {
+        replicated: Some(bollard::service::ServiceSpecModeReplicated { replicas: Some(replicas) }),
+        ..Default::default()
+    });
+}
+
+/// [`ServiceAction`] on one service of a Swarm stack.
+///
+/// A Swarm service has no container to stop or start, only a replica count:
+/// `stop` scales it to zero and keeps the count it had in a label, and
+/// `start` scales it back to that count. `restart` is a forced update, which
+/// rolls only this service's tasks; a service scaled to zero is started
+/// instead, as a restart of a stopped container starts it.
+async fn stack_service_action(
+    ctx: &oxploy_infra::server::ServerContext,
+    compose: &oxploy_infra::db::entities::compose::Model,
+    service: &str,
+    action: ServiceAction,
+) -> Result<(), ApiError> {
+    use bollard::models::TaskSpec;
+    use oxploy_infra::error::InfraError;
+
+    let service_name = stack_service_name(compose, service);
+    let docker = ctx.docker();
+    let current = match docker.inspect_service(&service_name).await {
+        Ok(current) => current,
+        Err(InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404,
+            ..
+        })) => return Err(unknown_service(ctx, compose, service).await),
+        Err(e) => return Err(e.into()),
+    };
+    let Some(spec) = current.spec.as_ref() else {
+        return Err(ApiError::Upstream(format!("service {service_name} has no spec")));
+    };
+    let replicas = service_replicas(spec);
+
+    if action == ServiceAction::Restart && replicas != Some(0) {
+        return docker
+            .update_service_from(&service_name, &current, |spec| {
+                let task = spec.task_template.get_or_insert_with(TaskSpec::default);
+                task.force_update = Some(task.force_update.unwrap_or(0).saturating_add(1));
+            })
+            .await
+            .map_err(ApiError::from);
+    }
+
+    let Some(replicas) = replicas else {
+        return Err(super::field_validation_error(
+            "service",
+            format!(
+                "service {service} of stack {} runs in Swarm's global or job mode, which has no \
+                 replica count to scale: it cannot be stopped or started on its own",
+                compose.app_name
+            ),
+        ));
+    };
+
+    match action {
+        ServiceAction::Stop if replicas == 0 => Ok(()),
+        ServiceAction::Stop => docker
+            .update_service_from(&service_name, &current, move |spec| {
+                let labels = spec.labels.get_or_insert_with(std::collections::HashMap::new);
+                labels.insert(REPLICAS_BEFORE_STOP_LABEL.to_owned(), replicas.to_string());
+                set_service_replicas(spec, 0);
+            })
+            .await
+            .map_err(ApiError::from),
+        ServiceAction::Start | ServiceAction::Restart => {
+            if replicas > 0 {
+                return Ok(());
+            }
+            let restore = spec
+                .labels
+                .as_ref()
+                .and_then(|labels| labels.get(REPLICAS_BEFORE_STOP_LABEL))
+                .and_then(|count| count.parse::<i64>().ok())
+                .unwrap_or(1)
+                .max(1);
+            docker
+                .update_service_from(&service_name, &current, move |spec| {
+                    if let Some(labels) = spec.labels.as_mut() {
+                        labels.remove(REPLICAS_BEFORE_STOP_LABEL);
+                    }
+                    set_service_replicas(spec, restore);
+                })
+                .await
+                .map_err(ApiError::from)
+        }
+    }
+}
+
+/// [`ServiceAction`] on one service of a compose stack (CMP-014).
+///
+/// `service` names the service as Docker knows it: the key in the deployed
+/// compose file, which a randomized compose deploys with its suffix. A
+/// compose project acts on that service's containers alone; a Swarm stack on
+/// its Swarm service alone. The stack's own status is left as it is, since
+/// its other services are not asked. A service Docker holds nothing of is a
+/// `404` that names the services the stack does have.
+async fn service_action(
+    state: &AppState,
+    id: &str,
+    service: &str,
+    action: ServiceAction,
+) -> Result<serde_json::Value, ApiError> {
+    use oxploy_infra::db::entities::enums::ComposeType;
+    validate_service_name(service)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+
+    let ctx = state.resolve_server(compose.server_id.as_deref()).await?;
+    // The two mode-specific actions are boxed, as the application lifecycle
+    // boxes its per-server actions: inlined, each route's future is 17 KB,
+    // over the size `clippy::large_futures` allows.
+    let result = match compose.compose_type {
+        ComposeType::DockerCompose => {
+            Box::pin(compose_service_action(&ctx, &compose, service, action)).await
+        }
+        ComposeType::Stack => Box::pin(stack_service_action(&ctx, &compose, service, action)).await,
+    };
+    ctx.close().await;
+    result?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "service": service,
+        "action": action.name()
+    }))
+}
+
+/// Start one service of a compose stack (CMP-014).
+#[instrument(skip_all, fields(compose_id = %id, service = %service))]
+pub async fn start_service(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, service)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
+    Ok(Json(service_action(&state, &id, &service, ServiceAction::Start).await?))
+}
+
+/// Stop one service of a compose stack (CMP-014).
+#[instrument(skip_all, fields(compose_id = %id, service = %service))]
+pub async fn stop_service(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, service)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
+    Ok(Json(service_action(&state, &id, &service, ServiceAction::Stop).await?))
+}
+
+/// Restart one service of a compose stack (CMP-014).
+#[instrument(skip_all, fields(compose_id = %id, service = %service))]
+pub async fn restart_service(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, service)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
+    Ok(Json(service_action(&state, &id, &service, ServiceAction::Restart).await?))
+}
+
+// ---------------------------------------------------------------------------
 // Deploy Lifecycle
 // ---------------------------------------------------------------------------
 
@@ -1446,14 +1825,123 @@ pub async fn search(
     Ok(Json(PaginatedResponse::new(items, &pagination, total)))
 }
 
+/// Up to 500 log chunks of `container_id` from the daemon `ctx` reaches, as
+/// one string.
+async fn recent_container_logs(
+    ctx: &oxploy_infra::server::ServerContext,
+    container_id: &str,
+) -> String {
+    use futures::StreamExt;
+    ctx.docker()
+        .container_logs_once(container_id, 100, None)
+        .filter_map(|item| async move {
+            match item {
+                Ok(log_output) => Some(log_output.to_string()),
+                Err(_) => None,
+            }
+        })
+        .take(500)
+        .collect::<Vec<String>>()
+        .await
+        .join("")
+}
+
+/// Where the logs of the service `service` of the compose `id` come from
+/// (CMP-015), with the context of the server they are on, which the caller
+/// closes: a compose project's first container of that service, or a Swarm
+/// stack's service, whose logs the manager gathers from every node. A service
+/// Docker holds nothing of is a `404`.
+pub(crate) async fn service_log_source(
+    state: &AppState,
+    id: &str,
+    service: &str,
+) -> Result<(oxploy_infra::server::ServerContext, crate::ws::LogSource), ApiError> {
+    use crate::ws::LogSource;
+    use oxploy_infra::db::entities::enums::ComposeType;
+    use oxploy_infra::error::InfraError;
+    validate_service_name(service)?;
+    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+    let ctx = state.resolve_server(compose.server_id.as_deref()).await?;
+    let found = match compose.compose_type {
+        ComposeType::DockerCompose => match service_containers(&ctx, &compose, service).await {
+            Ok(found) => found.into_iter().next().map(LogSource::Container),
+            Err(e) => {
+                ctx.close().await;
+                return Err(e);
+            }
+        },
+        ComposeType::Stack => {
+            let service_name = stack_service_name(&compose, service);
+            match ctx.docker().inspect_service(&service_name).await {
+                Ok(found) => found.id.map(LogSource::Service),
+                Err(InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404,
+                    ..
+                })) => None,
+                Err(e) => {
+                    ctx.close().await;
+                    return Err(e.into());
+                }
+            }
+        }
+    };
+    let Some(source) = found else {
+        let err = unknown_service(&ctx, &compose, service).await;
+        ctx.close().await;
+        return Err(err);
+    };
+    Ok((ctx, source))
+}
+
+/// Query parameters for compose logs.
+#[derive(Debug, Default, Deserialize)]
+pub struct ComposeLogsQuery {
+    /// Service name as Docker knows it (the key in the deployed compose
+    /// file): only that service's logs are read (CMP-015).
+    pub service: Option<String>,
+}
+
 /// Read logs for a compose service.
+///
+/// `service` narrows the read to one service of the stack (CMP-015); without
+/// it, the first container of the stack is read, as before.
 #[instrument(skip_all)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<ComposeLogsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    use crate::ws::LogSource;
     auth.require_permission(Action::Read, ResourceType::Compose)?;
+    if let Some(service) = query.service.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let (ctx, source) = service_log_source(&state, &id, service).await?;
+        let (logs, container_id) = match &source {
+            LogSource::Container(container_id) => {
+                let logs = recent_container_logs(&ctx, container_id).await;
+                (logs, Some(container_id.clone()))
+            }
+            LogSource::Service(service_id) => {
+                let logs = ctx.docker().service_log_tail(service_id, 100).await;
+                match logs {
+                    Ok(logs) => (logs, None),
+                    Err(e) => {
+                        ctx.close().await;
+                        return Err(e.into());
+                    }
+                }
+            }
+        };
+        ctx.close().await;
+        return Ok(Json(serde_json::json!({
+            "logs": logs,
+            "containerId": container_id,
+            "service": service
+        })));
+    }
+
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
@@ -1471,37 +1959,20 @@ pub async fn read_logs(
         }
     };
 
-    let matching: Vec<_> = containers
+    let Some(container_id) = containers
         .into_iter()
-        .filter(|c| {
-            c.names.as_ref().unwrap_or(&vec![]).iter().any(|n| n.contains(&compose.app_name))
-        })
-        .collect();
-
-    if matching.is_empty() {
+        .find(|c| c.names.as_ref().unwrap_or(&vec![]).iter().any(|n| n.contains(&compose.app_name)))
+        .and_then(|c| c.id)
+    else {
         ctx.close().await;
         return Ok(Json(serde_json::json!({"logs": "", "containerId": null})));
-    }
-
-    let container_id = matching[0].id.clone().unwrap_or_default();
-    let logs: Vec<String> = {
-        use futures::StreamExt;
-        ctx.docker()
-            .container_logs_once(&container_id, 100, None)
-            .filter_map(|item| async move {
-                match item {
-                    Ok(log_output) => Some(log_output.to_string()),
-                    Err(_) => None,
-                }
-            })
-            .take(500)
-            .collect()
-            .await
     };
+
+    let logs = recent_container_logs(&ctx, &container_id).await;
     ctx.close().await;
 
     Ok(Json(serde_json::json!({
-        "logs": logs.join(""),
+        "logs": logs,
         "containerId": container_id
     })))
 }

@@ -86,6 +86,36 @@ pub struct Model {
     /// networks, no suffix, and the proxy is the user's job (CMP-013).
     #[sea_orm(column_name = "rawMode")]
     pub raw_mode: bool,
+    /// The compose files that are applied after the compose file, in order
+    /// (CMP-017): each one overrides the one before it, as `docker compose -f
+    /// a -f b` does. A path is relative to the compose code directory. `None`
+    /// and `[]` both mean that there is none.
+    #[sea_orm(column_name = "composeFiles")]
+    pub compose_files: Option<Json>,
+    /// Start nothing on a deploy where no service changed since the last one
+    /// (CMP-018), and only the services that did.
+    #[sea_orm(column_name = "onlyIfChanged")]
+    pub only_if_changed: bool,
+    /// The hash of every service the last deploy started, and of what lies
+    /// outside `services` (CMP-018). `None` until a deploy with
+    /// `only_if_changed` succeeded, and after the stack was stopped: the next
+    /// deploy is then a full one.
+    #[sea_orm(column_name = "serviceHashes")]
+    pub service_hashes: Option<Json>,
+}
+
+impl Model {
+    /// The compose files applied after the compose file, in order (CMP-017).
+    /// Anything that is not a list of strings reads as no file.
+    #[must_use]
+    pub fn extra_compose_files(&self) -> Vec<String> {
+        match &self.compose_files {
+            Some(serde_json::Value::Array(items)) => {
+                items.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

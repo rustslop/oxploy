@@ -1249,6 +1249,7 @@ async fn run_compose_deploy_inner(
         compose.randomize,
         compose.isolated_deployment,
         compose.network_id.as_deref(),
+        compose.only_if_changed,
     )
     .first()
     {
@@ -1274,6 +1275,40 @@ async fn run_compose_deploy_inner(
         }
     }
     let raw_mode = compose.raw_mode;
+
+    // 3b. The compose files applied after the compose file, in order
+    // (CMP-017). Each is read from the compose code directory: a clone holds
+    // the ones a repository tracks, and a compose written in Oxploy gets them
+    // from its file mounts, which is why those are written here already.
+    let extra_files = compose.extra_compose_files();
+    let mut extra_yaml: Vec<String> = Vec::with_capacity(extra_files.len());
+    if !extra_files.is_empty() {
+        materialize_compose_mounts(db, &job.compose_id, &compose_dir).await?;
+    }
+    for rel in &extra_files {
+        crate::compose_builder::ensure_relative_path(rel)?;
+        let content = tokio::fs::read_to_string(compose_dir.join(rel)).await.map_err(|e| {
+            JobError::DeployFailed(format!(
+                "compose file {rel} cannot be read from the compose code directory: {e}. A \
+                 repository must hold it, and a compose written in Oxploy needs it as a file \
+                 mount"
+            ))
+        })?;
+        extra_yaml.push(content);
+    }
+    // Raw mode changes no byte: Docker merges the files, as `docker compose
+    // -f a -f b` does. Anything else is merged here, so that the suffix, the
+    // labels and the networks reach the one file that is written and deployed.
+    let source_yaml = if extra_yaml.is_empty() || raw_mode {
+        source_yaml
+    } else {
+        let mut files: Vec<&str> = vec![source_yaml.as_str()];
+        files.extend(extra_yaml.iter().map(String::as_str));
+        crate::compose_builder::merge_compose_files(&files)?
+    };
+    // The files Docker is pointed at besides the one this deploy writes:
+    // only raw mode has more than one.
+    let docker_extra_files: Vec<String> = if raw_mode { extra_files } else { Vec::new() };
 
     // 4. Parse compose YAML. Raw mode does not: a file `ComposeSpecification`
     // cannot read still deploys as written, and Docker is the judge of it.
@@ -1338,6 +1373,88 @@ async fn run_compose_deploy_inner(
         }
     }
 
+    // 6b. The `.env` file the compose file is read with (task 4), written
+    // below, and what this deploy has to start (CMP-018). A compose that
+    // deploys only if changed compares the hash of every service it is about
+    // to write with the ones the last deploy stored: nothing is started when
+    // they all match, and only the services that differ are when some do. A
+    // deploy that tears its volumes down starts everything regardless, and
+    // what it started is stored all the same.
+    let env_file_content = if compose.create_env_file {
+        Some(crate::compose_builder::build_env_file_content(
+            &job.app_name,
+            crate::compose_builder::decrypt_env_values(compose.env.as_deref())?.as_deref(),
+            job.randomize,
+            &suffix,
+        ))
+    } else {
+        None
+    };
+    let mut plan = crate::compose_builder::ChangePlan::Everything;
+    let current_hashes: Option<crate::compose_builder::ServiceHashes> = if compose.only_if_changed
+        && let Some(spec) = spec.as_ref()
+    {
+        let current =
+            crate::compose_builder::hash_compose_services(spec, env_file_content.as_deref())?;
+        let count = current.services.len();
+        if !job.fresh_volumes {
+            let previous = compose.service_hashes.as_ref().and_then(|stored| {
+                serde_json::from_value::<crate::compose_builder::ServiceHashes>(stored.clone()).ok()
+            });
+            plan = crate::compose_builder::change_plan(&current, previous.as_ref());
+            if plan == crate::compose_builder::ChangePlan::Unchanged {
+                append_log(
+                    &Some(job.log_path.clone()),
+                    &format!(
+                        "Nothing changed since the last deploy: {count} service(s) are as they \
+                         were, so nothing was started"
+                    ),
+                )
+                .await;
+                info!(
+                    deployment_id = %job.deployment_id,
+                    services = count,
+                    "compose deployment skipped: nothing changed"
+                );
+                if let Err(e) =
+                    update_deployment_status(db, &job.deployment_id, DeploymentStatus::Done).await
+                {
+                    warn!(error = %e, "failed to update deployment status to done");
+                }
+                update_compose_status(
+                    db,
+                    &job.compose_id,
+                    oxploy_infra::db::entities::enums::ApplicationStatus::Done,
+                )
+                .await;
+                return Ok(ComposeDeployResult {
+                    deployment_id: job.deployment_id,
+                    suffix,
+                    service_count: count,
+                    message: format!(
+                        "nothing changed since the last deploy: {count} service(s) of compose {} \
+                         left as they were",
+                        job.app_name
+                    ),
+                });
+            }
+        }
+        Some(current)
+    } else {
+        None
+    };
+    if let crate::compose_builder::ChangePlan::Only(services) = &plan {
+        append_log(
+            &Some(job.log_path.clone()),
+            &format!(
+                "Only {} service(s) changed since the last deploy and are started again: {}",
+                services.len(),
+                services.join(", ")
+            ),
+        )
+        .await;
+    }
+
     // 7. Write the merged compose file, materialize file mounts, and write
     // the .env file (task 4). `composePath` is user-controlled — re-check it
     // at join time so the merged YAML can never be written outside the
@@ -1356,19 +1473,14 @@ async fn run_compose_deploy_inner(
     tokio::fs::write(&compose_file_path, compose_yaml.as_bytes()).await.map_err(JobError::Io)?;
     materialize_compose_mounts(db, &job.compose_id, &compose_dir).await?;
 
-    let env_file_rel = if compose.create_env_file {
-        let content = crate::compose_builder::build_env_file_content(
-            &job.app_name,
-            crate::compose_builder::decrypt_env_values(compose.env.as_deref())?.as_deref(),
-            job.randomize,
-            &suffix,
-        );
-        let env_path = compose_dir.join(".env");
-        tokio::fs::write(&env_path, content.as_bytes()).await.map_err(JobError::Io)?;
-        append_log(&Some(job.log_path.clone()), "Wrote .env file").await;
-        Some(".env".to_owned())
-    } else {
-        None
+    let env_file_rel = match env_file_content {
+        Some(content) => {
+            let env_path = compose_dir.join(".env");
+            tokio::fs::write(&env_path, content.as_bytes()).await.map_err(JobError::Io)?;
+            append_log(&Some(job.log_path.clone()), "Wrote .env file").await;
+            Some(".env".to_owned())
+        }
+        None => None,
     };
 
     // 7b. For remote servers, transfer the prepared compose directory via SFTP.
@@ -1444,6 +1556,7 @@ async fn run_compose_deploy_inner(
                 &job.app_name,
                 &compose_file_rel,
                 env_file_rel.as_deref(),
+                &docker_extra_files,
             ),
             Some(&compose_dir),
             &job.log_path,
@@ -1452,7 +1565,10 @@ async fn run_compose_deploy_inner(
     }
 
     // 11. Deploy: custom command (task 5) or default invocation. After a
-    // custom build command the default start does not build again.
+    // custom build command the default start does not build again. When only
+    // some services changed (CMP-018), the default start of a compose project
+    // takes those services and no other; a Swarm stack and a custom command
+    // start the whole stack, as they always did.
     let invocations: Vec<Vec<String>> = if compose.command.is_empty() {
         let args = if compose.build_command.is_empty() {
             crate::compose_builder::default_compose_args(
@@ -1460,6 +1576,7 @@ async fn run_compose_deploy_inner(
                 &compose_file_rel,
                 compose_type_str,
                 env_file_rel.as_deref(),
+                &docker_extra_files,
             )
         } else {
             crate::compose_builder::default_start_args_after_build(
@@ -1467,7 +1584,14 @@ async fn run_compose_deploy_inner(
                 &compose_file_rel,
                 compose_type_str,
                 env_file_rel.as_deref(),
+                &docker_extra_files,
             )
+        };
+        let args = match (&plan, is_stack) {
+            (crate::compose_builder::ChangePlan::Only(services), false) => {
+                crate::compose_builder::only_services_args(args, services)
+            }
+            _ => args,
         };
         vec![args]
     } else {
@@ -1521,12 +1645,49 @@ async fn run_compose_deploy_inner(
     )
     .await;
 
+    // What this deploy started is what the next one is compared with
+    // (CMP-018). A deploy that failed above stores nothing, so the next one
+    // is a full deploy.
+    if let Some(hashes) = current_hashes {
+        store_service_hashes(db, &job.compose_id, &hashes).await;
+    }
+
+    let restarted = match &plan {
+        crate::compose_builder::ChangePlan::Only(services) => {
+            format!("; {} of them changed and were started again", services.len())
+        }
+        _ => String::new(),
+    };
     Ok(ComposeDeployResult {
         deployment_id: job.deployment_id,
         suffix,
         service_count,
-        message: format!("deployed compose {} successfully", job.app_name),
+        message: format!("deployed compose {} successfully{restarted}", job.app_name),
     })
+}
+
+/// Store the hash of every service a deploy started on the compose row, for
+/// the next deploy to compare with (CMP-018). Best-effort: a row that keeps
+/// its old hashes only makes the next deploy a full one.
+async fn store_service_hashes(
+    db: &DatabaseConnection,
+    compose_id: &str,
+    hashes: &crate::compose_builder::ServiceHashes,
+) {
+    use oxploy_infra::db::entities::compose;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let Ok(value) = serde_json::to_value(hashes) else {
+        warn!(compose_id, "the service hashes of a compose cannot be written");
+        return;
+    };
+    if let Ok(Some(existing)) = find_compose_by_id(db, compose_id).await {
+        let mut active: compose::ActiveModel = existing.into();
+        active.service_hashes = Set(Some(value));
+        if let Err(e) = active.update(db).await {
+            warn!(compose_id, error = %e, "failed to store the service hashes of a compose");
+        }
+    }
 }
 
 /// Compose code directory: `{data_dir}/compose/{app_name}/code`
@@ -5583,6 +5744,39 @@ async fn run_docker_args(
     }
 
     Ok(())
+}
+
+/// Run `docker args...` in `cwd` on the server `server_ctx` reaches and hand
+/// back what it printed, writing no log: the one-off run of a compose service
+/// (CMP-019).
+///
+/// The arguments reach the process through `Command::arg` on the Oxploy host,
+/// and as POSIX single-quoted words of one remote shell command on another
+/// server. Nothing of the command is logged, since a one-off command may
+/// carry a credential.
+#[instrument(skip_all)]
+pub async fn run_docker_capture(
+    server_ctx: &ServerContext,
+    args: &[String],
+    cwd: &Path,
+) -> JobResult<oxploy_infra::process::ProcessOutput> {
+    if server_ctx.is_local() {
+        let output = tokio::process::Command::new("docker")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .await
+            .map_err(|e| JobError::Other(format!("docker {} failed to start: {e}", args[0])))?;
+        return Ok(oxploy_infra::process::ProcessOutput {
+            exit_code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
+
+    let quoted_args: Vec<String> = args.iter().map(|a| shell_quote(a)).collect();
+    let cmd = format!("docker {}", quoted_args.join(" "));
+    server_ctx.executor().exec_in_dir(&cmd, cwd).await.map_err(JobError::Infra)
 }
 
 /// POSIX single-quote a string for safe interpolation into a remote shell command.

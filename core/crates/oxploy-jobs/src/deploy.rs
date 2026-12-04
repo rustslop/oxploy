@@ -570,12 +570,12 @@ async fn run_application_deploy_inner(
             .or_else(|| app.registry_id.as_deref().filter(|id| !id.is_empty()))
     };
 
-    let mut registry_auth =
-        resolve_registry_auth(db, effective_registry_id, servers_differ).await?;
     // The image of a followed build comes from the build's registry.
-    if let Some(followed) = &followed {
-        registry_auth = resolve_registry_auth(db, followed.registry_id.as_deref(), false).await?;
-    }
+    let mut registry_auth = if let Some(followed) = &followed {
+        resolve_registry_auth(db, followed.registry_id.as_deref(), false).await?
+    } else {
+        resolve_registry_auth(db, effective_registry_id, servers_differ).await?
+    };
     if (source_type == "docker" || rollback_restore.is_some() || followed.is_some())
         && registry_auth.is_none()
     {

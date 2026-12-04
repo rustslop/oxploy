@@ -805,7 +805,9 @@ async fn run_application_deploy_with_contexts(
                     )
                 } else {
                     // For git/github/gitlab/bitbucket/gitea sources: clone + build
-                    let prepared = clone_and_prepare(&job, ssh_key_path, cancel).await?;
+                    let prepared =
+                        clone_and_prepare(db, &job, ssh_key_path, app.github_id.as_deref(), cancel)
+                            .await?;
                     // A clone in a blocking thread cannot be interrupted; it is
                     // waited for, so the directory it writes is complete when it is
                     // removed.
@@ -2490,6 +2492,45 @@ pub(crate) async fn resolve_git_ssh_key(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+/// The credentials a job clones a GitHub repository with when its owner has a
+/// GitHub account that is for an App: the username git takes for a GitHub
+/// App, and an installation access token of that App, asked for as the job
+/// runs, so that no token is stored in a job's payload. `None` when there is
+/// no such account, and the repository is read without one.
+#[instrument(skip(db), fields(github_id = ?github_id))]
+pub(crate) async fn github_app_credentials(
+    db: &DatabaseConnection,
+    github_id: Option<&str>,
+) -> JobResult<Option<(String, String)>> {
+    let Some(github_id) = github_id.filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(account) =
+        oxploy_infra::db::entities::github::Entity::find_by_id(github_id.to_owned())
+            .one(db)
+            .await?
+    else {
+        return Ok(None);
+    };
+    let (Some(app_id), Some(key), Some(installation)) =
+        (account.github_app_id, account.github_private_key, account.github_installation_id)
+    else {
+        return Ok(None);
+    };
+    let installation = installation.parse::<u64>().map_err(|_| {
+        JobError::DeployFailed(format!(
+            "the GitHub account {github_id} holds an installation id that is not a number"
+        ))
+    })?;
+    let token =
+        oxploy_providers::github::installation_access_token(i64::from(app_id), &key, installation)
+            .await
+            .map_err(|e| {
+                JobError::DeployFailed(format!("GitHub gave no installation token: {e}"))
+            })?;
+    Ok(Some(("x-access-token".to_owned(), token)))
+}
+
 /// Resolved deploy-target Docker network for a resource (RUN-024).
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedTargetNetwork {
@@ -3062,13 +3103,31 @@ async fn prepare_uploaded_source(
 /// Clone the application's git repository and return the build directory path
 /// and checked-out commit SHA. A run of a build resource clones through it
 /// too.
-#[instrument(skip(job, ssh_key_path, cancel), fields(app_name = %job.app_name, repo = ?job.repository))]
+///
+/// `github_id` is the GitHub account of what is cloned, when it has one. A
+/// `github` clone of github.com over HTTPS is then given an installation
+/// token of that account's App, minted as the job runs
+/// ([`github_app_credentials`]), so a private repository is read and no token
+/// is stored in the job's payload.
+#[instrument(skip(db, job, ssh_key_path, github_id, cancel), fields(app_name = %job.app_name, repo = ?job.repository))]
 pub(crate) async fn clone_and_prepare(
+    db: &DatabaseConnection,
     job: &DeployJob,
     ssh_key_path: Option<&str>,
+    github_id: Option<&str>,
     cancel: &crate::cancel::CancelScope,
 ) -> JobResult<PreparedSource> {
     let repo_url = build_git_url(job)?;
+
+    // An installation token of a GitHub App goes to github.com alone: a
+    // `github` source whose repository is a URL of another host clones
+    // without one.
+    let app_credentials = if job.source_type == "github" && is_github_https_url(&repo_url) {
+        github_app_credentials(db, github_id).await?
+    } else {
+        None
+    };
+    cancel.check()?;
 
     // Create a build directory under /tmp
     let build_dir = build_dir_for(&job.deployment_id);
@@ -3079,11 +3138,21 @@ pub(crate) async fn clone_and_prepare(
     // Removed by the worker when the deploy ends, however it ends.
     cancel.temp_dir(build_dir.clone());
 
-    let auth = GitAuth {
-        ssh_key_path: ssh_key_path.map(str::to_owned),
-        ssh_key_content: None,
-        username: job.owner.clone(),
-        password: job.git_token.clone(),
+    let auth = match app_credentials {
+        Some((username, token)) => GitAuth {
+            // No SSH key beside a token minted for this clone: git2 would
+            // read the token as the key's passphrase.
+            ssh_key_path: None,
+            ssh_key_content: None,
+            username: Some(username),
+            password: Some(token),
+        },
+        None => GitAuth {
+            ssh_key_path: ssh_key_path.map(str::to_owned),
+            ssh_key_content: None,
+            username: job.owner.clone(),
+            password: job.git_token.clone(),
+        },
     };
 
     // What the clone does beyond a plain one, for the deploy log (P05.S05).
@@ -3198,6 +3267,13 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
     };
 
     Ok(url)
+}
+
+/// Whether a clone URL is an HTTPS URL of github.com, with nothing before the
+/// host: the only place an installation token of a GitHub App is sent to.
+fn is_github_https_url(url: &str) -> bool {
+    url.strip_prefix("https://github.com/")
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
 }
 
 // ---------------------------------------------------------------------------

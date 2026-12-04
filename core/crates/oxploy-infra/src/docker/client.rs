@@ -505,6 +505,30 @@ impl DockerClient {
         collect_log_tail(stream, 16 * 1024).await
     }
 
+    /// Get a Swarm service's logs as a stream of log lines, followed as they
+    /// come and gathered by the manager from every node the service runs on.
+    ///
+    /// `since` is an optional UNIX timestamp; only log lines after this time are returned.
+    #[instrument(skip(self))]
+    pub fn service_logs(
+        &self,
+        service_id: &str,
+        tail: u64,
+        since: Option<i64>,
+    ) -> impl Stream<Item = Result<LogOutput, bollard::errors::Error>> {
+        let mut builder = LogsOptionsBuilder::default()
+            .stdout(true)
+            .stderr(true)
+            .tail(&tail.to_string())
+            .follow(true);
+        if let Some(ts) = since
+            && let Ok(ts_i32) = ts.try_into()
+        {
+            builder = builder.since(ts_i32);
+        }
+        self.docker.service_logs(service_id, Some(builder.build()))
+    }
+
     /// Create and start a container.
     #[instrument(skip(self, env, labels))]
     pub async fn create_and_start(
@@ -1637,6 +1661,31 @@ impl DockerClient {
             ..Default::default()
         });
 
+        self.update_service(name, spec, version).await
+    }
+
+    /// Change a Swarm service from the spec it holds now, as `docker service
+    /// update` does: `change` edits the spec of the `service` that was just
+    /// inspected under the name `name`, and the result goes back under that
+    /// service's version index, so an edit made in between is refused by
+    /// Docker instead of overwritten.
+    pub async fn update_service_from<F>(
+        &self,
+        name: &str,
+        service: &bollard::models::Service,
+        change: F,
+    ) -> Result<(), InfraError>
+    where
+        F: FnOnce(&mut ServiceSpec),
+    {
+        let version = service.version.as_ref().and_then(|v| v.index).ok_or_else(|| {
+            InfraError::OperationFailed(format!("Service '{name}' has no version index"))
+        })?;
+        let mut spec: ServiceSpec = service
+            .spec
+            .clone()
+            .ok_or_else(|| InfraError::OperationFailed(format!("Service '{name}' has no spec")))?;
+        change(&mut spec);
         self.update_service(name, spec, version).await
     }
 

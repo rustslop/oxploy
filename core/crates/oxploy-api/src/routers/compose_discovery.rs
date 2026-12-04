@@ -377,6 +377,84 @@ fn build_services(document: &serde_yaml::Mapping) -> Vec<String> {
         .collect()
 }
 
+/// The bind mounts the services read relative to the compose file (CMP-031):
+/// the service and the source of each, in the order of the document, in
+/// either mount syntax. Compose reads a source that starts with a dot as
+/// such a path; an absolute path and a `~` stay where they say, and a bare
+/// name is a volume.
+fn relative_bind_mounts(document: &serde_yaml::Mapping) -> Vec<(String, String)> {
+    let key = |name: &str| serde_yaml::Value::String(name.to_owned());
+    let relative = |source: &str| {
+        let source = source.trim();
+        source.starts_with('.').then(|| source.to_owned())
+    };
+    let Some(serde_yaml::Value::Mapping(services)) = document.get(&key("services")) else {
+        return Vec::new();
+    };
+    services
+        .iter()
+        .filter_map(|(name, service)| {
+            let mounts = service.as_mapping()?.get(&key("volumes"))?.as_sequence()?;
+            Some((name.as_str().unwrap_or_default(), mounts))
+        })
+        .flat_map(|(service, mounts)| {
+            mounts.iter().filter_map(move |mount| {
+                let source = match mount {
+                    serde_yaml::Value::String(short) => {
+                        short.split(':').next().and_then(relative)?
+                    }
+                    serde_yaml::Value::Mapping(long) => {
+                        if long.get(&key("type")).and_then(serde_yaml::Value::as_str)
+                            != Some("bind")
+                        {
+                            return None;
+                        }
+                        long.get(&key("source"))
+                            .and_then(serde_yaml::Value::as_str)
+                            .and_then(relative)?
+                    }
+                    _ => return None,
+                };
+                Some((service.to_owned(), source))
+            })
+        })
+        .collect()
+}
+
+/// The directory a deploy of a compose under the project name writes its file
+/// to and runs `docker compose` in, which is the one it resolves a relative
+/// path in: `{data_dir}/compose/{project_name}/code`, as `run_compose_deploy`
+/// builds it.
+fn deploy_code_dir(data_dir: &str, project_name: &str) -> std::path::PathBuf {
+    std::path::Path::new(data_dir)
+        .join(oxploy_domain::constants::COMPOSE_PATH)
+        .join(project_name)
+        .join("code")
+}
+
+/// What `skipped` says of a bind mount a service reads relative to the
+/// compose file: the directory the project resolves it to, and the one a
+/// deploy of the compose does. The project's directory is not copied, so
+/// nothing of it is there.
+fn relative_bind_skipped(
+    service: &str,
+    source: &str,
+    working_dir: &str,
+    code_dir: &std::path::Path,
+) -> String {
+    let in_project = std::path::Path::new(working_dir).join(source);
+    let on_deploy = code_dir.join(source);
+    format!(
+        "service `{service}` mounts `{source}` relative to the compose file: in the project it \
+         resolves to {}; a deploy of the compose writes the file to its code directory {} and \
+         resolves the mount to {}, where nothing of the project is; bring its files into the \
+         compose, or mount the absolute path, before a deploy",
+        in_project.display(),
+        code_dir.display(),
+        on_deploy.display()
+    )
+}
+
 /// The `.env` of the project as the compose's stored environment: each value
 /// encrypted when a data key is configured, as a generated credential is
 /// (TPL-007), and in plain text without one, as every stored value is.
@@ -394,8 +472,13 @@ fn protected_env(state: &AppState, text: &str) -> Result<String, ApiError> {
 }
 
 /// Read the compose project `name` on the server `ctx` reaches. Nothing there
-/// is written.
-async fn read_project(ctx: &ServerContext, name: &str) -> Result<Read, ApiError> {
+/// is written. `code_dir` is where a deploy of the compose resolves a relative
+/// path, which the lines on relative bind mounts name.
+async fn read_project(
+    ctx: &ServerContext,
+    name: &str,
+    code_dir: &std::path::Path,
+) -> Result<Read, ApiError> {
     let containers =
         ctx.docker().list_containers_by_label(&format!("{PROJECT_LABEL}={name}")).await?;
     let Some(found) = compose_projects_of(&containers).remove(name).filter(|p| p.containers > 0)
@@ -476,6 +559,11 @@ async fn read_project(ctx: &ServerContext, name: &str) -> Result<Read, ApiError>
              them into the compose before a deploy that builds"
         )
     }));
+    skipped.extend(
+        relative_bind_mounts(&document).into_iter().map(|(service, source)| {
+            relative_bind_skipped(&service, &source, &working_dir, code_dir)
+        }),
+    );
 
     Ok(Read::Project(Box::new(CopiedProject {
         working_dir,
@@ -547,7 +635,10 @@ pub struct AdoptedProject {
 /// `.env` on a deploy; every `env_file`, config and secret file the document
 /// reads from its directory is copied as a file of the compose. What stays on
 /// the server is said in `skipped`: the build files of a service that builds
-/// its image, and a file read from outside the directory or not found in it.
+/// its image, a file read from outside the directory or not found in it, and
+/// a bind mount a service reads relative to the compose file, which the
+/// project resolves in its directory and a deploy in the code directory
+/// (CMP-031). Adoption is allowed all the same.
 ///
 /// A Swarm stack answers `501`: Docker keeps no stack file to adopt. A project
 /// Docker holds nothing of is a `404`, and one Oxploy has already is a `409`.
@@ -576,7 +667,8 @@ pub async fn adopt_project(
 
     let server_id = oxploy_domain::transfer::canonical_server_id(body.server_id.as_deref());
     let ctx = ServerContext::resolve(&state.db, body.server_id.as_deref()).await?;
-    let read = read_project(&ctx, &project_name).await;
+    let code_dir = deploy_code_dir(&state.config.data_dir, &project_name);
+    let read = read_project(&ctx, &project_name, &code_dir).await;
     ctx.close().await;
     let mut copied = match read? {
         Read::Project(copied) => copied,

@@ -1635,9 +1635,12 @@ pub async fn deploy_by_token(
         }
     }
 
+    let source = deployable_compose(&state, &compose).await?;
+
     // The deployment record and its job are one transaction: a job the queue
     // refuses leaves no record behind (JOB-022).
     let tx = state.db.begin().await?;
+    let compose = &materialize_magic_variables(&tx, &state, &compose.compose_id, &source).await?;
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &tx,
         format!("compose-deploy-{}", compose.app_name),
@@ -1655,7 +1658,7 @@ pub async fn deploy_by_token(
     let _ = enqueue_compose_deploy(
         &tx,
         &state,
-        &compose,
+        compose,
         &deployment,
         false,
         oxploy_jobs::queue::Actor::DeployToken(compose.compose_id.clone()),

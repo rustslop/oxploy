@@ -22,6 +22,12 @@ Contributors, licensed under the Apache License, Version 2.0: which
 `SERVICE_*` names a compose may use and what each is filled with. No code was
 taken; the behaviour was read and rebuilt.
 
+The declaration of the named volumes a compose file leaves implicit
+(core/crates/oxploy-jobs/src/compose_builder.rs, `declare_implicit_volumes`)
+follows the same parser file, whose `serviceParser` declares at the top level
+every named volume a service mounts. No code was taken; the behaviour was read
+and rebuilt.
+
 The bundled service template catalog
 (core/crates/oxploy-templates/catalog/coolify-service-templates.json) is the
 service template catalog of Coolify (https://github.com/coollabsio/coolify,

@@ -1118,8 +1118,10 @@ async fn run_application_deploy_with_contexts(
 ///    a Swarm stack, fresh volumes without the request's confirmation, a
 ///    service the project's compose policy refuses (CMP-021), or a file no
 ///    deploy can start.
-/// 4. Apply the randomization suffix (isolated deployments randomize with the
-///    suffix or app name instead of the plain suffix).
+/// 4. Declare the named volumes a service mounts that the file does not
+///    declare (CMP-026), then apply the randomization suffix (isolated
+///    deployments randomize with the suffix or app name instead of the plain
+///    suffix).
 /// 5. Inject Traefik domain labels and network attachments from the domain /
 ///    `serviceNetworks` tables. Raw mode (CMP-013) does none of 4 and 5: the
 ///    source is written as it came, and the proxy is the user's job.
@@ -1353,6 +1355,22 @@ async fn run_compose_deploy_inner(
     // cannot read still deploys as written, and Docker is the judge of it.
     let mut spec: Option<ComposeSpecification> =
         if raw_mode { None } else { Some(parse_compose(&source_yaml)?) };
+
+    // 4b. Declare the volumes the file leaves implicit (CMP-026).
+    if let Some(spec) = spec.as_mut() {
+        let declared = crate::compose_builder::declare_implicit_volumes(spec);
+        if !declared.is_empty() {
+            append_log(
+                &Some(job.log_path.clone()),
+                &format!(
+                    "Declared the volume(s) a service mounts that the compose file does not \
+                     declare: {}",
+                    declared.join(", ")
+                ),
+            )
+            .await;
+        }
+    }
 
     // 5. Randomization: isolated deployments use suffix-or-app-name as the
     // randomization key (upstream randomizeDeployableSpecificationFile).

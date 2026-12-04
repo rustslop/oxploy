@@ -435,8 +435,7 @@ async fn build_run(
         .spec
         .env
         .as_deref()
-        .map(oxploy_domain::env::parse_stored_env)
-        .unwrap_or_default()
+        .map_or_default(oxploy_domain::env::parse_stored_env)
         .into_iter()
         .collect();
     let ctx = BuildContext {

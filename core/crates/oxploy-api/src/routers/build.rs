@@ -478,12 +478,11 @@ pub async fn monthly_stats(
 ) -> Result<Json<BuildMonthlyStats>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     find(&state, &id).await?;
-    let (year, month) = match query.month.map(|month| month.trim().to_owned()) {
-        Some(month) => month_bounds(&month)?,
-        None => {
-            let now = OffsetDateTime::now_utc();
-            (now.year(), u8::from(now.month()))
-        }
+    let (year, month) = if let Some(month) = query.month.map(|month| month.trim().to_owned()) {
+        month_bounds(&month)?
+    } else {
+        let now = OffsetDateTime::now_utc();
+        (now.year(), u8::from(now.month()))
     };
     Ok(Json(build_resource::monthly_stats(&state.db, &id, year, month).await.map_err(job_error)?))
 }

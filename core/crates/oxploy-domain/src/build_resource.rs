@@ -291,7 +291,7 @@ pub fn validate_build(build: &BuildDefinition<'_>) -> Result<(), BuildError> {
     }
     match spec.source_type {
         BuildSourceType::Dockerfile => {
-            if spec.dockerfile_content.as_deref().map(str::trim).unwrap_or_default().is_empty() {
+            if spec.dockerfile_content.as_deref().map_or_default(str::trim).is_empty() {
                 return Err(BuildError(
                     "dockerfile_content: a dockerfile source needs the Dockerfile".to_owned(),
                 ));
@@ -303,7 +303,7 @@ pub fn validate_build(build: &BuildDefinition<'_>) -> Result<(), BuildError> {
             }
         }
         BuildSourceType::Git => {
-            let repository = spec.repository.as_deref().map(str::trim).unwrap_or_default();
+            let repository = spec.repository.as_deref().map_or_default(str::trim);
             if !["https://", "http://", "git@"].iter().any(|s| repository.starts_with(s)) {
                 return Err(BuildError(
                     "repository: a git source needs an https://, http:// or git@ URL".to_owned(),
@@ -358,8 +358,8 @@ fn valid_image_name(name: &str) -> Result<(), &'static str> {
     // The first part may be a registry host, with a port.
     let host = |host: &str| match host.split_once(':') {
         None => part(host),
-        Some((host, port)) => {
-            part(host) && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())
+        Some((host, port_text)) => {
+            part(host) && !port_text.is_empty() && port_text.chars().all(|c| c.is_ascii_digit())
         }
     };
     let mut parts = name.split('/');

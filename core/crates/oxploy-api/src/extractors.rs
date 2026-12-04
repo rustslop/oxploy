@@ -163,6 +163,120 @@ impl FromRequestParts<AppState> for MaybeAuthUser {
     }
 }
 
+/// A CI token from `Authorization: Bearer oxploy_ci_…` (BLD-026).
+///
+/// The token is scoped to one application: it carries that application's id,
+/// and nothing else. It is not a user and has no permission beyond what the
+/// route that takes it does to that application. An API key or a session is
+/// never a CI token, and the other way round.
+#[derive(Debug, Clone)]
+pub struct CiToken {
+    application_id: String,
+    ci_token_id: String,
+}
+
+impl CiToken {
+    /// The application the token is scoped to.
+    pub fn application_id(&self) -> &str {
+        &self.application_id
+    }
+
+    /// The token's own id.
+    pub fn ci_token_id(&self) -> &str {
+        &self.ci_token_id
+    }
+}
+
+/// What a CI token starts with.
+pub(crate) const CI_TOKEN_PREFIX: &str = "oxploy_ci_";
+
+/// A `last_used_at` older than this is written again; one within it is not,
+/// so a busy pipeline does not write on every call.
+const CI_TOKEN_TOUCH_EVERY_SECS: i64 = 60;
+
+impl FromRequestParts<AppState> for CiToken {
+    type Rejection = ApiError;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+        let db = state.db.clone();
+        async move {
+            let raw = bearer_credential(parts).filter(|key| key.starts_with(CI_TOKEN_PREFIX));
+            let Some(raw) = raw else { return Err(ApiError::Unauthorized) };
+            authenticate_ci_token(&db, &raw).await?.ok_or(ApiError::Unauthorized)
+        }
+    }
+}
+
+/// The credential of an `Authorization: Bearer` header.
+fn bearer_credential(parts: &Parts) -> Option<String> {
+    let header = parts.headers.get(AUTHORIZATION)?.to_str().ok()?;
+    let value = header.strip_prefix("Bearer ").or_else(|| header.strip_prefix("bearer "))?;
+    let value = value.trim();
+    (!value.is_empty() && value.len() <= 512).then(|| value.to_owned())
+}
+
+/// Look a CI token up by the SHA-256 of what was presented, and refuse it
+/// when it is revoked, expired, or its application is gone.
+async fn authenticate_ci_token(
+    db: &sea_orm::DatabaseConnection,
+    raw: &str,
+) -> Result<Option<CiToken>, ApiError> {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    let hash = oxploy_auth::api_key::hash_api_key(raw);
+    let row = oxploy_infra::db::entities::ci_token::Entity::find()
+        .filter(oxploy_infra::db::entities::ci_token::Column::TokenHash.eq(hash))
+        .one(db)
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let now = time::OffsetDateTime::now_utc();
+    if row.revoked_at.is_some() || row.expires_at.is_some_and(|at| at <= now) {
+        return Ok(None);
+    }
+    if oxploy_infra::db::services::core::find_application_by_id(db, &row.application_id)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    if row
+        .last_used_at
+        .is_none_or(|at| now - at >= time::Duration::seconds(CI_TOKEN_TOUCH_EVERY_SECS))
+    {
+        let db = db.clone();
+        let id = row.ci_token_id.clone();
+        tokio::spawn(async move {
+            let _ = touch_ci_token(&db, &id).await;
+        });
+    }
+    Ok(Some(CiToken { application_id: row.application_id, ci_token_id: row.ci_token_id }))
+}
+
+/// Write `last_used_at` of a token. Best effort: a failed write changes
+/// nothing the token can do.
+async fn touch_ci_token(
+    db: &sea_orm::DatabaseConnection,
+    ci_token_id: &str,
+) -> Result<(), sea_orm::DbErr> {
+    use oxploy_infra::db::entities::ci_token;
+    use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+
+    let Some(row) = ci_token::Entity::find()
+        .filter(ci_token::Column::CiTokenId.eq(ci_token_id))
+        .one(db)
+        .await?
+    else {
+        return Ok(());
+    };
+    let mut active: ci_token::ActiveModel = row.into();
+    active.last_used_at = Set(Some(time::OffsetDateTime::now_utc()));
+    active.update(db).await?;
+    Ok(())
+}
+
 /// Resolve a DB user's `role` field into an [`AuthContext`].
 fn resolve_auth_context(user_id: &str, role: &str) -> AuthContext {
     let member_role = if role == "admin" { MemberRole::Owner } else { MemberRole::Member };

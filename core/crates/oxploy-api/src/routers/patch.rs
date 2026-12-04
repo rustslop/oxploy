@@ -399,10 +399,12 @@ async fn resolve_any_target(
     Err(ApiError::NotFound(format!("patch, application, or compose {id} not found")))
 }
 
-struct PatchCloneSpec {
-    repo_url: String,
-    auth: GitAuth,
-    options: CloneOptions,
+/// How the working copy of an application or a compose is cloned. The build
+/// preset detection ([`super::preset`]) clones the same repository with it.
+pub(crate) struct PatchCloneSpec {
+    pub(crate) repo_url: String,
+    pub(crate) auth: GitAuth,
+    pub(crate) options: CloneOptions,
 }
 
 fn is_direct_git_url(url: &str) -> bool {
@@ -534,7 +536,7 @@ fn resolve_github_auth_and_url(
     Ok((format!("https://github.com/{owner}/{repo}.git"), auth))
 }
 
-async fn resolve_app_clone_spec(
+pub(crate) async fn resolve_app_clone_spec(
     db: &sea_orm::DatabaseConnection,
     app: &application::Model,
 ) -> Result<PatchCloneSpec, ApiError> {

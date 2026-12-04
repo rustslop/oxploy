@@ -9,3 +9,8 @@ Apache License, Version 2.0; only such content was used.
 This product includes Sysbox installation logic adapted from Coolify
 (https://github.com/coollabsio/coolify, app/Actions/Server/InstallSysbox.php),
 licensed under the Apache License, Version 2.0.
+
+This product includes build preset detection modelled on the presets of Temps
+(https://github.com/gotempsh/temps, crates/temps-presets), Copyright Temps
+Contributors, licensed under the MIT or the Apache License, Version 2.0: the
+order in which frameworks are detected and the default commands of its presets.

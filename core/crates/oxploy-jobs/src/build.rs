@@ -66,6 +66,7 @@ pub async fn dispatch_build(
     ctx: &BuildContext,
     cancel: &CancelScope,
 ) -> Result<BuildOutput, JobError> {
+    warn_when_build_host_is_small(docker, ctx).await;
     match ctx.build_type {
         BuildType::Dockerfile => build_dockerfile(docker, ctx, cancel).await,
         BuildType::Nixpacks => build_nixpacks(docker, ctx, cancel).await,
@@ -972,11 +973,6 @@ const RAILPACK_INFO_FILE: &str = "railpack-info.json";
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-/// The RAM a host needs to build with Railpack. Pier documents 4 GB as the
-/// floor of its Railpack builds: below it a build is likely to be
-/// OOM-killed, itself or something else on the host.
-const RAILPACK_MIN_HOST_MEMORY_BYTES: u64 = 4 * GIB;
-
 /// Build with Railpack in the two steps its guide for platforms prescribes:
 /// `railpack prepare` reads the source and writes a build plan, then
 /// BuildKit runs that plan through the Railpack frontend image, and the
@@ -1014,8 +1010,6 @@ async fn build_railpack(
         build_dir = %ctx.build_dir.display(),
         "starting Railpack build"
     );
-
-    warn_when_build_host_is_small(docker, ctx).await;
 
     let plan_dir = railpack_plan_dir(ctx, cancel).await?;
     let plan_path = plan_dir.join(RAILPACK_PLAN_FILE);
@@ -1265,30 +1259,34 @@ fn secrets_hash(env_vars: &HashMap<String, String>) -> String {
     hex
 }
 
-/// Say in the deploy log when the host that runs the build has less RAM than
-/// Railpack needs ([`RAILPACK_MIN_HOST_MEMORY_BYTES`]).
+/// Say in the deploy log when the host that runs the build has less RAM
+/// than the chosen builder needs ([`BuildType::min_host_memory_bytes`]).
 ///
 /// That host is the one the build daemon runs on, which is not this server
 /// when the application builds elsewhere, so its memory is what the daemon
 /// says of it. A daemon that cannot be asked says nothing here: its build
 /// fails on its own, with its own reason. Nothing fails here otherwise: a
-/// build on a small host is the user's call, and this says what Pier
-/// documents about it.
+/// build on a small host is the user's call, and this says what is documented
+/// about it. A builder with no documented floor never draws the warning.
 async fn warn_when_build_host_is_small(docker: &DockerClient, ctx: &BuildContext) {
+    let Some(minimum) = ctx.build_type.min_host_memory_bytes() else {
+        return;
+    };
     let Ok(total) = docker.host_memory_bytes().await else {
         return;
     };
-    if total == 0 || total >= RAILPACK_MIN_HOST_MEMORY_BYTES {
+    if total == 0 || total >= minimum {
         return;
     }
-    // Whole gibibytes and tenths of one, in integers: the total is below
-    // four, so both are small and exact.
+    // Whole gibibytes and tenths of one, in integers: the floor is a small
+    // whole number of them, so both are small and exact.
     let whole = total / GIB;
     let tenths = (total % GIB) * 10 / GIB;
     let warning = format!(
-        "WARNING: the host this build runs on has {whole}.{tenths} GiB of RAM, under the 4 GB a \
-         Railpack build needs. It may be killed for want of memory, or kill something else on \
-         the host. A Dockerfile build needs far less."
+        "WARNING: the host this build runs on has {whole}.{tenths} GiB of RAM, under the {} GB a \
+         {} build needs. It may be killed for want of memory, or kill something else on the host.",
+        minimum / GIB,
+        ctx.build_type.display_name()
     );
     warn!(app_name = %ctx.app_name, host_memory_bytes = total, "{warning}");
     append_log(&ctx.log_path, &warning).await;

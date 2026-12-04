@@ -2500,74 +2500,187 @@ pub async fn get_environment(
 }
 
 // ---------------------------------------------------------------------------
-// Template Subsystem (compose-templates task 9 — absorbs B2/B3)
+// Template Subsystem (compose-templates task 9 — absorbs B2/B3; one catalog
+// since P06.S04)
 // ---------------------------------------------------------------------------
 
-/// List available templates: remote registry (meta.json) with the local
-/// catalog as fallback when the registry is unreachable.
+use oxploy_templates::catalog::{CatalogEntry, TemplateFormat};
+use oxploy_templates::registry::RemoteTemplateList;
+
+/// How the remote part of the catalog was got, for a listing to say.
+#[derive(Debug, Serialize)]
+struct RemoteSource {
+    /// The registry the remote part comes from.
+    url: String,
+    /// `fetched` from the registry now, `cached` from the disk cache, or
+    /// `unavailable` when neither had a list.
+    status: RemoteStatus,
+    /// When the list was last fetched from the registry, in RFC 3339.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fetched_at: Option<String>,
+    /// Why the registry could not be reached, when it could not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// Where the remote part of a listing came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RemoteStatus {
+    /// Fetched from the registry on this request.
+    Fetched,
+    /// Served from the disk cache, because the registry could not be
+    /// reached or the cache was still young.
+    Cached,
+    /// No list: the registry could not be reached and there is no cache of it.
+    Unavailable,
+}
+
+/// The one catalog: the remote list (fresh, else cached on disk), then the
+/// local `{data_dir}/templates/*.json` catalog, then the templates bundled
+/// with the binary. When two sources carry the same id in the same format,
+/// the earlier one wins.
+///
+/// A failed fetch is not an error here: the bundled list is still served,
+/// and the [`RemoteSource`] says what became of the rest.
+async fn catalog_listing(state: &AppState, force: bool) -> (Vec<CatalogEntry>, RemoteSource) {
+    let url = state.config.templates_registry_url.clone();
+    let cache_dir = std::path::PathBuf::from(&state.config.data_dir).join("templates");
+    let remote = oxploy_templates::registry::remote_templates_list(&cache_dir, &url, force).await;
+
+    let (remote_entries, status, fetched_at, error) = match remote {
+        RemoteTemplateList::Fetched(list, at) => (list, RemoteStatus::Fetched, Some(at), None),
+        RemoteTemplateList::Cached(list, at) => (list, RemoteStatus::Cached, Some(at), None),
+        RemoteTemplateList::Unavailable(error) => {
+            (Vec::new(), RemoteStatus::Unavailable, None, Some(error))
+        }
+    };
+
+    let local = match local_catalog(state) {
+        Ok(entries) => entries,
+        Err(e) => {
+            tracing::warn!(error = ?e, "the local template catalog could not be read");
+            Vec::new()
+        }
+    };
+
+    let entries = remote_entries
+        .iter()
+        .map(oxploy_templates::catalog::blueprint_entry)
+        .chain(local)
+        .chain(oxploy_templates::catalog::bundled().iter().map(|t| t.entry.clone()))
+        .collect();
+    let source = RemoteSource { url, status, fetched_at: fetched_at.map(|at| rfc3339(at)), error };
+    (oxploy_templates::catalog::dedupe(entries), source)
+}
+
+/// A time in seconds since the Unix epoch as RFC 3339, or nothing before the
+/// epoch or out of range.
+fn rfc3339(seconds: u64) -> String {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .map_or_else(String::new, |at| at.to_rfc3339())
+}
+
+/// The upstream error for a registry that could not be reached, naming the
+/// registry and the override.
+fn registry_unreachable(remote: &RemoteSource) -> ApiError {
+    let error = remote.error.as_deref().unwrap_or("unknown error");
+    ApiError::Upstream(format!(
+        "template registry {} is unreachable ({error}); point \
+         OXPLOY_TEMPLATES_REGISTRY at a reachable registry",
+        remote.url
+    ))
+}
+
+/// List the one catalog, every entry tagged with its format.
+///
+/// The catalog is the remote blueprint registry (fresh, else cached on
+/// disk), then the local `{data_dir}/templates/*.json` catalog, then the
+/// templates bundled with the binary. `search`, `category`, `tag` and
+/// `format` narrow the list. A registry that cannot be reached is not an
+/// error: the bundled list is still served, and `remote` in the answer says
+/// what became of the rest.
 #[instrument(skip_all)]
 pub async fn templates(
     auth: AuthUser,
     State(state): State<AppState>,
+    Query(query): Query<oxploy_templates::catalog::CatalogQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
-    let registry_url = state.config.templates_registry_url.clone();
-    match oxploy_templates::registry::fetch_templates_list(&registry_url).await {
-        Ok(remote) => {
-            let templates: Vec<serde_json::Value> =
-                remote.iter().filter_map(|t| serde_json::to_value(t).ok()).collect();
-            return Ok(Json(serde_json::json!({ "templates": templates })));
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "template registry unreachable, using local catalog");
-            // The local catalog below is the designed fallback; when it has
-            // nothing to serve, an empty 200 would pass the registry outage
-            // off as an empty marketplace (TPL-012), so surface it instead.
-            return match local_catalog(&state) {
-                Ok(templates) if !templates.is_empty() => {
-                    Ok(Json(serde_json::json!({ "templates": templates })))
-                }
-                _ => Err(ApiError::Upstream(format!(
-                    "template registry {registry_url} is unreachable ({e}) and no local \
-                     catalog exists under {}/templates; point OXPLOY_TEMPLATES_REGISTRY at a \
-                     reachable registry or provide a local catalog there",
-                    state.config.data_dir
-                ))),
-            };
-        }
-    }
+    let (entries, remote) = catalog_listing(&state, false).await;
+    let templates = oxploy_templates::catalog::filter(&entries, &query);
+
+    Ok(Json(serde_json::json!({ "templates": templates, "remote": remote })))
 }
 
-/// Read the local template catalog from `{data_dir}/templates/*.json` —
-/// the fallback when the remote registry cannot be reached.
-fn local_catalog(state: &AppState) -> Result<Vec<serde_json::Value>, ApiError> {
+/// `POST /compose/templates/refresh` — fetch the remote list now.
+///
+/// The cached list is replaced with what comes back. The bundled templates
+/// and the local catalog are not touched: a refresh updates the remote part
+/// only. A registry that cannot be reached is an upstream error, and the
+/// cached list as it was is left alone.
+#[instrument(skip_all)]
+pub async fn refresh_templates(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Compose)?;
+
+    let (entries, remote) = catalog_listing(&state, true).await;
+    if remote.status == RemoteStatus::Unavailable {
+        return Err(registry_unreachable(&remote));
+    }
+
+    Ok(Json(serde_json::json!({ "templates": entries, "remote": remote })))
+}
+
+/// Read the local template catalog from `{data_dir}/templates/*.json`: the
+/// registry's metadata shape, one file per template.
+fn local_catalog(state: &AppState) -> Result<Vec<CatalogEntry>, ApiError> {
     let templates_dir = std::path::PathBuf::from(&state.config.data_dir).join("templates");
-    let mut templates = Vec::new();
+    let mut entries = Vec::new();
 
     if templates_dir.exists() {
-        let entries = std::fs::read_dir(&templates_dir)
+        let reader = std::fs::read_dir(&templates_dir)
             .map_err(|e| ApiError::Internal(format!("failed to read templates dir: {e}")))?;
-        for entry in entries.flatten() {
+        for entry in reader.flatten() {
             let path = entry.path();
-            if path.extension().is_some_and(|e| e == "json")
-                && let Ok(content) = std::fs::read_to_string(&path)
-                && let Ok(meta) = serde_json::from_str::<serde_json::Value>(&content)
-            {
-                templates.push(meta);
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let content = match std::fs::read_to_string(&path) {
+                Ok(content) => content,
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), error = %e, "skipping unreadable local template");
+                    continue;
+                }
+            };
+            match serde_json::from_str::<oxploy_templates::registry::TemplateMetadata>(&content) {
+                Ok(metadata) => entries.push(oxploy_templates::catalog::blueprint_entry(&metadata)),
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), error = %e, "skipping malformed local template");
+                }
             }
         }
     }
 
-    Ok(templates)
+    Ok(entries)
 }
 
-/// Get tags for a template from the remote registry. A template absent
-/// from a reachable registry's list has no tags; an unreachable registry
-/// is an upstream error, never a silent empty list (TPL-012).
+/// Get a template's tags out of the one catalog.
+///
+/// A template absent from a listing that has the remote part has no tags;
+/// when the registry could not be reached and no cached list exists, an id
+/// outside the bundled catalog is an upstream error, never a silent empty
+/// list (TPL-012).
 #[derive(Debug, Deserialize)]
 pub struct GetTagsParams {
     pub template_id: Option<String>,
+    /// Which format, when both carry the id.
+    pub format: Option<TemplateFormat>,
 }
 
 #[instrument(skip_all)]
@@ -2582,18 +2695,14 @@ pub async fn get_tags(
         return Ok(Json(serde_json::json!({ "tags": [], "templateId": null })));
     };
 
-    let registry_url = state.config.templates_registry_url.clone();
-    let list =
-        oxploy_templates::registry::fetch_templates_list(&registry_url).await.map_err(|e| {
-            ApiError::Upstream(format!(
-                "template registry {registry_url} is unreachable ({e}); point \
-                 OXPLOY_TEMPLATES_REGISTRY at a reachable registry"
-            ))
-        })?;
-    let tags = list
-        .into_iter()
-        .find(|t| t.id == template_id)
-        .map_or_else(|| serde_json::json!([]), |t| serde_json::json!(t.tags));
+    let (entries, remote) = catalog_listing(&state, false).await;
+    let tags = match oxploy_templates::catalog::pick(&entries, template_id, params.format) {
+        Some(entry) => serde_json::json!(entry.tags),
+        None if remote.status == RemoteStatus::Unavailable => {
+            return Err(registry_unreachable(&remote));
+        }
+        None => serde_json::json!([]),
+    };
 
     Ok(Json(serde_json::json!({
         "tags": tags,
@@ -2649,13 +2758,16 @@ pub async fn process_template(
 }
 
 /// Preview a template — process and return the full compose content with all
-/// variables resolved. Supports a raw compose body or a registry
-/// `template_id`.
+/// variables resolved. Supports a raw compose body or a `template_id` from
+/// the one catalog.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewTemplateRequest {
     pub compose_content: Option<String>,
     pub template_id: Option<String>,
+    /// Which format to take when both carry the id. Without it the registry's
+    /// template is taken, and the bundled one when the registry has none.
+    pub format: Option<TemplateFormat>,
     pub variables: std::collections::HashMap<String, String>,
     pub server_ip: Option<String>,
     pub project_name: Option<String>,
@@ -2674,18 +2786,10 @@ pub async fn preview_template(
         project_name: body.project_name.unwrap_or_else(|| "default".into()),
     };
 
-    // Resolve the compose content: registry template or raw body.
-    let base_content = if let Some(template_id) = body.template_id.as_deref() {
-        let cache_dir = std::path::PathBuf::from(&state.config.data_dir).join("templates");
-        oxploy_templates::registry::read_template_compose_file(
-            template_id,
-            &cache_dir,
-            &state.config.templates_registry_url,
-        )
-        .await
-        .map_err(|e| ApiError::NotFound(format!("template {template_id}: {e}")))?
-    } else {
-        body.compose_content.unwrap_or_default()
+    // Resolve the compose content: a template of the catalog, or a raw body.
+    let base_content = match body.template_id.as_deref() {
+        Some(template_id) => bundled_or_registry_compose(&state, template_id, body.format).await?,
+        None => body.compose_content.unwrap_or_default(),
     };
 
     // Process variables in the compose content
@@ -2701,17 +2805,77 @@ pub async fn preview_template(
     })))
 }
 
-/// Deploy a template — create compose from a registry template (or raw
-/// compose content), persist the processed domains / mounts / env / icon,
-/// then deploy (compose-templates task 9).
+/// The compose of a template by id: the registry's, read through its cache,
+/// unless the bundled format is asked for or the registry has no such
+/// template and the bundled catalog has.
+async fn bundled_or_registry_compose(
+    state: &AppState,
+    template_id: &str,
+    format: Option<TemplateFormat>,
+) -> Result<String, ApiError> {
+    if format != Some(TemplateFormat::MagicCompose) {
+        let cache_dir = std::path::PathBuf::from(&state.config.data_dir).join("templates");
+        match oxploy_templates::registry::read_template_compose_file(
+            template_id,
+            &cache_dir,
+            &state.config.templates_registry_url,
+        )
+        .await
+        {
+            Ok(compose) => return Ok(compose),
+            Err(e) => {
+                if format == Some(TemplateFormat::Blueprint) {
+                    return Err(ApiError::NotFound(format!("template {template_id}: {e}")));
+                }
+                // With no format named, the bundled catalog is looked at next.
+                return match oxploy_templates::catalog::find_bundled(template_id) {
+                    Some(template) => Ok(template.compose.clone()),
+                    None => Err(ApiError::NotFound(format!("template {template_id}: {e}"))),
+                };
+            }
+        }
+    }
+
+    oxploy_templates::catalog::find_bundled(template_id).map_or_else(
+        || {
+            Err(ApiError::NotFound(format!(
+                "template {template_id} not found in the bundled catalog"
+            )))
+        },
+        |template| Ok(template.compose.clone()),
+    )
+}
+
+/// Fill a user's variables and the built-in helpers into a compose body.
+fn apply_variables(
+    mut compose: String,
+    variables: Option<&std::collections::HashMap<String, String>>,
+    schema: &oxploy_templates::helpers::Schema,
+) -> String {
+    if let Some(variables) = variables {
+        for (key, value) in variables {
+            compose = compose.replace(&format!("${{{key}}}"), value);
+        }
+        compose = oxploy_templates::helpers::process_value(&compose, variables, schema);
+    }
+    compose
+}
+
+/// Deploy a template — create compose from a template of the one catalog
+/// (or raw compose content), persist the processed domains / mounts / env /
+/// icon, then deploy (compose-templates task 9).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeployTemplateRequest {
     pub name: String,
     pub project_id: String,
-    /// Registry template id (when deploying from the marketplace).
+    /// Template id (when deploying from the catalog).
     pub template_id: Option<String>,
-    /// Raw compose content (when not using the registry).
+    /// Which format to deploy when both carry the id. Without it the
+    /// registry's template is deployed, and the bundled one when the registry
+    /// is unreachable or has no such template.
+    pub format: Option<TemplateFormat>,
+    /// Raw compose content (when not using the catalog).
     pub compose_content: Option<String>,
     #[serde(default)]
     pub variables: Option<std::collections::HashMap<String, String>>,
@@ -2735,36 +2899,76 @@ pub async fn deploy_template(
 
     // Resolve the compose content + optional processed template config.
     let (resolved, processed, icon) = if let Some(template_id) = body.template_id.as_deref() {
-        let files = oxploy_templates::registry::fetch_template_files(
-            template_id,
-            &state.config.templates_registry_url,
-        )
-        .await
-        .map_err(|e| ApiError::NotFound(format!("template {template_id}: {e}")))?;
+        if body.format == Some(TemplateFormat::MagicCompose) {
+            let bundled =
+                oxploy_templates::catalog::find_bundled(template_id).ok_or_else(|| {
+                    ApiError::NotFound(format!(
+                        "template {template_id} not found in the bundled catalog"
+                    ))
+                })?;
+            // A bundled compose needs no template config: its `SERVICE_*`
+            // variables are filled in by the deploy below.
+            (apply_variables(bundled.compose.clone(), body.variables.as_ref(), &schema), None, None)
+        } else {
+            match oxploy_templates::registry::fetch_template_files(
+                template_id,
+                &state.config.templates_registry_url,
+            )
+            .await
+            {
+                Ok(files) => {
+                    let variables = body.variables.clone().unwrap_or_default();
+                    let processed =
+                        oxploy_templates::processors::process_template(&files.config, &schema);
+                    let mut resolved = files.docker_compose;
+                    for (key, value) in &variables {
+                        resolved = resolved.replace(&format!("${{{key}}}"), value);
+                    }
+                    resolved =
+                        oxploy_templates::helpers::process_value(&resolved, &variables, &schema);
 
-        let variables = body.variables.clone().unwrap_or_default();
-        let processed = oxploy_templates::processors::process_template(&files.config, &schema);
-        let mut resolved = files.docker_compose;
-        for (key, value) in &variables {
-            resolved = resolved.replace(&format!("${{{key}}}"), value);
-        }
-        resolved = oxploy_templates::helpers::process_value(&resolved, &variables, &schema);
-
-        let icon = oxploy_templates::registry::fetch_template_logo(
-            template_id,
-            &state.config.templates_registry_url,
-        )
-        .await;
-        (resolved, Some(processed), icon)
-    } else {
-        let mut resolved = body.compose_content.clone().unwrap_or_default();
-        if let Some(ref vars) = body.variables {
-            for (key, value) in vars {
-                resolved = resolved.replace(&format!("${{{key}}}"), value);
+                    let icon = oxploy_templates::registry::fetch_template_logo(
+                        template_id,
+                        &state.config.templates_registry_url,
+                    )
+                    .await;
+                    (resolved, Some(processed), icon)
+                }
+                Err(e) => {
+                    // With no format named, a template the registry does not
+                    // give is looked for in the bundled catalog.
+                    let bundled = body
+                        .format
+                        .is_none()
+                        .then(|| oxploy_templates::catalog::find_bundled(template_id))
+                        .flatten();
+                    match bundled {
+                        Some(bundled) => (
+                            apply_variables(
+                                bundled.compose.clone(),
+                                body.variables.as_ref(),
+                                &schema,
+                            ),
+                            None,
+                            None,
+                        ),
+                        None => {
+                            return Err(ApiError::NotFound(format!("template {template_id}: {e}")));
+                        }
+                    }
+                }
             }
-            resolved = oxploy_templates::helpers::process_value(&resolved, vars, &schema);
         }
-        (resolved, None, None)
+    } else {
+        (
+            apply_variables(
+                body.compose_content.clone().unwrap_or_default(),
+                body.variables.as_ref(),
+                &schema,
+            ),
+            None,
+            None,
+        )
     };
 
     // Find the default environment for the project
@@ -3094,6 +3298,7 @@ pub async fn ai_deploy(
         name: body.name,
         project_id: body.project_id,
         template_id: Some(body.template_id),
+        format: None,
         compose_content: None,
         variables: body.variables,
         server_ip: body.server_ip,

@@ -432,6 +432,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/patches/mark-deletion", post(patch::mark_compose_file_for_deletion))
         .route("/compose/templates", get(compose::templates))
         .route("/compose/templates/tags", get(compose::get_tags))
+        .route("/compose/templates/refresh", post(compose::refresh_templates))
         .route("/compose/templates/process", post(compose::process_template))
         .route("/compose/templates/preview", post(compose::preview_template))
         .route("/compose/templates/deploy", post(compose::deploy_template))

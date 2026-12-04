@@ -21,3 +21,11 @@ bootstrap/helpers/parsers.php, services.php and shared.php), Copyright Coolify
 Contributors, licensed under the Apache License, Version 2.0: which
 `SERVICE_*` names a compose may use and what each is filled with. No code was
 taken; the behaviour was read and rebuilt.
+
+The bundled service template catalog
+(core/crates/oxploy-templates/catalog/coolify-service-templates.json) is the
+service template catalog of Coolify (https://github.com/coollabsio/coolify,
+templates/service-templates.json, commit
+8cbc55b3ca7d2da44227ac9146a82ab28ed80c29), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0. It is vendored unmodified and
+embedded in the binary; its origin and checksum are recorded next to it.

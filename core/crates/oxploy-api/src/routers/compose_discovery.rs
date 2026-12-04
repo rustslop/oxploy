@@ -612,11 +612,11 @@ pub async fn adopt_project(
         project_name.clone(),
         environment_id,
         copied.compose_file.clone(),
+        SourceTypeCompose::Raw,
     )
     .await?;
     let mut active: compose::ActiveModel = created.clone().into();
     active.description = Set(body.description.clone());
-    active.source_type = Set(SourceTypeCompose::Raw);
     active.compose_type = Set(ComposeType::DockerCompose);
     active.compose_status = Set(ApplicationStatus::Idle);
     active.server_id = Set(server_id.clone());

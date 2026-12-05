@@ -15,6 +15,7 @@
 //! go to the log of its deployment while it runs, which the WebSocket of
 //! deployments streams as it does for a deploy (P08.S01). The route that
 //! queues the restore names that log; a job that names none writes nothing.
+//! The restore of a volume writes its log the same way (P08.S02).
 
 use std::io;
 use std::pin::Pin;
@@ -255,13 +256,15 @@ async fn write_said(said: &Mutex<Said>, log_path: &str) {
     }
 }
 
-/// A dump on its way into a restore tool, which notes every
-/// [`PROGRESS_INTERVAL`] how far it has got.
+/// A dump on its way into a restore tool, or an archive on its way into a
+/// volume, which notes every [`PROGRESS_INTERVAL`] how far it has got.
 struct Counting<R> {
     inner: R,
     streamed: u64,
     last: Option<Instant>,
     said: Arc<Mutex<Said>>,
+    /// How the log says what the bytes are: `size` comes before it.
+    going: &'static str,
 }
 
 impl<R: AsyncRead + Unpin> AsyncRead for Counting<R> {
@@ -278,10 +281,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for Counting<R> {
             this.streamed = this.streamed.saturating_add(read);
             if this.last.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL) {
                 this.last = Some(Instant::now());
-                remark(
-                    &this.said,
-                    &format!("{} of the dump streamed into the tool so far", size(this.streamed)),
-                );
+                remark(&this.said, &format!("{} {}", size(this.streamed), this.going));
             }
         }
         polled
@@ -303,7 +303,13 @@ where
     R: AsyncRead + Unpin + Send,
 {
     let said = Arc::new(Mutex::new(Said::default()));
-    let counting = Counting { inner: reader, streamed: 0, last: None, said: Arc::clone(&said) };
+    let counting = Counting {
+        inner: reader,
+        streamed: 0,
+        last: None,
+        said: Arc::clone(&said),
+        going: "of the dump streamed into the tool so far",
+    };
     let tapped = Arc::clone(&said);
     append_restore_log(log_path, &format!("Running {} in {container}", argv.join(" "))).await;
     let run = docker.exec_with_stdin_stream_tapping(container, argv, env, counting, move |chunk| {
@@ -695,6 +701,9 @@ async fn restore_redis<R: AsyncRead + Unpin + Send>(
 /// the volume, recreates it, and streams the tar archive from S3 straight into
 /// a short-lived helper container without buffering the whole archive on the
 /// Oxploy host.
+///
+/// What the restore does and how far the archive has got go to the log of its
+/// deployment while it runs (P08.S02). A job that names no log writes nothing.
 #[instrument(skip(db, s3, job), fields(
     backup_id = %job.backup_id,
     app_name = %job.app_name,
@@ -712,26 +721,148 @@ pub async fn run_volume_restore(
         "starting volume restore from S3"
     );
 
+    let path = job.log_path.clone().unwrap_or_default();
+    let log = Log::new(path.as_str());
+    let outcome = restore_volume(db, s3, &job, &log, &path).await;
+    match &outcome {
+        Ok(result) => {
+            log.say(format!(
+                "Restore completed successfully ({} streamed into the volume)",
+                size(result.bytes_restored)
+            ))
+            .await;
+        }
+        Err(e) => log.say(format!("Restore failed: {e}")).await,
+    }
+    outcome
+}
+
+/// The extraction task, which is aborted if nothing waits for it any more, so
+/// a restore its worker let go of stops writing into the volume with it.
+struct WhileWaiting(tokio::task::JoinHandle<JobResult<(ExecResult, u64)>>);
+
+impl Drop for WhileWaiting {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The restore of the volume itself: what [`run_volume_restore`] does, with
+/// every step said in `log`, the file `log_path`.
+async fn restore_volume(
+    db: &DatabaseConnection,
+    s3: &S3Service,
+    job: &VolumeRestoreJob,
+    log: &Log<'_>,
+    log_path: &str,
+) -> JobResult<VolumeRestoreResult> {
+    log.say(format!("Restore of the volume {} started", job.volume_name)).await;
+    log.say(format!("Restoring the file {}", job.s3_key)).await;
+
     // 1. Resolve owning server context
-    let server_ctx =
-        ServerContext::resolve(db, job.server_id.as_deref()).await.map_err(JobError::Infra)?;
+    let server_ctx = match ServerContext::resolve(db, job.server_id.as_deref()).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let err = JobError::Infra(e);
+            log.say(format!("Restore failed: {err}")).await;
+            return Err(err);
+        }
+    };
     let docker = server_ctx.docker();
 
     // 2. Check if any containers are using this volume
-    check_volume_not_in_use(docker, &job.volume_name).await?;
+    let users = match docker.list_containers_using_volume(&job.volume_name).await {
+        Ok(users) => users,
+        Err(e) => {
+            let err = JobError::RestoreFailed(format!("failed to check volume usage: {e}"));
+            log.say(format!("Restore failed: {err}")).await;
+            return Err(err);
+        }
+    };
+    if !users.is_empty() {
+        log.say(format!(
+            "The volume {} is used by {} container(s): {}. A restore neither stops nor removes what uses a volume: stop and remove them, then start the restore again.",
+            job.volume_name,
+            users.len(),
+            users.join(", ")
+        ))
+        .await;
+        let err = JobError::RestoreFailed(format!(
+            "volume {} is in use by {} container(s) — stop them before restoring",
+            job.volume_name,
+            users.len()
+        ));
+        log.say(format!("Restore failed: {err}")).await;
+        return Err(err);
+    }
 
     // 3. Open S3 stream before removing the existing volume
-    let stream = s3.get_object_stream(&job.s3_key).await.map_err(JobError::S3)?;
+    let stream = match s3.get_object_stream(&job.s3_key).await {
+        Ok(stream) => stream,
+        Err(e) => {
+            let err = JobError::S3(e);
+            log.say(format!("Restore failed: {err}")).await;
+            return Err(err);
+        }
+    };
 
     // 4. Remove existing volume if present (safe now — no containers using it)
+    log.say(format!("Removing the volume {} if it exists", job.volume_name)).await;
     remove_volume_if_exists(docker, &job.volume_name).await?;
 
     // 5. Create the volume (idempotent)
+    log.say(format!("Creating the volume {}", job.volume_name)).await;
     create_volume(docker, &job.volume_name).await?;
 
     // 6. Stream tar into the volume using a helper container on the target server
-    let bytes_restored =
-        extract_tar_into_volume(docker, &job.volume_name, stream.into_async_read()).await?;
+    let said = Arc::new(Mutex::new(Said::default()));
+    let counting = Counting {
+        inner: stream.into_async_read(),
+        streamed: 0,
+        last: None,
+        said: Arc::clone(&said),
+        going: "of the archive streamed into the volume so far",
+    };
+    let extracting = docker.clone();
+    let volume_name = job.volume_name.clone();
+    let mut waiting = WhileWaiting(tokio::spawn(async move {
+        extract_tar_into_volume(&extracting, &volume_name, counting).await
+    }));
+    let outcome = loop {
+        tokio::select! {
+            // Cancellation safety: `WhileWaiting` aborts the task if this is dropped midway.
+            outcome = &mut waiting.0 => break outcome,
+            // Cancellation safety: a sleep dropped midway only delays the next write.
+            () = tokio::time::sleep(LOG_INTERVAL) => write_said(&said, log_path).await,
+        }
+    };
+    write_said(&said, log_path).await;
+    let (result, bytes_restored) = match outcome {
+        Ok(Ok(extracted)) => extracted,
+        Ok(Err(e)) => {
+            log.say(format!("Restore failed: {e}")).await;
+            return Err(e);
+        }
+        Err(e) => {
+            let err = JobError::Other(format!("the extraction of the archive ended: {e}"));
+            log.say(format!("Restore failed: {err}")).await;
+            return Err(err);
+        }
+    };
+    if !result.stderr.trim().is_empty() {
+        note(&said, &result.stderr);
+        write_said(&said, log_path).await;
+    }
+    if result.exit_code != 0 {
+        let err = JobError::RestoreFailed(format!(
+            "volume restore failed for {} (exit {}): {}",
+            job.volume_name,
+            result.exit_code,
+            result.stderr.trim()
+        ));
+        log.say(format!("Restore failed: {err}")).await;
+        return Err(err);
+    }
 
     info!(
         backup_id = %job.backup_id,
@@ -741,29 +872,11 @@ pub async fn run_volume_restore(
     );
 
     Ok(VolumeRestoreResult {
-        backup_id: job.backup_id,
-        s3_key: job.s3_key,
+        backup_id: job.backup_id.clone(),
+        s3_key: job.s3_key.clone(),
         bytes_restored,
-        volume_name: job.volume_name,
+        volume_name: job.volume_name.clone(),
     })
-}
-
-/// Check that no containers on `docker` are currently using the target volume.
-#[instrument(skip(docker, volume_name))]
-async fn check_volume_not_in_use(docker: &DockerClient, volume_name: &str) -> JobResult<()> {
-    let containers = docker
-        .list_containers_using_volume(volume_name)
-        .await
-        .map_err(|e| JobError::RestoreFailed(format!("failed to check volume usage: {e}")))?;
-
-    if !containers.is_empty() {
-        return Err(JobError::RestoreFailed(format!(
-            "volume {volume_name} is in use by {} container(s) — stop them before restoring",
-            containers.len()
-        )));
-    }
-
-    Ok(())
 }
 
 /// Remove a Docker volume on `docker` if it exists (ignores 404).
@@ -791,15 +904,21 @@ async fn create_volume(docker: &DockerClient, volume_name: &str) -> JobResult<()
 }
 
 /// Stream a tar archive from `reader` into a Docker volume using a short-lived
-/// helper container on `docker`.
+/// helper container on `docker`, and return how the extraction ended, with
+/// what it printed and how many bytes went in. Whether its exit code is good
+/// is for the caller to say, so that it can log what was printed first.
+///
+/// # Errors
+///
+/// Returns [`JobError::Other`] when the helper container cannot be run.
 #[instrument(skip(docker, volume_name, reader), fields(volume_name = %volume_name))]
 async fn extract_tar_into_volume<R: AsyncRead + Unpin + Send>(
     docker: &DockerClient,
     volume_name: &str,
     reader: R,
-) -> JobResult<u64> {
+) -> JobResult<(ExecResult, u64)> {
     let binds = vec![format!("{volume_name}:/volume_data")];
-    let (result, bytes_restored) = docker
+    docker
         .run_container_with_stdin_stream(
             "alpine",
             &["tar", "xf", "-", "-C", "/volume_data"],
@@ -807,18 +926,7 @@ async fn extract_tar_into_volume<R: AsyncRead + Unpin + Send>(
             reader,
         )
         .await
-        .map_err(|e| JobError::Other(format!("failed to run volume tar extract: {e}")))?;
-
-    if result.exit_code != 0 {
-        let stderr = result.stderr.trim();
-        return Err(JobError::RestoreFailed(format!(
-            "volume restore failed for {volume_name} (exit {}): {stderr}",
-            result.exit_code
-        )));
-    }
-
-    info!(volume = %volume_name, bytes = bytes_restored, "volume restore completed");
-    Ok(bytes_restored)
+        .map_err(|e| JobError::Other(format!("failed to run volume tar extract: {e}")))
 }
 
 // ---------------------------------------------------------------------------

@@ -15,10 +15,10 @@
 | BAK-003 | Scheduled database backups | DC | ✅ | `core/crates/oxploy-jobs/src/scheduler.rs:106` | — |
 | BAK-004 | Retention: keep latest N | DC | ✅ | `core/crates/oxploy-jobs/src/backup.rs:10` | — |
 | BAK-005 | Restore a database | DC | ✅ | `core/crates/oxploy-jobs/src/restore.rs:38`; live on Postgres, data came back | — |
-| BAK-006 | Restore with a live log | D | 🟡 | Implemented in the commit of P08.S01 on 2026-12-05: `POST /backups/{id}/restore-with-logs` and `/restore` (`queue_restore` in `core/crates/oxploy-api/src/routers/backup.rs`) put the restore on the queue with a `deployment` row whose log the job writes while it runs, and `restore-with-logs` answers 202 with the job, that deployment, the log path and `/ws/listen-deployment/{deployment_id}`, the WebSocket of deployments. The log (`run_restore` in `core/crates/oxploy-jobs/src/restore.rs`) says each step, the command, what the tool prints and how many bytes have gone in; a volume and a web-server restore still write no log (P08.S02). Not yet verified: that is the final pass (D-21). | P08.S01 |
+| BAK-006 | Restore with a live log | D | 🟡 | Implemented in the commit of P08.S01 on 2026-12-05: `POST /backups/{id}/restore-with-logs` and `/restore` (`queue_restore` in `core/crates/oxploy-api/src/routers/backup.rs`) put the restore on the queue with a `deployment` row whose log the job writes while it runs, and `restore-with-logs` answers 202 with the job, that deployment, the log path and `/ws/listen-deployment/{deployment_id}`, the WebSocket of deployments. The log (`run_restore` in `core/crates/oxploy-jobs/src/restore.rs`) says each step, the command, what the tool prints and how many bytes have gone in; the restore of a volume writes its log since P08.S02 (`POST /volume-backups/{id}/restore-with-logs`), and a web-server restore (`POST /backups/{id}/restore/webserver`) still writes none (P08.S09). Not yet verified: that is the final pass (D-21). | P08.S01 P08.S09 |
 | BAK-007 | Compose volume backup and restore | D | ✅ | `POST /backups/{id}/manual/compose`, `/restore/compose` | — |
 | BAK-008 | Instance backup and restore | DC | ✅ | `POST /backups/{id}/manual/webserver`, `/restore/webserver` | — |
-| BAK-009 | Volume backups: CRUD and run now | DC | 🟡 | `core/crates/oxploy-api/src/routers/volume_backups.rs:82`; missing update, run now, restore | P08.S02 |
+| BAK-009 | Volume backups: CRUD and run now | DC | 🟡 | Implemented in the commit of P08.S02 on 2026-12-05: `PATCH /volume-backups/{id}` (`update_volume_backup` in `core/crates/oxploy-api/src/routers/volume_backups.rs`) changes a volume backup, refusing a destination that is gone and a cron the scheduler cannot read, and `POST /volume-backups/{id}/run` (`run_volume_backup_manually`) answers 202 with the job and the deployment whose log it writes. That job (`enqueue_volume_backup` and `stream_volume_to_s3` in `core/crates/oxploy-jobs/src/backup.rs`) archives the volume on the server of its application or compose into `{prefix}/{app_name}/volume/{volume_name}/{time}.tar`, keeps the newest `keep_latest_count` and fails when the volume is not on the server; with `turn_off` set, `hold_volume_still` stops every container running on the volume and scales its Swarm services to zero before the copy, and `let_go_of_volume` starts them again after it on every path, a copy that failed included. `POST /volume-backups/{id}/restore-with-logs` queues the volume restore with a deployment whose log `run_volume_restore` (`core/crates/oxploy-jobs/src/restore.rs`) writes while it runs; a run has no row in `backup_execution`, whose `backup_id` belongs to `backup`, its cron never fires it (BAK-027), and nothing under `admin/src` calls the three routes (P17.S05). Not yet verified: that is the final pass (D-21). | P08.S02 |
 | BAK-010 | List backup files | D | ✅ | `GET /backups/{id}/files` | — |
 | BAK-011 | Download a backup | D | ❌ | `presign` exists at `core/crates/oxploy-infra/src/s3.rs:275`; no route | P08.S03 |
 | BAK-012 | Backup execution history | C | 🟡 | Implemented in the commit of P08.S01 on 2026-12-05: `backup_execution` (`core/crates/oxploy-infra/src/db/migrations/m20261205_000006_create_backup_execution.rs`) holds one row per run of a backup, by hand or by its schedule: `enqueue_backup` (`core/crates/oxploy-jobs/src/backup.rs`) writes it with the job, the queue keeps its status, error, duration and times in step with the job (`sync_backup_execution` and `record_result` in `core/crates/oxploy-jobs/src/queue.rs`), and a run that ends well gets the size and the key of its file. `GET /backups/{id}/executions` lists them newest first, and the manual routes answer with the job and the deployment whose log the backup writes while it runs. Not yet verified: that is the final pass (D-21). | P08.S01 |
@@ -35,6 +35,8 @@
 | BAK-024 | Emergency export: password-protected archive of env and dumps | P | ❌ | `ref/pier/crates/pier-core/src/export/mod.rs` | P08.S06 |
 | BAK-025 | Bunny Storage as a destination | P | ❌ | `ref/pier/crates/pier-core/src/s3/bunny.rs` | P08.S06 |
 | BAK-026 | Restore a ClickHouse or SQLite backup | O | ❌ | `POST /backups/{id}/manual/clickhouse` and `manual/sqlite` dump them (P07.S02), but the restore routes answer 501 for a backup linked through `engineDatabaseId` (`resolve_database_credentials` in `core/crates/oxploy-api/src/routers/backup.rs`), which is also how the PostGIS and TimescaleDB backups of P07.S06 are linked, whose dump an import takes back instead | P08.S07 |
+| BAK-027 | A volume backup's cron runs it | DC | ❌ | `volume_backup.cron_expression` is stored, and `PATCH /volume-backups/{id}` checks that it reads, but `core/crates/oxploy-jobs/src/scheduler.rs` registers a cron for a `backup` row and for a server cleanup only, so a `volume_backup` row never runs on its own; P08.S02 built run now and, as its Do text says, no schedule. Dokploy `scheduleVolumeBackup` and `removeVolumeBackupJob` in `ref/dokploy/packages/server/src/utils/volume-backups/utils.ts` | P08.S08 |
+| BAK-028 | A container stopped for a volume backup is started again after its worker dies | C | ❌ | `hold_volume_still` in `core/crates/oxploy-jobs/src/backup.rs` starts again what it stopped on every path of its own job (P08.S02), but what a run stopped lives in that job's memory alone: an Oxploy server killed while the copy runs leaves the container stopped or the Swarm service at zero replicas, and the sweeper of `core/crates/oxploy-jobs/src/recovery.rs` has nothing to start. Coolify `VolumeBackupRecoveryJob` and the `stop_recovery_pending` flag of its execution | P08.S08 |
 
 ## Steps
 
@@ -55,6 +57,7 @@
 - **Acceptance:** A volume backed up and restored has matching checksums. A failure during backup still restarts the container.
 - **Verify:** `just e2e volume_backup_restore`
 - **Size:** M
+- **Implemented:** 2026-12-05. Verification is deferred to the final pass (D-21). Check first that the runner gets the `volume_backup_restore` scenario the Verify line names, which it does not have: a volume backed up with `turn_off` and restored through `POST /volume-backups/{id}/restore-with-logs` with matching checksums, and a copy that fails with its container running again.
 
 ### P08.S03 — Backup options
 - **Features:** BAK-011, BAK-016, BAK-017, BAK-020, BAK-021
@@ -96,3 +99,20 @@
 - **Acceptance:** A dump of one ClickHouse database restores into an empty one, and a SQLite dump into a new file, and the row counts match.
 - **Verify:** `just e2e backup_restore_engines`
 - **Size:** M
+
+### P08.S08 — Volume backup schedule and restart recovery
+- **Features:** BAK-027, BAK-028
+- **Depends on:** P08.S02
+- **Refs:** `ref/dokploy/packages/server/src/utils/volume-backups/utils.ts`, `ref/coolify/app/Jobs/VolumeBackupRecoveryJob.php`
+- **Do:** Register the cron of every enabled `volume_backup` row with the scheduler when the server starts and when the row is created, updated or deleted, and when it fires put on the queue the job that `POST /volume-backups/{id}/run` starts, as an entry of the catch-up. Record on the run what it stopped, and have the sweeper start it again when the worker that ran it is dead.
+- **Acceptance:** A volume backup with a cron runs with nobody starting it, and a run whose worker is killed mid-copy leaves its container running again.
+- **Verify:** `just e2e volume_backup_schedule`
+- **Size:** M
+
+### P08.S09 — Web-server restore with a live log
+- **Features:** BAK-006
+- **Depends on:** P08.S01
+- **Do:** Give the job of `POST /backups/{id}/restore/webserver` a deployment and a log, as the restore of a volume has since P08.S02: each step, what `tar` prints and how far the archive has got go to that log while it runs, and the route answers 202 with the job, the deployment and `/ws/listen-deployment/{deployment_id}`.
+- **Acceptance:** The restore log streams live.
+- **Verify:** `just e2e webserver_restore_logs`
+- **Size:** S

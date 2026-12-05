@@ -156,9 +156,11 @@ impl QueueDispatcher {
                 let mut payload: BackupJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid backup payload: {e}")))?;
                 let s3 = build_s3_for_destination(db, &payload.destination_id).await?;
-                if (payload.database_user.is_none()
-                    || payload.database_password.is_none()
-                    || payload.server_id.is_none())
+                // A job that archives one volume names a `volume_backup` row, not a `backup` row, so it has no database target to resolve (P08.S02).
+                if payload.backup_type != backup::VOLUME_BACKUP_TYPE
+                    && (payload.database_user.is_none()
+                        || payload.database_password.is_none()
+                        || payload.server_id.is_none())
                     && let Some(resolved) = resolve_backup_target(db, &payload.backup_id).await?
                 {
                     if let Some(user) = resolved.user {
@@ -171,7 +173,7 @@ impl QueueDispatcher {
                         payload.server_id = resolved.server_id;
                     }
                 }
-                Ok(output(backup::run_backup(db, &s3, payload).await?)?)
+                Ok(output(Box::pin(backup::run_backup(db, &s3, payload)).await?)?)
             }
             JobKind::Restore => {
                 let mut payload: RestoreJob = serde_json::from_value(job.payload.clone())

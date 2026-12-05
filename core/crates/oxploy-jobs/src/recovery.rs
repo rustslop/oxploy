@@ -651,7 +651,7 @@ fn failure_notice(failed: &job::Model) -> Option<(NotificationEvent, Notificatio
     let (event, what) = match failed.kind {
         JobKind::Backup => {
             let event = match payload_text("backup_type").unwrap_or_default() {
-                "compose" => NotificationEvent::VolumeBackup,
+                "compose" | crate::backup::VOLUME_BACKUP_TYPE => NotificationEvent::VolumeBackup,
                 "web-server" => NotificationEvent::ServerBackup,
                 _ => NotificationEvent::DatabaseBackup,
             };

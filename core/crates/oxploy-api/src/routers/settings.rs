@@ -348,7 +348,7 @@ pub async fn reload_traefik(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
-    let restart_res = ctx.docker().restart_container("traefik", None).await;
+    let restart_res = ctx.docker().restart_container(managed_proxy_container_name(), None).await;
     ctx.close().await;
     restart_res.map_err(traefik_required_error)?;
     Ok(Json(serde_json::json!({
@@ -418,7 +418,9 @@ pub async fn toggle_dashboard(
     // if Traefik is not installed the persisted preference still stands.
     match state.resolve_server(None).await {
         Ok(ctx) => {
-            if let Err(e) = ctx.docker().restart_container("traefik", None).await {
+            if let Err(e) =
+                ctx.docker().restart_container(managed_proxy_container_name(), None).await
+            {
                 tracing::warn!(error = %e, "dashboard saved but Traefik restart failed");
             }
             ctx.close().await;
@@ -734,7 +736,7 @@ pub async fn have_traefik_dashboard_port_enabled(
     let Ok(ctx) = state.resolve_server(None).await else {
         return Ok(Json(serde_json::json!({ "enabled": false })));
     };
-    let inspect_res = ctx.docker().inspect_container("traefik").await;
+    let inspect_res = ctx.docker().inspect_container(managed_proxy_container_name()).await;
     ctx.close().await;
     match inspect_res {
         Ok(inspect) => {
@@ -1171,23 +1173,20 @@ pub async fn get_traefik_ports(
     let mut ports = vec![80, 443];
     let inspect_res = match state.resolve_server(None).await {
         Ok(ctx) => {
-            let res = ctx.docker().inspect_container("traefik").await;
+            let res = ctx.docker().inspect_container(managed_proxy_container_name()).await;
             ctx.close().await;
             res.ok()
         }
         Err(_) => None,
     };
     if let Some(inspect) = inspect_res {
-        if let Some(hc) = &inspect.host_config
-            && let Some(pb) = &hc.port_bindings
-        {
-            ports = pb
-                .keys()
-                .filter_map(|k| k.split('/').next().and_then(|p| p.parse::<u32>().ok()))
-                .collect();
-            if ports.is_empty() {
-                ports = vec![80, 443];
-            }
+        let published = inspect
+            .host_config
+            .as_ref()
+            .and_then(|hc| hc.port_bindings.as_ref())
+            .and_then(published_entry_ports);
+        if let Some((http_port, https_port)) = published {
+            ports = vec![http_port, https_port];
         }
     } else if let Some((http_port, https_port)) =
         crate::routers::proxy_sync::persisted_proxy_ports(&state.config.data_dir)
@@ -1197,6 +1196,13 @@ pub async fn get_traefik_ports(
         ports = vec![u32::from(http_port), u32::from(https_port)];
     }
     Ok(Json(serde_json::json!({ "ports": ports })))
+}
+
+fn published_entry_ports(bindings: &bollard::service::PortMap) -> Option<(u32, u32)> {
+    let host_port = |entry: &str| -> Option<u32> {
+        bindings.get(entry)?.as_ref()?.first()?.host_port.as_deref()?.parse::<u32>().ok()
+    };
+    Some((host_port("80/tcp")?, host_port("443/tcp")?))
 }
 
 // ---------------------------------------------------------------------------

@@ -38,7 +38,8 @@
 | PRX-024 | Standalone runtime through the chosen proxy | O | 🟡 | Implemented in the commit of P09.S13 on 2026-12-06: the Standalone deploy writes no Traefik labels any more (`build_standalone_traefik_labels` is gone); once the new container is up it writes the routes of the application, or of its preview, through the proxy of its server as the Swarm deploy does, at the service name the container answers to on its network, so every routing option and the reconcile reach it and a domain change needs no redeploy (`change_needs_redeploy` in `core/crates/oxploy-api/src/routers/domain.rs` is a compose domain alone). Not yet verified: that is the final pass (D-21): nothing has routed to a Standalone container from a file. | P09.S13 |
 | PRX-025 | Replace the proxy container on a remote server | O | 🟡 | Implemented in the commit of P09.S13 on 2026-12-06: `POST /servers/{id}/proxy` replaces the container on a remote server too, through `replace_proxy_container` (`core/crates/oxploy-jobs/src/proxy_routes.rs`): the first config of the new proxy comes as files from `ReverseProxy::initial_config` and is written through the server's `ServerContext`, the old container goes, the image is pulled there and the new one starts on `oxploy-network` and is joined to the other networks of the server, Traefik from the image an upgrade recorded on it. A failure leaves the routes as the new proxy's and says why in `note`. Not yet verified: that is the final pass (D-21): no remote server has had its container replaced. | P09.S13 |
 | PRX-027 | The forward-auth settings name an uploaded certificate, for Caddy | O | ❌ | `forward_auth_settings` has `certificate_type` but no column for a certificate, so on a Caddy server the auth domain cannot be served an uploaded certificate: `POST /servers/{id}/forward-auth/deploy` refuses `custom` there with `422` (`core/crates/oxploy-api/src/routers/forward_auth.rs`), where Traefik chooses it by SNI | P09.S16 |
-| PRX-026 | The Traefik settings routes name the container Oxploy creates | O | ❌ | `reload_traefik`, `toggle_dashboard`, `have_traefik_dashboard_port_enabled` and `get_traefik_ports` restart or inspect a container named `traefik` (`core/crates/oxploy-api/src/routers/settings.rs:351`, `:421`, `:737`, `:1174`), and `oxploy setup` creates `oxploy-traefik` (`oxploy_traefik::TRAEFIK_CONTAINER_NAME`), so the restart fails and both reads answer the default | P09.S14 |
+| PRX-026 | The Traefik settings routes name the container Oxploy creates | O | 🟡 | Implemented in the commit of P09.S14 on 2026-12-06: `reload_traefik`, `toggle_dashboard`, `have_traefik_dashboard_port_enabled` and `get_traefik_ports` (`core/crates/oxploy-api/src/routers/settings.rs`) restart or inspect `oxploy-traefik` through `managed_proxy_container_name`, as the env routes do, and `GET /settings/traefik-ports` answers the host ports bound to the container's `80/tcp` and `443/tcp` entries (`published_entry_ports`), because Docker keys the bindings by container port and the keys alone gave `80`, `443` twice and `8080` in no set order. Not yet verified: that is the final pass (D-21). | P09.S14 |
+| PRX-028 | A proxy container made again by the API keeps the ports `oxploy setup` gave it | O | ❌ | `oxploy setup` moves the entrypoints of `traefik.yml` and the ports of the container to `TRAEFIK_PORT`, `TRAEFIK_SSL_PORT` and `TRAEFIK_HTTP3_PORT` (`core/crates/oxploy-cli/src/setup.rs:118`, `:263`). `recreate_traefik_container` (`core/crates/oxploy-api/src/routers/proxy_sync.rs:1018`), which runs after every save of the env, the ports or the DNS challenge, binds host ports to container ports 80 and 443 again, where nothing listens then, and `GET /settings/traefik-ports` answers `[80, 443]` for that container. | P09.S17 |
 
 ### Domains and certificates
 
@@ -210,6 +211,7 @@
 - **Acceptance:** `POST /settings/reload-traefik` restarts `oxploy-traefik`, and the ports and the dashboard port are read from it.
 - **Verify:** `just e2e proxy_container_name`
 - **Size:** S
+- **Implemented:** 2026-12-06. Verification is deferred to the final pass (D-21). Check first that the `proxy_container_name` scenario the Verify line names, which is not in the E2E runner yet, sees `POST /settings/reload-traefik` restart `oxploy-traefik` after `oxploy setup`, `GET /settings/traefik-ports` answer `[80, 443]` and then the pair saved through `POST` on the same path, and `GET /settings/traefik-dashboard-port` answer `enabled: true`.
 
 ### P09.S15 — The panel's routes after a switch of proxy, and its certificate type
 - **Features:** DOM-019, DOM-020
@@ -225,4 +227,12 @@
 - **Do:** Give the forward-auth settings a `certificate_id` like a domain's (PRX-023), take it in `POST /servers/{id}/forward-auth/deploy`, and write it into the route of the auth domain, so that `custom` is accepted on Caddy.
 - **Acceptance:** An auth service deployed with an uploaded certificate answers at its auth domain with that certificate on Caddy.
 - **Verify:** `OXPLOY_E2E_PROXY=caddy just e2e forward_auth`
+- **Size:** S
+
+### P09.S17 — A proxy container made again by the API keeps the ports `oxploy setup` gave it
+- **Features:** PRX-028
+- **Depends on:** P09.S01
+- **Do:** Make `recreate_traefik_container` bind the container the way `oxploy setup` does: its entrypoints are `TRAEFIK_PORT`, `TRAEFIK_SSL_PORT` and `TRAEFIK_HTTP3_PORT`, and the host ports saved through `POST /settings/traefik-ports` are bound in front of them. Make `GET /settings/traefik-ports` answer the host ports of the HTTP and HTTPS entrypoints.
+- **Acceptance:** With `TRAEFIK_PORT=8080` and `TRAEFIK_SSL_PORT=8443` set for `oxploy setup`, a save of the env or of the ports leaves the proxy answering on both, and `GET /settings/traefik-ports` answers them.
+- **Verify:** `just e2e proxy_port_overrides`
 - **Size:** S

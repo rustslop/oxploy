@@ -441,26 +441,40 @@ pub async fn change_password(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mysql {id} not found")))?;
 
-    // Execute ALTER USER against the running container. The SQL literal uses
-    // `''` doubling and the whole `-e` argument is single-quote shell-escaped
-    // so no password metacharacter can inject shell commands.
-    let container = &existing.app_name;
+    // Change the application user's password in the running server, as its root user over the
+    // Unix socket. The SQL literals use `''` doubling, and every argument is single-quote
+    // shell-escaped, so no password metacharacter can inject a command.
+    let container = existing.app_name.clone();
     let sql = format!(
-        "ALTER USER 'root'@'%' IDENTIFIED BY '{}'; FLUSH PRIVILEGES;",
+        "ALTER USER '{}'@'%' IDENTIFIED BY '{}'; FLUSH PRIVILEGES;",
+        super::sql_quote(&existing.database_user),
         super::sql_quote(&body.new_password)
     );
-    let alter_cmd = format!("mysql -u root -e {}", super::sh_quote(&sql));
+    let root_password =
+        crypto::decrypt_value(state.encryption_key.as_deref(), &existing.database_root_password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let alter_cmd =
+        format!("mysql -u root -p{} -e {}", super::sh_quote(&root_password), super::sh_quote(&sql));
     let ctx = ServerContext::resolve(&state.db, existing.server_id.as_deref()).await?;
-    let result = ctx.docker().exec_in_container(container, "sh", &alter_cmd).await;
+    let result = ctx.docker().exec_in_container(&container, "sh", &alter_cmd).await;
+    // A failed ALTER is a failure, and the stored password stays the one the server has. What the
+    // client printed is not repeated: it can hold the statement, password included.
     match result {
         Ok(exec_result) if exec_result.exit_code == 0 => {
-            tracing::info!(container, "mysql password changed in running container");
+            tracing::info!(container, database_user = %existing.database_user, "mysql password changed in running container");
         }
         Ok(exec_result) => {
-            tracing::warn!(container, exit_code = exec_result.exit_code, stderr = %exec_result.stderr, "ALTER USER failed, password will apply on next rebuild");
+            tracing::warn!(container, database_user = %existing.database_user, exit_code = exec_result.exit_code, "ALTER USER failed");
+            return Err(ApiError::Upstream(format!(
+                "ALTER USER failed in container '{container}' (exit code {})",
+                exec_result.exit_code
+            )));
         }
         Err(e) => {
-            tracing::warn!(container, error = %e, "could not exec into container, password will apply on next rebuild");
+            tracing::warn!(container, database_user = %existing.database_user, error = %e, "could not exec into container to change password");
+            return Err(ApiError::Upstream(format!(
+                "could not exec into container '{container}' to change the password: {e}"
+            )));
         }
     }
 

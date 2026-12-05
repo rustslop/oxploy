@@ -594,6 +594,7 @@ async fn database_credentials(
             database_password: DB_PASSWORD.to_owned(),
             database_root_password: Some("R00tPw123".to_owned()),
             environment_id: environment_id.clone(),
+            ..CreateDatabase::default()
         },
     )
     .await?;
@@ -632,6 +633,7 @@ async fn database_credentials(
             database_password: DB_PASSWORD.to_owned(),
             database_root_password: Some("R00tPw123".to_owned()),
             environment_id: environment_id.clone(),
+            ..CreateDatabase::default()
         },
     )
     .await?;

@@ -570,6 +570,11 @@ pub struct DatabaseImportJob {
     /// field existed has it missing, which reads as false.
     #[serde(default)]
     pub overwrite: bool,
+    /// The logical database of the server the dump goes into, when it is not the one of the
+    /// row (P07.S07). `None` is the database of the row. A job saved before this field existed
+    /// has it missing, which reads as `None`.
+    #[serde(default)]
+    pub database: Option<String>,
     /// Log file path of the deployment, written while the import runs.
     pub log_path: String,
 }

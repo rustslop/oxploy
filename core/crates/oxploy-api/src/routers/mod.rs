@@ -23,6 +23,7 @@ pub mod compose_discovery;
 pub mod compose_policy;
 pub mod custom_role;
 pub mod database;
+pub mod database_admin;
 pub mod dependencies;
 pub mod deployment;
 pub mod destination;
@@ -93,14 +94,36 @@ pub(crate) fn actor_of(auth: &crate::extractors::AuthUser) -> oxploy_jobs::queue
     }
 }
 
-/// `POST /{engine}/{id}/import` for every engine (P07.S05). It stands beside the engine
-/// routers, which take ten mebibytes at most, because a dump is larger.
+/// `POST /{engine}/{id}/import` for every engine (P07.S05) and `POST /{engine}/{id}/databases/
+/// {database}/import` for five (P07.S07). They stand beside the engine routers, which take ten
+/// mebibytes at most, because a dump is larger.
 fn database_import_routes(state: &AppState) -> Router<AppState> {
     use axum::routing::post;
     const MIB: u64 = 1024 * 1024;
 
     Router::new()
         .route("/postgres/{id}/import", post(database::import::<PostgresStore>))
+        // A dump into one logical database of a PostgreSQL, MySQL or MariaDB server (P07.S07).
+        .route(
+            "/postgres/{id}/databases/{database}/import",
+            post(database::import_logical::<PostgresStore>),
+        )
+        .route(
+            "/postgis/{id}/databases/{database}/import",
+            post(database::import_logical::<PostgisStore>),
+        )
+        .route(
+            "/timescaledb/{id}/databases/{database}/import",
+            post(database::import_logical::<TimescaledbStore>),
+        )
+        .route(
+            "/mysql/{id}/databases/{database}/import",
+            post(database::import_logical::<MysqlStore>),
+        )
+        .route(
+            "/mariadb/{id}/databases/{database}/import",
+            post(database::import_logical::<MariadbStore>),
+        )
         .route("/mysql/{id}/import", post(database::import::<MysqlStore>))
         .route("/mariadb/{id}/import", post(database::import::<MariadbStore>))
         .route("/mongo/{id}/import", post(database::import::<MongoStore>))

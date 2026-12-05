@@ -146,7 +146,18 @@ async fn import(
             None => String::new(),
         },
     };
-    let database = database_of(engine, &item)?;
+    // A per-database restore names the logical database the dump goes into (P07.S07).
+    let database = match job.database.as_deref() {
+        Some(name) if is_plain(name) => name.to_owned(),
+        Some(name) => {
+            return Err(JobError::RestoreFailed(format!(
+                "{name:?} is not a database an import into {} can address: a letter or a digit, \
+                 then letters, digits, '.', '_' or '-'",
+                engine.label()
+            )));
+        }
+        None => database_of(engine, &item)?,
+    };
     let server_ctx =
         ServerContext::resolve(db, job.server_id.as_deref().or(item.server_id.as_deref())).await?;
     let docker = server_ctx.docker();

@@ -1079,6 +1079,7 @@ mod tests {
             domains,
             securities,
             redirects,
+            &oxploy_proxy::ProxyAppOptions::default(),
         ))
     }
 

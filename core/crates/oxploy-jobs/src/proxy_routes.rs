@@ -9,13 +9,14 @@
 use std::path::{Path, PathBuf};
 
 use oxploy_caddy::CaddyProxy;
-use oxploy_infra::db::entities::{domain, redirect, security, server};
+use oxploy_infra::db::entities::{application, domain, redirect, security, server};
+use oxploy_infra::db::services::core::find_application_by_id;
 use oxploy_infra::db::services::core::find_web_server_settings;
 use oxploy_infra::error::InfraError;
 use oxploy_infra::server::{ServerContext, is_local_server_id};
 use oxploy_proxy::{
-    NoProxy, ProxyAppRoutes, ProxyAuthUser, ProxyCertificate, ProxyError, ProxyRedirect,
-    ProxyRoute, ProxyType, ReverseProxy,
+    NoProxy, ProxyAppOptions, ProxyAppRoutes, ProxyAuthUser, ProxyCertificate, ProxyError,
+    ProxyRedirect, ProxyRoute, ProxyType, ProxyWwwRedirect, ReverseProxy,
 };
 use oxploy_traefik::TraefikProxy;
 use sea_orm::{DatabaseConnection, EntityTrait};
@@ -85,6 +86,22 @@ fn port_of(port: i32) -> u16 {
     u16::try_from(port).unwrap_or(80)
 }
 
+/// The routing options of an application's row, as every proxy renders them
+/// (P09.S03).
+#[must_use]
+pub fn app_options(app: &application::Model) -> ProxyAppOptions {
+    ProxyAppOptions {
+        force_https: app.force_https,
+        www_redirect: match app.www_redirect {
+            oxploy_infra::db::entities::enums::WwwRedirect::None => ProxyWwwRedirect::None,
+            oxploy_infra::db::entities::enums::WwwRedirect::Www => ProxyWwwRedirect::Www,
+            oxploy_infra::db::entities::enums::WwwRedirect::NonWww => ProxyWwwRedirect::NonWww,
+        },
+        gzip: app.gzip,
+        add_path_prefix: app.add_path_prefix.clone(),
+    }
+}
+
 /// Turn the rows of an application into the routes every proxy renders.
 ///
 /// Only an enabled domain becomes a route.
@@ -96,6 +113,7 @@ pub fn routes_from_rows(
     domains: &[domain::Model],
     securities: &[security::Model],
     redirects: &[redirect::Model],
+    options: &ProxyAppOptions,
 ) -> ProxyAppRoutes {
     ProxyAppRoutes {
         app_name: app_name.to_owned(),
@@ -142,6 +160,7 @@ pub fn routes_from_rows(
             .iter()
             .map(|s| ProxyAuthUser { username: s.username.clone(), password: s.password.clone() })
             .collect(),
+        options: options.clone(),
     }
 }
 
@@ -242,6 +261,11 @@ pub async fn write_application_routes(
         oxploy_infra::db::services::infra::find_redirects_by_application(db, application_id)
             .await
             .map_err(load)?;
+    // The routing options live on the application's own row.
+    let options = find_application_by_id(db, application_id)
+        .await
+        .map_err(load)?
+        .map_or_else(ProxyAppOptions::default, |app| app_options(&app));
     let base_port = match oxploy_infra::db::services::infra::find_ports_by_application(
         db,
         application_id,
@@ -263,6 +287,7 @@ pub async fn write_application_routes(
         &domains,
         &securities,
         &redirects,
+        &options,
     );
     write_routes(ctx, proxy.as_ref(), &routes, data_dir).await?;
     Ok(proxy_type)
@@ -297,5 +322,6 @@ pub fn preview_routes(
         }],
         redirects: Vec::new(),
         basic_auth: Vec::new(),
+        options: ProxyAppOptions::default(),
     }
 }

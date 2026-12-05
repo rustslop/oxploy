@@ -490,6 +490,52 @@ impl CancelSuperseded {
     }
 }
 
+/// Where the `www.` variant of an application's hosts goes (PRX-015): both are
+/// served, the bare host goes to `www.`, or `www.` goes to the bare host.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "www_redirect")]
+#[serde(rename_all = "snake_case")]
+pub enum WwwRedirect {
+    /// Both the bare host and its `www.` variant are served.
+    #[sea_orm(string_value = "none")]
+    None,
+    /// A bare host is redirected to `www.` before it.
+    #[sea_orm(string_value = "www")]
+    Www,
+    /// A `www.` host is redirected to the bare host.
+    #[sea_orm(string_value = "non_www")]
+    NonWww,
+}
+
+impl fmt::Display for WwwRedirect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl WwwRedirect {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Www => "www",
+            Self::NonWww => "non_www",
+        }
+    }
+}
+
 /// Application container health check probe type (RUN-021).
 #[derive(
     Debug,

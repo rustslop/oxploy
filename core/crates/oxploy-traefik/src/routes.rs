@@ -12,6 +12,10 @@ use std::path::PathBuf;
 use oxploy_proxy::{ProxyAppRoutes, ProxyConfigFile, ProxyError};
 use serde_yaml::Mapping;
 
+use crate::middleware::{
+    AddPrefixConfig, build_add_prefix_middleware, build_redirect_regex_middleware,
+    build_redirect_scheme_middleware,
+};
 use crate::{
     TraefikDynamicConfig, TraefikHttpConfig, TraefikLoadBalancer, TraefikMiddleware, TraefikRouter,
     TraefikServer, TraefikService, TraefikTlsConfig,
@@ -24,6 +28,12 @@ use crate::{
 /// middleware and every redirect middleware: a definition no router
 /// references is dropped by Traefik, and a name no definition backs makes it
 /// drop the router.
+///
+/// The application's own options (P09.S03) come on top: the `www.` redirect
+/// is the first middleware of a router it applies to, so nothing else runs;
+/// the added prefix follows the route's own strip and internal path; gzip is
+/// the last; and force HTTPS adds one plain-HTTP router per host served over
+/// HTTPS, which answers with a `301` and nothing else.
 pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
     let app_name = app_routes.app_name.as_str();
     let mut routers: HashMap<String, TraefikRouter> = HashMap::new();
@@ -52,6 +62,21 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
     });
 
     let redirect_mw = redirect_middleware_names(app_name, &app_routes.redirects, &mut middlewares);
+
+    let options = &app_routes.options;
+    let gzip_mw = options.gzip.then(|| {
+        let name = format!("oxploy-{app_name}-gzip");
+        middlewares.insert(name.clone(), compress_middleware());
+        name
+    });
+    let add_prefix_mw = options.path_prefix().map(|prefix| {
+        let name = format!("oxploy-{app_name}-add-prefix");
+        middlewares.insert(
+            name.clone(),
+            build_add_prefix_middleware(&AddPrefixConfig { prefix: prefix.to_owned() }),
+        );
+        name
+    });
 
     if app_routes.routes.is_empty() {
         let router_name = format!("oxploy-{app_name}-router");
@@ -169,6 +194,14 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
                 router.middlewares.push(name);
             }
 
+            // The application's prefix, on a route with no internal path of
+            // its own: after the strip, so the prefix is what the app gets.
+            if route.internal_path.as_deref().is_none_or(str::is_empty)
+                && let Some(name) = &add_prefix_mw
+            {
+                router.middlewares.push(name.clone());
+            }
+
             // Middleware names defined in another dynamic file.
             for name in &route.extra_middlewares {
                 if !router.middlewares.contains(name) {
@@ -193,12 +226,96 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
                     router.middlewares.push(name.clone());
                 }
             }
+            if let Some(name) = &gzip_mw {
+                router.middlewares.push(name.clone());
+            }
+
+            // The `www.` option sends the host away before anything else runs.
+            if let Some(target) = options.www_target(&route.host) {
+                let name = format!("oxploy-{app_name}-www-{i}");
+                let scheme = if route.https { "https" } else { "http" };
+                middlewares.insert(
+                    name.clone(),
+                    build_redirect_regex_middleware(
+                        &format!("^{scheme}://[^/]+(/.*)?$"),
+                        &format!("{scheme}://{target}${{1}}"),
+                        true,
+                    ),
+                );
+                router.middlewares.insert(0, name);
+            }
 
             routers.insert(router_name, router);
         }
     }
 
+    if options.force_https {
+        force_https_routers(app_name, app_routes, &mut routers, &mut middlewares);
+    }
+
     TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, middlewares))
+}
+
+/// The gzip option's middleware: `compress` with Traefik's own defaults.
+fn compress_middleware() -> TraefikMiddleware {
+    let mut wrapper = Mapping::new();
+    wrapper.insert(
+        serde_yaml::Value::String("compress".to_owned()),
+        serde_yaml::Value::Mapping(Mapping::new()),
+    );
+    TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) }
+}
+
+/// The force-HTTPS option: one router on `web` per host the application
+/// serves over HTTPS on `websecure`, carrying a permanent redirect to HTTPS.
+///
+/// A router of that host on plain HTTP is turned into the redirect, so the
+/// host is no longer served over plain HTTP at all. A route with its own
+/// entrypoint is left alone: the redirect could not say where it goes.
+fn force_https_routers(
+    app_name: &str,
+    app_routes: &ProxyAppRoutes,
+    routers: &mut HashMap<String, TraefikRouter>,
+    middlewares: &mut HashMap<String, TraefikMiddleware>,
+) {
+    let middleware = format!("oxploy-{app_name}-force-https");
+    middlewares.insert(middleware.clone(), build_redirect_scheme_middleware(true));
+    let router_name = |i: usize, host: &str| format!("oxploy-{app_name}-router-{i}-{host}");
+    // The hosts that already have their redirect.
+    let mut forced: Vec<&str> = Vec::new();
+
+    for (i, route) in app_routes.routes.iter().enumerate() {
+        if !route.https
+            || route.custom_entrypoint.is_some()
+            || forced.contains(&route.host.as_str())
+        {
+            continue;
+        }
+        forced.push(route.host.as_str());
+        let mut redirected = false;
+        for (j, other) in app_routes.routes.iter().enumerate() {
+            if other.https || other.custom_entrypoint.is_some() || other.host != route.host {
+                continue;
+            }
+            if let Some(router) = routers.get_mut(&router_name(j, &other.host)) {
+                router.middlewares = vec![middleware.clone()];
+                redirected = true;
+            }
+        }
+        let name = format!("oxploy-{app_name}-force-https-{i}-{}", route.host);
+        let service = routers
+            .get(&router_name(i, &route.host))
+            .map_or_else(String::new, |router| router.service.clone());
+        if redirected {
+            continue;
+        }
+        let mut router = TraefikRouter::new(host_rule_for(&route.host), service);
+        router.entrypoints = vec!["web".to_owned()];
+        router.middlewares = vec![middleware.clone()];
+        // The router needs a service to be kept by Traefik; the redirect
+        // answers before it is reached, so the HTTPS router's own is named.
+        routers.entry(name).or_insert(router);
+    }
 }
 
 /// Define one `redirectRegex` middleware per redirect and return the
@@ -315,6 +432,7 @@ pub fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, se
         } else {
             let type_key = match type_tag.as_str() {
                 "strip_prefix" => "stripPrefix",
+                "add_prefix" => "addPrefix",
                 "basic_auth" => "basicAuth",
                 "rate_limit" => "rateLimit",
                 "ip_allow_list" => "ipAllowList",

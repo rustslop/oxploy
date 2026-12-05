@@ -2,7 +2,7 @@
 //!
 //! Generates Traefik dynamic configuration YAML for common middleware patterns:
 //! basic auth, rate limiting, redirects (HTTP->HTTPS, domain), IP whitelists,
-//! custom headers, and strip-prefix.  Each function produces a
+//! custom headers, strip-prefix and add-prefix.  Each function produces a
 //! [`TraefikDynamicConfig`] that can be written atomically via [`crate::writer::ConfigWriter`].
 //!
 //! Maps to: `dokploy/packages/server/src/utils/traefik/middleware.ts`
@@ -79,6 +79,13 @@ pub struct HeadersConfig {
 pub struct StripPrefixConfig {
     /// Path prefixes to strip from the request URL.
     pub prefixes: Vec<String>,
+}
+
+/// Add-prefix middleware configuration (PRX-022).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddPrefixConfig {
+    /// Path prefix to put in front of the request URL.
+    pub prefix: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -194,6 +201,16 @@ pub fn build_headers_middleware(config: &HeadersConfig) -> TraefikMiddleware {
 #[must_use]
 pub fn build_strip_prefix_middleware(config: &StripPrefixConfig) -> TraefikMiddleware {
     TraefikMiddleware::StripPrefix { prefixes: config.prefixes.clone() }
+}
+
+/// Generate an add-prefix [`TraefikMiddleware`], the other of the two path
+/// middlewares Dokploy's `createPathMiddlewares` builds. A route that strips
+/// a prefix adds one after the strip, never before.
+///
+/// Maps to: `dokploy createPathMiddlewares`
+#[must_use]
+pub fn build_add_prefix_middleware(config: &AddPrefixConfig) -> TraefikMiddleware {
+    TraefikMiddleware::AddPrefix { prefix: config.prefix.clone() }
 }
 
 /// Generate a redirect-scheme (HTTP->HTTPS) [`TraefikMiddleware`].

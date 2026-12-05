@@ -15,7 +15,8 @@
 //! go to the log of its deployment while it runs, which the WebSocket of
 //! deployments streams as it does for a deploy (P08.S01). The route that
 //! queues the restore names that log; a job that names none writes nothing.
-//! The restore of a volume writes its log the same way (P08.S02).
+//! The restore of a volume writes its log the same way (P08.S02), and so does
+//! the restore of the web server's files (P08.S09).
 //!
 //! A restore of a database is planned first ([`crate::restore_plan`]): what
 //! it would do is written to the log, and what the plan refuses stops it
@@ -28,9 +29,11 @@
 //! import does it ([`crate::db_import`]), and without `overwrite` the plan
 //! refuses the restore before anything changes (P08.S07).
 
+use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::MutexGuard;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -38,6 +41,7 @@ use std::time::{Duration, Instant};
 use oxploy_infra::docker::{DockerClient, ExecChunk, ExecResult};
 use oxploy_infra::s3::S3Service;
 use oxploy_infra::server::ServerContext;
+use oxploy_infra::ssh::{SshChunk, SshClient};
 use sea_orm::DatabaseConnection;
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use tracing::{info, instrument, warn};
@@ -328,10 +332,10 @@ struct Said {
     full: bool,
 }
 
-/// Take the lock of what was said, which is held for no longer than a memory
-/// operation.
-fn locked(said: &Mutex<Said>) -> std::sync::MutexGuard<'_, Said> {
-    said.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+/// Take the lock of what was said or of what a tool printed, which is held
+/// for no longer than a memory operation.
+fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Add a line the job itself says, which is never left out.
@@ -372,7 +376,8 @@ async fn write_said(said: &Mutex<Said>, log_path: &str) {
 }
 
 /// A dump on its way into a restore tool, or an archive on its way into a
-/// volume, which notes every [`PROGRESS_INTERVAL`] how far it has got.
+/// volume or into the files of the web server, which notes every
+/// [`PROGRESS_INTERVAL`] how far it has got.
 struct Counting<R> {
     inner: R,
     streamed: u64,
@@ -1047,10 +1052,11 @@ pub async fn run_volume_restore(
 }
 
 /// The extraction task, which is aborted if nothing waits for it any more, so
-/// a restore its worker let go of stops writing into the volume with it.
-struct WhileWaiting(tokio::task::JoinHandle<JobResult<(ExecResult, u64)>>);
+/// a restore its worker let go of stops writing into the volume, or into the
+/// files of the web server, with it.
+struct WhileWaiting<T>(tokio::task::JoinHandle<JobResult<T>>);
 
-impl Drop for WhileWaiting {
+impl<T> Drop for WhileWaiting<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -1246,10 +1252,62 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// How `tar` ended after an archive was streamed into it.
+struct Extracted {
+    /// Whether it exited with 0.
+    succeeded: bool,
+    /// How it ended, for the error when it did not end well.
+    ended: String,
+    /// How many bytes of the archive went into it, or why the archive could
+    /// not be read to its end.
+    bytes: io::Result<u64>,
+    /// What it printed on stderr, as far as was kept.
+    stderr: String,
+}
+
+/// What `tar` prints on its way to the log: a line only once it is whole,
+/// since what a command prints can be cut anywhere on its way here.
+struct Printed {
+    said: Arc<Mutex<Said>>,
+    /// The end of what came last, after its last newline.
+    rest: String,
+}
+
+impl Printed {
+    fn new(said: Arc<Mutex<Said>>) -> Self {
+        Self { said, rest: String::new() }
+    }
+
+    /// Add what `tar` printed since last time. What follows the last newline
+    /// waits for the rest of its line, unless that grows past
+    /// [`MAX_SAID_BYTES`]: it is then no line a tool writes.
+    fn note(&mut self, text: &str) {
+        let Some(at) = text.rfind('\n') else {
+            self.rest.push_str(text);
+            if self.rest.len() >= MAX_SAID_BYTES {
+                note(&self.said, &std::mem::take(&mut self.rest));
+            }
+            return;
+        };
+        self.rest.push_str(&text[..=at]);
+        note(&self.said, &std::mem::take(&mut self.rest));
+        self.rest.push_str(&text[at + 1..]);
+    }
+
+    /// Add the line `tar` was writing when it ended.
+    fn finish(&mut self) {
+        note(&self.said, &std::mem::take(&mut self.rest));
+    }
+}
+
 /// Restore web-server data (Traefik configs, certs) from an S3 backup.
 ///
 /// Streams the tar archive from S3 directly into `tar xf -` on the target
 /// server without buffering the whole archive on the Oxploy host.
+///
+/// What the restore does, what `tar` prints and how far the archive has got go
+/// to the log of its deployment while it runs (P08.S09), as a volume restore's
+/// do. A job that names no log writes nothing.
 #[instrument(skip(db, s3, job), fields(
     backup_id = %job.backup_id,
     data_dir = %job.data_dir,
@@ -1266,90 +1324,225 @@ pub async fn run_webserver_restore(
         "starting web-server restore from S3"
     );
 
+    let path = job.log_path.clone().unwrap_or_default();
+    let log = Log::new(path.as_str());
+    let outcome = restore_webserver(db, s3, &job, &log, &path).await;
+    match &outcome {
+        Ok(result) => {
+            info!(
+                backup_id = %job.backup_id,
+                bytes = result.bytes_restored,
+                "web-server restore completed successfully"
+            );
+            log.say(format!(
+                "Restore completed successfully ({} streamed into {})",
+                size(result.bytes_restored),
+                job.data_dir
+            ))
+            .await;
+        }
+        Err(e) => log.say(format!("Restore failed: {e}")).await,
+    }
+
+    outcome
+}
+
+/// The restore of the web server's files itself: what [`run_webserver_restore`]
+/// does, with every step said in `log`, the file `log_path`.
+async fn restore_webserver(
+    db: &DatabaseConnection,
+    s3: &S3Service,
+    job: &WebServerRestoreJob,
+    log: &Log<'_>,
+    log_path: &str,
+) -> JobResult<WebServerRestoreResult> {
+    log.say("Restore of the web server started").await;
+    log.say(format!("Restoring the file {}", job.s3_key)).await;
+
+    // 1. Resolve owning server context
     let server_ctx =
         ServerContext::resolve(db, job.server_id.as_deref()).await.map_err(JobError::Infra)?;
+
+    // 2. Open the download from S3
     let stream = s3.get_object_stream(&job.s3_key).await.map_err(JobError::S3)?;
-    let mut reader = stream.into_async_read();
 
-    let bytes_restored = if let Some(ssh) = server_ctx.ssh() {
-        let quoted = shell_quote(&job.data_dir);
-        let cmd = format!("mkdir -p {quoted} && tar xf - -C {quoted} --exclude monitoring");
-        let (out, bytes) =
-            ssh.execute_command_with_stdin_stream(&cmd, reader).await.map_err(|e| {
-                JobError::RestoreFailed(format!("remote web-server restore failed: {e}"))
-            })?;
-        if out.exit_code != 0 {
-            return Err(JobError::RestoreFailed(format!(
-                "remote web-server restore failed for {} (exit {}): {}",
-                job.data_dir,
-                out.exit_code,
-                out.stderr.trim()
-            )));
-        }
-        bytes
-    } else {
-        let path = std::path::Path::new(&job.data_dir);
-        if !path.is_dir() {
-            tokio::fs::create_dir_all(path)
-                .await
-                .map_err(|e| JobError::Other(format!("failed to create data directory: {e}")))?;
-        }
-
-        let mut child = tokio::process::Command::new("tar")
-            .args(["xf", "-", "-C", &job.data_dir, "--exclude", "monitoring"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|e| JobError::Other(format!("failed to spawn tar extract: {e}")))?;
-
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| JobError::Other("tar extract had no piped stdin".to_owned()))?;
-        let mut stderr_pipe = child.stderr.take();
-
-        let feed = async {
-            use tokio::io::AsyncWriteExt;
-            let copied = tokio::io::copy(&mut reader, &mut stdin).await;
-            let _ = stdin.flush().await;
-            drop(stdin);
-            copied
+    // 3. Stream the archive into `tar` on that server. What `tar` prints and
+    // how far the archive has got are noted as they come, and written to the
+    // log every LOG_INTERVAL while `tar` runs.
+    let said = Arc::new(Mutex::new(Said::default()));
+    let counting = Counting {
+        inner: stream.into_async_read(),
+        streamed: 0,
+        last: None,
+        said: Arc::clone(&said),
+        going: "of the archive streamed into tar so far",
+    };
+    let printed = Arc::new(Mutex::new(Printed::new(Arc::clone(&said))));
+    let quoted = shell_quote(&job.data_dir);
+    let (tar, extracting): (String, Pin<Box<dyn Future<Output = JobResult<Extracted>> + Send>>) =
+        if let Some(ssh) = server_ctx.ssh() {
+            let tar = format!("mkdir -p {quoted} && tar xf - -C {quoted} --exclude monitoring");
+            log.say(format!(
+                "Extracting the archive into {} on a remote server, over SSH",
+                job.data_dir
+            ))
+            .await;
+            let run =
+                extract_over_ssh(Arc::clone(ssh), tar.clone(), counting, Arc::clone(&printed));
+            (tar, Box::pin(run))
+        } else {
+            log.say(format!("Extracting the archive into {} on the local server", job.data_dir))
+                .await;
+            let run = extract_locally(job.data_dir.clone(), counting, Arc::clone(&printed));
+            (format!("tar xf - -C {quoted} --exclude monitoring"), Box::pin(run))
         };
-        let drain_err = async {
-            use tokio::io::AsyncReadExt;
-            let mut buf = Vec::new();
-            if let Some(ref mut err) = stderr_pipe {
-                let _ = err.take(65_536).read_to_end(&mut buf).await;
-            }
-            String::from_utf8_lossy(&buf).into_owned()
-        };
+    log.say(format!("Running {tar}")).await;
 
-        let (copied, stderr) = tokio::join!(feed, drain_err);
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| JobError::Other(format!("tar extract wait failed: {e}")))?;
-
-        if !status.success() {
-            return Err(JobError::RestoreFailed(format!(
-                "web-server restore failed for {}: {}",
-                job.data_dir,
-                stderr.trim()
-            )));
+    let mut waiting = WhileWaiting(tokio::spawn(extracting));
+    let outcome = loop {
+        tokio::select! {
+            // Cancellation safety: `WhileWaiting` aborts the task if this is dropped midway.
+            outcome = &mut waiting.0 => break outcome,
+            // Cancellation safety: a sleep dropped midway only delays the next write.
+            () = tokio::time::sleep(LOG_INTERVAL) => write_said(&said, log_path).await,
         }
-        copied.map_err(|e| {
-            JobError::RestoreFailed(format!("failed to stream web-server backup to tar: {e}"))
-        })?
+    };
+    locked(&printed).finish();
+    write_said(&said, log_path).await;
+    let Extracted { succeeded, ended, bytes, stderr } = match outcome {
+        Ok(Ok(extracted)) => extracted,
+        Ok(Err(e)) => return Err(e),
+        Err(e) => {
+            return Err(JobError::Other(format!("the extraction of the archive ended: {e}")));
+        }
     };
 
-    info!(
-        backup_id = %job.backup_id,
-        bytes = bytes_restored,
-        "web-server restore completed successfully"
-    );
+    if !succeeded {
+        return Err(JobError::RestoreFailed(format!(
+            "web-server restore failed for {} ({}): {}",
+            job.data_dir,
+            ended,
+            stderr.trim()
+        )));
+    }
+    let bytes_restored = bytes.map_err(|e| {
+        JobError::RestoreFailed(format!("failed to stream web-server backup to tar: {e}"))
+    })?;
 
-    Ok(WebServerRestoreResult { backup_id: job.backup_id, s3_key: job.s3_key, bytes_restored })
+    Ok(WebServerRestoreResult {
+        backup_id: job.backup_id.clone(),
+        s3_key: job.s3_key.clone(),
+        bytes_restored,
+    })
+}
+
+/// Stream the archive from `reader` into `tar xf -` in the data directory on
+/// the server `ssh` reaches, running the shell command `cmd`, and note what
+/// it printed. Whether its exit code is good is for the caller to say, so
+/// that the log holds what was printed before it says the restore failed.
+async fn extract_over_ssh<R>(
+    ssh: Arc<SshClient>,
+    cmd: String,
+    reader: R,
+    printed: Arc<Mutex<Printed>>,
+) -> JobResult<Extracted>
+where
+    R: AsyncRead + Unpin + Send,
+{
+    let (out, bytes) = ssh
+        .execute_command_with_stdin_stream_tapping(&cmd, reader, move |chunk| {
+            let text = match chunk {
+                SshChunk::Stdout(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                SshChunk::Stderr(text) => text,
+            };
+            locked(&printed).note(&text);
+        })
+        .await
+        .map_err(|e| JobError::RestoreFailed(format!("remote web-server restore failed: {e}")))?;
+    let exit_code = out.exit_code;
+    Ok(Extracted {
+        succeeded: exit_code == 0,
+        ended: if exit_code < 0 {
+            "without an exit code".to_owned()
+        } else {
+            format!("exit {exit_code}")
+        },
+        bytes: Ok(bytes),
+        stderr: out.stderr,
+    })
+}
+
+/// Stream the archive from `reader` into `tar xf -` in `data_dir` on the
+/// Oxploy host, and note what it printed. Whether its exit code is good is
+/// for the caller to say, as [`extract_over_ssh`] leaves it.
+async fn extract_locally<R>(
+    data_dir: String,
+    mut reader: R,
+    printed: Arc<Mutex<Printed>>,
+) -> JobResult<Extracted>
+where
+    R: AsyncRead + Unpin + Send,
+{
+    let path = std::path::Path::new(&data_dir);
+    if !path.is_dir() {
+        tokio::fs::create_dir_all(path)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to create data directory: {e}")))?;
+    }
+
+    let mut child = tokio::process::Command::new("tar")
+        .args(["xf", "-", "-C", &data_dir, "--exclude", "monitoring"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| JobError::Other(format!("failed to spawn tar extract: {e}")))?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| JobError::Other("tar extract had no piped stdin".to_owned()))?;
+    let mut stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| JobError::Other("tar extract had no piped stderr".to_owned()))?;
+
+    let feed = async {
+        use tokio::io::AsyncWriteExt;
+        let copied = tokio::io::copy(&mut reader, &mut stdin).await;
+        let _ = stdin.flush().await;
+        drop(stdin);
+        copied
+    };
+    let drain_err = async {
+        use tokio::io::AsyncReadExt;
+        let mut kept = Vec::new();
+        let mut buf = [0u8; 8_192];
+        // A stderr that cannot be read any more is left as it got: what `tar`
+        // prints is for the log, not the result.
+        while let Ok(read) = stderr_pipe.read(&mut buf).await {
+            if read == 0 {
+                break;
+            }
+            if kept.len() < 65_536 {
+                kept.extend_from_slice(&buf[..read]);
+            }
+            locked(&printed).note(&String::from_utf8_lossy(&buf[..read]));
+        }
+        String::from_utf8_lossy(&kept).into_owned()
+    };
+
+    let (copied, stderr) = tokio::join!(feed, drain_err);
+    let status =
+        child.wait().await.map_err(|e| JobError::Other(format!("tar extract wait failed: {e}")))?;
+
+    Ok(Extracted {
+        succeeded: status.success(),
+        // The status says `exit status: 0` or `signal: 15 (SIGTERM)`.
+        ended: status.to_string(),
+        bytes: copied,
+        stderr,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1530,6 +1723,7 @@ mod tests {
             data_dir: "/var/lib/oxploy".to_string(),
             server_id: None,
             deployment_id: None,
+            log_path: None,
         };
         let json = serde_json::to_string(&job).expect("serialize");
         let deserialized: WebServerRestoreJob = serde_json::from_str(&json).expect("deserialize");

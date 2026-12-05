@@ -387,6 +387,9 @@ pub struct WebServerRestoreJob {
     /// Optional deployment record ID linked to this web-server restore run.
     #[serde(default)]
     pub deployment_id: Option<String>,
+    /// Log file path for streaming restore logs.
+    #[serde(default)]
+    pub log_path: Option<String>,
 }
 
 /// Result of a web-server restore operation.

@@ -66,6 +66,9 @@ pub struct AppState {
     /// daemon-less machines). Kept private so routers cannot bypass
     /// [`ServerContext`] (D-05, EXE-016).
     local_docker: Option<DockerClient>,
+    /// Where DNS provider calls go instead of the Cloudflare API
+    /// (`OXPLOY_DNS_API_BASE`), for a stand-in provider in tests.
+    dns_api_base: Option<String>,
 }
 
 /// Resolve the encryption key from the raw `OXPLOY_DATA_KEY` value.
@@ -122,6 +125,10 @@ impl AppState {
             scheduler: None,
             encryption_key,
             local_docker: None,
+            dns_api_base: std::env::var("OXPLOY_DNS_API_BASE")
+                .ok()
+                .map(|base| base.trim().trim_end_matches('/').to_owned())
+                .filter(|base| !base.is_empty()),
         }
     }
 
@@ -169,6 +176,21 @@ impl AppState {
     /// `server_id` resolution.
     pub fn set_local_docker(&mut self, docker: DockerClient) {
         self.local_docker = Some(docker);
+    }
+
+    /// Override where DNS provider calls go, for a stand-in Cloudflare in
+    /// tests (`OXPLOY_DNS_API_BASE` sets the same for a whole process).
+    pub fn set_dns_api_base(&mut self, base: impl Into<String>) {
+        let base = base.into();
+        self.dns_api_base = Some(base.trim().trim_end_matches('/').to_owned());
+    }
+
+    /// The base URL of the Cloudflare API, or of the stand-in set for tests.
+    #[must_use]
+    pub fn dns_api_base(&self) -> String {
+        self.dns_api_base
+            .clone()
+            .unwrap_or_else(|| "https://api.cloudflare.com/client/v4".to_owned())
     }
 }
 

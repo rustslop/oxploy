@@ -41,6 +41,7 @@ pub mod github;
 pub mod gitlab;
 pub mod health;
 pub mod image_update;
+pub mod managed_dns;
 pub mod monitoring;
 pub mod mount;
 pub mod network;
@@ -619,6 +620,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/domains/traefik-me/generate", post(domain::generate_traefik_me_domain_route))
         // Switch a domain on and off; a disabled one answers 404 (DOM-007).
         .route("/domains/{id}/toggle", post(domain::toggle_domain))
+        // The Cloudflare Domain Connect URL for the record of a host (DNS-007).
+        .route("/domains/{id}/domain-connect", get(managed_dns::domain_connect_url))
         .route(
             "/domains/{id}",
             get(domain::get_domain).patch(domain::update_domain).delete(domain::delete_domain),
@@ -639,6 +642,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             post(dns_provider::test_dns_provider_connection),
         )
         .route("/dns-providers/{id}/zones", get(dns_provider::list_dns_zones))
+        // The zones a provider's token reaches, and the records Oxploy made in
+        // them (DNS-006, DNS-003; P09.S08).
+        .route("/dns-providers/{id}/sync-zones", post(managed_dns::sync_dns_zones))
+        .route("/dns-providers/{id}/managed-dns", get(managed_dns::get_managed_dns))
+        .route("/dns-providers/{id}/records/{record_id}", patch(managed_dns::update_dns_record))
         .route(
             "/dns-providers/{id}/records",
             get(dns_provider::list_dns_records)

@@ -74,6 +74,7 @@ mod m20261205_000010_add_proxy_type;
 mod m20261205_000011_add_proxy_upgrade_job_kind;
 mod m20261205_000012_add_application_routing_options;
 mod m20261205_000013_add_wildcard_domain;
+mod m20261205_000014_create_managed_dns;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -149,6 +150,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261205_000011_add_proxy_upgrade_job_kind::Migration),
             Box::new(m20261205_000012_add_application_routing_options::Migration),
             Box::new(m20261205_000013_add_wildcard_domain::Migration),
+            Box::new(m20261205_000014_create_managed_dns::Migration),
         ]
     }
 }

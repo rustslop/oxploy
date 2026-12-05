@@ -424,6 +424,9 @@ pub struct ProxyRoute {
     pub extra_middlewares: Vec<String>,
     /// Whether the forward-auth hook applies.
     pub forward_auth: bool,
+    /// Whether the domain is the primary one of its application, to which
+    /// every other domain of it sends its requests (DOM-018).
+    pub primary: bool,
 }
 
 /// One redirect rule, as every proxy renders it: `regex` is matched against
@@ -475,6 +478,23 @@ pub const FORWARD_AUTH_CONTAINER: &str = "oxploy-forward-auth";
 
 /// The port the auth service listens on.
 pub const FORWARD_AUTH_PORT: u16 = 4180;
+
+/// The name the proxy reaches the panel's own container by on the shared
+/// network, which `oxploy setup` attaches it to with this alias (DOM-015).
+pub const PANEL_UPSTREAM: &str = "oxploy-panel";
+
+/// The port the panel listens on inside its container.
+pub const PANEL_PORT: u16 = 3000;
+
+/// The path the panel answers the ask endpoint of on-demand TLS on (DOM-016).
+pub const ON_DEMAND_ASK_PATH: &str = "/api/v1/tls/ask";
+
+/// Where a proxy with on-demand TLS asks whether it may get a certificate for
+/// a host: the panel, as the proxy reaches it on the shared network.
+#[must_use]
+pub fn on_demand_ask_url() -> String {
+    format!("http://{PANEL_UPSTREAM}:{PANEL_PORT}{ON_DEMAND_ASK_PATH}")
+}
 
 /// The image the auth service is made from.
 ///
@@ -604,6 +624,30 @@ pub struct ProxyAppRoutes {
     /// runs one (P09.S04). A route with forward auth and no service is
     /// refused when the routes are rendered.
     pub forward_auth: Option<ProxyForwardAuth>,
+}
+
+impl ProxyAppRoutes {
+    /// The primary route (DOM-018): the domain marked primary. At most one
+    /// domain of an application is, as the API makes one primary by clearing
+    /// the others.
+    #[must_use]
+    pub fn primary(&self) -> Option<&ProxyRoute> {
+        self.routes.iter().find(|r| r.primary)
+    }
+
+    /// Where a request to `route` goes when another domain of the application
+    /// is primary: the primary's own host, over the primary's own scheme, as
+    /// a bare address the proxies append the path and the query to. `None`
+    /// when the route is the primary or shares its host, or when no domain is
+    /// primary.
+    #[must_use]
+    pub fn primary_redirect(&self, route: &ProxyRoute) -> Option<String> {
+        let primary = self.primary()?;
+        (primary.host != route.host).then(|| {
+            let scheme = if primary.https { "https" } else { "http" };
+            format!("{scheme}://{}", primary.host)
+        })
+    }
 }
 
 /// One rendered config file, its path relative to the data dir of the server.

@@ -19,6 +19,11 @@
 //! each host also served over HTTPS as one `redir` with a `301`, which takes
 //! the place of the `308` Caddy would send by itself, and the added prefix is
 //! a `rewrite` after the route's own strip and internal path.
+//!
+//! The primary domain (DOM-018) is served, and every other domain of the
+//! application answers with a `301` to it, path and query kept. A site under
+//! a wildcard host gets its certificates on demand, which the ask endpoint of
+//! the main Caddyfile lets it for known hosts only (DOM-016).
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -92,6 +97,15 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
 
         out.push_str(&address);
         out.push_str(" {\n");
+        // A secondary domain only sends its requests to the primary one.
+        if let Some(target) = routes.primary_redirect(site) {
+            let _ = writeln!(out, "\tredir {target}{{uri}} 301");
+            write_on_demand(&mut out, site);
+            out.push_str("}\n\n");
+            i = end;
+            continue;
+        }
+        write_on_demand(&mut out, site);
         if let Some(target) = routes.options.www_target(&site.host) {
             let scheme = if site.https { "https" } else { "http" };
             let _ = writeln!(out, "\tredir {scheme}://{target}{{uri}} 301");
@@ -113,6 +127,16 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
         out.push_str("# no enabled domain\n");
     }
     Ok(vec![ProxyConfigFile { path: app_route_file(&routes.app_name), content: out.into_bytes() }])
+}
+
+/// On-demand TLS for a site under a wildcard host (DOM-016): Caddy cannot
+/// name the hosts under the wildcard in advance, so it gets each one's
+/// certificate at the handshake, after the ask endpoint of the global options
+/// said the panel knows the name.
+fn write_on_demand(out: &mut String, site: &ProxyRoute) {
+    if site.https && site.host.starts_with("*.") {
+        out.push_str("\ttls {\n\t\ton_demand\n\t}\n");
+    }
 }
 
 /// The plain-HTTP site of a host under the force-HTTPS option: a `301` to

@@ -1908,6 +1908,11 @@ pub struct AssignDomainRequest {
     pub https: Option<bool>,
 }
 
+/// `POST /settings/assign-domain`: move the panel to a domain (DOM-014).
+///
+/// This is the path [`super::panel_domain::set_panel_domain`] takes (DOM-017):
+/// the proxy routes the panel there and at the addresses it answered at
+/// before, and a DNS provider whose zone covers the host gets its record.
 #[instrument(skip_all)]
 pub async fn assign_domain_server(
     auth: AuthUser,
@@ -1915,23 +1920,34 @@ pub async fn assign_domain_server(
     Json(body): Json<AssignDomainRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?
-        .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
-    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
-    active.host = Set(Some(body.host));
-    if let Some(email) = body.lets_encrypt_email {
+    let moved = super::panel_domain::move_panel_domain(
+        &state,
+        super::panel_domain::MovePanelDomainRequest {
+            host: body.host,
+            https: body.https,
+            create_dns_record: true,
+        },
+    )
+    .await?;
+    if let Some(email) = body.lets_encrypt_email
+        && let Some(settings) =
+            oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?
+    {
+        let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel =
+            settings.into();
         active.lets_encrypt_email = Set(Some(email));
+        use sea_orm::ActiveModelTrait;
+        active
+            .update(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
     }
-    if let Some(https) = body.https {
-        active.https = Set(https);
+    let mut answer = serde_json::to_value(&moved)
+        .map_err(|e| ApiError::Internal(format!("failed to serialize the answer: {e}")))?;
+    if let Some(object) = answer.as_object_mut() {
+        object.insert("status".to_owned(), serde_json::Value::String("ok".to_owned()));
     }
-    use sea_orm::ActiveModelTrait;
-    active
-        .update(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
-    Ok(Json(serde_json::json!({"status": "ok"})))
+    Ok(Json(answer))
 }
 
 /// Update the server IP address.

@@ -60,19 +60,27 @@ impl ReverseProxy for CaddyProxy {
 
         // The admin API stays on the container's own loopback: `caddy reload`
         // goes through it after a site file is written, and the port is
-        // never published.
-        let main_caddyfile = caddy_dir.join("Caddyfile");
-        let content = "{\n    admin 127.0.0.1:2019\n}\n\nimport sites/*.caddy\n";
-        match std::fs::read_to_string(&main_caddyfile) {
-            Ok(existing) if !existing.contains("admin off") => {
-                debug!("Caddyfile already exists");
-            }
-            Ok(_) => {
-                atomic_write(&main_caddyfile, content.as_bytes())?;
+        // never published. On-demand TLS asks the panel first (DOM-016).
+        let path = caddy_dir.join("Caddyfile");
+        let ask_url = oxploy_proxy::on_demand_ask_url();
+        let content = main_caddyfile(&ask_url);
+        match std::fs::read_to_string(&path) {
+            Ok(existing) if existing.contains("admin off") => {
+                atomic_write(&path, content.as_bytes())?;
                 info!("rewrote main Caddyfile so the admin API is reachable");
             }
+            Ok(existing) if existing.contains("on_demand_tls") => {
+                debug!("Caddyfile already exists");
+            }
+            Ok(existing) => {
+                // A Caddyfile written before on-demand TLS: it keeps what it
+                // has and gains the ask endpoint, without which Caddy would
+                // get a certificate for any name pointed at the server.
+                atomic_write(&path, with_on_demand(&existing, &ask_url).as_bytes())?;
+                info!("rewrote main Caddyfile so on-demand TLS asks before it gets a certificate");
+            }
             Err(_) => {
-                atomic_write(&main_caddyfile, content.as_bytes())?;
+                atomic_write(&path, content.as_bytes())?;
                 info!("wrote main Caddyfile");
             }
         }
@@ -171,6 +179,36 @@ impl ReverseProxy for CaddyProxy {
     fn probe_command(&self) -> Option<String> {
         Some(routes::PROBE_COMMAND.to_owned())
     }
+}
+
+/// The main Caddyfile Oxploy writes: the admin API on the container's own
+/// loopback, the ask endpoint of on-demand TLS (DOM-016), and the site files.
+#[must_use]
+pub fn main_caddyfile(ask_url: &str) -> String {
+    format!(
+        "{{\n    admin 127.0.0.1:2019\n    on_demand_tls {{\n        ask {ask_url}\n    }}\n}}\n\nimport sites/*.caddy\n"
+    )
+}
+
+/// A Caddyfile that predates on-demand TLS, with the ask endpoint added to
+/// its global options. Everything it had, an admin's edits included, stays.
+#[must_use]
+pub fn with_on_demand(existing: &str, ask_url: &str) -> String {
+    let block = format!("    on_demand_tls {{\n        ask {ask_url}\n    }}\n");
+    if existing.trim_start().starts_with('{')
+        && let Some(end) = existing.lines().position(|line| line.trim() == "}")
+    {
+        let mut out = String::with_capacity(existing.len() + block.len());
+        for (n, line) in existing.lines().enumerate() {
+            if n == end {
+                out.push_str(&block);
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        return out;
+    }
+    format!("{{\n{block}}}\n\n{existing}")
 }
 
 /// Atomic write — temp file + rename, same pattern as traefik crate.

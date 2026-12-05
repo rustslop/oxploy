@@ -60,6 +60,11 @@ pub struct Model {
     /// The domain default URLs of the local host are generated under
     /// (DOM-013, P09.S05); `traefik.me` without one.
     pub wildcard_domain: Option<String>,
+    /// Every address the proxy routes to the panel, its own domain first and
+    /// the addresses it was reached at before after it (DOM-015, DOM-017).
+    /// NULL where none was saved.
+    #[sea_orm(column_name = "panel_domains")]
+    pub panel_domains: Option<Json>,
 }
 
 /// This table relates to no other entity.

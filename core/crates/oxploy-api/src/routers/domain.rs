@@ -21,8 +21,9 @@ use oxploy_domain::cdn::{CdnProvider, detect_cdn};
 use oxploy_domain::dns_check::DnsCheck;
 use oxploy_domain::managed_dns::ManagedDns;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::domain;
 use oxploy_jobs::dns_check::{CertificateDomain, check_domain, domain_server};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -46,6 +47,9 @@ pub struct DomainResponse {
     pub compose_id: Option<String>,
     pub preview_deployment_id: Option<String>,
     pub certificate_type: String,
+    /// Whether the domain is the primary one of its application, to which
+    /// every other domain of it sends its requests (DOM-018).
+    pub is_primary: bool,
     /// True when the change cannot be applied to the live proxy without a
     /// redeploy (compose-owned domains are routed via deploy-time labels).
     pub requires_redeploy: bool,
@@ -81,6 +85,7 @@ impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
             compose_id: m.compose_id.clone(),
             preview_deployment_id: m.preview_deployment_id,
             certificate_type: format!("{:?}", m.certificate_type).to_lowercase(),
+            is_primary: m.is_primary,
             requires_redeploy: m.compose_id.is_some(),
             dns_check: None,
             managed_dns: None,
@@ -493,6 +498,95 @@ pub async fn toggle_domain(
     Ok(Json(response))
 }
 
+/// `POST /domains/{id}/primary`: make a domain the primary one of what it
+/// belongs to, to which every other domain of it sends its requests with a
+/// permanent redirect, path and query kept (DOM-018).
+///
+/// The domain that was primary stops being it: there is at most one. A
+/// disabled domain cannot be primary, as it has no route to send anything
+/// to, and neither can a wildcard host, which stands for many names; both are
+/// refused with `422` and change nothing.
+#[instrument(skip_all)]
+pub async fn set_primary_domain(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<DomainResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Domain)?;
+    let domain = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+    let refused = |field: &str, reason: &str| ApiError::Validation {
+        fields: std::collections::HashMap::from([(field.to_owned(), vec![reason.to_owned()])]),
+    };
+    if !domain.enabled {
+        return Err(refused(
+            "enabled",
+            "a disabled domain has no route: enable this one before making it primary",
+        ));
+    }
+    if domain.host.starts_with("*.") {
+        return Err(refused(
+            "host",
+            "a wildcard host stands for many names and cannot be the one the others send to",
+        ));
+    }
+    // Read before the rows are written, so a lookup that fails changes nothing.
+    let requires_redeploy = change_needs_redeploy(&state.db, &domain).await?;
+
+    let txn = state.db.begin().await?;
+    use sea_orm::sea_query::Expr;
+    let mut others = domain::Entity::update_many()
+        .col_expr(domain::Column::IsPrimary, Expr::value(false))
+        .filter(domain::Column::DomainId.ne(&domain.domain_id));
+    if let Some(app_id) = &domain.application_id {
+        others = others.filter(domain::Column::ApplicationId.eq(app_id));
+    } else if let Some(compose_id) = &domain.compose_id {
+        others = others.filter(domain::Column::ComposeId.eq(compose_id));
+    }
+    others.exec(&txn).await?;
+    let mut active: domain::ActiveModel = domain.into();
+    active.is_primary = Set(true);
+    let domain = active.update(&txn).await?;
+    txn.commit().await?;
+
+    if let Some(app_id) = &domain.application_id {
+        proxy_sync::sync_application_proxy(&state.db, app_id, &state.config.data_dir).await;
+    }
+    let mut response = DomainResponse::from(domain);
+    response.requires_redeploy = requires_redeploy;
+    tracing::info!(host = %response.host, "domain made primary");
+    Ok(Json(response))
+}
+
+/// `DELETE /domains/{id}/primary`: stop sending the other domains of what
+/// this one belongs to here. Each is served again as its own row says.
+#[instrument(skip_all)]
+pub async fn unset_primary_domain(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<DomainResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Domain)?;
+    let domain = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+    if !domain.is_primary {
+        return Ok(Json(DomainResponse::from(domain)));
+    }
+    let requires_redeploy = change_needs_redeploy(&state.db, &domain).await?;
+    let mut active: domain::ActiveModel = domain.into();
+    active.is_primary = Set(false);
+    let domain = active.update(&state.db).await?;
+    if let Some(app_id) = &domain.application_id {
+        proxy_sync::sync_application_proxy(&state.db, app_id, &state.config.data_dir).await;
+    }
+    let mut response = DomainResponse::from(domain);
+    response.requires_redeploy = requires_redeploy;
+    tracing::info!(host = %response.host, "domain no longer primary");
+    Ok(Json(response))
+}
+
 /// Request body for updating a domain (all fields optional).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -845,6 +939,7 @@ mod tests {
             compose_id: None,
             preview_deployment_id: None,
             certificate_type: "letsencrypt".into(),
+            is_primary: false,
             requires_redeploy: false,
             dns_check: None,
             managed_dns: None,

@@ -173,7 +173,7 @@ impl QueueDispatcher {
                         payload.server_id = resolved.server_id;
                     }
                 }
-                Ok(output(Box::pin(backup::run_backup(db, &s3, payload)).await?)?)
+                Ok(output(Box::pin(backup::run_backup(db, &s3, &job.id, payload)).await?)?)
             }
             JobKind::Restore => {
                 let mut payload: RestoreJob = serde_json::from_value(job.payload.clone())

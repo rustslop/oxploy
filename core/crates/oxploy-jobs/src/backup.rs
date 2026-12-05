@@ -22,7 +22,11 @@
 //! A backup of one volume (P08.S02, BAK-009) is a `backup` job of the
 //! `volume` kind, put on the queue by [`enqueue_volume_backup`]. It has no row
 //! in `backup_execution`, which belongs to rows of `backup`: its deployment
-//! names the volume backup it runs.
+//! names the volume backup it runs. It is started by hand, by the cron of the
+//! volume backup and by the catch-up of a missed run, all through
+//! [`queue_volume_backup`] (P08.S08, BAK-027), and what it stops while it
+//! copies the volume is kept in `volume_backup_hold` until it is started again
+//! ([`Stopped`], BAK-028).
 
 #![allow(clippy::cast_sign_loss)]
 
@@ -30,10 +34,10 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use oxploy_infra::databases::{Dump, Engine};
-use oxploy_infra::db::entities::enums::{BackupType, DatabaseType, JobKind};
-use oxploy_infra::db::entities::{backup, backup_execution, volume_backup};
+use oxploy_infra::db::entities::enums::{BackupType, DatabaseType, JobKind, ServiceType};
+use oxploy_infra::db::entities::{backup, backup_execution, volume_backup, volume_backup_hold};
 use oxploy_infra::db::services::core::{
-    create_deployment, create_volume_backup_deployment, find_compose_by_id,
+    create_deployment, create_volume_backup_deployment, find_application_by_id, find_compose_by_id,
     find_service_database_by_id,
 };
 use oxploy_infra::db::services::infra::{
@@ -41,10 +45,13 @@ use oxploy_infra::db::services::infra::{
     find_mariadb_by_id, find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
 };
 use oxploy_infra::docker::{AttachedContainer, AttachedExec, DockerClient, ExecChunk};
+use oxploy_infra::error::InfraError;
 use oxploy_infra::s3::S3Service;
 use oxploy_infra::server::ServerContext;
 use oxploy_infra::ssh::SshChunk;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, NotSet, Set, TransactionTrait};
+use sea_orm::sea_query::OnConflict;
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, NotSet, Set, TransactionTrait};
+use serde::{Deserialize, Serialize};
 use tracing::{info, instrument, warn};
 
 use crate::job::{BackupJob, BackupResult};
@@ -150,6 +157,10 @@ impl Noted {
 /// the WebSocket of deployments streams as it does for a deploy. A job saved
 /// before it named a log writes none.
 ///
+/// `job_id` is the row of the run on the queue: what a backup of one volume
+/// stops is recorded under it (P08.S08), so that it is started again should the
+/// worker die.
+///
 /// `job` is skipped from the tracing span: `BackupJob` derives `Debug` and
 /// carries the decrypted database password — it must never reach the logs.
 #[instrument(skip(db, s3, job), fields(
@@ -161,11 +172,12 @@ impl Noted {
 pub async fn run_backup(
     db: &DatabaseConnection,
     s3: &S3Service,
+    job_id: &str,
     job: BackupJob,
 ) -> JobResult<BackupResult> {
     let path = job.log_path.clone().unwrap_or_default();
     let log = Log::new(path.as_str());
-    let outcome = Box::pin(run(db, s3, &job, &log)).await;
+    let outcome = Box::pin(run(db, job_id, s3, &job, &log)).await;
     match &outcome {
         Ok(result) => {
             log.say(format!(
@@ -183,6 +195,7 @@ pub async fn run_backup(
 /// The backup itself: what [`run_backup`] does, with every step said in `log`.
 async fn run(
     db: &DatabaseConnection,
+    job_id: &str,
     s3: &S3Service,
     job: &BackupJob,
     log: &Log<'_>,
@@ -219,7 +232,8 @@ async fn run(
 
     // 4. Stream the backup directly to S3 without buffering the whole dump
     let size_bytes = if of_a_volume {
-        Box::pin(stream_volume_to_s3(server_ctx.docker(), s3, &s3_key, job, log)).await?
+        Box::pin(stream_volume_to_s3(db, job_id, server_ctx.docker(), s3, &s3_key, job, log))
+            .await?
     } else if job.backup_type == "compose" {
         stream_compose_volumes_to_s3(
             server_ctx.docker(),
@@ -716,6 +730,87 @@ pub async fn enqueue_volume_backup(
     let queued = enqueue_in(&tx, new_job).await?;
     tx.commit().await?;
     Ok(QueuedBackup { job_id: queued.id, deployment_id: deployment.deployment_id, log_path })
+}
+
+/// Whether `name` is a name Docker gives a volume.
+///
+/// It starts with a letter or a digit, and keeps to letters, digits, `_`, `.`
+/// and `-`. The archive and the restore of a volume backup mount the volume by
+/// that name, so a path is not one.
+#[must_use]
+pub fn is_valid_docker_volume_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+}
+
+/// The server the volume of `record` is on: that of the compose or the
+/// application the backup was made for, and the local server when it was made
+/// for neither.
+///
+/// # Errors
+///
+/// Returns [`JobError::NotFound`] when the backup was made for a compose or an
+/// application that is gone, and [`JobError::Database`] when a row cannot be
+/// read.
+#[instrument(skip_all, fields(volume_backup_id = %record.volume_backup_id))]
+pub async fn volume_backup_server(
+    db: &DatabaseConnection,
+    record: &volume_backup::Model,
+) -> JobResult<Option<String>> {
+    if let Some(id) = record.compose_id.as_deref() {
+        return find_compose_by_id(db, id).await?.map(|compose| compose.server_id).ok_or_else(
+            || JobError::NotFound { resource_type: "compose".to_owned(), id: id.to_owned() },
+        );
+    }
+    if let Some(id) = record.application_id.as_deref() {
+        // The page of a compose makes its volume backups with the compose's id as the application, and the type `compose`.
+        let compose = record.service_type == ServiceType::Compose;
+        let server_id = if compose {
+            find_compose_by_id(db, id).await?.map(|row| row.server_id)
+        } else {
+            find_application_by_id(db, id).await?.map(|row| row.server_id)
+        };
+        return server_id.ok_or_else(|| JobError::NotFound {
+            resource_type: if compose { "compose" } else { "application" }.to_owned(),
+            id: id.to_owned(),
+        });
+    }
+    Ok(None)
+}
+
+/// Put on the queue the job that archives the volume of `record`, on the
+/// server of the application or compose the backup was made for.
+///
+/// `POST /volume-backups/{id}/run`, the cron of the volume backup and the
+/// replay of a run the server was off for all come through here, so a volume
+/// backup that runs with nobody starting it is the job a user starts
+/// (BAK-027). A volume name Docker would not give a volume, and a backup made
+/// for a service that is gone, are refused: what the route answers 400 and 404.
+///
+/// # Errors
+///
+/// Returns [`JobError::Other`] when the volume name is not one Docker gives a
+/// volume or the job cannot be put on the queue, [`JobError::NotFound`] when
+/// the application or compose the backup was made for is gone, and
+/// [`JobError::Database`] when a row cannot be read.
+#[instrument(skip_all, fields(volume_backup_id = %record.volume_backup_id))]
+pub async fn queue_volume_backup(
+    db: &DatabaseConnection,
+    data_dir: &str,
+    record: &volume_backup::Model,
+    actor: Actor,
+) -> JobResult<QueuedBackup> {
+    if !is_valid_docker_volume_name(&record.volume_name) {
+        return Err(JobError::Other(format!(
+            "invalid volume name '{}': must start alphanumeric and contain only letters, digits,              '_', '.' or '-'",
+            record.volume_name
+        )));
+    }
+    let server_id = volume_backup_server(db, record).await?;
+    enqueue_volume_backup(db, data_dir, record, server_id, actor).await.map_err(|e| {
+        JobError::Other(format!("the volume backup job could not be put on the queue: {e}"))
+    })
 }
 
 /// The key of the archive of the volume `volume_name` the job uploads now.
@@ -1399,41 +1494,259 @@ const SWARM_STOP_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often the tasks of a Swarm service are looked at while it stops.
 const SWARM_STOP_POLL: Duration = Duration::from_secs(1);
 
-/// What a volume backup stopped so the volume stays as it is while it is
-/// copied, and has to start again after: plain containers it stopped, and
-/// Swarm services it scaled to zero with the replicas each one had.
+/// What a run of a volume backup stopped, and has to start again: plain
+/// containers it stopped, and Swarm services it scaled to zero with the
+/// replicas each one had. A row of `volume_backup_hold` keeps it (P08.S08,
+/// BAK-028).
 ///
-/// A container that was stopped already is in neither: it is left as it was.
-#[derive(Debug, Default)]
-struct Held {
+/// A container that was stopped already is not in it: it is left as it was.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Stopped {
+    /// The containers the run stopped, by id.
     containers: Vec<String>,
-    services: Vec<(String, u64)>,
+    /// The Swarm services the run scaled to zero.
+    services: Vec<ScaledToZero>,
 }
 
-impl Held {
-    fn is_empty(&self) -> bool {
+/// A Swarm service the run scaled to zero, with the replicas it had.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ScaledToZero {
+    name: String,
+    replicas: u64,
+}
+
+impl Stopped {
+    /// Whether nothing is left to start again.
+    pub(crate) fn is_empty(&self) -> bool {
         self.containers.is_empty() && self.services.is_empty()
+    }
+
+    /// What it names, for the log.
+    fn counts(&self) -> String {
+        format!(
+            "{} container(s) and {} Swarm service(s)",
+            self.containers.len(),
+            self.services.len()
+        )
     }
 }
 
+/// The record, in `volume_backup_hold`, of what the run `job_id` of a volume
+/// backup stopped on the server `server_id`.
+///
+/// The record is written before each stop and changed as each is started
+/// again, so that it always names exactly what is stopped and has to come back.
+/// A worker that dies on the way leaves it behind, and
+/// [`recovery::let_go_of_unheld_volumes`](crate::recovery::let_go_of_unheld_volumes)
+/// starts again what it names once no worker holds the run. A run that comes
+/// back, because its worker let go of it at a shutdown, opens the record its
+/// last attempt left, and starts again what it names with its own.
+///
+/// Writing it before the stop is what makes a dead worker harmless: a run that
+/// dies between the two has named a container it did not stop, and starting a
+/// container that runs changes nothing.
+struct VolumeHold<'a> {
+    db: &'a DatabaseConnection,
+    job_id: &'a str,
+    server_id: Option<String>,
+    stopped: Stopped,
+}
+
+impl<'a> VolumeHold<'a> {
+    /// The record of the run `job_id`: what an earlier attempt of it left
+    /// stopped, or nothing.
+    async fn open(
+        db: &'a DatabaseConnection,
+        job_id: &'a str,
+        server_id: Option<&str>,
+        log: &Log<'_>,
+    ) -> JobResult<Self> {
+        let stopped =
+            match volume_backup_hold::Entity::find_by_id(job_id.to_owned()).one(db).await? {
+                Some(hold) => from_stopped(hold.stopped)?,
+                None => Stopped::default(),
+            };
+        if !stopped.is_empty() {
+            log.say(format!(
+                "An earlier attempt of this backup left {} stopped; they are started again after \
+                 this copy",
+                stopped.counts()
+            ))
+            .await;
+        }
+        Ok(Self {
+            db,
+            job_id,
+            server_id: server_id.filter(|id| !id.is_empty()).map(str::to_owned),
+            stopped,
+        })
+    }
+
+    /// Write the record as it is now.
+    async fn write(&self) -> JobResult<()> {
+        let stopped = serde_json::to_value(&self.stopped).map_err(|e| {
+            JobError::Other(format!(
+                "what this run of a volume backup stopped could not be written: {e}"
+            ))
+        })?;
+        volume_backup_hold::Entity::insert(volume_backup_hold::ActiveModel {
+            job_id: Set(self.job_id.to_owned()),
+            server_id: Set(self.server_id.clone()),
+            stopped: Set(stopped),
+            held_at: NotSet,
+        })
+        .on_conflict(
+            OnConflict::columns([volume_backup_hold::Column::JobId])
+                .update_columns([volume_backup_hold::Column::Stopped])
+                .to_owned(),
+        )
+        .exec(self.db)
+        .await?;
+        Ok(())
+    }
+
+    /// Take the record away once what it named was seen to: the row goes when
+    /// nothing is left to start again, and keeps what is left otherwise.
+    async fn settle(&self) -> JobResult<()> {
+        if self.stopped.is_empty() {
+            volume_backup_hold::Entity::delete_by_id(self.job_id.to_owned()).exec(self.db).await?;
+            return Ok(());
+        }
+        self.write().await
+    }
+
+    /// Stop the container `id`. The record names it first, so that a worker
+    /// that dies on the way leaves it named.
+    async fn stop_container(&mut self, docker: &DockerClient, id: &str) -> JobResult<()> {
+        self.stopped.containers.push(id.to_owned());
+        self.write().await?;
+        docker
+            .stop_container(id, Some(STOP_TIMEOUT_SECS))
+            .await
+            .map_err(|e| JobError::Other(format!("failed to stop the container {id}: {e}")))
+    }
+
+    /// Scale the Swarm service `name` to zero. The record names it first with
+    /// the replicas it has, so that it comes back to them.
+    async fn scale_to_zero(
+        &mut self,
+        docker: &DockerClient,
+        name: &str,
+        volume_name: &str,
+        log: &Log<'_>,
+    ) -> JobResult<()> {
+        let replicas = service_replicas(docker, name).await?;
+        self.stopped.services.push(ScaledToZero { name: name.to_owned(), replicas });
+        self.write().await?;
+        log.say(format!(
+            "Scaling the Swarm service {name}, which uses the volume {volume_name}, from {replicas} to 0 replicas"
+        ))
+        .await;
+        docker.scale_service(name, 0).await.map_err(|e| {
+            JobError::Other(format!("failed to scale the Swarm service {name} to 0 replicas: {e}"))
+        })
+    }
+}
+
+/// What a row of `volume_backup_hold` keeps, read back.
+pub(crate) fn from_stopped(stopped: serde_json::Value) -> JobResult<Stopped> {
+    serde_json::from_value(stopped).map_err(|e| {
+        JobError::Other(format!("what a run of a volume backup stopped could not be read: {e}"))
+    })
+}
+
+/// Whether Docker says that what a run stopped is gone, so that there is
+/// nothing left to start again.
+fn is_gone(error: &InfraError) -> bool {
+    matches!(
+        error,
+        InfraError::Docker(bollard::errors::Error::DockerResponseServerError {
+            status_code: 404,
+            ..
+        })
+    )
+}
+
+/// Start again what `stopped` names, on `docker`: each container, then each
+/// Swarm service at the replicas it had, the last scaled down first. Every one
+/// is tried, and each leaves `stopped` as it is started again, so that what is
+/// left names what still has to be. The errors say which could not be started
+/// again.
+///
+/// A container or a service that is gone since the run stopped it has nothing
+/// left to start, and leaves too.
+pub(crate) async fn start_again(
+    docker: &DockerClient,
+    stopped: &mut Stopped,
+    log: &Log<'_>,
+) -> Vec<String> {
+    let mut failed = Vec::new();
+    let containers = std::mem::take(&mut stopped.containers);
+    for id in containers {
+        log.say(format!("Starting the container {id} again")).await;
+        match docker.start_container_by_name(&id).await {
+            Ok(()) => {}
+            Err(e) if is_gone(&e) => {
+                log.say(format!("The container {id} is gone, so there was nothing to start again"))
+                    .await;
+            }
+            Err(e) => {
+                warn!(container = %id, error = %e, "the container a volume backup stopped could not be started again");
+                log.say(format!("The container {id} could not be started again: {e}")).await;
+                failed.push(format!("the container {id} was not started again: {e}"));
+                stopped.containers.push(id);
+            }
+        }
+    }
+    let services = std::mem::take(&mut stopped.services);
+    let last_first: Vec<ScaledToZero> = services.into_iter().rev().collect();
+    for scaled in last_first {
+        let ScaledToZero { name, replicas } = scaled;
+        log.say(format!("Scaling the Swarm service {name} back to {replicas} replicas")).await;
+        match docker.scale_service(&name, replicas).await {
+            Ok(()) => {}
+            Err(e) if is_gone(&e) => {
+                log.say(format!(
+                    "The Swarm service {name} is gone, so there was nothing to scale back"
+                ))
+                .await;
+            }
+            Err(e) => {
+                warn!(service = %name, error = %e, "the Swarm service a volume backup stopped could not be scaled back");
+                log.say(format!(
+                    "The Swarm service {name} could not be scaled back to {replicas} replicas: {e}"
+                ))
+                .await;
+                failed.push(format!(
+                    "the Swarm service {name} was not scaled back to {replicas} replicas: {e}"
+                ));
+                stopped.services.push(ScaledToZero { name, replicas });
+            }
+        }
+    }
+    // What is left goes back in the order it was scaled down in.
+    stopped.services.reverse();
+    failed
+}
+
 /// Stop what runs on the volume `volume_name` on `docker`, so the volume does
-/// not change while it is copied.
+/// not change while it is copied, and record each stop in `hold`.
 ///
 /// Every container that mounts the volume and is running is stopped. A task of
 /// a Swarm service is not stopped on its own, because Swarm would start a new
 /// one at once: its service is scaled to zero instead. When one of them cannot
 /// be stopped, the ones stopped before it are started again, and the error is
 /// returned with nothing held.
-#[instrument(skip(docker, log), fields(volume_name = %volume_name))]
+#[instrument(skip_all, fields(volume_name = %volume_name))]
 async fn hold_volume_still(
+    hold: &mut VolumeHold<'_>,
     docker: &DockerClient,
     volume_name: &str,
     log: &Log<'_>,
-) -> JobResult<Held> {
+) -> JobResult<()> {
     let users = docker.list_containers_using_volume(volume_name).await.map_err(|e| {
         JobError::Other(format!("failed to list what uses the volume {volume_name}: {e}"))
     })?;
-    let mut held = Held::default();
     let mut services = Vec::new();
     for id in users {
         let info = match docker.inspect_container(&id).await {
@@ -1444,8 +1757,8 @@ async fn hold_volume_still(
             )) => continue,
             Err(e) => {
                 return Err(hold_failed(
+                    hold,
                     docker,
-                    &held,
                     log,
                     format!("failed to look at the container {id}: {e}"),
                 )
@@ -1471,49 +1784,33 @@ async fn hold_volume_still(
                     "Stopping the container {id}, which uses the volume {volume_name}"
                 ))
                 .await;
-                if let Err(e) = docker.stop_container(&id, Some(STOP_TIMEOUT_SECS)).await {
+                if let Err(e) = hold.stop_container(docker, &id).await {
                     return Err(hold_failed(
+                        hold,
                         docker,
-                        &held,
                         log,
                         format!("failed to stop the container {id}: {e}"),
                     )
                     .await);
                 }
-                held.containers.push(id);
             }
         }
     }
     for service in services {
-        let replicas = match service_replicas(docker, &service).await {
-            Ok(replicas) => replicas,
-            Err(e) => return Err(hold_failed(docker, &held, log, e.to_string()).await),
-        };
-        log.say(format!(
-            "Scaling the Swarm service {service}, which uses the volume {volume_name}, from {replicas} to 0 replicas"
-        ))
-        .await;
-        if let Err(e) = docker.scale_service(&service, 0).await {
-            return Err(hold_failed(
-                docker,
-                &held,
-                log,
-                format!("failed to scale the Swarm service {service} to 0 replicas: {e}"),
-            )
-            .await);
+        if let Err(e) = hold.scale_to_zero(docker, &service, volume_name, log).await {
+            return Err(hold_failed(hold, docker, log, e.to_string()).await);
         }
-        held.services.push((service.clone(), replicas));
         if let Err(e) = wait_for_service_stopped(docker, &service).await {
-            return Err(hold_failed(docker, &held, log, e.to_string()).await);
+            return Err(hold_failed(hold, docker, log, e.to_string()).await);
         }
     }
-    if held.is_empty() {
+    if hold.stopped.is_empty() {
         log.say(format!(
             "Nothing that uses the volume {volume_name} is running, so nothing was stopped"
         ))
         .await;
     }
-    Ok(held)
+    Ok(())
 }
 
 /// The replicas of the Swarm service `service`, which has to be a replicated
@@ -1564,33 +1861,20 @@ async fn wait_for_service_stopped(docker: &DockerClient, service: &str) -> JobRe
     }
 }
 
-/// Start again what `held` stopped, after the volume was copied, however the
-/// copy went. Every one of them is tried; the error names each one that could
-/// not be started.
-#[instrument(skip(docker, held, log))]
-async fn let_go_of_volume(docker: &DockerClient, held: &Held, log: &Log<'_>) -> JobResult<()> {
-    let mut failed = Vec::new();
-    for id in &held.containers {
-        log.say(format!("Starting the container {id} again")).await;
-        if let Err(e) = docker.start_container_by_name(id).await {
-            warn!(container = %id, error = %e, "the container a volume backup stopped could not be started again");
-            log.say(format!("The container {id} could not be started again: {e}")).await;
-            failed.push(format!("the container {id} was not started again: {e}"));
-        }
-    }
-    for (service, replicas) in held.services.iter().rev() {
-        log.say(format!("Scaling the Swarm service {service} back to {replicas} replicas")).await;
-        if let Err(e) = docker.scale_service(service, *replicas).await {
-            warn!(service = %service, error = %e, "the Swarm service a volume backup stopped could not be scaled back");
-            log.say(format!(
-                "The Swarm service {service} could not be scaled back to {replicas} replicas: {e}"
-            ))
-            .await;
-            failed.push(format!(
-                "the Swarm service {service} was not scaled back to {replicas} replicas: {e}"
-            ));
-        }
-    }
+/// Start again what the run stopped, after the volume was copied, however the
+/// copy went, and take the record of it away. What could not be started again
+/// stays in the record, so that the sweeper
+/// ([`recovery::let_go_of_unheld_volumes`](crate::recovery::let_go_of_unheld_volumes))
+/// tries again once no worker holds the run. Every one is tried; the error
+/// names each one that could not be started.
+#[instrument(skip_all)]
+async fn let_go_of_volume(
+    hold: &mut VolumeHold<'_>,
+    docker: &DockerClient,
+    log: &Log<'_>,
+) -> JobResult<()> {
+    let failed = start_again(docker, &mut hold.stopped, log).await;
+    hold.settle().await?;
     if failed.is_empty() {
         Ok(())
     } else {
@@ -1598,11 +1882,17 @@ async fn let_go_of_volume(docker: &DockerClient, held: &Held, log: &Log<'_>) -> 
     }
 }
 
-/// What stopping returns when it fails part-way: `held` is started again, so
-/// the volume is left as it was, and the error says whether that went well.
-async fn hold_failed(docker: &DockerClient, held: &Held, log: &Log<'_>, error: String) -> JobError {
-    if !held.is_empty()
-        && let Err(e) = let_go_of_volume(docker, held, log).await
+/// What stopping returns when it fails part-way: what was stopped is started
+/// again, so the volume is left as it was, and the error says whether that went
+/// well.
+async fn hold_failed(
+    hold: &mut VolumeHold<'_>,
+    docker: &DockerClient,
+    log: &Log<'_>,
+    error: String,
+) -> JobError {
+    if !hold.stopped.is_empty()
+        && let Err(e) = let_go_of_volume(hold, docker, log).await
     {
         return JobError::Other(format!("{error}; and {e}"));
     }
@@ -1610,19 +1900,24 @@ async fn hold_failed(docker: &DockerClient, held: &Held, log: &Log<'_>, error: S
 }
 
 /// Archive the Docker volume `volume_name` on `docker` straight into S3, as
-/// the job of a `volume_backup` row (P08.S02).
+/// the run `job_id` of a `volume_backup` row (P08.S02).
 ///
 /// When the row says so ([`BackupJob::turn_off`]), what runs on the volume is
 /// stopped first and started again after the copy, whether the copy, the
 /// upload or a later step failed: a container that stays off is worse than a
-/// backup that is not made. When it cannot be started again, that is the error
-/// the job fails with, and what became of the copy is said with it.
-#[instrument(skip(docker, s3, job, log), fields(
+/// backup that is not made. Each stop is recorded first in `volume_backup_hold`
+/// (P08.S08), and taken from it as it is started again, so that a worker that
+/// dies mid-copy leaves what it stopped named, and the sweeper starts it again.
+/// When it cannot be started again, that is the error the job fails with, and
+/// what became of the copy is said with it.
+#[instrument(skip_all, fields(
     app_name = %job.app_name,
     volume_name = %job.service_name,
     s3_key = %s3_key,
 ))]
 async fn stream_volume_to_s3(
+    db: &DatabaseConnection,
+    job_id: &str,
     docker: &DockerClient,
     s3: &S3Service,
     s3_key: &str,
@@ -1637,8 +1932,10 @@ async fn stream_volume_to_s3(
         )));
     }
 
-    let held = if job.turn_off {
-        Some(Box::pin(hold_volume_still(docker, volume_name, log)).await?)
+    let mut held = if job.turn_off {
+        let mut hold = VolumeHold::open(db, job_id, job.server_id.as_deref(), log).await?;
+        Box::pin(hold_volume_still(&mut hold, docker, volume_name, log)).await?;
+        Some(hold)
     } else {
         None
     };
@@ -1659,8 +1956,8 @@ async fn stream_volume_to_s3(
         Err(e) => Err(JobError::Other(format!("failed to tar volume {volume_name}: {e}"))),
     };
 
-    if let Some(held) = held
-        && let Err(restarted) = let_go_of_volume(docker, &held, log).await
+    if let Some(held) = held.as_mut()
+        && let Err(restarted) = let_go_of_volume(held, docker, log).await
     {
         return Err(match archived {
             Ok(_) => restarted,

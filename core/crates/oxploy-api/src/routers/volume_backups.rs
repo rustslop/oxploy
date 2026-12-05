@@ -13,6 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::{JobKind, ServiceType};
+use oxploy_infra::db::entities::volume_backup;
 use oxploy_infra::s3::S3Service;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
 use serde::{Deserialize, Serialize};
@@ -154,6 +155,12 @@ fn service_type_of(name: &str) -> ServiceType {
 }
 
 /// Create a new volume backup.
+///
+/// POST /api/v1/volume-backups
+///
+/// The row is made enabled, and its cron is registered with the scheduler at
+/// once (P08.S08): a cron the scheduler cannot read is refused here, as it is
+/// on an update, instead of being kept as one that would never fire.
 #[instrument(skip_all)]
 pub async fn create_volume_backup(
     auth: AuthUser,
@@ -163,6 +170,9 @@ pub async fn create_volume_backup(
     auth.require_permission(Action::Create, ResourceType::VolumeBackup)?;
     body.validate()?;
     let service_type = service_type_of(&body.service_type);
+    if let Err(msg) = oxploy_jobs::scheduler::validate_cron_expression(&body.cron_expression) {
+        return Err(ApiError::BadRequest(msg));
+    }
 
     let item = oxploy_infra::db::services::infra::create_volume_backup(
         &state.db,
@@ -177,6 +187,7 @@ pub async fn create_volume_backup(
         body.application_id,
     )
     .await?;
+    notify_scheduler_of_upsert(&state, &item).await;
     Ok(Json(VolumeBackupResponse::from(item)))
 }
 
@@ -230,7 +241,8 @@ pub struct UpdateVolumeBackupRequest {
 ///
 /// The destination it names after the change has to exist, and a cron
 /// expression has to be one the scheduler reads, as for a database backup
-/// ([`super::backup::update_backup`]).
+/// ([`super::backup::update_backup`]). The scheduler is told of the row, so
+/// its cron follows the change at once (P08.S08).
 #[instrument(skip_all)]
 pub async fn update_volume_backup(
     auth: AuthUser,
@@ -288,7 +300,23 @@ pub async fn update_volume_backup(
         active.keep_latest_count = Set(Some(keep));
     }
     let updated = active.update(&state.db).await?;
+    notify_scheduler_of_upsert(&state, &updated).await;
     Ok(Json(VolumeBackupResponse::from(updated)))
+}
+
+/// Tell the scheduler a volume backup row was created or changed, so that its
+/// cron follows the row. A scheduler that cannot be told is logged: its next
+/// sweep registers the cron from the database.
+async fn notify_scheduler_of_upsert(state: &AppState, record: &volume_backup::Model) {
+    if let Some(ref scheduler) = state.scheduler
+        && let Err(e) = scheduler.upsert_volume_backup_cron(record).await
+    {
+        tracing::warn!(
+            volume_backup_id = %record.volume_backup_id,
+            error = %e,
+            "failed to notify scheduler of volume backup upsert"
+        );
+    }
 }
 
 /// What `POST /api/v1/volume-backups/{id}/run` answers.
@@ -317,6 +345,10 @@ pub struct RunVolumeBackupResponse {
 /// while it is copied and started again after, however the copy went. The job
 /// writes the log of its deployment while it runs, which `log_stream` sends
 /// as it is written, as a deploy's log is.
+///
+/// The cron of the volume backup and the catch-up of a missed run put the same
+/// job on the queue through the same function
+/// ([`oxploy_jobs::backup::queue_volume_backup`], P08.S08).
 #[instrument(skip_all)]
 pub async fn run_volume_backup_manually(
     auth: AuthUser,
@@ -328,17 +360,14 @@ pub async fn run_volume_backup_manually(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("volume_backup {id} not found")))?;
     check_volume_name(&backup.volume_name)?;
-    let server_id = server_of(&state, &backup).await?;
-
-    let queued = oxploy_jobs::backup::enqueue_volume_backup(
+    let queued = oxploy_jobs::backup::queue_volume_backup(
         &state.db,
         &state.config.data_dir,
         &backup,
-        server_id,
         crate::routers::actor_of(&auth),
     )
     .await
-    .map_err(ApiError::from)?;
+    .map_err(job_error)?;
 
     let log_stream = format!("/ws/listen-deployment/{}", queued.deployment_id);
     let message = "volume backup job queued: its log is written while it runs, and log_stream sends each line as it is written".to_owned();
@@ -405,7 +434,8 @@ pub async fn restore_volume_backup_with_logs(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("volume_backup {id} not found")))?;
     check_volume_name(&backup.volume_name)?;
-    let server_id = server_of(&state, &backup).await?;
+    let server_id =
+        oxploy_jobs::backup::volume_backup_server(&state.db, &backup).await.map_err(job_error)?;
     let s3_key = match body.backup_file.filter(|key| !key.is_empty()) {
         Some(key) => key,
         None => newest_archive(&state, &backup).await?,
@@ -462,7 +492,7 @@ pub async fn restore_volume_backup_with_logs(
 /// Refuse a volume name that is not a Docker volume name: the archive and
 /// the restore mount the volume by that name.
 fn check_volume_name(name: &str) -> Result<(), ApiError> {
-    if !super::backup::is_valid_docker_volume_name(name) {
+    if !oxploy_jobs::backup::is_valid_docker_volume_name(name) {
         return Err(ApiError::BadRequest(format!(
             "invalid volume name '{name}': must start alphanumeric and contain only letters, digits, '_', '.' or '-'"
         )));
@@ -470,35 +500,15 @@ fn check_volume_name(name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// The server the volume of `backup` is on: that of the compose or the
-/// application the backup was made for, and the local server when it was made
-/// for neither. One that was made for a service that is gone is an error.
-async fn server_of(
-    state: &AppState,
-    backup: &oxploy_infra::db::entities::volume_backup::Model,
-) -> Result<Option<String>, ApiError> {
-    let gone = |what: &str, id: &str| ApiError::NotFound(format!("{what} {id} not found"));
-    if let Some(id) = backup.compose_id.as_deref() {
-        return oxploy_infra::db::services::core::find_compose_by_id(&state.db, id)
-            .await?
-            .map(|compose| compose.server_id)
-            .ok_or_else(|| gone("compose", id));
+/// What the API answers for an error of the code the routes of a volume backup
+/// share with its job: a service the backup was made for that is gone is 404.
+fn job_error(error: oxploy_jobs::JobError) -> ApiError {
+    match error {
+        oxploy_jobs::JobError::NotFound { resource_type, id } => {
+            ApiError::NotFound(format!("{resource_type} {id} not found"))
+        }
+        other => ApiError::Internal(other.to_string()),
     }
-    if let Some(id) = backup.application_id.as_deref() {
-        // The page of a compose makes its volume backups with the compose's id as the application, and the type `compose`.
-        let compose = backup.service_type == ServiceType::Compose;
-        let found = if compose {
-            oxploy_infra::db::services::core::find_compose_by_id(&state.db, id)
-                .await?
-                .map(|row| row.server_id)
-        } else {
-            oxploy_infra::db::services::core::find_application_by_id(&state.db, id)
-                .await?
-                .map(|row| row.server_id)
-        };
-        return found.ok_or_else(|| gone(if compose { "compose" } else { "application" }, id));
-    }
-    Ok(None)
 }
 
 /// The client of the destination of `backup`.
@@ -553,6 +563,10 @@ async fn newest_archive(
 }
 
 /// Delete a volume backup by ID.
+///
+/// DELETE /api/v1/volume-backups/{id}
+///
+/// Its cron is removed from the scheduler with the row (P08.S08).
 #[instrument(skip_all)]
 pub async fn delete_volume_backup(
     auth: AuthUser,
@@ -563,6 +577,11 @@ pub async fn delete_volume_backup(
     let res = oxploy_infra::db::services::infra::delete_volume_backup(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("volume backup {id} not found")));
+    }
+    if let Some(ref scheduler) = state.scheduler
+        && let Err(e) = scheduler.remove_volume_backup_cron(&id).await
+    {
+        tracing::warn!(volume_backup_id = %id, error = %e, "failed to notify scheduler of volume backup delete");
     }
     Ok(Json(serde_json::json!({"ok": true})))
 }

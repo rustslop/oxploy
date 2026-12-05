@@ -15,7 +15,8 @@
 //!
 //! - a backup is put on the queue once, in the place of the missed run: it is
 //!   the `backup` job its cron would have started, so the server being killed
-//!   during it is found by [`crate::recovery`] (JOB-023);
+//!   during it is found by [`crate::recovery`] (JOB-023). A volume backup is
+//!   too: the job its route of run now starts (P08.S08, BAK-027);
 //! - anything else is not run again: a command scheduled for 03:00 may not
 //!   mean the same at 09:00. The channels are told of the missed run instead.
 //!
@@ -72,13 +73,22 @@ pub enum CronEntry {
         /// The server the cleanup runs on: `local` or a server id.
         server_id: String,
     },
+    /// A row of `volume_backup`.
+    VolumeBackup {
+        /// The volume backup's id.
+        volume_backup_id: String,
+        /// The expression the cron was registered with.
+        cron: String,
+    },
 }
 
 impl CronEntry {
     /// The expression the cron was registered with.
     fn cron(&self) -> &str {
         match self {
-            Self::Schedule { cron, .. } | Self::Backup { cron, .. } => cron,
+            Self::Schedule { cron, .. }
+            | Self::Backup { cron, .. }
+            | Self::VolumeBackup { cron, .. } => cron,
             Self::Cleanup { .. } => oxploy_domain::constants::CLEANUP_CRON,
         }
     }
@@ -275,6 +285,16 @@ pub async fn catch_up(
                     "a backup was due while the server was off; it is put on the queue once now"
                 );
                 crate::scheduler::fire_backup(db, data_dir, backup_id).await;
+                caught_up.replayed.push(key.clone());
+            }
+            CronEntry::VolumeBackup { volume_backup_id, .. } => {
+                info!(
+                    key = %key,
+                    volume_backup_id = %volume_backup_id,
+                    due = %due.to_rfc3339(),
+                    "a volume backup was due while the server was off; it is put on the queue once now"
+                );
+                crate::scheduler::fire_volume_backup(db, data_dir, volume_backup_id).await;
                 caught_up.replayed.push(key.clone());
             }
             CronEntry::Schedule { name, .. } => {

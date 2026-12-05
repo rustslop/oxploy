@@ -395,6 +395,7 @@ pub async fn create_compose(
     };
 
     let source_type = created_source_type(body.compose_source_type.as_deref())?;
+    let trigger_type = created_trigger_type(body.trigger_type.as_deref())?;
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),
@@ -437,9 +438,7 @@ pub async fn create_compose(
     if let Some(auto_deploy) = body.auto_deploy {
         active.auto_deploy = Set(Some(auto_deploy));
     }
-    if let Some(ref trigger) = body.trigger_type
-        && let Some(parsed) = parse_trigger_type(trigger)
-    {
+    if let Some(parsed) = trigger_type {
         active.trigger_type = Set(Some(parsed));
     }
     if let Some(watch_paths) = body.watch_paths {
@@ -601,6 +600,23 @@ fn parse_trigger_type(value: &str) -> Option<oxploy_infra::db::entities::enums::
     }
 }
 
+fn unknown_trigger_type(value: &str) -> ApiError {
+    ApiError::BadRequest(format!(
+        "unknown trigger type {value:?}: trigger_type must be one of push, tag"
+    ))
+}
+
+fn created_trigger_type(
+    named: Option<&str>,
+) -> Result<Option<oxploy_infra::db::entities::enums::TriggerType>, ApiError> {
+    match named {
+        Some(value) => {
+            parse_trigger_type(value).map(Some).ok_or_else(|| unknown_trigger_type(value))
+        }
+        None => Ok(None),
+    }
+}
+
 /// Update a compose service by ID.
 #[instrument(skip_all)]
 pub async fn update_compose(
@@ -678,8 +694,7 @@ pub async fn update_compose(
         active.auto_deploy = Set(Some(auto_deploy));
     }
     if let Some(ref trigger) = body.trigger_type {
-        let parsed = parse_trigger_type(trigger)
-            .ok_or_else(|| ApiError::BadRequest(format!("unknown trigger type: {trigger}")))?;
+        let parsed = parse_trigger_type(trigger).ok_or_else(|| unknown_trigger_type(trigger))?;
         active.trigger_type = Set(Some(parsed));
     }
     if let Some(watch_paths) = body.watch_paths {

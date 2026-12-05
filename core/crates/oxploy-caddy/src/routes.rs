@@ -97,6 +97,7 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
         out.push_str("}\n\n");
         i = end;
     }
+    write_disabled_sites(routes, &mut out)?;
     if out.is_empty() {
         // No enabled domain: nothing is served, and nothing is written that
         // Caddy could not load.
@@ -110,6 +111,43 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
 /// `permanent` would send a `308`.
 fn write_force_https_site(out: &mut String, host: &str) {
     let _ = writeln!(out, "http://{host} {{\n\tredir https://{{host}}{{uri}} 301\n}}\n");
+}
+
+/// The sites of the disabled domains (P09.S05), which answer `404`.
+///
+/// An address no site block takes gets no `404` from Caddy by promise, so one
+/// site is written for each address of a disabled host: always the plain-HTTP
+/// one, and the HTTPS one when the domain was served over HTTPS, with the
+/// certificate Caddy already manages for it. An address an enabled route
+/// serves is left to it, under the force-HTTPS option the plain-HTTP address
+/// of a host served over HTTPS is the redirect, and two disabled rows of one
+/// address share one site.
+fn write_disabled_sites(routes: &ProxyAppRoutes, out: &mut String) -> Result<(), ProxyError> {
+    let mut written: Vec<String> = Vec::new();
+    for disabled in &routes.disabled_hosts {
+        if !valid_host(&disabled.host) {
+            return Err(ProxyError::InvalidConfig(format!("invalid host '{}'", disabled.host)));
+        }
+        let served =
+            |https: bool| routes.routes.iter().any(|r| r.host == disabled.host && r.https == https);
+        let redirects_to_https = routes.options.force_https
+            && routes.routes.iter().any(|r| r.host == disabled.host && r.https);
+        let mut addresses = Vec::new();
+        if !served(false) && !redirects_to_https {
+            addresses.push(format!("http://{}", disabled.host));
+        }
+        if disabled.https && !served(true) {
+            addresses.push(disabled.host.clone());
+        }
+        for address in addresses {
+            if written.contains(&address) {
+                continue;
+            }
+            written.push(address.clone());
+            let _ = writeln!(out, "{address} {{\n\trespond 404\n}}\n");
+        }
+    }
+    Ok(())
 }
 
 /// The Caddyfile token for one argument value.
@@ -131,11 +169,17 @@ fn token(value: &str) -> Result<String, ProxyError> {
     Ok(format!("\"{}\"", value.replace('"', "\\\"")))
 }
 
+/// Whether a host is written as it is: letters, digits, `.`, `-`, `_` and
+/// `*` only, so it cannot end the site address early. Which of those make a
+/// hostname is decided before the row is stored (`validate_host`).
+fn valid_host(host: &str) -> bool {
+    host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*'))
+}
+
 /// `example.com` over HTTPS, `http://example.com` over plain HTTP: without
 /// the scheme Caddy would serve the site over HTTPS and redirect HTTP to it.
 fn site_address(route: &ProxyRoute) -> Result<String, ProxyError> {
-    if !route.host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*'))
-    {
+    if !valid_host(&route.host) {
         return Err(ProxyError::InvalidConfig(format!("invalid host '{}'", route.host)));
     }
     Ok(if route.https { route.host.clone() } else { format!("http://{}", route.host) })

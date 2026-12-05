@@ -1321,6 +1321,7 @@ pub async fn create_web_server_settings(
         max_upload_size_mb: Set(crate::upload::DEFAULT_MAX_UPLOAD_SIZE_MB),
         rollback_retention_count: Set(oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT),
         proxy_type: Set(oxploy_domain::constants::DEFAULT_PROXY_TYPE.to_owned()),
+        wildcard_domain: Set(None),
     };
     model.insert(db).await
 }

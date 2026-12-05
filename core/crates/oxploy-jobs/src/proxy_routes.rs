@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use oxploy_caddy::CaddyProxy;
+use oxploy_domain::constants::DEFAULT_WILDCARD_DOMAIN;
 use oxploy_infra::db::entities::{
     application, domain, forward_auth_settings, redirect, security, server,
 };
@@ -18,8 +19,8 @@ use oxploy_infra::error::InfraError;
 use oxploy_infra::server::{ServerContext, is_local_server_id};
 use oxploy_proxy::{
     FORWARD_AUTH_CONTAINER, FORWARD_AUTH_PORT, NoProxy, ProxyAppOptions, ProxyAppRoutes,
-    ProxyAuthUser, ProxyCertificate, ProxyError, ProxyForwardAuth, ProxyRedirect, ProxyRoute,
-    ProxyType, ProxyWwwRedirect, ReverseProxy,
+    ProxyAuthUser, ProxyCertificate, ProxyDisabledHost, ProxyError, ProxyForwardAuth,
+    ProxyRedirect, ProxyRoute, ProxyType, ProxyWwwRedirect, ReverseProxy,
 };
 use oxploy_traefik::TraefikProxy;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
@@ -105,9 +106,45 @@ pub fn app_options(app: &application::Model) -> ProxyAppOptions {
     }
 }
 
+/// The wildcard domain default URLs of a server are generated under
+/// (DOM-013), when it has one.
+///
+/// The local host reads its `web_server_settings` row; a remote server its own
+/// row.
+pub async fn wildcard_domain_for_server(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+) -> Option<String> {
+    let stored = if is_local_server_id(server_id) {
+        find_web_server_settings(db, "default").await.ok().flatten().and_then(|s| s.wildcard_domain)
+    } else {
+        server::Entity::find_by_id(server_id.unwrap_or_default())
+            .one(db)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|s| s.wildcard_domain)
+    };
+    stored.map(|w| w.trim().to_owned()).filter(|w| !w.is_empty())
+}
+
+/// The domain default URLs of a server are generated under: its own wildcard
+/// domain, or `traefik.me` without one (DOM-013).
+pub async fn default_wildcard_for_server(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+) -> String {
+    wildcard_domain_for_server(db, server_id)
+        .await
+        .unwrap_or_else(|| DEFAULT_WILDCARD_DOMAIN.to_owned())
+}
+
 /// Turn the rows of an application into the routes every proxy renders.
 ///
-/// Only an enabled domain becomes a route.
+/// Only an enabled domain becomes a route; a disabled one is listed in
+/// `disabled_hosts`, so the proxy answers `404` on it
+/// instead of leaving it to whatever it does with an address it does not know
+/// (P09.S05).
 #[must_use]
 pub fn routes_from_rows(
     app_name: &str,
@@ -149,6 +186,11 @@ pub fn routes_from_rows(
                 extra_middlewares: parse_middleware_names(d.middlewares.as_ref()),
                 forward_auth: d.forward_auth_enabled,
             })
+            .collect(),
+        disabled_hosts: domains
+            .iter()
+            .filter(|d| !d.enabled)
+            .map(|d| ProxyDisabledHost { host: d.host.clone(), https: d.https })
             .collect(),
         redirects: redirects
             .iter()
@@ -232,6 +274,7 @@ pub fn forward_auth_routes(settings: &forward_auth_settings::Model) -> ProxyAppR
             extra_middlewares: Vec::new(),
             forward_auth: false,
         }],
+        disabled_hosts: Vec::new(),
         redirects: Vec::new(),
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),
@@ -396,6 +439,7 @@ pub fn preview_routes(
             extra_middlewares: Vec::new(),
             forward_auth: false,
         }],
+        disabled_hosts: Vec::new(),
         redirects: Vec::new(),
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),

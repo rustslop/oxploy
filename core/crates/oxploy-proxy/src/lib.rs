@@ -569,6 +569,16 @@ impl ProxyAppOptions {
     }
 }
 
+/// A domain whose row is disabled (P09.S05): the proxy answers `404` on its
+/// addresses instead of routing to the application.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyDisabledHost {
+    /// External hostname.
+    pub host: String,
+    /// Whether the domain is served over HTTPS.
+    pub https: bool,
+}
+
 /// Every route of one application, as every proxy renders it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyAppRoutes {
@@ -580,6 +590,10 @@ pub struct ProxyAppRoutes {
     pub base_port: u16,
     /// Domain rows, only those that are enabled.
     pub routes: Vec<ProxyRoute>,
+    /// The disabled domain rows, which get no route (P09.S05). A proxy that
+    /// does not answer `404` on an address it has no site for, like Caddy,
+    /// writes one for each of these.
+    pub disabled_hosts: Vec<ProxyDisabledHost>,
     /// Redirect rules, attached to every route.
     pub redirects: Vec<ProxyRedirect>,
     /// Basic-auth users. Empty means no basic auth.

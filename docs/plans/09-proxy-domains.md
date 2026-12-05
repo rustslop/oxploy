@@ -47,15 +47,15 @@
 | DOM-002 | Let's Encrypt over HTTP | DC | ✅ | Resolver in generated Traefik config | — |
 | DOM-003 | Wildcard certificates over DNS-01 | DC | ✅ | `core/crates/oxploy-cli/src/setup.rs:109` | — |
 | DOM-004 | Custom certificates | DC | ✅ | `core/crates/oxploy-api/src/routers/certificate.rs:58` | — |
-| DOM-005 | Update a certificate | D | ❌ | Upstream `certificate.update`; no route | P09.S05 |
+| DOM-005 | Update a certificate | D | 🟡 | Implemented in the commit of P09.S05 on 2026-12-05: `PATCH /certificates/{id}` (`update_certificate` in `core/crates/oxploy-api/src/routers/certificate.rs`) takes a new `certificate_chain` and `private_key` together, or a `name` or `auto_renew`, and writes the chain and key into the certificate's directory and its `tls.certificates` dynamic file again on the server it belongs to before the row is, putting the previous files back when the row cannot be; that dynamic file is the certificate's live config, which Traefik watches and reads again. A Caddy server gets the files but serves no uploaded certificate until a domain can name one (PRX-023). Not yet verified: that is the final pass (D-21). | P09.S05 |
 | DOM-006 | Free `traefik.me` domains | D | ✅ | `core/crates/oxploy-api/src/routers/domain.rs:404` | — |
-| DOM-007 | Toggle a domain on and off | D | ❌ | Upstream `domain.toggleEnable`; no route | P09.S05 |
+| DOM-007 | Toggle a domain on and off | D | 🟡 | Implemented in the commit of P09.S05 on 2026-12-05: `POST /domains/{id}/toggle` (`toggle_domain` in `core/crates/oxploy-api/src/routers/domain.rs`) flips `enabled` and rewrites the live routes of the application through its proxy: a disabled domain is left out of the routes and listed in `ProxyAppRoutes::disabled_hosts`, so Traefik has no router for its host and answers 404, and Caddy gets a `respond 404` site on each address of it that no enabled route serves. The answer says `requires_redeploy` for a compose domain or an application on the Standalone runtime, whose labels are written at deploy time and now leave a disabled domain out. Not yet verified: that is the final pass (D-21). | P09.S05 |
 | DOM-008 | Validate DNS points here | DC | 🟡 | `GET /domains/validate` exists; Coolify also warns before deploy | P09.S06 |
 | DOM-009 | CDN detection | D | ✅ | `GET /domains/detect-cdn` | — |
 | DOM-010 | List and manage issued ACME certificates | C | ❌ | Coolify `GetTraefikCertificates`, `DeleteTraefikCertificate` | P09.S07 |
 | DOM-011 | Back up and restore `acme.json` | C | ❌ | Coolify `ListTraefikAcmeBackups`, `RestoreTraefikAcmeBackup` | P09.S07 |
 | DOM-012 | Certificate expiry alerts | C | ❌ | Coolify `SslExpirationNotification` | P09.S07 |
-| DOM-013 | Server wildcard domain for generated URLs | C | ❌ | Coolify `wildcard_domain`; `traefik.me` is the only generator here | P09.S05 |
+| DOM-013 | Server wildcard domain for generated URLs | C | 🟡 | Implemented in the commit of P09.S05 on 2026-12-05: `wildcard_domain` on `server` and on the local host's `web_server_settings` row (`m20261205_000013_add_wildcard_domain`), read and set through `GET` and `PUT /servers/{id}/wildcard-domain` with `local` for the local host, and read by `wildcard_domain_for_server` (`core/crates/oxploy-jobs/src/proxy_routes.rs`). With one, `POST /domains/traefik-me/generate` answers `{name}-{hash}.{wildcard_domain}` and the nginx quickstart `{app}.{wildcard_domain}`; without one both fall back to `traefik.me` (`DEFAULT_WILDCARD_DOMAIN`), as a preview deployment does under the application's own wildcard. A domain generated this way is an ordinary domain row, with its own certificate; nothing asks for a certificate for the wildcard itself. Not yet verified: that is the final pass (D-21). | P09.S05 |
 | DOM-014 | Panel domain and TLS | DC | ✅ | `POST /settings/assign-domain` | — |
 | DOM-015 | `nip.io` address for a panel with no domain | Y | ❌ | `ref/ployer/docs/dashboard-domain.md` | P09.S12 |
 | DOM-016 | On-demand TLS with an ask endpoint | TY | ❌ | `ref/ployer/crates/ployer-api/src/routes/settings.rs`, `ref/temps/crates/temps-domains` | P09.S12 |
@@ -124,6 +124,7 @@
 - **Acceptance:** A disabled domain returns 404 from the proxy, and works again once re-enabled. A replaced certificate is what gets served.
 - **Verify:** `just e2e domain_toggle certificate_update`
 - **Size:** S
+- **Implemented:** 2026-12-05. Verification is deferred to the final pass (D-21). The `domain_toggle` and `certificate_update` scenarios the Verify line names are not in the E2E runner and no form toggles a domain or sets a wildcard domain yet (UI-012, P17.S06); check first that Traefik serves the replaced certificate after its dynamic file is rewritten with the same content, that Caddy loads the `respond 404` sites of a disabled domain, and that `wildcard_domain` is on both `server` and `web_server_settings` after the migration.
 
 ### P09.S06 — DNS pre-checks
 - **Features:** DOM-008

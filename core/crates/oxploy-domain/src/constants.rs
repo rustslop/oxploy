@@ -120,6 +120,11 @@ pub const ARGON2_PARALLELISM: u32 = 1;
 /// host's `web_server_settings.proxy_type`.
 pub const DEFAULT_PROXY_TYPE: &str = "traefik";
 
+/// The domain default URLs are generated under on a server that has no
+/// wildcard domain of its own (DOM-013, P09.S05). Every name under it
+/// resolves, so it needs no DNS record.
+pub const DEFAULT_WILDCARD_DOMAIN: &str = "traefik.me";
+
 #[cfg(test)]
 mod tests {
     use super::*;

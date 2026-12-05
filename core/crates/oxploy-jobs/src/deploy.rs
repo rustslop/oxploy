@@ -1001,11 +1001,14 @@ async fn run_application_deploy_with_contexts(
             // 6. Write the routing config through the proxy of this server
             // (D-08): previews get one router on their subdomain.
             if job.is_preview {
-                let wildcard = app
-                    .preview_wildcard
-                    .clone()
-                    .filter(|w| !w.is_empty())
-                    .unwrap_or_else(|| "traefik.me".to_owned());
+                // The application's own wildcard, else the server's, else
+                // `traefik.me` (DOM-013).
+                let wildcard = match app.preview_wildcard.as_deref().filter(|w| !w.is_empty()) {
+                    Some(own) => own.to_owned(),
+                    None => {
+                        proxy_routes::default_wildcard_for_server(db, server_ctx.server_id()).await
+                    }
+                };
                 let routes = proxy_routes::preview_routes(
                     &job.app_name,
                     &service_name,
@@ -4841,7 +4844,7 @@ fn build_standalone_traefik_labels(
     internal_port: Option<i32>,
     domains: &[oxploy_infra::db::entities::domain::Model],
     is_preview: bool,
-    preview_wildcard: Option<&str>,
+    wildcard: &str,
 ) -> HashMap<String, String> {
     let mut labels = HashMap::new();
     let port = internal_port.unwrap_or(80);
@@ -4851,7 +4854,6 @@ fn build_standalone_traefik_labels(
     labels.insert("traefik.docker.network".to_owned(), primary_network.to_owned());
 
     if is_preview {
-        let wildcard = preview_wildcard.filter(|w| !w.is_empty()).unwrap_or("traefik.me");
         let host = format!("{app_name}.{wildcard}");
         let router = format!("oxploy-{app_name}-preview");
         labels.insert(format!("traefik.http.routers.{router}.rule"), host_rule(&host));
@@ -5390,16 +5392,24 @@ async fn deploy_standalone_container(
     }
     docker.connect_proxy_containers_to_network(primary_network).await;
 
+    // A disabled domain gets no label either (P09.S05, DOM-007).
     let domains = if job.is_preview {
         Vec::new()
     } else {
         match find_domains_by_application(db, &job.application_id).await {
-            Ok(d) => d,
+            Ok(d) => d.into_iter().filter(|d| d.enabled).collect(),
             Err(e) => {
                 warn!(error = %e, "failed to load domains for standalone app, using fallback router");
                 Vec::new()
             }
         }
+    };
+
+    // The application's own wildcard, else the server's, else `traefik.me`
+    // (DOM-013).
+    let wildcard = match app.preview_wildcard.as_deref().filter(|w| !w.is_empty()) {
+        Some(own) => own.to_owned(),
+        None => proxy_routes::default_wildcard_for_server(db, server_ctx.server_id()).await,
     };
 
     let traefik_labels = build_standalone_traefik_labels(
@@ -5408,7 +5418,7 @@ async fn deploy_standalone_container(
         internal_port,
         &domains,
         job.is_preview,
-        app.preview_wildcard.as_deref(),
+        &wildcard,
     );
 
     let allow_privileged = load_allow_privileged_container_options(db).await;

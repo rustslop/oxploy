@@ -403,6 +403,7 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
         runtime_target: Set("swarm".to_string()),
         sysbox_installed: Set(false),
         proxy_type: Set("traefik".to_string()),
+        wildcard_domain: Set(None),
     };
     srv.insert(&state.db).await.unwrap();
 }

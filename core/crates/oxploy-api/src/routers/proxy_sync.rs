@@ -379,6 +379,76 @@ pub async fn store_server_proxy_type(
     Ok(())
 }
 
+/// Store the wildcard domain of a server (DOM-013, P09.S05).
+///
+/// The local host keeps it in its settings row, a remote server in its own
+/// row. `None` removes it, and the server falls back to `traefik.me`.
+pub async fn store_server_wildcard_domain(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    wildcard_domain: Option<&str>,
+) -> Result<(), ApiError> {
+    use sea_orm::{ActiveModelTrait, Set};
+    if oxploy_infra::server::is_local_server_id(server_id) {
+        let existing =
+            oxploy_infra::db::services::core::find_web_server_settings(db, "default").await?;
+        let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel =
+            match existing {
+                Some(model) => model.into(),
+                None => oxploy_infra::db::entities::web_server_settings::ActiveModel {
+                    id: Set("default".to_owned()),
+                    ..Default::default()
+                },
+            };
+        active.wildcard_domain = Set(wildcard_domain.map(str::to_owned));
+        active
+            .update(db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to store the wildcard domain: {e}")))?;
+        return Ok(());
+    }
+    let id = server_id.unwrap_or_default();
+    let existing = oxploy_infra::db::services::core::find_server_by_id(db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    let mut active: oxploy_infra::db::entities::server::ActiveModel = existing.into();
+    active.wildcard_domain = Set(wildcard_domain.map(str::to_owned));
+    oxploy_infra::db::services::core::update_server(db, active)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to store the wildcard domain: {e}")))?;
+    Ok(())
+}
+
+/// Check the wildcard domain of a server as an admin enters it (DOM-013).
+///
+/// It is returned as it is stored: the bare domain, without the `*.` a
+/// wildcard record is written with. An empty value removes the domain.
+///
+/// # Errors
+///
+/// [`ApiError::Validation`] for a value that is not a hostname.
+pub fn parse_wildcard_domain(raw: &str) -> Result<Option<String>, ApiError> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let bare = value.strip_prefix("*.").unwrap_or(value);
+    let invalid = |reason: String| ApiError::Validation {
+        fields: HashMap::from([(
+            "wildcard_domain".to_owned(),
+            vec![format!(
+                "{reason}: it is a domain such as example.com, under which every generated URL is a subdomain"
+            )],
+        )]),
+    };
+    // An address is no domain: nothing can be a subdomain of `1.2.3.4`.
+    let is_address = bare.split('.').all(|label| label.chars().all(|c| c.is_ascii_digit()));
+    if validate_host(bare).is_err() || is_address {
+        return Err(invalid(format!("'{value}' is not a domain")));
+    }
+    Ok(Some(bare.to_ascii_lowercase()))
+}
+
 /// Rewrite the routing config of every application of a server through its
 /// new proxy, after the files of the old one are gone.
 ///
@@ -595,27 +665,7 @@ pub async fn write_certificate_files(
     private_key: &str,
     data_dir: &str,
 ) -> Result<PathBuf, ApiError> {
-    if certificate_chain.trim().is_empty() || private_key.trim().is_empty() {
-        return Err(ApiError::BadRequest("certificate_chain and private_key are required".into()));
-    }
-    // J-33 fix (run 6): real PEM validation — every block must have a
-    // matching END line and a base64 body that actually decodes. A substring
-    // `contains("BEGIN CERTIFICATE")` accepted truncated chains (cut
-    // mid-base64, no END line) and wrote a corrupt chain Traefik could not
-    // load.
-    if !validate_pem_blocks(certificate_chain, &["CERTIFICATE"]) {
-        return Err(ApiError::BadRequest(
-            "certificateChain does not look like a PEM certificate chain (expected complete, base64-decodable CERTIFICATE blocks)".into(),
-        ));
-    }
-    if !validate_pem_blocks(
-        private_key,
-        &["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY"],
-    ) {
-        return Err(ApiError::BadRequest(
-            "private_key does not look like a PEM private key (expected a complete, base64-decodable KEY block)".into(),
-        ));
-    }
+    validate_certificate_pem(certificate_chain, private_key)?;
 
     let dir = traefik_certificates_dir(data_dir).join(cert_id);
     let chain_path = dir.join("chain.crt");
@@ -650,6 +700,34 @@ pub async fn write_certificate_files(
     write_res?;
 
     Ok(dir)
+}
+
+/// Refuse a certificate chain or a private key that is not complete PEM,
+/// before anything is written (J-33, run 6): every block must have a matching
+/// END line and a base64 body that actually decodes. A substring
+/// `contains("BEGIN CERTIFICATE")` accepted truncated chains (cut mid-base64,
+/// no END line) and wrote a corrupt chain Traefik could not load.
+pub(crate) fn validate_certificate_pem(
+    certificate_chain: &str,
+    private_key: &str,
+) -> Result<(), ApiError> {
+    if certificate_chain.trim().is_empty() || private_key.trim().is_empty() {
+        return Err(ApiError::BadRequest("certificate_chain and private_key are required".into()));
+    }
+    if !validate_pem_blocks(certificate_chain, &["CERTIFICATE"]) {
+        return Err(ApiError::BadRequest(
+            "certificateChain does not look like a PEM certificate chain (expected complete, base64-decodable CERTIFICATE blocks)".into(),
+        ));
+    }
+    if !validate_pem_blocks(
+        private_key,
+        &["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY"],
+    ) {
+        return Err(ApiError::BadRequest(
+            "private_key does not look like a PEM private key (expected a complete, base64-decodable KEY block)".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Validate a PEM document against a set of acceptable block labels

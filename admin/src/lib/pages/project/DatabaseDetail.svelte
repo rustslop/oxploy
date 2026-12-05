@@ -40,6 +40,7 @@
 		backupApi,
 		type DatabaseService,
 		type DatabaseServiceType,
+		type DatabaseInitScript,
 		type Backup,
 	} from "$lib/api/client";
 
@@ -114,10 +115,18 @@
 	let advArgs = $state("");
 	let advMemoryLimit = $state("");
 	let advDescription = $state("");
+	// The engines whose image reads a config file, runs init scripts, or can be flushed.
+	const HAS_CONFIG = $derived(["postgres", "mysql", "mariadb", "mongo", "redis"].includes(dbType));
+	const HAS_INIT_SCRIPTS = $derived(["postgres", "mysql", "mariadb", "mongo"].includes(dbType));
+	const CAN_FLUSH = $derived(dbType === "redis");
+	let advConfig = $state("");
+	let advInitScripts = $state<DatabaseInitScript[]>([]);
 	$effect(() => {
 		if (db) {
 			advImage = db.docker_image || "";
 			advDescription = db.description || "";
+			advConfig = db.config ?? "";
+			advInitScripts = (db.init_scripts ?? []).map((script) => ({ ...script }));
 		}
 	});
 	const updateMut = useMutation(
@@ -127,6 +136,9 @@
 				command: advCommand.trim() || undefined,
 				// LibSQL has no stored args, and the API rejects unknown fields.
 				args: dbType !== "libsql" && advArgs.trim() ? advArgs.trim().split(/\s+/) : undefined,
+				// A blank config and an empty list put the engine's own back.
+				config: HAS_CONFIG ? advConfig : undefined,
+				init_scripts: HAS_INIT_SCRIPTS ? advInitScripts : undefined,
 				memory_limit: advMemoryLimit.trim() || undefined,
 				description: advDescription.trim() || undefined,
 			}),
@@ -140,6 +152,15 @@
 		(_v: void) => api.rebuild(serviceId),
 		{ onSuccess: () => dbQuery.refetch() },
 	);
+
+	let showFlushDialog = $state(false);
+	let flushConfirmInput = $state("");
+	const flushMut = useMutation((_v: void) => api.flush(serviceId), {
+		onSuccess: () => {
+			showFlushDialog = false;
+			dbQuery.refetch();
+		},
+	});
 
 	function statusColor(status: string): string {
 		switch (status) {
@@ -446,13 +467,70 @@
 						<Input id="db-adv-image" placeholder="postgres:16" bind:value={advImage} />
 					</div>
 					<div class="grid gap-2">
-						<Label for="db-adv-command">Command <span class="text-muted-foreground text-xs">(entrypoint override)</span></Label>
+						<Label for="db-adv-command">Command <span class="text-muted-foreground text-xs">(replaces the image's default command)</span></Label>
 						<Input id="db-adv-command" placeholder="postgres" bind:value={advCommand} />
 					</div>
 					<div class="grid gap-2">
-						<Label for="db-adv-args">Args <span class="text-muted-foreground text-xs">(space-separated)</span></Label>
+						<Label for="db-adv-args">Args <span class="text-muted-foreground text-xs">(space-separated, after the command)</span></Label>
 						<Input id="db-adv-args" placeholder="-c shared_buffers=256MB" bind:value={advArgs} />
 					</div>
+					{#if HAS_CONFIG}
+						<div class="grid gap-2">
+							<Label for="db-adv-config">Custom config</Label>
+							<Textarea
+								id="db-adv-config"
+								placeholder={dbType === "postgres" ? "max_connections = 200" : ""}
+								rows={8}
+								class="font-mono text-sm"
+								bind:value={advConfig}
+							/>
+							<p class="text-xs text-muted-foreground">
+								The engine reads this file at every start. Blank uses its own defaults. Redeploy to apply.
+							</p>
+						</div>
+					{/if}
+					{#if HAS_INIT_SCRIPTS}
+						<div class="grid gap-2">
+							<Label>Init scripts</Label>
+							<p class="text-xs text-muted-foreground">
+								Init scripts run on the first start only, while the data directory is empty. A database that
+								has started once never runs them again, so a script added here runs only when a new
+								database is first deployed.
+							</p>
+							{#each advInitScripts as script, i (i)}
+								<div class="grid gap-2 rounded-lg border p-3">
+									<Input placeholder="01-init.sql" bind:value={script.filename} />
+									<Textarea placeholder="CREATE TABLE ..." rows={5} class="font-mono text-sm" bind:value={script.content} />
+									<div>
+										<Button variant="ghost" size="sm" onclick={() => advInitScripts.splice(i, 1)}>
+											<Trash2 class="mr-1 size-3" /> Remove
+										</Button>
+									</div>
+								</div>
+							{/each}
+							<Button variant="outline" size="sm" onclick={() => advInitScripts.push({ filename: "", content: "" })}>
+								<Plus class="mr-1 size-3" /> Add script
+							</Button>
+						</div>
+					{/if}
+					{#if CAN_FLUSH}
+						<div class="grid gap-2">
+							<Label>Flush</Label>
+							<p class="text-xs text-muted-foreground">Removes every key of the database. This cannot be undone.</p>
+							<div>
+								<Button
+									variant="destructive"
+									size="sm"
+									onclick={() => {
+										showFlushDialog = true;
+										flushConfirmInput = "";
+									}}
+								>
+									Flush database
+								</Button>
+							</div>
+						</div>
+					{/if}
 					<div class="grid gap-2">
 						<Label for="db-adv-memory">Memory Limit <span class="text-muted-foreground text-xs">(Docker format, e.g. 512m)</span></Label>
 						<Input id="db-adv-memory" placeholder="512m" bind:value={advMemoryLimit} />
@@ -581,6 +659,32 @@
 			<Button variant="outline" onclick={() => { showDeleteBackup = false; backupToDelete = null; }}>Cancel</Button>
 			<Button variant="destructive" onclick={() => backupToDelete && deleteBackupMut.mutate(backupToDelete.id)} disabled={deleteBackupMut.isPending}>
 				{deleteBackupMut.isPending ? "Deleting..." : "Delete"}
+			</Button>
+		</DialogFooter>
+	</DialogContent>
+</Dialog>
+
+<!-- Flush Dialog -->
+<Dialog bind:open={showFlushDialog}>
+	<DialogContent class="sm:max-w-md">
+		<DialogHeader>
+			<DialogTitle>Flush {DB_LABELS[dbType].name}</DialogTitle>
+			<DialogDescription>
+				This removes every key in <strong>{db?.name}</strong>. It cannot be undone. Type
+				<strong>flush</strong> to confirm.
+			</DialogDescription>
+		</DialogHeader>
+		<div class="py-4">
+			<Input placeholder='Type "flush" to confirm' bind:value={flushConfirmInput} />
+		</div>
+		<DialogFooter>
+			<Button variant="outline" onclick={() => (showFlushDialog = false)}>Cancel</Button>
+			<Button
+				variant="destructive"
+				onclick={() => flushMut.mutate()}
+				disabled={flushMut.isPending || flushConfirmInput !== "flush"}
+			>
+				{flushMut.isPending ? "Flushing..." : "Flush"}
 			</Button>
 		</DialogFooter>
 	</DialogContent>

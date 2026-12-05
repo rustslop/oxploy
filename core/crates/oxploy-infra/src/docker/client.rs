@@ -1538,6 +1538,80 @@ impl DockerClient {
         Ok((ExecResult { stdout, stderr, exit_code }, bytes_written))
     }
 
+    /// Run one command in a throwaway container of `image`, with the image's entrypoint left
+    /// out, and return how it ended: `argv` is the program and its arguments, and `user` is
+    /// the user of the image it runs as, where that is not root.
+    ///
+    /// The container is removed whatever happens. It is for a check that has to end, such as the
+    /// one an engine offers for its configuration file: it takes no stdin and writes little.
+    #[instrument(skip_all)]
+    pub async fn run_container_to_exit(
+        &self,
+        image: &str,
+        user: Option<&str>,
+        argv: &[String],
+        binds: Vec<String>,
+    ) -> Result<ExecResult, InfraError> {
+        use futures_util::StreamExt;
+        let (program, arguments) = argv.split_first().ok_or_else(|| {
+            InfraError::OperationFailed("run_container_to_exit needs a program".to_owned())
+        })?;
+        let host_config = bollard::service::HostConfig {
+            binds: (!binds.is_empty()).then_some(binds),
+            auto_remove: Some(false),
+            ..Default::default()
+        };
+        let body = ContainerCreateBody {
+            image: Some(image.to_owned()),
+            entrypoint: Some(vec![program.clone()]),
+            cmd: Some(arguments.to_vec()),
+            user: user.map(str::to_owned),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(false),
+            host_config: Some(host_config),
+            ..Default::default()
+        };
+        let container_id = self.create_helper_container(image, body).await?;
+        let attach_opts = bollard::query_parameters::AttachContainerOptionsBuilder::default()
+            .stdout(true)
+            .stderr(true)
+            .stream(true)
+            .build();
+        let attached = match self.docker.attach_container(&container_id, Some(attach_opts)).await {
+            Ok(attached) => attached,
+            Err(e) => {
+                let _ = self.remove_container(&container_id, true).await;
+                return Err(InfraError::Docker(e));
+            }
+        };
+        if let Err(e) = self.docker.start_container(&container_id, None).await {
+            let _ = self.remove_container(&container_id, true).await;
+            return Err(InfraError::Docker(e));
+        }
+
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        let mut stream = attached.output;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(LogOutput::StdErr { message }) if stderr.len() < 65_536 => {
+                    stderr.push_str(&String::from_utf8_lossy(&message));
+                }
+                Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
+                    if stdout.len() < 65_536 =>
+                {
+                    stdout.push_str(&String::from_utf8_lossy(&message));
+                }
+                _ => {}
+            }
+        }
+
+        let exit_code = self.wait_container_exit_code(&container_id).await;
+        let _ = self.remove_container(&container_id, true).await;
+        Ok(ExecResult { stdout, stderr, exit_code: exit_code? })
+    }
+
     async fn wait_container_exit_code(&self, container_id: &str) -> Result<i64, InfraError> {
         use futures_util::StreamExt;
         let options = bollard::query_parameters::WaitContainerOptionsBuilder::default()

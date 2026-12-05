@@ -53,6 +53,11 @@ pub struct DatabaseRecord {
     pub args: Option<serde_json::Value>,
     /// Extra environment lines, `KEY=VALUE` each, as they were saved.
     pub env: Option<String>,
+    /// The engine's own configuration file, which the deploy mounts into the container.
+    pub config: Option<String>,
+    /// The init scripts, `[{ "filename": ..., "content": ... }]`, which the engine's image runs
+    /// on the first start alone.
+    pub init_scripts: Option<serde_json::Value>,
     /// The host port the engine's port is published on.
     pub external_port: Option<i32>,
     /// The container's hard memory limit, in Docker's format.
@@ -134,6 +139,10 @@ pub trait EngineActive: ActiveModelTrait + ActiveModelBehavior + Send + Sync + '
     fn set_args(&mut self, _value: Option<serde_json::Value>) {}
     /// Set the extra environment lines.
     fn set_env(&mut self, value: Option<String>);
+    /// Set the engine's own configuration file.
+    fn set_config(&mut self, value: Option<String>);
+    /// Set the init scripts.
+    fn set_init_scripts(&mut self, value: Option<serde_json::Value>);
     /// Set the host port the engine's port is published on.
     fn set_external_port(&mut self, value: Option<i32>);
     /// Set the hard memory limit.
@@ -198,6 +207,12 @@ macro_rules! common_setters {
         fn set_env(&mut self, value: Option<String>) {
             self.env = Set(value);
         }
+        fn set_config(&mut self, value: Option<String>) {
+            self.config = Set(value);
+        }
+        fn set_init_scripts(&mut self, value: Option<serde_json::Value>) {
+            self.init_scripts = Set(value);
+        }
         fn set_external_port(&mut self, value: Option<i32>) {
             self.external_port = Set(value);
         }
@@ -261,6 +276,8 @@ macro_rules! record {
             command: model.command.clone(),
             args: $args,
             env: model.env.clone(),
+            config: model.config.clone(),
+            init_scripts: model.init_scripts.clone(),
             external_port: model.external_port,
             memory_limit: model.memory_limit.clone(),
             memory_reservation: model.memory_reservation.clone(),

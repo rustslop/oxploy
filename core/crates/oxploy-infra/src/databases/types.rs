@@ -315,6 +315,32 @@ pub struct HealthCheck {
     pub test: &'static [&'static str],
 }
 
+/// The custom config of an engine's database: where the deploy mounts the file, how the server
+/// is made to read it, and the check the engine offers for it (P07.S04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineConfig {
+    /// The file inside the container that the config is mounted as, read-only.
+    pub path: &'static str,
+    /// What the server needs on its command line to read the file, where `$config` is its path.
+    /// Empty where the image reads the directory the file is in by itself.
+    pub args: &'static [&'static str],
+    /// The check the engine offers for its config file: the program and the arguments of a
+    /// one-off container of the image with the file mounted at `path`, which ends with 0 when
+    /// the file is good. `None` where the engine offers no check command.
+    pub check: Option<&'static [&'static str]>,
+    /// The user of the image the check runs as: neither server starts as root.
+    pub check_user: &'static str,
+}
+
+/// The directory an engine's image runs init scripts from, and the file ends it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InitDirectory {
+    /// The directory inside the container, which the deploy mounts read-only.
+    pub path: &'static str,
+    /// The file ends the image runs, without the dot and in the order it tries them.
+    pub extensions: &'static [&'static str],
+}
+
 /// How an engine with dump tools dumps one database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dump {
@@ -465,6 +491,106 @@ impl Engine {
         matches!(self, Self::Redis | Self::Keydb | Self::Dragonfly)
     }
 
+    /// The custom config a database of this engine takes, or `None` where the engine has no
+    /// configuration file to mount.
+    pub const fn config(self) -> Option<EngineConfig> {
+        Some(match self {
+            Self::Postgres => EngineConfig {
+                path: "/etc/postgresql/postgresql.conf",
+                // The file stands in for the one in the data directory, so the server has to be
+                // told where it is.
+                args: &["-c", "config_file=$config"],
+                // `postgres` reads its configuration with a data directory alone, so there is
+                // no check to run in a container without one.
+                check: None,
+                check_user: "postgres",
+            },
+            // Both images read every `.cnf` in this directory, so the server needs nothing.
+            Self::Mysql => EngineConfig {
+                path: "/etc/mysql/conf.d/oxploy.cnf",
+                args: &[],
+                check: Some(&["mysqld", "--validate-config"]),
+                check_user: "mysql",
+            },
+            Self::Mariadb => EngineConfig {
+                path: "/etc/mysql/conf.d/oxploy.cnf",
+                args: &[],
+                // MariaDB 11 has no `--validate-config`; it is new in 13.1.
+                check: None,
+                check_user: "mysql",
+            },
+            Self::Mongo => EngineConfig {
+                path: "/etc/mongo/mongod.conf",
+                args: &["--config", "$config"],
+                check: Some(&["mongod", "--config", "$config", "--outputConfig"]),
+                check_user: "mongodb",
+            },
+            // The server takes its file as its first argument; what follows on the command line
+            // overrides the file.
+            Self::Redis => EngineConfig {
+                path: "/usr/local/etc/redis/redis.conf",
+                args: &["$config"],
+                // The server has no check command: it says what is wrong in its log and stops.
+                check: None,
+                check_user: "redis",
+            },
+            Self::Keydb => EngineConfig {
+                path: "/etc/keydb/keydb.conf",
+                args: &["$config"],
+                check: None,
+                check_user: "redis",
+            },
+            // The server merges every file in this directory into its own configuration.
+            Self::Clickhouse => EngineConfig {
+                path: "/etc/clickhouse-server/config.d/oxploy.xml",
+                args: &[],
+                check: None,
+                check_user: "clickhouse",
+            },
+            // Dragonfly, `sqld` and SQLite read their settings from the environment and the
+            // command line alone.
+            Self::Dragonfly | Self::Libsql | Self::Sqlite => return None,
+        })
+    }
+
+    /// The directory an image of this engine runs init scripts from, or `None` where it runs
+    /// none. An image runs them on the first start alone, while its data directory is empty.
+    pub const fn init_directory(self) -> Option<InitDirectory> {
+        Some(match self {
+            Self::Postgres => InitDirectory {
+                path: "/docker-entrypoint-initdb.d",
+                extensions: &["sh", "sql", "sql.gz", "sql.zst"],
+            },
+            Self::Mysql | Self::Mariadb | Self::Clickhouse => InitDirectory {
+                path: "/docker-entrypoint-initdb.d",
+                extensions: &["sh", "sql", "sql.gz"],
+            },
+            Self::Mongo => {
+                InitDirectory { path: "/docker-entrypoint-initdb.d", extensions: &["sh", "js"] }
+            }
+            Self::Redis | Self::Keydb | Self::Dragonfly | Self::Libsql | Self::Sqlite => {
+                return None;
+            }
+        })
+    }
+
+    /// The config of a database of this engine as it is written to the file that is mounted,
+    /// with what the server needs to keep answering on the network.
+    ///
+    /// The file stands in for the one PostgreSQL would read from its data directory, which says
+    /// to listen on every interface. Without that line a server would listen on loopback alone,
+    /// which its health check passes and no application can reach.
+    pub fn config_file(self, config: &str) -> String {
+        if self == Self::Postgres
+            && !config.lines().any(|line| sets_setting(line, "listen_addresses"))
+        {
+            let mut file = config.trim_end().to_owned();
+            file.push_str("\nlisten_addresses = '*'\n");
+            return file;
+        }
+        config.to_owned()
+    }
+
     /// The environment of the engine's container: what the image reads when
     /// it first starts to make the database and its users.
     pub fn env(self, secrets: &EngineSecrets<'_>) -> Vec<(String, String)> {
@@ -550,6 +676,17 @@ impl Engine {
     /// server with its password, for the engines that take it there, followed
     /// by the stored extra arguments.
     pub fn server_command(self, password: &str, extra_args: Vec<String>) -> Vec<String> {
+        self.server_command_with_file(password, None, extra_args)
+    }
+
+    /// [`Self::server_command`] with a configuration file, which these servers take as their
+    /// first argument. What follows it on the command line overrides the file.
+    pub fn server_command_with_file(
+        self,
+        password: &str,
+        config_path: Option<&str>,
+        extra_args: Vec<String>,
+    ) -> Vec<String> {
         let mut cmd = vec![
             match self {
                 Self::Redis => "redis-server",
@@ -559,6 +696,9 @@ impl Engine {
             }
             .to_owned(),
         ];
+        if let Some(path) = config_path {
+            cmd.push(path.to_owned());
+        }
         if !password.is_empty() {
             cmd.push("--requirepass".to_owned());
             cmd.push(password.to_owned());
@@ -661,6 +801,95 @@ impl Engine {
             Self::Redis | Self::Keydb | Self::Dragonfly => return None,
         })
     }
+}
+
+/// Whether a line of a configuration file sets `name`, as `name = ...`: a line that is empty or
+/// a comment does not.
+fn sets_setting(line: &str, name: &str) -> bool {
+    let line = line.trim_start();
+    if line.is_empty() || line.starts_with('#') {
+        return false;
+    }
+    line.split('=').next().is_some_and(|key| key.trim() == name)
+}
+
+/// One init script of a database, as a request and its row hold it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitScript {
+    /// The name of the file in the engine's init directory: a plain name with an end the image
+    /// runs, such as `01-schema.sql`.
+    pub filename: String,
+    /// What the file holds.
+    pub content: String,
+}
+
+/// The most init scripts a database has.
+pub const INIT_SCRIPT_MAX_COUNT: usize = 32;
+
+/// The most bytes one init script holds, and the most the config file holds.
+pub const FILE_MAX_BYTES: usize = 262_144;
+
+/// The init scripts a request or a row holds, or why the value is not a list of them.
+pub fn parse_init_scripts(value: &serde_json::Value) -> Result<Vec<InitScript>, String> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_value::<Vec<InitScript>>(value.clone())
+        .map_err(|e| format!("init_scripts must be a list of {{ \"filename\", \"content\" }}: {e}"))
+}
+
+/// Whether `engine`'s image runs every one of these scripts: each name is plain, with an end the
+/// image runs, and no limit is passed.
+pub fn check_init_scripts(engine: Engine, scripts: &[InitScript]) -> Result<(), String> {
+    let Some(init) = engine.init_directory() else {
+        if scripts.is_empty() {
+            return Ok(());
+        }
+        return Err(format!(
+            "a {} database runs no init scripts: its image has no init directory",
+            engine.label()
+        ));
+    };
+    if scripts.len() > INIT_SCRIPT_MAX_COUNT {
+        return Err(format!(
+            "a database has at most {INIT_SCRIPT_MAX_COUNT} init scripts, not {}",
+            scripts.len()
+        ));
+    }
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    };
+    for script in scripts {
+        if script.content.len() > FILE_MAX_BYTES {
+            return Err(format!(
+                "the init script {} holds more than {FILE_MAX_BYTES} bytes",
+                script.filename
+            ));
+        }
+        // The name is a plain stem and an end, or two: `schema.sql.gz` is one script compressed.
+        let (stem, end) = script.filename.rsplit_once('.').ok_or_else(|| {
+            format!("the init script {:?} needs an end the image runs", script.filename)
+        })?;
+        let (stem, end) = match stem.rsplit_once('.') {
+            Some((stem, first))
+                if plain(stem) && init.extensions.contains(&format!("{first}.{end}").as_str()) =>
+            {
+                (stem, format!("{first}.{end}"))
+            }
+            _ => (stem, end.to_owned()),
+        };
+        if !plain(stem) || !init.extensions.contains(&end.as_str()) {
+            return Err(format!(
+                "the init script {:?} is not one this image runs: a plain name of letters, digits, \
+                 '-' and '_' ending in {}",
+                script.filename,
+                init.extensions.join(", ")
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The value that makes `sqld` require the stored credentials.

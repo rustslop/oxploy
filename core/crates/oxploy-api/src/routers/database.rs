@@ -4,6 +4,9 @@
 //! [`EngineStore`]. The engine says which fields a database of its kind has, and the store where
 //! its row is. So the six engines the product started with keep their paths, their bodies and
 //! their answers, and four more got the same without another router.
+//!
+//! Every engine also takes what its row holds of the config file, the init scripts and the
+//! command, and the Redis family a flush (P07.S04).
 
 #![allow(missing_docs)]
 
@@ -20,7 +23,10 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_domain::service_dependency::{ServiceKind, ServiceRef};
-use oxploy_infra::databases::{DatabaseRecord, Engine, EngineActive, EngineStore, NewDatabase};
+use oxploy_infra::databases::{
+    DatabaseRecord, Engine, EngineActive, EngineStore, FILE_MAX_BYTES, InitScript, NewDatabase,
+    check_init_scripts, parse_init_scripts,
+};
 use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
 use oxploy_infra::server::ServerContext;
 use serde::{Deserialize, Serialize};
@@ -70,6 +76,12 @@ pub struct DatabaseResponse {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub args: Option<Option<serde_json::Value>>,
+    /// The engine's own configuration file, where the engine has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
+    /// The init scripts the image runs on the first start, where it runs any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub init_scripts: Option<serde_json::Value>,
     pub cpu_limit: Option<String>,
     pub cpu_reservation: Option<String>,
     pub memory_limit: Option<String>,
@@ -93,6 +105,8 @@ fn response(engine: Engine, row: DatabaseRecord) -> DatabaseResponse {
         network_id: row.network_id,
         command: row.command,
         args: engine.has_args().then_some(row.args),
+        config: row.config.filter(|_| engine.config().is_some()),
+        init_scripts: engine.init_directory().and(row.init_scripts),
         cpu_limit: row.cpu_limit,
         cpu_reservation: row.cpu_reservation,
         memory_limit: row.memory_limit,
@@ -134,6 +148,7 @@ pub fn routes<S: EngineStore>() -> axum::Router<AppState> {
         .route("/{id}/logs", get(read_logs::<S>))
         .route("/{id}/move", post(move_database::<S>))
         .route("/{id}/update", post(update::<S>))
+        .route("/{id}/flush", post(flush::<S>))
 }
 
 /// `GET /{engine}`: the databases of one engine, a page at a time.
@@ -188,6 +203,48 @@ pub struct CreateDatabaseRequest {
     pub external_grpc_port: Option<i32>,
     #[garde(skip)]
     pub external_admin_port: Option<i32>,
+    /// The engine's own configuration file, which the deploy mounts into the container. Blank
+    /// leaves the engine's own.
+    #[garde(skip)]
+    pub config: Option<String>,
+    /// `[{ "filename": ..., "content": ... }]`, which the image runs on the first start alone.
+    #[garde(skip)]
+    pub init_scripts: Option<serde_json::Value>,
+}
+
+/// The config a request stores, or why it is not stored: blank is none, and a file over
+/// [`FILE_MAX_BYTES`] is refused.
+fn checked_config(engine: Engine, raw: &str) -> Result<Option<String>, ApiError> {
+    let config = raw.trim();
+    if config.is_empty() {
+        return Ok(None);
+    }
+    if engine.config().is_none() {
+        return Err(super::field_validation_error(
+            "config",
+            format!("unknown field `config`: a {} database has no config file", engine.label()),
+        ));
+    }
+    if config.len() > FILE_MAX_BYTES {
+        return Err(super::field_validation_error(
+            "config",
+            format!("the config holds more than {FILE_MAX_BYTES} bytes"),
+        ));
+    }
+    Ok(Some(config.to_owned()))
+}
+
+/// The init scripts a request stores, checked against what the engine's image runs.
+fn checked_init_scripts(
+    engine: Engine,
+    raw: &serde_json::Value,
+) -> Result<Option<serde_json::Value>, ApiError> {
+    let scripts: Vec<InitScript> =
+        parse_init_scripts(raw).map_err(|e| super::field_validation_error("init_scripts", e))?;
+    check_init_scripts(engine, &scripts)
+        .map_err(|e| super::field_validation_error("init_scripts", e))?;
+    // An empty list is no scripts, which is what a row with none holds.
+    Ok((!scripts.is_empty()).then(|| serde_json::json!(scripts)))
 }
 
 /// Refuse a replica that could not run: it needs the gRPC address of its primary, and it has no
@@ -289,6 +346,27 @@ fn check_create_fields(engine: Engine, body: &CreateDatabaseRequest) -> Result<(
                 .to_owned(),
         ));
     }
+    if engine.config().is_none()
+        && body.config.as_deref().is_some_and(|config| !config.trim().is_empty())
+    {
+        return Err(super::field_validation_error(
+            "config",
+            format!("unknown field `config`: a {} database has no config file", engine.label()),
+        ));
+    }
+    if engine.init_directory().is_none()
+        && !parse_init_scripts(body.init_scripts.as_ref().unwrap_or(&serde_json::Value::Null))
+            .unwrap_or_default()
+            .is_empty()
+    {
+        return Err(super::field_validation_error(
+            "init_scripts",
+            format!(
+                "unknown field `init_scripts`: a {} database runs no init scripts",
+                engine.label()
+            ),
+        ));
+    }
     Ok(())
 }
 
@@ -320,6 +398,14 @@ pub async fn create<S: EngineStore>(
         None => (None, false),
     };
     check_replica(replica, body.sqld_primary_url.as_deref(), body.external_grpc_port)?;
+    let config =
+        body.config.as_deref().map(|raw| checked_config(engine, raw)).transpose()?.flatten();
+    let init_scripts = body
+        .init_scripts
+        .as_ref()
+        .map(|raw| checked_init_scripts(engine, raw))
+        .transpose()?
+        .flatten();
 
     let password =
         encrypt(&body.database_password).map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -353,11 +439,19 @@ pub async fn create<S: EngineStore>(
         || node.is_some()
         || body.sqld_primary_url.is_some()
         || body.external_grpc_port.is_some()
-        || body.external_admin_port.is_some();
+        || body.external_admin_port.is_some()
+        || config.is_some()
+        || init_scripts.is_some();
     let item = if extras {
         S::edit(&state.db, &id, |row| {
             if let Some(description) = body.description {
                 row.set_description(Some(description));
+            }
+            if config.is_some() {
+                row.set_config(config.clone());
+            }
+            if init_scripts.is_some() {
+                row.set_init_scripts(init_scripts.clone());
             }
             if let Some(node) = node {
                 row.set_sqld_node(node);
@@ -437,8 +531,13 @@ pub async fn delete<S: EngineStore>(
     auth.require_permission(Action::Delete, resource_type(S::ENGINE))?;
     // A missing row is a 404, as every delete of a row is.
     let item = load::<S>(&state.db, &id).await?;
-    crate::routers::remove_engine_container(&state.db, item.server_id.as_deref(), &item.app_name)
-        .await;
+    crate::routers::remove_engine_container(
+        &state.db,
+        item.server_id.as_deref(),
+        &item.app_name,
+        &state.config.data_dir,
+    )
+    .await;
     S::delete(&state.db, &id).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -641,6 +740,74 @@ pub async fn save_connection<S: EngineStore>(
         let _ = enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await?;
     }
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
+}
+
+/// The body of `POST /{engine}/{id}/flush`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlushRequest {
+    /// Says that the flush is meant. It removes every key of the database, so a request that
+    /// asks for it without this is refused and removes nothing.
+    #[serde(default)]
+    pub confirm_flush: bool,
+}
+
+/// The line run in the container of an engine of the Redis family, which removes every key
+/// without blocking the server. The password is read from the container's environment, so it is
+/// on no command line.
+fn flush_command(engine: Engine) -> Result<&'static str, ApiError> {
+    match engine {
+        Engine::Redis | Engine::Dragonfly => {
+            Ok(r#"REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli FLUSHALL ASYNC"#)
+        }
+        Engine::Keydb => Ok(r#"REDISCLI_AUTH="$REDIS_PASSWORD" keydb-cli FLUSHALL ASYNC"#),
+        other => Err(ApiError::BadRequest(format!(
+            "{} is not flushed: a flush removes the keys of Redis, KeyDB and Dragonfly",
+            other.label()
+        ))),
+    }
+}
+
+/// `POST /{engine}/{id}/flush`: remove every key of a database of the Redis family, once the
+/// request says it means it.
+#[instrument(skip_all)]
+pub async fn flush<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<FlushRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // It removes the data alone, as a delete removes the row with it, so it takes that right.
+    auth.require_permission(Action::Delete, resource_type(S::ENGINE))?;
+    let engine = S::ENGINE;
+    let line = flush_command(engine)?;
+    if !body.confirm_flush {
+        return Err(super::field_validation_error(
+            "confirm_flush",
+            "a flush removes every key of the database and cannot be undone; send \
+             confirm_flush: true to say you mean it"
+                .to_owned(),
+        ));
+    }
+    let item = load::<S>(&state.db, &id).await?;
+    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+    let result = ctx.docker().exec_in_container(&item.app_name, "sh", line).await?;
+    // The client ends with 0 on an error too, such as a refused password, so its word counts.
+    if result.exit_code != 0 || result.stdout.trim() != "OK" {
+        // What the client printed is not logged: a server can echo the command with its env.
+        tracing::warn!(
+            container = %item.app_name,
+            engine = engine.slug(),
+            exit_code = result.exit_code,
+            "the flush failed in the running container"
+        );
+        return Err(ApiError::Upstream(format!(
+            "the flush of container '{}' failed (exit code {})",
+            item.app_name, result.exit_code
+        )));
+    }
+    tracing::info!(container = %item.app_name, engine = engine.slug(), "database flushed");
+    Ok(Json(serde_json::json!({"ok": true})))
 }
 
 /// The body of `POST /{engine}/{id}/change-status`.
@@ -1087,6 +1254,10 @@ pub struct UpdateDatabaseRequest {
     pub command: Option<String>,
     /// Extra container arguments, where the engine keeps them.
     pub args: Option<serde_json::Value>,
+    /// The engine's own configuration file; blank puts the engine's own back.
+    pub config: Option<String>,
+    /// The init scripts; `[]` removes them.
+    pub init_scripts: Option<serde_json::Value>,
     /// Soft memory reservation (Docker format, e.g. "256m").
     pub memory_reservation: Option<String>,
     /// Hard memory limit (Docker format, e.g. "512m").
@@ -1119,11 +1290,20 @@ fn check_update_fields(engine: Engine, body: &UpdateDatabaseRequest) -> Result<(
             format!("unknown field `{field}`: a {} database has none", engine.label()),
         )
     };
+    let init_scripts_sent = body.init_scripts.as_ref().is_some_and(|raw| {
+        parse_init_scripts(raw).map_or(true, |scripts: Vec<InitScript>| !scripts.is_empty())
+    });
     for (field, has, sent) in [
         ("name", !engine.has_database_name(), body.name.is_some()),
         ("database_name", engine.has_database_name(), body.database_name.is_some()),
         ("database_user", engine.has_database_user(), body.database_user.is_some()),
         ("args", engine.has_args(), body.args.is_some()),
+        (
+            "config",
+            engine.config().is_some(),
+            body.config.as_deref().is_some_and(|config| !config.trim().is_empty()),
+        ),
+        ("init_scripts", engine.init_directory().is_some(), init_scripts_sent),
     ] {
         if !has && sent {
             return Err(unknown(field));
@@ -1195,6 +1375,14 @@ pub async fn update<S: EngineStore>(
     let command =
         body.command.clone().map(|raw| super::validate_command("command", raw)).transpose()?;
     let args = body.args.clone().map(|raw| super::validate_args("args", raw)).transpose()?;
+    let config =
+        body.config.as_deref().map(|raw| checked_config(engine, raw)).transpose()?.flatten();
+    let init_scripts = body
+        .init_scripts
+        .as_ref()
+        .map(|raw| checked_init_scripts(engine, raw))
+        .transpose()?
+        .flatten();
     let memory_reservation = body
         .memory_reservation
         .clone()
@@ -1245,6 +1433,12 @@ pub async fn update<S: EngineStore>(
         }
         if let Some(value) = args {
             row.set_args(value);
+        }
+        if body.config.is_some() {
+            row.set_config(config.clone());
+        }
+        if body.init_scripts.is_some() {
+            row.set_init_scripts(init_scripts.clone());
         }
         if let Some(value) = memory_reservation {
             row.set_memory_reservation(value);

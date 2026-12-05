@@ -23,6 +23,12 @@ pub struct Model {
     pub command: Option<String>,
     pub args: Option<Json>,
     pub env: Option<String>,
+
+    /// The engine's own configuration file, mounted into the container by the deploy.
+    pub config: Option<String>,
+    /// `[{ "filename": ..., "content": ... }]`, run by the image on the first start alone.
+    #[sea_orm(column_name = "initScripts")]
+    pub init_scripts: Option<Json>,
     pub memory_reservation: Option<String>,
     pub external_port: Option<i32>,
     pub memory_limit: Option<String>,

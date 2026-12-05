@@ -1274,10 +1274,14 @@ pub(crate) fn sql_quote(s: &str) -> String {
 /// `server_id` and never falls back to local on remote resolution failure.
 /// Best-effort — a 404 means the engine was never deployed; other failures warn
 /// but do not block the row delete (mirrors the application delete teardown).
+///
+/// The directory under `data_dir` that the deploy wrote the database's config file and init
+/// scripts to goes with the container (P07.S04).
 pub(crate) async fn remove_engine_container(
     db: &sea_orm::DatabaseConnection,
     server_id: Option<&str>,
     app_name: &str,
+    data_dir: &str,
 ) {
     let ctx = match oxploy_infra::server::ServerContext::resolve(db, server_id).await {
         Ok(ctx) => ctx,
@@ -1306,6 +1310,14 @@ pub(crate) async fn remove_engine_container(
                 );
             }
         }
+    }
+    let files_dir = std::path::Path::new(data_dir).join("databases").join(app_name);
+    if let Err(e) = ctx.remove_dir_all_if_exists(&files_dir).await {
+        tracing::warn!(
+            directory = %files_dir.display(),
+            error = %e,
+            "failed to remove the files of a database during delete (continuing)"
+        );
     }
 }
 

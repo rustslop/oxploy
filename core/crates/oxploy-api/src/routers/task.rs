@@ -316,8 +316,13 @@ pub async fn run_template(
             crate::routers::compose::start_compose_deploy(&state, &compose, false, actor).await?.1
         }
         JobKind::DatabaseDeploy => {
-            auth.require_permission(Action::Execute, ResourceType::Database)?;
+            auth.require_permission(Action::Execute, ResourceType::Database)
+                .or_else(|_| auth.require_permission(Action::Execute, ResourceType::Redis))?;
             let (engine, database) = find_database(&state, &target_id).await?;
+            auth.require_permission(
+                Action::Execute,
+                crate::routers::database::resource_type(engine),
+            )?;
             crate::routers::database::enqueue_deploy(&state, engine, &database, actor).await?
             .1["job_id"]
                 .as_str()

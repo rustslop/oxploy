@@ -2093,7 +2093,7 @@ impl ServiceAction {
 
 /// A compose service name as Docker knows it: the key of a service in the
 /// deployed compose file. Answer 422 for anything else.
-fn validate_service_name(service: &str) -> Result<(), ApiError> {
+pub(crate) fn validate_service_name(service: &str) -> Result<(), ApiError> {
     let valid = !service.is_empty()
         && service.len() <= 128
         && !service.starts_with('-')

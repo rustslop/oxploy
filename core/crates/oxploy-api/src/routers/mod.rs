@@ -19,6 +19,7 @@ pub mod certificate;
 pub mod ci_token;
 pub mod cluster;
 pub mod compose;
+pub mod compose_databases;
 pub mod compose_discovery;
 pub mod compose_policy;
 pub mod custom_role;
@@ -459,6 +460,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/services/{service}/stop", post(compose::stop_service))
         .route("/compose/{id}/services/{service}/restart", post(compose::restart_service))
         .route("/compose/{id}/services/{service}/run", post(compose::run_service))
+        .route("/compose/{id}/databases", get(compose_databases::list_service_databases))
+        .route(
+            "/compose/{id}/databases/{service}/backup",
+            post(compose_databases::schedule_service_database_backup),
+        )
         .route("/compose/{id}/commit", post(compose::commit))
         .route("/compose/{id}/redeploy", post(compose::redeploy))
         .route("/compose/{id}/cancel-deployment", post(compose::cancel_deployment))
@@ -735,6 +741,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/backups/{id}/manual/timescaledb", post(backup::manual_backup_timescaledb))
         .route("/backups/{id}/manual/compose", post(backup::manual_backup_compose))
         .route("/backups/{id}/manual/webserver", post(backup::manual_backup_webserver))
+        .route(
+            "/backups/{id}/manual/service-database",
+            post(backup::manual_backup_service_database),
+        )
         .route("/backups/{id}/restore/compose", post(backup::restore_compose_volume))
         .route("/backups/{id}/restore/webserver", post(backup::restore_webserver))
         // Schedules

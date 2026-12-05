@@ -67,6 +67,7 @@ mod m20261205_000003_add_database_import_job_kind;
 mod m20261205_000004_add_postgis_and_timescaledb_backup_types;
 mod m20261205_000005_add_engine_database_mounts;
 mod m20261205_000006_create_backup_execution;
+mod m20261205_000007_create_compose_service_database;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -135,6 +136,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261205_000004_add_postgis_and_timescaledb_backup_types::Migration),
             Box::new(m20261205_000005_add_engine_database_mounts::Migration),
             Box::new(m20261205_000006_create_backup_execution::Migration),
+            Box::new(m20261205_000007_create_compose_service_database::Migration),
         ]
     }
 }

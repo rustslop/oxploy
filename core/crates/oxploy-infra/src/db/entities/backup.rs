@@ -39,6 +39,9 @@ pub struct Model {
     /// A KeyDB, Dragonfly, ClickHouse or SQLite database (P07.S02).
     #[sea_orm(column_name = "engineDatabaseId")]
     pub engine_database_id: Option<String>,
+    /// A database service of a compose, recorded by its image (P06.S05).
+    #[sea_orm(column_name = "serviceDatabaseId")]
+    pub service_database_id: Option<String>,
     #[sea_orm(column_name = "userId")]
     pub user_id: Option<String>,
     pub metadata: Option<Json>,
@@ -97,6 +100,12 @@ pub enum Relation {
         to = "super::user::Column::Id"
     )]
     User,
+    #[sea_orm(
+        belongs_to = "super::compose_service_database::Entity",
+        from = "Column::ServiceDatabaseId",
+        to = "super::compose_service_database::Column::ServiceDatabaseId"
+    )]
+    ServiceDatabase,
 }
 
 impl ActiveModelBehavior for ActiveModel {}

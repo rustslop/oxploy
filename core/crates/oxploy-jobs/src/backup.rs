@@ -27,10 +27,12 @@ use chrono::Utc;
 use oxploy_infra::databases::{Dump, Engine};
 use oxploy_infra::db::entities::enums::{BackupType, DatabaseType, JobKind};
 use oxploy_infra::db::entities::{backup, backup_execution};
-use oxploy_infra::db::services::core::{create_deployment, find_compose_by_id};
+use oxploy_infra::db::services::core::{
+    create_deployment, find_compose_by_id, find_service_database_by_id,
+};
 use oxploy_infra::db::services::infra::{
-    find_destination_by_id, find_engine_database_by_id, find_libsql_by_id, find_mariadb_by_id,
-    find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
+    find_backup_by_id, find_destination_by_id, find_engine_database_by_id, find_libsql_by_id,
+    find_mariadb_by_id, find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
 };
 use oxploy_infra::docker::{AttachedContainer, AttachedExec, DockerClient, ExecChunk};
 use oxploy_infra::s3::S3Service;
@@ -218,7 +220,12 @@ async fn run(
     } else if job.backup_type == "web-server" {
         stream_webserver_to_s3(&server_ctx, s3, &s3_key, job.data_dir.as_deref(), log).await?
     } else {
-        stream_database_to_s3(server_ctx.docker(), s3, &s3_key, job, log).await?
+        let service = if job.backup_type == "database" {
+            recorded_service(db, &job.backup_id).await?
+        } else {
+            None
+        };
+        stream_database_to_s3(server_ctx.docker(), s3, &s3_key, job, service.as_ref(), log).await?
     };
 
     info!(s3_key = %s3_key, size_bytes, "backup streamed to S3");
@@ -431,10 +438,12 @@ pub async fn enqueue_scheduled(
     .map_err(|e| JobError::Other(format!("the backup job could not be put on the queue: {e}")))
 }
 
-/// What the manual route of the kind of `record` reads from the database: the
-/// database type it names the job by, the service and database, and the owning
-/// server ID taken from the engine or compose row of the backup.
-async fn manual_route(
+/// What the manual route of the kind of `record` reads from the database.
+///
+/// That is the database type it names the job by, the service and the
+/// database, and the owning server ID, taken from the engine row, the recorded
+/// database service or the compose row of the backup.
+pub async fn manual_route(
     db: &DatabaseConnection,
     record: &backup::Model,
 ) -> JobResult<(&'static str, String, String, Option<String>)> {
@@ -447,6 +456,29 @@ async fn manual_route(
     /// it names is gone.
     fn gone(engine: &str, id: &str) -> JobError {
         JobError::NotFound { resource_type: engine.to_owned(), id: id.to_owned() }
+    }
+
+    if let Some(id) = record.service_database_id.as_deref()
+        && record.backup_type == BackupType::Database
+    {
+        let recorded = find_service_database_by_id(db, id)
+            .await?
+            .ok_or_else(|| gone("service database", id))?;
+        let compose = find_compose_by_id(db, &recorded.compose_id)
+            .await?
+            .ok_or_else(|| gone("compose", &recorded.compose_id))?;
+        let engine = Engine::parse(&recorded.engine).ok_or_else(|| {
+            JobError::Other(format!(
+                "the backup names a database service of the unknown engine '{}'",
+                recorded.engine
+            ))
+        })?;
+        let database = if record.database.is_empty() {
+            recorded.database_name.unwrap_or_default()
+        } else {
+            record.database.clone()
+        };
+        return Ok((engine.slug(), recorded.service_name, database, compose.server_id));
     }
 
     Ok(match (record.backup_type, record.database_type) {
@@ -643,6 +675,101 @@ async fn stream_container_to_s3(
     uploader.finish().await.map_err(JobError::S3)
 }
 
+/// A database that is a service of a compose (P06.S05), as its container is
+/// found on the daemon of the compose's server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ComposeService {
+    /// The compose project, as `com.docker.compose.project` names it, or the
+    /// name of the Swarm stack.
+    project: String,
+    /// The service as Docker names it: the key of the deployed compose file,
+    /// with the suffix a randomized compose gives it.
+    service: String,
+    /// Whether the compose deploys as a Swarm stack, whose services have no
+    /// containers of their own.
+    stack: bool,
+}
+
+/// The compose service the backup `backup_id` dumps, when it is a database
+/// service of a compose (P06.S05): a backup whose row names a recorded one.
+/// The service is read as the compose deploys it now, so a suffix the compose
+/// was given since the backup was made is honored.
+///
+/// # Errors
+///
+/// Returns [`JobError::Database`] when a row cannot be read, and
+/// [`JobError::NotFound`] when the recorded database or its compose is gone.
+pub(crate) async fn recorded_service(
+    db: &DatabaseConnection,
+    backup_id: &str,
+) -> JobResult<Option<ComposeService>> {
+    use oxploy_infra::db::entities::enums::ComposeType;
+
+    let Some(record) = find_backup_by_id(db, backup_id).await? else {
+        return Ok(None);
+    };
+    let Some(id) = record.service_database_id else {
+        return Ok(None);
+    };
+    let recorded = find_service_database_by_id(db, &id)
+        .await?
+        .ok_or_else(|| JobError::NotFound { resource_type: "service database".to_owned(), id })?;
+    let compose = find_compose_by_id(db, &recorded.compose_id).await?.ok_or_else(|| {
+        JobError::NotFound { resource_type: "compose".to_owned(), id: recorded.compose_id.clone() }
+    })?;
+    let service = if compose.randomize && !compose.suffix.is_empty() {
+        oxploy_domain::compose::randomize::add_suffix(&recorded.service_name, &compose.suffix)
+    } else {
+        recorded.service_name
+    };
+    Ok(Some(ComposeService {
+        project: compose.app_name,
+        service,
+        stack: compose.compose_type == ComposeType::Stack,
+    }))
+}
+
+/// The running container of the compose service `target` on `docker`.
+///
+/// A Swarm service is found by its name, as any Swarm service is. A service of
+/// a compose project by the two labels Docker Compose gives its containers,
+/// so a container name a file sets and a suffix a randomized compose adds are
+/// both honored; a one-off container (`docker compose run`) is not the
+/// service.
+pub(crate) async fn find_compose_service_container(
+    docker: &DockerClient,
+    target: &ComposeService,
+) -> JobResult<String> {
+    let failed = |e: oxploy_infra::error::InfraError| {
+        JobError::Other(format!("failed to list the containers of {}: {e}", target.project))
+    };
+    if target.stack {
+        let name = format!("{}_{}", target.project, target.service);
+        return docker.find_swarm_container(&name).await.map_err(failed)?.ok_or_else(|| {
+            JobError::Other(format!("no running container found for the Swarm service {name}"))
+        });
+    }
+    docker
+        .list_running_containers_by_label("com.docker.compose.project", &target.project)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .find(|container| {
+            let Some(labels) = container.labels.as_ref() else {
+                return false;
+            };
+            labels.get("com.docker.compose.service").is_some_and(|found| found == &target.service)
+                && labels.get("com.docker.compose.oneoff").is_none_or(|found| found != "True")
+        })
+        .and_then(|container| container.id)
+        .ok_or_else(|| {
+            JobError::Other(format!(
+                "no running container found for the service {} of the compose {}",
+                target.service, target.project
+            ))
+        })
+}
+
 /// Resolve a container identifier on `docker` for a database service name,
 /// checking Swarm service labels first and falling back to the container name.
 async fn resolve_db_container(docker: &DockerClient, service_name: &str) -> String {
@@ -668,9 +795,13 @@ async fn stream_database_to_s3(
     s3: &S3Service,
     s3_key: &str,
     job: &BackupJob,
+    compose_service: Option<&ComposeService>,
     log: &Log<'_>,
 ) -> JobResult<u64> {
-    let container = resolve_db_container(docker, &job.service_name).await;
+    let container = match compose_service {
+        Some(target) => find_compose_service_container(docker, target).await?,
+        None => resolve_db_container(docker, &job.service_name).await,
+    };
     match job.database_type.as_str() {
         // PostGIS and TimescaleDB carry `pg_dump`, which speaks to their PostgreSQL as to any other.
         "postgres" | "postgis" | "timescaledb" => {

@@ -34,7 +34,7 @@ use crate::job::{
 use crate::queue::{JobHandler, JobOutput, Ran, Worker};
 use crate::{
     JobError, JobResult, backup, build_resource, cleanup, db_deploy, db_import, dependencies,
-    deploy, restore, secrets, transfer,
+    deploy, restore, secrets, transfer, wal_archive,
 };
 
 /// Default polling interval when the queue has no claimable jobs.
@@ -190,7 +190,7 @@ impl QueueDispatcher {
                         payload.server_id = server_id;
                     }
                 }
-                Ok(output(restore::run_restore(db, &s3, payload).await?)?)
+                Ok(output(Box::pin(restore::run_restore(db, &s3, payload)).await?)?)
             }
             JobKind::VolumeRestore => {
                 let mut payload: VolumeRestoreJob = serde_json::from_value(job.payload.clone())
@@ -256,7 +256,7 @@ fn output<T: serde::Serialize>(produced: T) -> JobResult<JobOutput> {
         .map_err(|e| JobError::Other(format!("the job's result could not be encoded: {e}")))
 }
 
-async fn build_s3_for_destination(
+pub(crate) async fn build_s3_for_destination(
     db: &DatabaseConnection,
     destination_id: &str,
 ) -> JobResult<S3Service> {
@@ -270,10 +270,10 @@ async fn build_s3_for_destination(
     S3Service::for_destination(&dest, &access_key, &secret_key).await.map_err(JobError::S3)
 }
 
-struct ResolvedBackupTarget {
-    user: Option<String>,
-    password: Option<String>,
-    server_id: Option<String>,
+pub(crate) struct ResolvedBackupTarget {
+    pub(crate) user: Option<String>,
+    pub(crate) password: Option<String>,
+    pub(crate) server_id: Option<String>,
 }
 
 /// Resolve the database credentials and owning `server_id` for a `backup` row.
@@ -283,7 +283,7 @@ struct ResolvedBackupTarget {
 /// `root` with `database_root_password`, the user its restore runs as
 /// (`restore_mysql`). Compose backups carry no DB credentials but still resolve
 /// their owning compose `server_id`.
-async fn resolve_backup_target(
+pub(crate) async fn resolve_backup_target(
     db: &DatabaseConnection,
     backup_id: &str,
 ) -> JobResult<Option<ResolvedBackupTarget>> {
@@ -428,8 +428,15 @@ impl Stopper {
     }
 }
 
-/// The worker pool of one server: the workers that claim and run jobs, and
-/// the sweeper that returns the jobs of dead workers to the queue.
+/// How often the WAL the servers archived is shipped to the destinations
+/// (P08.S05).
+const WAL_SHIP_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The worker pool of one server.
+///
+/// It holds the workers that claim and run jobs, the sweeper that returns the
+/// jobs of dead workers to the queue, and the shipper that puts the WAL the
+/// PostgreSQL servers archived into their destinations (P08.S05).
 ///
 /// The sweeper also removes what the deploys no worker runs left under the
 /// temp dir, and the dumps the imports that ended left under `data_dir`.
@@ -442,6 +449,7 @@ impl Stopper {
 pub struct WorkerPool {
     workers: Vec<tokio::task::JoinHandle<(usize, usize)>>,
     sweeper: tokio::task::JoinHandle<()>,
+    shipper: tokio::task::JoinHandle<()>,
     stopping: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
@@ -473,6 +481,7 @@ impl WorkerPool {
         }
         let sweeper_db = db.clone();
         let data_dir = data_dir.to_owned();
+        let mut shipper_signal = signal.clone();
         let sweeper = tokio::spawn(async move {
             let mut signal = signal;
             loop {
@@ -488,8 +497,19 @@ impl WorkerPool {
                 }
             }
         });
+        let shipper_db = db.clone();
+        let shipper = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    // A sleep dropped midway only delays the next pass, which starts at once.
+                    () = tokio::time::sleep(WAL_SHIP_INTERVAL) => wal_archive::ship_all(&shipper_db).await,
+                    // Reading the channel, which holds no state that a drop could lose.
+                    _ = shipper_signal.changed() => break,
+                }
+            }
+        });
         warn!(worker_count = count, "queue worker pool spawned");
-        Self { workers, sweeper, stopping: Arc::new(stopping) }
+        Self { workers, sweeper, shipper, stopping: Arc::new(stopping) }
     }
 
     /// A handle that stops the pool from elsewhere.
@@ -529,6 +549,9 @@ impl WorkerPool {
         }
         if tokio::time::timeout_at(deadline, &mut self.sweeper).await.is_err() {
             self.sweeper.abort();
+        }
+        if tokio::time::timeout_at(deadline, &mut self.shipper).await.is_err() {
+            self.shipper.abort();
         }
         stopped
     }

@@ -42,6 +42,9 @@ pub struct BackupResponse {
     pub prefix: String,
     pub keep_latest_count: Option<i32>,
     pub database_type: String,
+    /// Whether the backup keeps a continuous archive of WAL in its destination,
+    /// so its PostgreSQL database can be restored to a moment (P08.S05).
+    pub wal_archiving: bool,
 }
 
 impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
@@ -57,6 +60,7 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
             prefix: m.prefix,
             keep_latest_count: m.keep_latest_count,
             database_type: database_type_to_str(m.database_type).to_owned(),
+            wal_archiving: m.wal_archiving,
         }
     }
 }
@@ -221,6 +225,10 @@ pub struct CreateBackupRequest {
     pub endpoint: Option<String>,
     #[garde(length(max = 255))]
     pub region: Option<String>,
+    /// For a PostgreSQL backup: keep a continuous archive of WAL in the
+    /// destination, so the database can be restored to a moment (P08.S05).
+    #[garde(skip)]
+    pub wal_archiving: Option<bool>,
 }
 
 /// Create a new backup.
@@ -262,6 +270,14 @@ pub async fn create_backup(
         && let Err(msg) = oxploy_jobs::scheduler::validate_cron_expression(schedule)
     {
         return Err(ApiError::BadRequest(msg));
+    }
+
+    // WAL archiving is of a PostgreSQL database's own server (P08.S05).
+    if body.wal_archiving.unwrap_or(false) && service_type != "postgres" {
+        return Err(ApiError::BadRequest(
+            "wal_archiving is for a PostgreSQL backup: its server is the one that archives its WAL"
+                .to_owned(),
+        ));
     }
 
     // Destination resolution (databases-backups task 2): inline credentials
@@ -487,6 +503,7 @@ pub async fn create_backup(
             user_id: sea_orm::Set(None),
             metadata: sea_orm::Set(metadata),
             include_encryption_key: sea_orm::Set(true),
+            wal_archiving: sea_orm::Set(body.wal_archiving.unwrap_or(false)),
         },
         &txn,
     )
@@ -511,6 +528,11 @@ pub struct UpdateBackupRequest {
     pub destination_id: Option<String>,
     pub prefix: Option<String>,
     pub database: Option<String>,
+    /// For a PostgreSQL backup: keep a continuous archive of WAL in the
+    /// destination, so the database can be restored to a moment (P08.S05).
+    /// It is turned on by the next run of the backup, which restarts the
+    /// database once for it.
+    pub wal_archiving: Option<bool>,
 }
 
 /// Update a backup configuration (schedule/enabled/retention/destination)
@@ -531,6 +553,16 @@ pub async fn update_backup(
         oxploy_infra::db::services::infra::find_destination_by_id(&state.db, dest_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("destination {dest_id} not found")))?;
+    }
+
+    // WAL archiving is of a PostgreSQL database's own server (P08.S05). Turning it off
+    // stops the shipping: the server goes on archiving into its spool until it is turned on
+    // again.
+    if body.wal_archiving.is_some() && existing.database_type != DatabaseType::Postgres {
+        return Err(ApiError::BadRequest(format!(
+            "wal_archiving is for a PostgreSQL backup, and this one is of a {}",
+            database_type_to_str(existing.database_type)
+        )));
     }
 
     // Judge databases-backups round 14 (LOW): same cron validation on update.
@@ -558,6 +590,9 @@ pub async fn update_backup(
     }
     if let Some(database) = body.database {
         active.database = sea_orm::Set(database);
+    }
+    if let Some(wal_archiving) = body.wal_archiving {
+        active.wal_archiving = sea_orm::Set(wal_archiving);
     }
     use sea_orm::ActiveModelTrait;
     let updated = active.update(&state.db).await?;
@@ -622,6 +657,11 @@ pub async fn delete_backup(
 pub struct RestoreBackupRequest {
     /// Specific S3 key to restore. If empty, restores the latest backup.
     pub s3_key: Option<String>,
+    /// For a PostgreSQL backup that keeps a continuous archive: the moment the
+    /// restore ends at, as RFC 3339 writes it, such as `2026-12-05T10:00:00Z`.
+    /// The data directory is replaced with the newest base backup that ended
+    /// before it, and the archived WAL is replayed up to it (P08.S05).
+    pub restore_to: Option<String>,
 }
 
 /// Response for a restore operation.
@@ -644,8 +684,20 @@ struct QueuedRestore {
     deployment_id: String,
     /// That log, under the data directory.
     log_path: String,
-    /// The file the restore reads.
+    /// The file the restore reads; empty for a restore to a moment, which reads
+    /// the archive and picks its base backup when it runs.
     s3_key: String,
+    /// The moment the restore ends at.
+    restore_to: Option<String>,
+}
+
+impl QueuedRestore {
+    fn message(&self) -> String {
+        match &self.restore_to {
+            Some(moment) => format!("restore job queued: the archive is replayed up to {moment}"),
+            None => "restore job queued".to_owned(),
+        }
+    }
 }
 
 /// The file a restore reads: the one the request names, or the newest one
@@ -678,10 +730,32 @@ async fn queue_restore(
     state: &AppState,
     auth: &AuthUser,
     backup: &oxploy_infra::db::entities::backup::Model,
-    s3_key: String,
+    body: &RestoreBackupRequest,
 ) -> Result<QueuedRestore, ApiError> {
     let (database_type, database_user, _database_password, server_id) =
         resolve_database_credentials(&state.db, backup, state.encryption_key.as_deref()).await?;
+
+    // A restore to a moment reads the continuous archive, which only a PostgreSQL
+    // backup keeps (P08.S05); for any other engine it is not built.
+    let to_a_moment = body.restore_to.as_deref().filter(|moment| !moment.is_empty());
+    if let Some(moment) = to_a_moment {
+        if !matches!(database_type, oxploy_jobs::job::DatabaseRestoreType::Postgres) {
+            return Err(ApiError::NotImplemented(
+                "restoring a database to a moment is built for PostgreSQL only".to_owned(),
+            ));
+        }
+        chrono::DateTime::parse_from_rfc3339(moment).map_err(|_| {
+            ApiError::BadRequest(format!(
+                "restore_to must be a moment as RFC 3339 writes it, with its offset, such as \
+                 2026-12-05T10:00:00Z: '{moment}' is not"
+            ))
+        })?;
+    }
+    let s3_key = if to_a_moment.is_some() {
+        String::new()
+    } else {
+        s3_key_to_restore(state, backup, body.s3_key.clone()).await?
+    };
 
     let service_name = backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone());
     let log_path = format!("{}/logs/restores/{}.log", state.config.data_dir, backup.backup_id);
@@ -708,6 +782,7 @@ async fn queue_restore(
         database_user,
         database_password: String::new(),
         deployment_id: Some(deployment.deployment_id.clone()),
+        restore_to: to_a_moment.map(str::to_owned),
     };
     let new_job = oxploy_jobs::queue::NewJob::new(
         oxploy_infra::db::entities::enums::JobKind::Restore,
@@ -723,6 +798,7 @@ async fn queue_restore(
         deployment_id: deployment.deployment_id,
         log_path,
         s3_key,
+        restore_to: to_a_moment.map(str::to_owned),
     })
 }
 
@@ -744,8 +820,8 @@ pub async fn restore_backup(
     let backup = find_backup_by_id(&state.db, &backup_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
-    let s3_key = s3_key_to_restore(&state, &backup, body.s3_key).await?;
-    let queued = queue_restore(&state, &auth, &backup, s3_key).await?;
+    let queued = queue_restore(&state, &auth, &backup, &body).await?;
+    let message = queued.message();
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
@@ -754,7 +830,7 @@ pub async fn restore_backup(
             ok: true,
             backup_id: backup.backup_id,
             s3_key: queued.s3_key,
-            message: "restore job queued".to_owned(),
+            message,
         }),
     ))
 }
@@ -1548,10 +1624,15 @@ pub async fn list_backup_files(
         .await
         .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))?;
 
+    // Every page is read, and the WAL segments of a continuous archive are left
+    // out (P08.S05): they are thousands of small objects no one restores by
+    // hand, and among a thousand keys they would leave no room for the dumps.
     let objects = s3
-        .list_objects_with_sizes(&base_prefix)
+        .list_every_object_with_sizes(&base_prefix)
         .await
         .map_err(|e| ApiError::Upstream(format!("failed to list S3 objects: {e}")))?;
+    let objects: Vec<_> =
+        objects.into_iter().filter(|obj| !obj.key.contains("/pitr/wal/")).collect();
 
     // Apply search filter if provided.
     let search_term = params.search.as_deref().unwrap_or("").to_lowercase();
@@ -1668,9 +1749,21 @@ pub async fn download_url(
     } else {
         format!("{}/{}/", backup.prefix.trim_end_matches('/'), backup.app_name)
     };
+    // The newest file of a database backup is its newest dump, not a segment of
+    // the WAL archive that lies beside the dumps (P08.S05).
+    let newest_under = if backup.database_type == DatabaseType::WebServer {
+        folder.clone()
+    } else {
+        let db_type = format!("{:?}", backup.database_type).to_lowercase();
+        if backup.prefix.is_empty() {
+            format!("backups/{}/{db_type}/", backup.app_name)
+        } else {
+            format!("{}/{}/{db_type}/", backup.prefix, backup.app_name)
+        }
+    };
     let s3_key = match params.s3_key.filter(|key| !key.is_empty()) {
         Some(key) => key,
-        None => newest_file_under(&s3, &folder).await?,
+        None => newest_file_under(&s3, &newest_under).await?,
     };
     if !s3_key.starts_with(&folder) || s3_key.ends_with('/') {
         return Err(ApiError::BadRequest(format!(
@@ -1713,15 +1806,16 @@ pub async fn download_url(
 }
 
 /// The newest file under `folder`, by its key: the keys hold the time of the
-/// run, so the last one is the newest.
+/// run, so the last one is the newest. Every page of the listing is read.
 async fn newest_file_under(
     s3: &oxploy_infra::s3::S3Service,
     folder: &str,
 ) -> Result<String, ApiError> {
-    let mut keys = s3.list_objects(folder).await.map_err(|e| {
+    let keys = s3.list_every_object_with_sizes(folder).await.map_err(|e| {
         ApiError::Upstream(format!("failed to list S3 objects under {folder}: {e}"))
     })?;
-    keys.retain(|key| !key.ends_with('/'));
+    let mut keys: Vec<String> =
+        keys.into_iter().map(|object| object.key).filter(|key| !key.ends_with('/')).collect();
     keys.sort();
     keys.pop().ok_or_else(|| ApiError::NotFound(format!("no backup files found under {folder}")))
 }
@@ -1764,9 +1858,12 @@ pub async fn restore_with_logs(
     let backup = find_backup_by_id(&state.db, &backup_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
-    let s3_key = s3_key_to_restore(&state, &backup, body.s3_key).await?;
-    let queued = queue_restore(&state, &auth, &backup, s3_key).await?;
+    let queued = queue_restore(&state, &auth, &backup, &body).await?;
     let log_stream = format!("/ws/listen-deployment/{}", queued.deployment_id);
+    let message = format!(
+        "{}: its log is written while it runs, and log_stream sends each line as it is written",
+        queued.message()
+    );
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
@@ -1778,10 +1875,97 @@ pub async fn restore_with_logs(
             ok: true,
             backup_id: backup.backup_id,
             s3_key: queued.s3_key,
-            message: "restore job queued: its log is written while it runs, and log_stream sends                       each line as it is written"
-                .to_owned(),
+            message,
         }),
     ))
+}
+
+// ---------------------------------------------------------------------------
+// Restore plan (P08.S05)
+// ---------------------------------------------------------------------------
+
+/// Query parameters of the plan of a restore.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestorePlanParams {
+    /// The file a restore of a dump would read, as `GET /backups/{id}/files`
+    /// names it. When empty, the newest file of the backup.
+    pub s3_key: Option<String>,
+    /// The moment a restore of the archive would end at, as RFC 3339 writes
+    /// it. Given, the file is not looked at: the plan is of a restore to the
+    /// moment.
+    pub restore_to: Option<String>,
+}
+
+/// The client of a backup's destination, with its keys read.
+async fn destination_client(
+    state: &AppState,
+    destination: &oxploy_infra::db::entities::destination::Model,
+) -> Result<oxploy_infra::s3::S3Service, ApiError> {
+    let enc_key = state.encryption_key.as_deref();
+    let access_key = crypto::decrypt_value(enc_key, &destination.access_key).map_err(|e| {
+        ApiError::Internal(format!("failed to decrypt destination access key: {e}"))
+    })?;
+    let secret_key =
+        crypto::decrypt_value(enc_key, &destination.secret_access_key).map_err(|e| {
+            ApiError::Internal(format!("failed to decrypt destination secret key: {e}"))
+        })?;
+    oxploy_infra::s3::S3Service::for_destination(destination, &access_key, &secret_key)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))
+}
+
+/// What the API answers for an error of a job's code.
+fn api_error_of(e: oxploy_jobs::JobError) -> ApiError {
+    match e {
+        oxploy_jobs::JobError::NotFound { resource_type, id } => {
+            ApiError::NotFound(format!("{resource_type} {id} not found"))
+        }
+        other => ApiError::Internal(other.to_string()),
+    }
+}
+
+/// GET /api/v1/backups/{id}/restore-plan
+///
+/// What a restore would do, found out before anything changes (P08.S05): the
+/// versions of the server that made the backup and of the one it goes into,
+/// the room on its disk against what the restore writes, what the target holds
+/// that the restore replaces, and whether its container has the tools the
+/// restore runs. `errors` says why the restore would be refused, and the job
+/// of the restore refuses the same before it touches anything.
+#[instrument(skip_all)]
+pub async fn restore_plan(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Query(params): Query<RestorePlanParams>,
+) -> Result<Json<oxploy_jobs::restore_plan::RestorePlan>, ApiError> {
+    use oxploy_jobs::restore_plan::{RestoreRequest, RestoreTarget};
+
+    auth.require_permission(Action::Read, ResourceType::Backup)?;
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let (database_type, database_user, database_password, server_id) =
+        resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
+    let destination =
+        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
+            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
+        })?;
+    let s3 = destination_client(&state, &destination).await?;
+    let target = RestoreTarget {
+        database_type,
+        service_name: backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone()),
+        database: backup.database.clone(),
+        database_user,
+        database_password,
+        server_id,
+    };
+    let request = RestoreRequest { s3_key: params.s3_key, restore_to: params.restore_to };
+    let plan = oxploy_jobs::restore_plan::plan_restore(&state.db, &s3, &backup, &target, &request)
+        .await
+        .map_err(api_error_of)?;
+    Ok(Json(plan))
 }
 
 // ---------------------------------------------------------------------------
@@ -2008,6 +2192,7 @@ mod tests {
                 user_id: None,
                 metadata: None,
                 include_encryption_key: false,
+                wal_archiving: false,
             };
             let json = serde_json::to_value(BackupResponse::from(m)).unwrap();
             let s = json["database_type"].as_str().expect("plain string");
@@ -2067,6 +2252,7 @@ mod tests {
             prefix: "prod".to_string(),
             keep_latest_count: Some(7),
             database_type: "postgres".to_string(),
+            wal_archiving: false,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["id"], "bk_abc123");
@@ -2094,6 +2280,7 @@ mod tests {
             prefix: String::new(),
             keep_latest_count: None,
             database_type: "mysql".to_string(),
+            wal_archiving: false,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["keep_latest_count"], serde_json::Value::Null);
@@ -2112,6 +2299,7 @@ mod tests {
             prefix: String::new(),
             keep_latest_count: None,
             database_type: String::new(),
+            wal_archiving: false,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["id"], "");
@@ -2131,6 +2319,7 @@ mod tests {
             prefix: "staging".to_string(),
             keep_latest_count: Some(3),
             database_type: "mongo".to_string(),
+            wal_archiving: false,
         };
         let serialized = serde_json::to_string(&resp).unwrap();
         let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
@@ -2256,6 +2445,7 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -2276,6 +2466,7 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2296,6 +2487,7 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
         };
         // databases-backups task 2: empty service_id is now VALID — upstream
         // sends "" for compose/web-server backups (no linked engine entity).
@@ -2318,6 +2510,7 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2338,6 +2531,7 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -2358,6 +2552,7 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -2378,6 +2573,7 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2398,6 +2594,7 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2418,6 +2615,7 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2439,6 +2637,7 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -2817,6 +3016,7 @@ mod tests {
             prefix: "p".into(),
             keep_latest_count: Some(5),
             database_type: "dt".into(),
+            wal_archiving: false,
         })
         .unwrap();
         assert!(backup.is_object());

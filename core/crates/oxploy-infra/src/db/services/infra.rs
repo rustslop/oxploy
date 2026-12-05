@@ -281,6 +281,7 @@ pub async fn create_backup(
         user_id: Set(None),
         metadata: Set(None),
         include_encryption_key: Set(true),
+        wal_archiving: Set(false),
     };
     model.insert(db).await
 }

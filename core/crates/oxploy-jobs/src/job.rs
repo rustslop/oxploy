@@ -236,6 +236,12 @@ pub struct BackupJob {
     /// it missing, which reads as `false`.
     #[serde(default)]
     pub turn_off: bool,
+    /// Of a PostgreSQL backup whose row keeps a continuous archive (P08.S05):
+    /// the run turns WAL archiving on in the server and takes a base backup
+    /// besides the dump. A job saved before this field existed has it missing,
+    /// which reads as `false`.
+    #[serde(default)]
+    pub wal_archiving: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +298,13 @@ pub struct RestoreJob {
     /// Optional deployment record ID linked to this restore run.
     #[serde(default)]
     pub deployment_id: Option<String>,
+    /// The moment a PostgreSQL restore ends at, as RFC 3339 writes it: the
+    /// data directory is replaced with a base backup and the archived WAL is
+    /// replayed up to it (P08.S05). `None` restores the file of `s3_key`. A
+    /// job saved before this field existed has it missing, which reads as
+    /// `None`.
+    #[serde(default)]
+    pub restore_to: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -700,6 +713,7 @@ mod tests {
             deployment_id: None,
             log_path: Some("/tmp/backup.log".to_string()),
             turn_off: false,
+            wal_archiving: false,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: BackupJob = serde_json::from_str(&json).unwrap();
@@ -735,6 +749,7 @@ mod tests {
             database_user: "postgres".to_string(),
             database_password: String::new(),
             deployment_id: None,
+            restore_to: None,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: RestoreJob = serde_json::from_str(&json).unwrap();

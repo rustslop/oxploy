@@ -30,13 +30,14 @@
 | BAK-018 | Back up before updating Oxploy | C | ❌ | Coolify `is_backup_before_update_enabled` | P16.S04 |
 | BAK-020 | Destination provider and extra flags | D | 🟡 | Implemented in the commit of P08.S03 on 2026-12-05: `S3Service::for_destination` (`core/crates/oxploy-infra/src/s3.rs`) builds the client of a stored destination for every route and job that reads one, applying `--s3-force-path-style` and `--s3-checksums-when-required`, and `PATCH /destinations/{id}` refuses any other flag with 422, so none is saved to be ignored; `provider` stays a label the client does not read, as the endpoint and the region say where a destination is. A destination whose stored flags are not that list makes the client an error, not a client without them. Not yet verified: that is the final pass (D-21). | P08.S03 |
 | BAK-021 | Delete dead error variant | O | 🟡 | Implemented in the commit of P08.S03 on 2026-12-05: `S3Error` (`core/crates/oxploy-infra/src/s3.rs`) no longer has the `NotImplemented` variant, which nothing built. Not yet verified: that is the final pass (D-21). | P08.S03 |
-| BAK-022 | Point-in-time recovery from a continuous archive | T | ❌ | `ref/temps/crates/temps-providers/src/continuous_archive.rs` | P08.S05 |
-| BAK-023 | Restore plan: capability check and dry run | T | ❌ | `ref/temps/crates/temps-backup` | P08.S05 |
+| BAK-022 | Point-in-time recovery from a continuous archive | T | 🟡 | Implemented in the commit of P08.S05 on 2026-12-05: `backup.walArchiving` (`PATCH /backups/{id}` with `wal_archiving`, for a PostgreSQL backup) makes every run of the backup turn WAL archiving on in its server (`enable_archiving` in `core/crates/oxploy-jobs/src/wal_archive.rs`, restarting the container once when `archive_mode` was off), take a base backup with `pg_basebackup` beside the dump under `{prefix}/{app}/pitr/base/`, and ship the WAL the server archives, gzipped, from a spool in its data directory to `{prefix}/{app}/pitr/wal/`, which the worker pool also does every 30 seconds. `POST /backups/{id}/restore-with-logs` with `restore_to` queues a restore that stops the container, replaces its data directory with the newest base backup that ended before the moment and the archived WAL, and starts it again so PostgreSQL replays up to the moment; the WAL is removed only with the base backup it predates. Not yet verified: that is the final pass (D-21). | P08.S05 |
+| BAK-023 | Restore plan: capability check and dry run | T | 🟡 | Implemented in the commit of P08.S05 on 2026-12-05: `GET /backups/{id}/restore-plan` (`plan_restore` in `core/crates/oxploy-jobs/src/restore_plan.rs`) changes nothing and answers the version of the server that made the backup (read from the header of a custom-format dump, or from the manifest of a base backup) against the target's, the free space of the target's data directory against what the restore writes, what the target holds that the restore replaces and whether its container has the tools the restore runs, with `errors` that refuse it. The restore job writes the same plan into its log and stops on those errors before anything changes, so a dump of a newer major version is not restored into an older one. Not yet verified: that is the final pass (D-21). | P08.S05 |
 | BAK-024 | Emergency export: password-protected archive of env and dumps | P | ❌ | `ref/pier/crates/pier-core/src/export/mod.rs` | P08.S06 |
 | BAK-025 | Bunny Storage as a destination | P | ❌ | `ref/pier/crates/pier-core/src/s3/bunny.rs` | P08.S06 |
 | BAK-026 | Restore a ClickHouse or SQLite backup | O | ❌ | `POST /backups/{id}/manual/clickhouse` and `manual/sqlite` dump them (P07.S02), but the restore routes answer 501 for a backup linked through `engineDatabaseId` (`resolve_database_credentials` in `core/crates/oxploy-api/src/routers/backup.rs`), which is also how the PostGIS and TimescaleDB backups of P07.S06 are linked, whose dump an import takes back instead | P08.S07 |
 | BAK-027 | A volume backup's cron runs it | DC | ❌ | `volume_backup.cron_expression` is stored, and `PATCH /volume-backups/{id}` checks that it reads, but `core/crates/oxploy-jobs/src/scheduler.rs` registers a cron for a `backup` row and for a server cleanup only, so a `volume_backup` row never runs on its own; P08.S02 built run now and, as its Do text says, no schedule. Dokploy `scheduleVolumeBackup` and `removeVolumeBackupJob` in `ref/dokploy/packages/server/src/utils/volume-backups/utils.ts` | P08.S08 |
 | BAK-028 | A container stopped for a volume backup is started again after its worker dies | C | ❌ | `hold_volume_still` in `core/crates/oxploy-jobs/src/backup.rs` starts again what it stopped on every path of its own job (P08.S02), but what a run stopped lives in that job's memory alone: an Oxploy server killed while the copy runs leaves the container stopped or the Swarm service at zero replicas, and the sweeper of `core/crates/oxploy-jobs/src/recovery.rs` has nothing to start. Coolify `VolumeBackupRecoveryJob` and the `stop_recovery_pending` flag of its execution | P08.S08 |
+| BAK-029 | A restore without a named file finds none, or not the newest | O | ❌ | `resolve_latest_s3_key` in `core/crates/oxploy-api/src/routers/backup.rs` lists `backups/{app}/webserver/`, the name of `DatabaseType::WebServer`, while the job writes `backups/{app}/web-server/` and `backups/{app}/compose/` (`run` in `core/crates/oxploy-jobs/src/backup.rs`), so `POST /backups/{id}/restore/webserver` and `restore/compose` answer 404 without an `s3_key`; it also reads one page of a thousand keys and takes the last of those | P08.S10 |
 
 ## Steps
 
@@ -84,6 +85,7 @@
 - **Acceptance:** A version mismatch is reported before anything changes. A restore to a timestamp brings back the row written before it and not the row written after it.
 - **Verify:** `just e2e restore_plan postgres_pitr`
 - **Size:** L
+- **Implemented:** 2026-12-05. Verification is deferred to the final pass (D-21). Check first that the runner gets the `restore_plan` and `postgres_pitr` scenarios the Verify line names, which it does not have, and exercise the parts that run inside the database's container first (the `archive_command` with `gzip`, `pg_basebackup` as the owner of the data directory, the helper containers of the database's own image), because none of them ran on a database.
 
 ### P08.S06 — Emergency export and Bunny
 - **Features:** BAK-024, BAK-025
@@ -116,4 +118,12 @@
 - **Do:** Give the job of `POST /backups/{id}/restore/webserver` a deployment and a log, as the restore of a volume has since P08.S02: each step, what `tar` prints and how far the archive has got go to that log while it runs, and the route answers 202 with the job, the deployment and `/ws/listen-deployment/{deployment_id}`.
 - **Acceptance:** The restore log streams live.
 - **Verify:** `just e2e webserver_restore_logs`
+- **Size:** S
+
+### P08.S10 — A restore without a named file finds the newest one
+- **Features:** BAK-029
+- **Depends on:** P08.S03
+- **Do:** Find the newest file of a backup in one function that every route reads: it knows where the job writes each kind of backup (`web-server`, `compose` and the engines) and reads every page of the listing. `resolve_latest_s3_key` and `restore_compose_volume` go through it.
+- **Acceptance:** A web-server backup and a compose backup restore without `s3_key`, and a backup with more than a thousand files restores the newest one.
+- **Verify:** `just e2e backup_restore_newest`
 - **Size:** S

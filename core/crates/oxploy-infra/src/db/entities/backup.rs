@@ -48,6 +48,10 @@ pub struct Model {
     /// Whether backups include the encryption key (upstream 0174).
     #[sea_orm(column_name = "includeEncryptionKey")]
     pub include_encryption_key: bool,
+    /// Whether a PostgreSQL backup keeps a continuous archive in its destination, so the
+    /// database can be restored to a moment (P08.S05, BAK-022).
+    #[sea_orm(column_name = "walArchiving")]
+    pub wal_archiving: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

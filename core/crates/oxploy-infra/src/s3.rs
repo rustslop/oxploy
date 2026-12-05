@@ -317,6 +317,16 @@ pub struct ObjectInfo {
     pub size_bytes: u64,
 }
 
+/// The size of an object and when it was last written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectSummary {
+    /// Object size in bytes.
+    pub size_bytes: u64,
+    /// When the object was last written: seconds since the Unix epoch, as the
+    /// store keeps it.
+    pub last_modified_secs: Option<i64>,
+}
+
 /// S3-compatible object storage service.
 ///
 /// Wraps an `aws-sdk-s3::Client` configured with the given credentials,
@@ -570,6 +580,89 @@ impl S3Service {
             .collect();
         objects.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(objects)
+    }
+
+    /// Every object under the given prefix with its size, however many there
+    /// are, sorted by key.
+    ///
+    /// [`Self::list_objects_with_sizes`] answers with one page of a thousand;
+    /// a WAL archive holds more than that in a day.
+    #[instrument(skip(self), fields(prefix, bucket = %self.bucket))]
+    pub async fn list_every_object_with_sizes(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<ObjectInfo>, S3Error> {
+        use aws_sdk_s3::operation::list_objects_v2::ListObjectsV2Output;
+
+        let mut objects: Vec<ObjectInfo> = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut request = self.client.list_objects_v2().bucket(&self.bucket).prefix(prefix);
+            if let Some(token) = token.as_deref() {
+                request = request.continuation_token(token);
+            }
+            let page: ListObjectsV2Output = request.send().await?;
+            for object in page.contents() {
+                if let Some(key) = object.key() {
+                    objects.push(ObjectInfo {
+                        key: key.to_owned(),
+                        size_bytes: u64::try_from(object.size().unwrap_or(0)).unwrap_or(0),
+                    });
+                }
+            }
+            if !page.is_truncated().unwrap_or(false) {
+                break;
+            }
+            token = page.next_continuation_token().map(str::to_owned);
+            if token.is_none() {
+                break;
+            }
+        }
+        objects.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(objects)
+    }
+
+    /// The size and the time an object was last written, or `None` when there
+    /// is no object at `key`.
+    #[instrument(skip(self), fields(key, bucket = %self.bucket))]
+    pub async fn object_summary(&self, key: &str) -> Result<Option<ObjectSummary>, S3Error> {
+        match self.client.head_object().bucket(&self.bucket).key(key).send().await {
+            Ok(head) => Ok(Some(ObjectSummary {
+                size_bytes: head
+                    .content_length
+                    .and_then(|length| u64::try_from(length).ok())
+                    .unwrap_or(0),
+                last_modified_secs: head.last_modified.map(|at| at.secs()),
+            })),
+            Err(SdkError::ServiceError(err))
+                if matches!(err.err(), HeadObjectError::NotFound(_)) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The first `max_bytes` of the object at `key`, or `None` when there is
+    /// no object there. It reads the start of a file and no more, as the
+    /// header of a dump is all that is wanted of it.
+    #[instrument(skip(self), fields(key, bucket = %self.bucket, max_bytes))]
+    pub async fn object_head(&self, key: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, S3Error> {
+        let range = format!("bytes=0-{}", max_bytes.saturating_sub(1));
+        let response =
+            self.client.get_object().bucket(&self.bucket).key(key).range(range).send().await;
+        let response = match response {
+            Ok(response) => response,
+            Err(SdkError::ServiceError(err))
+                if matches!(err.err(), GetObjectError::NoSuchKey(_)) =>
+            {
+                return Err(S3Error::NotFound { bucket: self.bucket.clone(), key: key.to_owned() });
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let body =
+            response.body.collect().await.map_err(|e| S3Error::BodyReadError(e.to_string()))?;
+        Ok(Some(body.into_bytes().to_vec()))
     }
 
     /// Copy an object within the same bucket.

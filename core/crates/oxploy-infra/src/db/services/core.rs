@@ -17,8 +17,9 @@ use crate::db::entities::enums::{
     ServerStatus, ServerTypeEnum, ShellType, SourceType, SourceTypeCompose,
 };
 use crate::db::entities::{
-    application, application_server, compose, compose_policy, deployment, environment, member,
-    organization, project, schedule, server, service_dependency, web_server_settings,
+    application, application_server, backup, compose, compose_policy, compose_service_database,
+    deployment, environment, member, organization, project, schedule, server, service_dependency,
+    web_server_settings,
 };
 
 // ---------------------------------------------------------------------------
@@ -750,15 +751,106 @@ pub async fn update_compose<C: ConnectionTrait>(
     active.update(db).await
 }
 
-/// Delete a compose service by primary key, and the dependency edges that
-/// name it.
+/// Delete a compose service by primary key, the dependency edges that name
+/// it, and the database services recorded for it. A backup that named one of
+/// those stays, no longer linked to a database.
 #[instrument(skip(db), fields(compose_id = %compose_id))]
 pub async fn delete_compose(
     db: &DatabaseConnection,
     compose_id: &str,
 ) -> Result<DeleteResult, DbErr> {
     delete_service_dependencies(db, "compose", compose_id).await?;
+    let recorded = compose_service_database::Entity::find()
+        .filter(compose_service_database::Column::ComposeId.eq(compose_id))
+        .all(db)
+        .await?;
+    if !recorded.is_empty() {
+        backup::Entity::update_many()
+            .col_expr(
+                backup::Column::ServiceDatabaseId,
+                sea_orm::sea_query::Expr::value(Option::<String>::None),
+            )
+            .filter(
+                backup::Column::ServiceDatabaseId
+                    .is_in(recorded.iter().map(|row| row.service_database_id.clone())),
+            )
+            .exec(db)
+            .await?;
+        compose_service_database::Entity::delete_many()
+            .filter(compose_service_database::Column::ComposeId.eq(compose_id))
+            .exec(db)
+            .await?;
+    }
     compose::Entity::delete_by_id(compose_id.to_owned()).exec(db).await
+}
+
+// ===========================================================================
+// Database services a compose file declares (TPL-008)
+// ===========================================================================
+
+/// The database services recorded for a compose, by service name.
+///
+/// A caller that gives a transaction reads inside it.
+#[instrument(skip(db), fields(compose_id = %compose_id))]
+pub async fn find_service_databases_by_compose<C: ConnectionTrait>(
+    db: &C,
+    compose_id: &str,
+) -> Result<Vec<compose_service_database::Model>, DbErr> {
+    let mut rows = compose_service_database::Entity::find()
+        .filter(compose_service_database::Column::ComposeId.eq(compose_id))
+        .all(db)
+        .await?;
+    rows.sort_by(|left, right| left.service_name.cmp(&right.service_name));
+    Ok(rows)
+}
+
+/// Find a database service recorded for a compose by its primary key
+/// (`serviceDatabaseId`).
+#[instrument(skip(db), fields(service_database_id = %service_database_id))]
+pub async fn find_service_database_by_id(
+    db: &DatabaseConnection,
+    service_database_id: &str,
+) -> Result<Option<compose_service_database::Model>, DbErr> {
+    compose_service_database::Entity::find_by_id(service_database_id.to_owned()).one(db).await
+}
+
+/// Record a database service of a compose.
+///
+/// What `detected` says of the service is written, with `password` as it is
+/// stored. The row the compose holds for that service is brought up to date,
+/// or made when it holds none, so a scheduled backup that names the row keeps
+/// naming it.
+///
+/// A caller that gives a transaction gets the write inside it.
+#[instrument(skip(db, detected), fields(compose_id = %compose_id, service = %detected.service))]
+pub async fn upsert_service_database<C: ConnectionTrait>(
+    db: &C,
+    compose_id: &str,
+    detected: &oxploy_domain::compose::service_database::ServiceDatabase,
+    password: Option<String>,
+) -> Result<compose_service_database::Model, DbErr> {
+    let existing = compose_service_database::Entity::find()
+        .filter(compose_service_database::Column::ComposeId.eq(compose_id))
+        .filter(compose_service_database::Column::ServiceName.eq(detected.service.as_str()))
+        .one(db)
+        .await?;
+    let updating = existing.is_some();
+    let mut active: compose_service_database::ActiveModel = existing.map_or_else(
+        || compose_service_database::ActiveModel {
+            service_database_id: Set(generate_id()),
+            compose_id: Set(compose_id.to_owned()),
+            service_name: Set(detected.service.clone()),
+            created_at: Set(chrono::Utc::now().into()),
+            ..Default::default()
+        },
+        std::convert::Into::into,
+    );
+    active.engine = Set(detected.engine.slug().to_owned());
+    active.image = Set(detected.image.clone());
+    active.database_name = Set(detected.database.clone());
+    active.database_user = Set(detected.user.clone());
+    active.database_password = Set(password);
+    if updating { active.update(db).await } else { active.insert(db).await }
 }
 
 // ===========================================================================

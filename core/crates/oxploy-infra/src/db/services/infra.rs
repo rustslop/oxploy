@@ -277,6 +277,7 @@ pub async fn create_backup(
         mongo_id: Set(None),
         libsql_id: Set(None),
         engine_database_id: Set(None),
+        service_database_id: Set(None),
         user_id: Set(None),
         metadata: Set(None),
         include_encryption_key: Set(true),

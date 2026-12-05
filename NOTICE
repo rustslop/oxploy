@@ -28,6 +28,15 @@ follows the same parser file, whose `serviceParser` declares at the top level
 every named volume a service mounts. No code was taken; the behaviour was read
 and rebuilt.
 
+The detection of the database services of a compose file
+(core/crates/oxploy-domain/src/compose/service_database.rs) follows the
+behaviour of Coolify (https://github.com/coollabsio/coolify,
+bootstrap/helpers/docker.php, `isDatabaseImage`, and
+templates/test-database-detection.yaml), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0: which images are databases and
+which are applications that merely carry the name of one. No code was taken;
+the behaviour was read and rebuilt.
+
 How the KeyDB, Dragonfly, ClickHouse and SQLite containers of a managed
 database are started (core/crates/oxploy-infra/src/databases/types.rs: default
 images, data directories, environment variables, start commands and health

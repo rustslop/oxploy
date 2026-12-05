@@ -483,6 +483,7 @@ pub async fn create_backup(
             mongo_id: sea_orm::Set(mongo_id),
             libsql_id: sea_orm::Set(libsql_id),
             engine_database_id: sea_orm::Set(engine_database_id),
+            service_database_id: sea_orm::Set(None),
             user_id: sea_orm::Set(None),
             metadata: sea_orm::Set(metadata),
             include_encryption_key: sea_orm::Set(true),
@@ -566,7 +567,7 @@ pub async fn update_backup(
 }
 
 /// Tell the scheduler a backup row changed (upsert or remove its cron).
-async fn notify_scheduler_backup_upsert(
+pub(crate) async fn notify_scheduler_backup_upsert(
     state: &AppState,
     backup: &oxploy_infra::db::entities::backup::Model,
 ) {
@@ -912,6 +913,39 @@ async fn resolve_database_credentials(
     encryption_key: Option<&Vec<u8>>,
 ) -> Result<(oxploy_jobs::job::DatabaseRestoreType, String, String, Option<String>), ApiError> {
     use oxploy_jobs::job::DatabaseRestoreType;
+
+    // A database service of a compose (P06.S05) keeps its credentials on the
+    // row recorded for it, and runs on the server of its compose.
+    if let Some(id) = backup.service_database_id.as_deref() {
+        let recorded = oxploy_infra::db::services::core::find_service_database_by_id(db, id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("service database {id} not found")))?;
+        let compose = find_compose_by_id(db, &recorded.compose_id).await?.ok_or_else(|| {
+            ApiError::NotFound(format!("compose {} not found", recorded.compose_id))
+        })?;
+        let restore_type = match recorded.engine.as_str() {
+            "postgres" => DatabaseRestoreType::Postgres,
+            "mysql" => DatabaseRestoreType::Mysql,
+            "mariadb" => DatabaseRestoreType::Mariadb,
+            "mongo" => DatabaseRestoreType::Mongo,
+            other => {
+                return Err(ApiError::Internal(format!(
+                    "the backup names a database service of the unknown engine '{other}'"
+                )));
+            }
+        };
+        let db_password = match recorded.database_password.as_deref() {
+            Some(stored) => crypto::decrypt_value(encryption_key, stored)
+                .map_err(|e| ApiError::Internal(e.to_string()))?,
+            None => String::new(),
+        };
+        return Ok((
+            restore_type,
+            recorded.database_user.unwrap_or_default(),
+            db_password,
+            compose.server_id,
+        ));
+    }
 
     // Check each FK in order of specificity
     if let Some(ref pg_id) = backup.postgres_id {
@@ -1300,6 +1334,44 @@ pub async fn manual_backup_compose(
     )
     .await?;
     Ok(Json(manual_backup_response(queued, "compose")))
+}
+
+/// POST /api/v1/backups/{id}/manual/service-database
+///
+/// Trigger by hand the backup of a database service of a compose (P06.S05):
+/// the job its schedule starts, started now.
+#[instrument(skip(auth, state))]
+pub async fn manual_backup_service_database(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = load_backup_for_manual_run(&state, &backup_id).await?;
+    if backup.service_database_id.is_none() {
+        return Err(ApiError::BadRequest(
+            "backup is not linked to a database service of a compose".to_owned(),
+        ));
+    }
+    let (database_type, service_name, database, server_id) =
+        oxploy_jobs::backup::manual_route(&state.db, &backup).await.map_err(|e| match e {
+            oxploy_jobs::JobError::NotFound { resource_type, id } => {
+                ApiError::NotFound(format!("{resource_type} {id} not found"))
+            }
+            other => ApiError::Internal(other.to_string()),
+        })?;
+
+    let queued = enqueue_backup_job(
+        state,
+        backup,
+        database_type,
+        &service_name,
+        &database,
+        server_id,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
+    Ok(Json(manual_backup_response(queued, "service database")))
 }
 
 /// POST /api/v1/backups/{id}/manual/webserver
@@ -1804,6 +1876,7 @@ mod tests {
                 mongo_id: None,
                 libsql_id: None,
                 engine_database_id: None,
+                service_database_id: None,
                 user_id: None,
                 metadata: None,
                 include_encryption_key: false,

@@ -14,6 +14,7 @@ pub mod root;
 pub mod root_network;
 pub mod secrets;
 pub mod service;
+pub mod service_database;
 pub mod validation;
 pub mod volume;
 

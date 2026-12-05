@@ -340,6 +340,23 @@ async fn resolve_backup_target(
             server_id: l.server_id,
         }));
     }
+    // A database service of a compose (P06.S05) keeps the user and the password its
+    // compose file names on the row recorded for it, and runs on the compose's server.
+    if let Some(id) = record.service_database_id.as_deref()
+        && let Some(recorded) =
+            oxploy_infra::db::services::core::find_service_database_by_id(db, id).await?
+        && let Some(compose) =
+            oxploy_infra::db::services::core::find_compose_by_id(db, &recorded.compose_id).await?
+    {
+        return Ok(Some(ResolvedBackupTarget {
+            user: recorded.database_user,
+            password: match recorded.database_password.as_deref() {
+                Some(stored) => Some(decrypted(stored)?),
+                None => None,
+            },
+            server_id: compose.server_id,
+        }));
+    }
     if let Some(id) = record.compose_id.as_deref()
         && let Some(c) = oxploy_infra::db::services::core::find_compose_by_id(db, id).await?
     {

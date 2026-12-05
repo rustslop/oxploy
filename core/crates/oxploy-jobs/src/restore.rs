@@ -80,8 +80,14 @@ pub async fn run_restore(
     };
     let docker = server_ctx.docker();
 
-    // 2. Find the running container for the service on the target server
-    let container_id = match find_container_for_service(docker, &job.service_name).await {
+    // 2. Find the running container for the service on the target server. A
+    // database that is a service of a compose is found by its compose labels.
+    let lookup = match crate::backup::recorded_service(db, &job.backup_id).await {
+        Ok(Some(target)) => crate::backup::find_compose_service_container(docker, &target).await,
+        Ok(None) => find_container_for_service(docker, &job.service_name).await,
+        Err(e) => Err(e),
+    };
+    let container_id = match lookup {
         Ok(id) => {
             log.say(format!("Restoring into the container {id} of {}", job.service_name)).await;
             id

@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use oxploy_proxy::{ProxyAppRoutes, ProxyConfigFile, ProxyError};
+use oxploy_proxy::{
+    ProxyAppRoutes, ProxyConfigFile, ProxyError, ProxyFeature, ProxyForwardAuth, ProxyType,
+};
 use serde_yaml::Mapping;
 
 use crate::middleware::{
@@ -77,6 +79,32 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
         );
         name
     });
+
+    // Forward auth (P09.S04): the hook on every protected router, wrapped in
+    // an error page that sends an unauthenticated user to sign in. A router is
+    // written only when the server runs an auth service; `render_app_routes`
+    // refuses the routes otherwise.
+    let forward_auth_mw = app_routes
+        .routes
+        .iter()
+        .any(|r| r.forward_auth)
+        .then_some(app_routes.forward_auth.as_ref())
+        .flatten()
+        .map(|auth| {
+            let check = format!("oxploy-{app_name}-forward-auth");
+            middlewares.insert(check.clone(), forward_auth_middleware(auth));
+            let sign_in = format!("oxploy-{app_name}-forward-auth-sign-in");
+            middlewares.insert(sign_in.clone(), sign_in_middleware());
+            services.insert(
+                FORWARD_AUTH_SIGN_IN_SERVICE.to_owned(),
+                TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(format!(
+                    "http://{}:{}",
+                    oxploy_proxy::FORWARD_AUTH_CONTAINER,
+                    oxploy_proxy::FORWARD_AUTH_PORT
+                ))])),
+            );
+            (check, sign_in)
+        });
 
     if app_routes.routes.is_empty() {
         let router_name = format!("oxploy-{app_name}-router");
@@ -213,13 +241,12 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
             {
                 router.middlewares.push(auth.clone());
             }
-            if route.forward_auth {
-                let name = format!("oxploy-{app_name}-forward-auth");
-                // The definition is provided by the forward-auth settings
-                // file (sso.rs) when configured; referenced here.
-                if !middlewares.contains_key(&name) && !router.middlewares.contains(&name) {
-                    router.middlewares.push(name);
-                }
+            if route.forward_auth
+                && let Some((check, sign_in)) = &forward_auth_mw
+            {
+                // The error page wraps the hook, so it sees the hook's `401`.
+                router.middlewares.push(sign_in.clone());
+                router.middlewares.push(check.clone());
             }
             for name in &redirect_mw {
                 if !router.middlewares.contains(name) {
@@ -254,6 +281,56 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
     }
 
     TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, middlewares))
+}
+
+/// The service of the auth service of a server (P09.S04), as the `errors`
+/// middleware of every application on it reaches it.
+const FORWARD_AUTH_SIGN_IN_SERVICE: &str = "oxploy-forward-auth-sign-in";
+
+/// The `forwardAuth` middleware: every request is checked at the auth
+/// service, and the user's headers of the `200` answer are set on it.
+fn forward_auth_middleware(auth: &ProxyForwardAuth) -> TraefikMiddleware {
+    let mut config = Mapping::new();
+    config.insert(
+        serde_yaml::Value::String("address".to_owned()),
+        serde_yaml::Value::String(auth.address.clone()),
+    );
+    let headers: Vec<serde_yaml::Value> =
+        auth.response_headers.iter().map(|h| serde_yaml::Value::String(h.clone())).collect();
+    config.insert(
+        serde_yaml::Value::String("authResponseHeaders".to_owned()),
+        serde_yaml::Value::Sequence(headers),
+    );
+    let mut wrapper = Mapping::new();
+    wrapper.insert(
+        serde_yaml::Value::String("forwardAuth".to_owned()),
+        serde_yaml::Value::Mapping(config),
+    );
+    TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) }
+}
+
+/// The `errors` middleware around the hook: the `401` it answers for a user
+/// who is not signed in is replaced by what the auth service answers at its
+/// sign-in path, a redirect to the provider, with the original address to
+/// return to as `rd`.
+fn sign_in_middleware() -> TraefikMiddleware {
+    let mut config = Mapping::new();
+    config.insert(
+        serde_yaml::Value::String("status".to_owned()),
+        serde_yaml::Value::Sequence(vec![serde_yaml::Value::String("401-403".to_owned())]),
+    );
+    config.insert(
+        serde_yaml::Value::String("service".to_owned()),
+        serde_yaml::Value::String(FORWARD_AUTH_SIGN_IN_SERVICE.to_owned()),
+    );
+    config.insert(
+        serde_yaml::Value::String("query".to_owned()),
+        serde_yaml::Value::String("/oauth2/start?rd={url}".to_owned()),
+    );
+    let mut wrapper = Mapping::new();
+    wrapper
+        .insert(serde_yaml::Value::String("errors".to_owned()), serde_yaml::Value::Mapping(config));
+    TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) }
 }
 
 /// The gzip option's middleware: `compress` with Traefik's own defaults.
@@ -505,8 +582,16 @@ pub fn app_route_file(app_name: &str) -> PathBuf {
 ///
 /// # Errors
 ///
-/// [`ProxyError::Yaml`] when the config does not serialize.
+/// [`ProxyError::Unsupported`] for a protected route on a server that runs
+/// no auth service, and [`ProxyError::Yaml`] when the config does not
+/// serialize.
 pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>, ProxyError> {
+    if routes.routes.iter().any(|r| r.forward_auth) && routes.forward_auth.is_none() {
+        return Err(ProxyError::Unsupported(
+            ProxyFeature::ForwardAuth.as_str(),
+            ProxyType::Traefik,
+        ));
+    }
     let yaml =
         to_file_provider_yaml(&app_config(routes)).map_err(|e| ProxyError::Yaml(e.to_string()))?;
     Ok(vec![ProxyConfigFile { path: app_route_file(&routes.app_name), content: yaml.into_bytes() }])

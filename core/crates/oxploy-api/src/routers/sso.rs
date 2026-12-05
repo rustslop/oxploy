@@ -3,8 +3,9 @@
 //! Self-hosted (never cloud-gated, auth-org plan task 3): providers persist
 //! in the `sso_provider` table, the login/callback routes are public, and
 //! the OIDC authorization-code exchange is performed for real. The
-//! forward-auth extra below also ships in every build since IAM-025
-//! (P14.S02) removed the cloud gate.
+//! forward-auth status below also ships in every build since IAM-025
+//! (P14.S02) removed the cloud gate. Deploying the auth service itself is
+//! `routers::forward_auth` (P09.S04).
 //!
 //! Derived from public behaviour only (decision D-12): the sign-in flow is
 //! the OAuth 2.0 authorization-code exchange (RFC 6749 §4.1) with the
@@ -441,7 +442,7 @@ struct OAuthClaims {
     email: Option<String>,
 }
 
-fn parse_oidc(
+pub(crate) fn parse_oidc(
     provider: &oxploy_infra::db::entities::sso_provider::Model,
 ) -> Result<SsoOidcConfig, ApiError> {
     let json = provider.oidc_config.as_deref().ok_or_else(|| {
@@ -705,98 +706,15 @@ pub async fn set_trusted_origins(
 // Enterprise extras (auth-org plan task 13) — in every build since IAM-025
 // ---------------------------------------------------------------------------
 
-/// Per-domain forward-auth proxy settings.
-#[derive(Debug, Deserialize, Validate)]
-#[serde(deny_unknown_fields)]
-pub struct ForwardAuthSettingsRequest {
-    #[garde(length(min = 1, max = 255))]
-    pub auth_domain: String,
-    #[garde(length(min = 1, max = 255))]
-    pub base_domain: String,
-    #[garde(skip)]
-    pub https: bool,
-    #[garde(skip)]
-    pub certificate_type: String,
-    #[garde(length(max = 255))]
-    pub custom_cert_resolver: Option<String>,
-    #[garde(skip)]
-    pub provider_id: Option<String>,
-    #[garde(skip)]
-    pub server_id: Option<String>,
-}
-
-/// Get the forward-auth settings row.
+/// `GET /sso/forward-auth`: how the auth service of the local host stands.
+/// `/servers/{id}/forward-auth` answers it for any server (P09.S04).
 #[instrument(skip_all)]
 pub async fn get_forward_auth(
     auth: AuthUser,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<super::forward_auth::ForwardAuthStatus>, ApiError> {
     auth.require_admin()?;
-    use oxploy_infra::db::entities::forward_auth_settings;
-    let row = forward_auth_settings::Entity::find().one(&state.db).await?;
-    match row {
-        Some(r) => Ok(Json(serde_json::json!({
-            "auth_domain": r.auth_domain,
-            "base_domain": r.base_domain,
-            "https": r.https,
-            "certificate_type": r.certificate_type,
-            "custom_cert_resolver": r.custom_cert_resolver,
-            "provider_id": r.provider_id,
-            "server_id": r.server_id,
-        }))),
-        None => Ok(Json(serde_json::json!(null))),
-    }
-}
-
-/// Upsert the forward-auth settings row.
-#[instrument(skip_all)]
-pub async fn set_forward_auth(
-    auth: AuthUser,
-    State(state): State<AppState>,
-    Json(body): Json<ForwardAuthSettingsRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    use oxploy_infra::db::entities::{enums::CertificateType, forward_auth_settings};
-    auth.require_admin()?;
-    body.validate()?;
-    let certificate_type = match body.certificate_type.as_str() {
-        "letsencrypt" => CertificateType::Letsencrypt,
-        "none" => CertificateType::None,
-        "custom" => CertificateType::Custom,
-        other => {
-            return Err(ApiError::BadRequest(format!(
-                "unknown certificate type '{other}' (letsencrypt|none|custom)"
-            )));
-        }
-    };
-
-    let existing = forward_auth_settings::Entity::find().one(&state.db).await?;
-    let row = if let Some(existing) = existing {
-        let mut active: forward_auth_settings::ActiveModel = existing.into();
-        active.auth_domain = Set(body.auth_domain);
-        active.base_domain = Set(body.base_domain);
-        active.https = Set(body.https);
-        active.certificate_type = Set(certificate_type);
-        active.custom_cert_resolver = Set(body.custom_cert_resolver);
-        active.provider_id = Set(body.provider_id);
-        active.server_id = Set(body.server_id);
-        active.update(&state.db).await?
-    } else {
-        forward_auth_settings::ActiveModel {
-            forward_auth_settings_id: Set(ulid::Ulid::new().to_string()),
-            auth_domain: Set(body.auth_domain),
-            base_domain: Set(body.base_domain),
-            https: Set(body.https),
-            certificate_type: Set(certificate_type),
-            custom_cert_resolver: Set(body.custom_cert_resolver),
-            provider_id: Set(body.provider_id),
-            server_id: Set(body.server_id),
-            created_at: Set(chrono::Utc::now().to_rfc3339()),
-        }
-        .insert(&state.db)
-        .await?
-    };
-
-    Ok(Json(serde_json::json!({"ok": true, "id": row.forward_auth_settings_id})))
+    Ok(Json(super::forward_auth::status_of(&state, None).await?))
 }
 
 #[cfg(test)]

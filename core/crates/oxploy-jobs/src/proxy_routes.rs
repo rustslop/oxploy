@@ -9,17 +9,20 @@
 use std::path::{Path, PathBuf};
 
 use oxploy_caddy::CaddyProxy;
-use oxploy_infra::db::entities::{application, domain, redirect, security, server};
+use oxploy_infra::db::entities::{
+    application, domain, forward_auth_settings, redirect, security, server,
+};
 use oxploy_infra::db::services::core::find_application_by_id;
 use oxploy_infra::db::services::core::find_web_server_settings;
 use oxploy_infra::error::InfraError;
 use oxploy_infra::server::{ServerContext, is_local_server_id};
 use oxploy_proxy::{
-    NoProxy, ProxyAppOptions, ProxyAppRoutes, ProxyAuthUser, ProxyCertificate, ProxyError,
-    ProxyRedirect, ProxyRoute, ProxyType, ProxyWwwRedirect, ReverseProxy,
+    FORWARD_AUTH_CONTAINER, FORWARD_AUTH_PORT, NoProxy, ProxyAppOptions, ProxyAppRoutes,
+    ProxyAuthUser, ProxyCertificate, ProxyError, ProxyForwardAuth, ProxyRedirect, ProxyRoute,
+    ProxyType, ProxyWwwRedirect, ReverseProxy,
 };
 use oxploy_traefik::TraefikProxy;
-use sea_orm::{DatabaseConnection, EntityTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use tracing::{instrument, warn};
 
 /// What went wrong while writing or reloading an application's routes.
@@ -161,6 +164,78 @@ pub fn routes_from_rows(
             .map(|s| ProxyAuthUser { username: s.username.clone(), password: s.password.clone() })
             .collect(),
         options: options.clone(),
+        forward_auth: None,
+    }
+}
+
+/// The auth service deployed on a server (P09.S04), as its proxy reaches it.
+///
+/// `None` when the server runs none. The URL the user signs in at is the
+/// auth domain of its settings.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] when the settings cannot be read.
+pub async fn forward_auth_service(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+) -> Result<Option<ProxyForwardAuth>, ProxyError> {
+    let mut query = forward_auth_settings::Entity::find();
+    query = if is_local_server_id(server_id) {
+        query.filter(forward_auth_settings::Column::ServerId.is_null())
+    } else {
+        query.filter(forward_auth_settings::Column::ServerId.eq(server_id.unwrap_or_default()))
+    };
+    let row = query
+        .one(db)
+        .await
+        .map_err(|e| ProxyError::InvalidConfig(format!("forward-auth settings: {e}")))?;
+    Ok(row.map(|row| {
+        let mut service = ProxyForwardAuth::deployed();
+        service.sign_in_url = format!(
+            "{}://{}/oauth2/start",
+            if row.https { "https" } else { "http" },
+            row.auth_domain
+        );
+        service
+    }))
+}
+
+/// The routes of the auth service of a server (P09.S04): its auth domain
+/// answers at the service, over the scheme and with the certificate of its
+/// settings. Nothing on it is protected by forward auth.
+#[must_use]
+pub fn forward_auth_routes(settings: &forward_auth_settings::Model) -> ProxyAppRoutes {
+    ProxyAppRoutes {
+        app_name: FORWARD_AUTH_CONTAINER.to_owned(),
+        upstream: FORWARD_AUTH_CONTAINER.to_owned(),
+        base_port: FORWARD_AUTH_PORT,
+        routes: vec![ProxyRoute {
+            host: settings.auth_domain.clone(),
+            https: settings.https,
+            path: None,
+            strip_path: false,
+            internal_path: None,
+            service: None,
+            port: FORWARD_AUTH_PORT,
+            custom_entrypoint: None,
+            certificate: match settings.certificate_type {
+                oxploy_infra::db::entities::enums::CertificateType::Letsencrypt => {
+                    ProxyCertificate::LetsEncrypt
+                }
+                oxploy_infra::db::entities::enums::CertificateType::Custom => {
+                    ProxyCertificate::Custom
+                }
+                oxploy_infra::db::entities::enums::CertificateType::None => ProxyCertificate::None,
+            },
+            custom_cert_resolver: settings.custom_cert_resolver.clone(),
+            extra_middlewares: Vec::new(),
+            forward_auth: false,
+        }],
+        redirects: Vec::new(),
+        basic_auth: Vec::new(),
+        options: ProxyAppOptions::default(),
+        forward_auth: None,
     }
 }
 
@@ -280,7 +355,7 @@ pub async fn write_application_routes(
     };
     let proxy_type = proxy_type_for_server(db, server_id).await;
     let proxy = proxy_of(proxy_type);
-    let routes = routes_from_rows(
+    let mut routes = routes_from_rows(
         app_name,
         service_name,
         internal_port.unwrap_or(base_port),
@@ -289,6 +364,7 @@ pub async fn write_application_routes(
         &redirects,
         &options,
     );
+    routes.forward_auth = forward_auth_service(db, server_id).await?;
     write_routes(ctx, proxy.as_ref(), &routes, data_dir).await?;
     Ok(proxy_type)
 }
@@ -323,5 +399,6 @@ pub fn preview_routes(
         redirects: Vec::new(),
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),
+        forward_auth: None,
     }
 }

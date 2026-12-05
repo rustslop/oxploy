@@ -9,6 +9,10 @@
 //! feature-support table does not list for Caddy is refused with
 //! [`ProxyError::Unsupported`] instead of being left out.
 //!
+//! Forward auth (P09.S04) is the `forward_auth` directive in the route's
+//! block, and needs the auth service of the server: without one, a protected
+//! route is refused like an unsupported option.
+//!
 //! The application's own options (P09.S03) sit at the site level, where
 //! Caddy's directive order runs them before any `handle`: the `www.` redirect
 //! as a `redir`, gzip as `encode`. Force HTTPS writes the plain-HTTP site of
@@ -20,8 +24,8 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use oxploy_proxy::{
-    ProxyAppRoutes, ProxyCertificate, ProxyConfigFile, ProxyError, ProxyFeature, ProxyRoute,
-    ProxyType,
+    ProxyAppRoutes, ProxyCertificate, ProxyConfigFile, ProxyError, ProxyFeature, ProxyForwardAuth,
+    ProxyRoute, ProxyType,
 };
 
 /// Where the Caddy container finds the directory the host mounts at
@@ -151,7 +155,6 @@ fn require(supported: bool, feature: ProxyFeature) -> Result<(), ProxyError> {
 fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, ProxyError> {
     require(route.custom_entrypoint.is_none(), ProxyFeature::CustomEntrypoint)?;
     require(route.extra_middlewares.is_empty(), ProxyFeature::ExtraMiddlewares)?;
-    require(!route.forward_auth, ProxyFeature::ForwardAuth)?;
     if route.certificate == ProxyCertificate::Custom {
         require(false, ProxyFeature::CustomCertificate)?;
     }
@@ -209,6 +212,12 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
         }
         out.push_str("\t\t\t}\n");
     }
+    if route.forward_auth {
+        let auth = routes.forward_auth.as_ref().ok_or_else(|| {
+            ProxyError::Unsupported(ProxyFeature::ForwardAuth.as_str(), ProxyType::Caddy)
+        })?;
+        out.push_str(&render_forward_auth(auth)?);
+    }
     for (n, redirect) in routes.redirects.iter().enumerate() {
         let matcher = format!("oxploy_redirect_{n}");
         let code = if redirect.permanent { 301 } else { 302 };
@@ -222,6 +231,38 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
     let _ = writeln!(out, "\t\t\treverse_proxy {}:{}", token(&upstream)?, route.port);
     out.push_str("\t\t}\n");
     out.push_str("\t}\n");
+    Ok(out)
+}
+
+/// The `forward_auth` directive (P09.S04): every request is checked at the
+/// path of the auth service, and the user's headers of the `200` answer are
+/// copied onto the request. A `401` is not passed on: the user is redirected
+/// to the sign-in address of the auth service, which takes the address to
+/// return to as `rd`.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] for a value that cannot be written as a
+/// Caddyfile token.
+fn render_forward_auth(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
+    // Caddy names the upstream and the path apart: `http://host:port/path`.
+    let (upstream, path) =
+        auth.address.strip_prefix("http://").and_then(|rest| rest.split_once('/')).ok_or_else(
+            || ProxyError::InvalidConfig(format!("'{}' is not an http address", auth.address)),
+        )?;
+    let headers = auth.response_headers.join(" ");
+    let redirect = format!("{}?rd={{scheme}}://{{host}}{{uri}}", auth.sign_in_url);
+    let mut out = String::new();
+    let _ = writeln!(out, "\t\t\tforward_auth {} {{", token(upstream)?);
+    let _ = writeln!(out, "\t\t\t\turi {}", token(&format!("/{path}"))?);
+    let _ = writeln!(out, "\t\t\t\tcopy_headers {headers}");
+    out.push_str("\t\t\t\thandle_response {\n");
+    out.push_str("\t\t\t\t\t@oxploy_unauthorized status 401\n");
+    out.push_str("\t\t\t\t\thandle_response @oxploy_unauthorized {\n");
+    let _ = writeln!(out, "\t\t\t\t\t\tredir * {} 302", token(&redirect)?);
+    out.push_str("\t\t\t\t\t}\n");
+    out.push_str("\t\t\t\t}\n");
+    out.push_str("\t\t\t}\n");
     Ok(out)
 }
 

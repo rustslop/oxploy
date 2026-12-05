@@ -240,6 +240,30 @@ pub async fn require_application_supported(
     require_supported(db, server_id.as_deref(), used).await
 }
 
+/// Refuse, with `422`, forward auth on an application whose server runs no
+/// auth service (P09.S04): the proxy would have nothing to ask.
+pub async fn require_forward_auth_deployed(
+    db: &DatabaseConnection,
+    application_id: Option<&str>,
+) -> Result<(), ApiError> {
+    let server_id = application_server(db, application_id).await?;
+    let deployed = oxploy_jobs::proxy_routes::forward_auth_service(db, server_id.as_deref())
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if deployed.is_some() {
+        return Ok(());
+    }
+    Err(ApiError::Validation {
+        fields: HashMap::from([(
+            "forward_auth_enabled".to_owned(),
+            vec![
+                "this server runs no auth service: deploy one before a domain is protected by it"
+                    .to_owned(),
+            ],
+        )]),
+    })
+}
+
 /// Refuse the options of a domain before its row is written.
 pub async fn require_domain_supported(
     db: &DatabaseConnection,

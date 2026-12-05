@@ -34,6 +34,7 @@ pub mod docker_image;
 pub mod domain;
 pub mod environment;
 pub mod export;
+pub mod forward_auth;
 pub mod git_provider;
 pub mod gitea;
 pub mod github;
@@ -350,6 +351,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/proxy/version", get(proxy_ops::get_server_proxy_version))
         .route("/servers/{id}/proxy/upgrade", post(proxy_ops::upgrade_server_proxy))
         .route("/servers/{id}/proxy/overview", get(proxy_ops::get_server_proxy_overview))
+        // Forward auth (P09.S04): the providers that can sign users in, and
+        // the auth service of a server: its status, deploy and removal.
+        .route("/forward-auth/providers", get(sso::list_providers))
+        .route(
+            "/servers/{id}/forward-auth",
+            get(forward_auth::get_forward_auth).delete(forward_auth::remove_forward_auth),
+        )
+        .route("/servers/{id}/forward-auth/deploy", post(forward_auth::deploy_forward_auth))
         .route(
             "/settings/panel-port",
             get(proxy_ops::get_panel_port).post(proxy_ops::set_panel_port),
@@ -1305,8 +1314,8 @@ fn build_enterprise_routes(state: &AppState) -> Router<AppState> {
             "/scim/v2/Groups/{id}",
             get(scim::scim_get_group).patch(scim::scim_patch_group).delete(scim::scim_delete_group),
         )
-        // Per-domain forward-auth proxy settings
-        .route("/sso/forward-auth", get(sso::get_forward_auth).put(sso::set_forward_auth))
+        // The auth service of the local host (P09.S04)
+        .route("/sso/forward-auth", get(sso::get_forward_auth))
         // License
         .route("/license", get(license::get_license))
         .route("/license/activate", post(license::activate_license))

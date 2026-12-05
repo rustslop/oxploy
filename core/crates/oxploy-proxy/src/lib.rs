@@ -164,7 +164,7 @@ impl ProxyFeature {
             Self::CustomCertResolver => "Caddy has one ACME configuration and no named resolvers",
             Self::CustomEntrypoint => "Caddy has no Traefik entrypoints",
             Self::ExtraMiddlewares => "Traefik middleware files mean nothing to Caddy",
-            Self::ForwardAuth => "forward auth on Caddy is not built yet (P09.S04)",
+            Self::ForwardAuth => "the proxy has no forward-auth hook",
             _ => "the proxy has no such option",
         }
     }
@@ -249,7 +249,7 @@ impl ProxyCapabilities {
         custom_cert_resolver: false,
         custom_entrypoint: false,
         extra_middlewares: false,
-        forward_auth: false,
+        forward_auth: true,
         force_https: false,
         www_redirect: false,
         gzip: false,
@@ -278,7 +278,8 @@ impl ProxyCapabilities {
     };
 
     /// Caddy. It has no Traefik entrypoints, no Traefik middleware files and
-    /// no named ACME resolvers, and forward auth is built for it in P09.S04.
+    /// no named ACME resolvers. Forward auth is its `forward_auth` directive
+    /// (P09.S04).
     /// An uploaded certificate is chosen by SNI from the files Traefik loads,
     /// and a site block names its own files, so a domain of a Caddy server
     /// cannot say which upload it uses until a domain names its certificate.
@@ -450,6 +451,71 @@ pub struct ProxyAuthUser {
     pub password: String,
 }
 
+/// The auth service a server runs for forward auth (P09.S04): one container
+/// the proxy of that server asks about every request to a protected domain.
+///
+/// It answers a signed-in request with `200` and the user's
+/// [`response_headers`](Self::response_headers), which are set on the request
+/// that reaches the app, and an unauthenticated one with a `401`, which the
+/// proxies turn into a redirect to [`sign_in_url`](Self::sign_in_url).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyForwardAuth {
+    /// Where a request is checked, as the proxy on the server reaches it.
+    pub address: String,
+    /// Where an unauthenticated request is sent to sign in. Its query takes
+    /// `rd`, the address the user is sent back to.
+    pub sign_in_url: String,
+    /// Headers of the auth answer that are set on the request to the app.
+    pub response_headers: Vec<String>,
+}
+
+/// Name of the container the auth service runs in, which keys its config
+/// files (P09.S04).
+pub const FORWARD_AUTH_CONTAINER: &str = "oxploy-forward-auth";
+
+/// The port the auth service listens on.
+pub const FORWARD_AUTH_PORT: u16 = 4180;
+
+/// The image the auth service is made from.
+///
+/// `OXPLOY_FORWARD_AUTH_IMAGE` names another one. It is oauth2-proxy, which
+/// answers `/oauth2/auth` for a proxy's forward-auth hook and signs users in
+/// through an OpenID Connect provider.
+pub const FORWARD_AUTH_IMAGE: &str = "quay.io/oauth2-proxy/oauth2-proxy:v7.15.6";
+
+impl ProxyForwardAuth {
+    /// The container Oxploy deploys on a server (P09.S04).
+    ///
+    /// It is reached by its name on the network the proxy is attached to. The
+    /// URL the user signs in at is left empty: it is the auth domain of the
+    /// server, which only the server's settings know.
+    #[must_use]
+    pub fn deployed() -> Self {
+        Self {
+            address: format!("http://{FORWARD_AUTH_CONTAINER}:{FORWARD_AUTH_PORT}/oauth2/auth"),
+            sign_in_url: String::new(),
+            response_headers: [
+                "X-Auth-Request-User",
+                "X-Auth-Request-Email",
+                "X-Auth-Request-Groups",
+                "X-Auth-Request-Preferred-Username",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        }
+    }
+
+    /// The image the auth service is made from.
+    #[must_use]
+    pub fn image() -> String {
+        std::env::var("OXPLOY_FORWARD_AUTH_IMAGE")
+            .ok()
+            .filter(|image| !image.trim().is_empty())
+            .unwrap_or_else(|| FORWARD_AUTH_IMAGE.to_owned())
+    }
+}
+
 /// Where the `www.` variant of an application's hosts goes (P09.S03).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -520,6 +586,10 @@ pub struct ProxyAppRoutes {
     pub basic_auth: Vec<ProxyAuthUser>,
     /// The routing options of the application itself (P09.S03).
     pub options: ProxyAppOptions,
+    /// The auth service of the server a protected route asks, when the server
+    /// runs one (P09.S04). A route with forward auth and no service is
+    /// refused when the routes are rendered.
+    pub forward_auth: Option<ProxyForwardAuth>,
 }
 
 /// One rendered config file, its path relative to the data dir of the server.

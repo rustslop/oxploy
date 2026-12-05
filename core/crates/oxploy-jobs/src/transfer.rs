@@ -3,8 +3,7 @@
 //! Covers APP-005 (move between servers with data), APP-006 (clone an
 //! application), and DBS-024 (clone a database), across applications, compose
 //! stacks, and the managed database engines: the six with a table of their
-//! own, and KeyDB, Dragonfly, ClickHouse and SQLite in `engine_database`
-//! (P07.S08).
+//! own, and the eight in `engine_database` (P07.S08, P07.S11).
 //!
 //! Every transfer persists checkpoints on its `resource_transfer` row:
 //! - Current [`TransferPhase`]
@@ -1475,8 +1474,8 @@ async fn switch_resource_server_pointer(
                 active.update(&tx).await.map_err(JobError::Database)?;
             }
         }
-        // KeyDB, Dragonfly, ClickHouse and SQLite, in `engine_database` (P07.S08): the table has
-        // no column for more networks than the one, so the one that is kept is all.
+        // The eight engines in `engine_database` (P07.S08, P07.S11): the table has no column for
+        // more networks than the one, so the one that is kept is all.
         _ => {
             if let Some(engine) = Engine::of_transfer_kind(resource.kind)
                 && let Some(row) = engine_database::Entity::find_by_id(resource.id.clone())
@@ -1643,7 +1642,7 @@ async fn load_resource_descriptor(
                 network_ids: row.network_ids,
             })
         }
-        // KeyDB, Dragonfly, ClickHouse and SQLite, in `engine_database` (P07.S08).
+        // The eight engines in `engine_database` (P07.S08, P07.S11).
         _ => {
             let row = find_database_of_kind(db, kind, id)
                 .await
@@ -1704,7 +1703,7 @@ async fn set_resource_status(
         TransferResourceKind::Libsql => {
             let _ = update_libsql_status(db, id, status).await?;
         }
-        // KeyDB, Dragonfly, ClickHouse and SQLite, in `engine_database` (P07.S08).
+        // The eight engines in `engine_database` (P07.S08, P07.S11).
         _ => {
             if let Some(engine) = Engine::of_transfer_kind(kind) {
                 set_database_status(db, engine, id, status).await?;
@@ -2007,11 +2006,15 @@ const fn to_service_type(kind: TransferResourceKind) -> ServiceType {
         TransferResourceKind::Mongo => ServiceType::Mongo,
         TransferResourceKind::Redis => ServiceType::Redis,
         TransferResourceKind::Libsql => ServiceType::Libsql,
-        // The row names its engine, so one service type serves the four.
+        // The row names its engine, so one service type serves the eight.
         TransferResourceKind::Keydb
         | TransferResourceKind::Dragonfly
         | TransferResourceKind::Clickhouse
-        | TransferResourceKind::Sqlite => ServiceType::EngineDatabase,
+        | TransferResourceKind::Sqlite
+        | TransferResourceKind::Valkey
+        | TransferResourceKind::Postgis
+        | TransferResourceKind::Timescaledb
+        | TransferResourceKind::Rustfs => ServiceType::EngineDatabase,
     }
 }
 
@@ -2028,7 +2031,11 @@ pub(crate) const fn to_database_deploy_type(
         TransferResourceKind::Keydb
         | TransferResourceKind::Dragonfly
         | TransferResourceKind::Clickhouse
-        | TransferResourceKind::Sqlite => Engine::of_transfer_kind(kind),
+        | TransferResourceKind::Sqlite
+        | TransferResourceKind::Valkey
+        | TransferResourceKind::Postgis
+        | TransferResourceKind::Timescaledb
+        | TransferResourceKind::Rustfs => Engine::of_transfer_kind(kind),
         TransferResourceKind::Application | TransferResourceKind::Compose => None,
     }
 }

@@ -4,8 +4,9 @@
 //! PostgreSQL, MySQL, MariaDB, MongoDB, Redis and LibSQL each keep the table they started with,
 //! because backups, transfers and mounts read them there. KeyDB, Dragonfly, ClickHouse and
 //! SQLite (P07.S02) and Valkey, PostGIS, TimescaleDB and RustFS (P07.S06) share
-//! `engine_database`. [`EngineStore`] hides which of the two an engine's rows are in, so nothing
-//! else needs to know.
+//! `engine_database`, where a clone, a move between servers, a mount and a dependency edge read
+//! them too (P07.S08, P07.S11). [`EngineStore`] hides which of the two an engine's rows are in,
+//! so nothing else needs to know.
 
 use sea_orm::{
     ActiveModelBehavior, ActiveModelTrait, DatabaseConnection, DbErr, EntityTrait, IntoActiveModel,
@@ -640,8 +641,9 @@ shared_store!(PostgisStore, Postgis);
 shared_store!(TimescaledbStore, Timescaledb);
 shared_store!(RustfsStore, Rustfs);
 
-/// An engine a clone, a move between servers, a mount or a dependency edge can name (P07.S08).
-/// A handler mounted with a store that is not one fails to compile, so no check is left to a run.
+/// An engine a clone, a move between servers, a mount or a dependency edge can name (P07.S08,
+/// P07.S11). A handler mounted with a store that is not one fails to compile, so no check is left
+/// to a run.
 pub trait TransferableStore: EngineStore {
     /// The kind that names a database of this engine.
     const KIND: TransferResourceKind;
@@ -659,6 +661,10 @@ transferable!(KeydbStore, Keydb);
 transferable!(DragonflyStore, Dragonfly);
 transferable!(ClickhouseStore, Clickhouse);
 transferable!(SqliteStore, Sqlite);
+transferable!(ValkeyStore, Valkey);
+transferable!(PostgisStore, Postgis);
+transferable!(TimescaledbStore, Timescaledb);
+transferable!(RustfsStore, Rustfs);
 
 /// Call one async method of the store of `engine` and wait for it.
 macro_rules! for_every_engine {

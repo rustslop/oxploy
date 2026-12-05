@@ -39,6 +39,14 @@ pub enum TransferResourceKind {
     Clickhouse,
     /// Managed SQLite database (P07.S08).
     Sqlite,
+    /// Managed Valkey database (P07.S11).
+    Valkey,
+    /// Managed PostGIS database (P07.S11).
+    Postgis,
+    /// Managed TimescaleDB database (P07.S11).
+    Timescaledb,
+    /// Managed RustFS object store (P07.S11).
+    Rustfs,
 }
 
 impl TransferResourceKind {
@@ -58,6 +66,10 @@ impl TransferResourceKind {
             Self::Dragonfly => "dragonfly",
             Self::Clickhouse => "clickhouse",
             Self::Sqlite => "sqlite",
+            Self::Valkey => "valkey",
+            Self::Postgis => "postgis",
+            Self::Timescaledb => "timescaledb",
+            Self::Rustfs => "rustfs",
         }
     }
 
@@ -81,8 +93,12 @@ impl TransferResourceKind {
             "dragonfly" => Ok(Self::Dragonfly),
             "clickhouse" => Ok(Self::Clickhouse),
             "sqlite" => Ok(Self::Sqlite),
+            "valkey" => Ok(Self::Valkey),
+            "postgis" => Ok(Self::Postgis),
+            "timescaledb" => Ok(Self::Timescaledb),
+            "rustfs" => Ok(Self::Rustfs),
             other => Err(DomainError::MissingConfig(format!(
-                "unknown resource_type '{other}' (expected one of application, compose, postgres, mysql, mariadb, mongo, redis, libsql, keydb, dragonfly, clickhouse, sqlite)"
+                "unknown resource_type '{other}' (expected one of application, compose, postgres, mysql, mariadb, mongo, redis, libsql, keydb, dragonfly, clickhouse, sqlite, valkey, postgis, timescaledb, rustfs)"
             ))),
         }
     }
@@ -102,14 +118,28 @@ impl TransferResourceKind {
                 | Self::Dragonfly
                 | Self::Clickhouse
                 | Self::Sqlite
+                | Self::Valkey
+                | Self::Postgis
+                | Self::Timescaledb
+                | Self::Rustfs
         )
     }
 
     /// Whether a database of this kind has its row in the shared `engine_database` table, which
-    /// tells its engines apart by name, rather than in a table of its own (P07.S08).
+    /// tells its engines apart by name, rather than in a table of its own (P07.S08, P07.S11).
     #[must_use]
     pub const fn is_in_engine_database(self) -> bool {
-        matches!(self, Self::Keydb | Self::Dragonfly | Self::Clickhouse | Self::Sqlite)
+        matches!(
+            self,
+            Self::Keydb
+                | Self::Dragonfly
+                | Self::Clickhouse
+                | Self::Sqlite
+                | Self::Valkey
+                | Self::Postgis
+                | Self::Timescaledb
+                | Self::Rustfs
+        )
     }
 
     /// Default named Docker data volume bound by managed database containers

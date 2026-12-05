@@ -293,21 +293,26 @@ async fn write_database_files(
     Ok(binds)
 }
 
-/// The column of the `mount` table that names a database of `engine`, or `None` where no mount can
-/// name one: Valkey, PostGIS, TimescaleDB and RustFS have none (P07.S06).
-const fn mount_service_type(engine: Engine) -> Option<ServiceType> {
-    Some(match engine {
+/// The column of the `mount` table that names a database of `engine`: one of its own for the six
+/// engines with a table of their own, and `engine_database` for the eight that share one (P07.S08,
+/// P07.S11). Every engine has one.
+const fn mount_service_type(engine: Engine) -> ServiceType {
+    match engine {
         Engine::Postgres => ServiceType::Postgres,
         Engine::Mysql => ServiceType::Mysql,
         Engine::Mariadb => ServiceType::Mariadb,
         Engine::Mongo => ServiceType::Mongo,
         Engine::Redis => ServiceType::Redis,
         Engine::Libsql => ServiceType::Libsql,
-        Engine::Keydb | Engine::Dragonfly | Engine::Clickhouse | Engine::Sqlite => {
-            ServiceType::EngineDatabase
-        }
-        Engine::Valkey | Engine::Postgis | Engine::Timescaledb | Engine::Rustfs => return None,
-    })
+        Engine::Keydb
+        | Engine::Dragonfly
+        | Engine::Clickhouse
+        | Engine::Sqlite
+        | Engine::Valkey
+        | Engine::Postgis
+        | Engine::Timescaledb
+        | Engine::Rustfs => ServiceType::EngineDatabase,
+    }
 }
 
 /// The mounts the database stored, as the binds its container gets (P07.S08).
@@ -323,10 +328,9 @@ async fn database_mounts(
     engine: Engine,
     id: &str,
 ) -> JobResult<Vec<String>> {
-    let Some(service_type) = mount_service_type(engine) else {
-        return Ok(Vec::new());
-    };
-    let mounts = find_mounts_by_service(db, service_type, id).await.map_err(JobError::Database)?;
+    let mounts = find_mounts_by_service(db, mount_service_type(engine), id)
+        .await
+        .map_err(JobError::Database)?;
     let mut binds = Vec::new();
     for mount in mounts {
         let (MountType::File, Some(file_path)) = (mount.mount_type, mount.file_path.as_deref())

@@ -73,7 +73,8 @@ pub struct ListMountsQuery {
     pub compose_id: Option<String>,
     /// Scope by service type (`application`, `compose`, `postgres`, `mysql`,
     /// `mariadb`, `mongo`, `redis`, `libsql`, or `engine_database` for a KeyDB,
-    /// Dragonfly, ClickHouse or SQLite database).
+    /// Dragonfly, ClickHouse, SQLite, Valkey, PostGIS, TimescaleDB or RustFS
+    /// database).
     pub service_type: Option<String>,
     /// Scope by parent service ID (paired with `service_type`).
     pub service_id: Option<String>,
@@ -114,11 +115,11 @@ fn parse_service_type(raw: &str) -> Result<ServiceType, ApiError> {
         "redis" => Ok(ServiceType::Redis),
         "compose" => Ok(ServiceType::Compose),
         "libsql" => Ok(ServiceType::Libsql),
-        // The four engines whose rows are in `engine_database` (P07.S08): the mount names its
-        // database in `engine_database_id`, and an engine's own name is taken for the type.
-        "engine_database" | "keydb" | "dragonfly" | "clickhouse" | "sqlite" => {
-            Ok(ServiceType::EngineDatabase)
-        }
+        // The eight engines whose rows are in `engine_database` (P07.S08, P07.S11): the mount
+        // names its database in `engine_database_id`, and an engine's own name is taken for the
+        // type.
+        "engine_database" | "keydb" | "dragonfly" | "clickhouse" | "sqlite" | "valkey"
+        | "postgis" | "timescaledb" | "rustfs" => Ok(ServiceType::EngineDatabase),
         other => Err(super::field_validation_error(
             "service_type",
             format!(
@@ -190,7 +191,8 @@ pub struct CreateMountRequest {
     pub redis_id: Option<String>,
     #[garde(skip)]
     pub libsql_id: Option<String>,
-    /// With `service_type` `engine_database`: the KeyDB, Dragonfly, ClickHouse or SQLite database.
+    /// With `service_type` `engine_database`: the KeyDB, Dragonfly, ClickHouse, SQLite, Valkey,
+    /// PostGIS, TimescaleDB or RustFS database.
     #[garde(skip)]
     pub engine_database_id: Option<String>,
     #[garde(length(max = 500))]

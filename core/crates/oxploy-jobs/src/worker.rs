@@ -27,13 +27,14 @@ use tracing::{error, info, warn};
 
 use crate::cancel::CancelScope;
 use crate::job::{
-    BackupJob, BuildJob, CleanupJob, ComposeDeployJob, DatabaseDeployJob, DatabaseRestoreType,
-    DeployJob, ResourceTransferJob, RestoreJob, VolumeRestoreJob, WebServerRestoreJob,
+    BackupJob, BuildJob, CleanupJob, ComposeDeployJob, DatabaseDeployJob, DatabaseImportJob,
+    DatabaseRestoreType, DeployJob, ImportSource, ResourceTransferJob, RestoreJob,
+    VolumeRestoreJob, WebServerRestoreJob,
 };
 use crate::queue::{JobHandler, JobOutput, Ran, Worker};
 use crate::{
-    JobError, JobResult, backup, build_resource, cleanup, db_deploy, dependencies, deploy, restore,
-    secrets, transfer,
+    JobError, JobResult, backup, build_resource, cleanup, db_deploy, db_import, dependencies,
+    deploy, restore, secrets, transfer,
 };
 
 /// Default polling interval when the queue has no claimable jobs.
@@ -227,6 +228,21 @@ impl QueueDispatcher {
                     Box::pin(build_resource::run_build(db, &job.id, payload, job.attempt, cancel))
                         .await?,
                 )?)
+            }
+            JobKind::DatabaseImport => {
+                let payload: DatabaseImportJob = serde_json::from_value(job.payload.clone())
+                    .map_err(|e| {
+                        JobError::Other(format!("invalid database_import payload: {e}"))
+                    })?;
+                // The client of the destination is built here, as for a restore: its
+                // credentials stay in the worker and out of the payload.
+                let s3 = match &payload.source {
+                    ImportSource::S3 { destination_id, .. } => {
+                        Some(build_s3_for_destination(db, destination_id).await?)
+                    }
+                    ImportSource::Upload { .. } => None,
+                };
+                Ok(output(db_import::run_database_import(db, s3.as_ref(), payload).await?)?)
             }
         }
     }

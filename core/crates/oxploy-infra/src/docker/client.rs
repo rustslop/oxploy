@@ -1295,10 +1295,29 @@ impl DockerClient {
         container_id: &str,
         cmd: &[&str],
         env: &[(&str, &str)],
-        mut reader: R,
+        reader: R,
     ) -> Result<(ExecResult, u64), InfraError>
     where
         R: tokio::io::AsyncRead + Unpin + Send,
+    {
+        self.exec_with_stdin_stream_tapping(container_id, cmd, env, reader, |_| {}).await
+    }
+
+    /// [`Self::exec_with_stdin_stream`], which also hands `tap` each chunk the command
+    /// writes as it arrives, so that a log can be read while the command still runs. What
+    /// comes back is the same.
+    #[instrument(skip_all)]
+    pub async fn exec_with_stdin_stream_tapping<R, F>(
+        &self,
+        container_id: &str,
+        cmd: &[&str],
+        env: &[(&str, &str)],
+        mut reader: R,
+        mut tap: F,
+    ) -> Result<(ExecResult, u64), InfraError>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send,
+        F: FnMut(ExecChunk) + Send,
     {
         use futures_util::StreamExt;
         use tokio::io::AsyncWriteExt;
@@ -1342,13 +1361,18 @@ impl DockerClient {
             let mut stream = output;
             while let Some(item) = stream.next().await {
                 match item {
-                    Ok(LogOutput::StdErr { message }) if stderr.len() < 65_536 => {
-                        stderr.push_str(&String::from_utf8_lossy(&message));
+                    Ok(LogOutput::StdErr { message }) => {
+                        let text = String::from_utf8_lossy(&message).into_owned();
+                        if stderr.len() < 65_536 {
+                            stderr.push_str(&text);
+                        }
+                        tap(ExecChunk::Stderr(text));
                     }
-                    Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
-                        if stdout.len() < 65_536 =>
-                    {
-                        stdout.push_str(&String::from_utf8_lossy(&message));
+                    Ok(LogOutput::StdOut { message } | LogOutput::Console { message }) => {
+                        if stdout.len() < 65_536 {
+                            stdout.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        tap(ExecChunk::Stdout(message.to_vec()));
                     }
                     _ => {}
                 }

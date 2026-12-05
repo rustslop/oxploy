@@ -13,6 +13,7 @@ pub mod compose_builder;
 pub mod compose_magic;
 pub mod concurrency;
 pub mod db_deploy;
+pub mod db_import;
 pub mod dependencies;
 pub mod deploy;
 mod deploy_hooks;

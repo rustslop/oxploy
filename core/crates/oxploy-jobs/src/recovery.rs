@@ -478,7 +478,8 @@ fn failure_notice(failed: &job::Model) -> Option<(NotificationEvent, Notificatio
         | JobKind::DatabaseDeploy
         | JobKind::Cleanup
         | JobKind::ResourceTransfer
-        | JobKind::Build => {
+        | JobKind::Build
+        | JobKind::DatabaseImport => {
             return None;
         }
     };

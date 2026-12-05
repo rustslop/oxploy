@@ -523,6 +523,66 @@ pub struct RestoreResult {
     pub bytes_restored: u64,
 }
 
+// ---------------------------------------------------------------------------
+// Database import job (P07.S05)
+// ---------------------------------------------------------------------------
+
+/// Where a database import reads the dump from.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ImportSource {
+    /// A dump uploaded through the API, staged as a file of the Oxploy host until the job
+    /// has read it.
+    Upload {
+        /// The staged file, under the data directory.
+        path: String,
+        /// How many bytes were staged.
+        size_bytes: u64,
+    },
+    /// An object of an S3 destination, read as a stream and never staged.
+    S3 {
+        /// The `destination` row whose bucket and credentials read the object.
+        destination_id: String,
+        /// The object's key.
+        s3_key: String,
+    },
+}
+
+/// Job payload for importing a dump into a database.
+///
+/// It names the database and where the dump is; the credentials the import runs with are
+/// read from the engine row when the job runs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatabaseImportJob {
+    /// Deployment record ID (links to the `deployment` table), whose log is written while
+    /// the import runs.
+    pub deployment_id: String,
+    /// Database engine type.
+    pub database_type: DatabaseDeployType,
+    /// Primary key of the database record.
+    pub database_id: String,
+    /// Target server ID (or `None` for the local server).
+    pub server_id: Option<String>,
+    /// Where the dump is read.
+    pub source: ImportSource,
+    /// Whether the import may replace what the database holds. Without it the job ends
+    /// before it writes anything when the database is not empty. A job saved before this
+    /// field existed has it missing, which reads as false.
+    #[serde(default)]
+    pub overwrite: bool,
+    /// Log file path of the deployment, written while the import runs.
+    pub log_path: String,
+}
+
+/// Result of a successful database import.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatabaseImportResult {
+    /// The database the dump went into.
+    pub database_id: String,
+    /// How many bytes of the dump were streamed into the database's container.
+    pub bytes_imported: u64,
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

@@ -92,6 +92,30 @@ pub(crate) fn actor_of(auth: &crate::extractors::AuthUser) -> oxploy_jobs::queue
     }
 }
 
+/// `POST /{engine}/{id}/import` for every engine (P07.S05). It stands beside the engine
+/// routers, which take ten mebibytes at most, because a dump is larger.
+fn database_import_routes(state: &AppState) -> Router<AppState> {
+    use axum::routing::post;
+    const MIB: u64 = 1024 * 1024;
+
+    Router::new()
+        .route("/postgres/{id}/import", post(database::import::<PostgresStore>))
+        .route("/mysql/{id}/import", post(database::import::<MysqlStore>))
+        .route("/mariadb/{id}/import", post(database::import::<MariadbStore>))
+        .route("/mongo/{id}/import", post(database::import::<MongoStore>))
+        .route("/redis/{id}/import", post(database::import::<RedisStore>))
+        .route("/libsql/{id}/import", post(database::import::<LibsqlStore>))
+        .route("/keydb/{id}/import", post(database::import::<KeydbStore>))
+        .route("/dragonfly/{id}/import", post(database::import::<DragonflyStore>))
+        .route("/clickhouse/{id}/import", post(database::import::<ClickhouseStore>))
+        .route("/sqlite/{id}/import", post(database::import::<SqliteStore>))
+        // The limit the route checks as the dump is spooled, and room for the multipart envelope.
+        .layer(DefaultBodyLimit::max(
+            (oxploy_infra::databases::IMPORT_MAX_BYTES + 16 * MIB) as usize,
+        ))
+        .with_state(state.clone())
+}
+
 /// Build the `/api/v1` router with all resource groups.
 pub fn build_api_v1(state: &AppState) -> Router<AppState> {
     build_api_v1_inner(state, true)
@@ -1023,6 +1047,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 ))
                 .with_state(state.clone()),
         )
+        // A dump imported into a database (P07.S05), with the body limit of a dump.
+        .merge(database_import_routes(state))
         // Public CI deploy-by-token (apps-builds task 7): the opaque
         // per-application refresh token is the credential, no session.
         // Rate-limited like the other credential-checking endpoints

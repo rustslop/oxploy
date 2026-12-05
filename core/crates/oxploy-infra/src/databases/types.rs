@@ -830,6 +830,12 @@ pub const INIT_SCRIPT_MAX_COUNT: usize = 32;
 /// The most bytes one init script holds, and the most the config file holds.
 pub const FILE_MAX_BYTES: usize = 262_144;
 
+/// The largest dump an import takes, as an upload or as an S3 object (P07.S05).
+///
+/// Ten gibibytes, the limit Coolify keeps. An upload is refused as it arrives past it, and a job
+/// stops reading a dump that turns out larger.
+pub const IMPORT_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+
 /// The init scripts a request or a row holds, or why the value is not a list of them.
 pub fn parse_init_scripts(value: &serde_json::Value) -> Result<Vec<InitScript>, String> {
     if value.is_null() {

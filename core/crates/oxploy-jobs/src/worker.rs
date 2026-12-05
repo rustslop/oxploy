@@ -349,6 +349,21 @@ async fn resolve_backup_target(
             server_id: c.server_id,
         }));
     }
+    // A PostGIS or TimescaleDB database keeps its row in `engine_database` (P07.S06), and its
+    // `pg_dump` runs as the row's user with that user's password. The ClickHouse client reads the
+    // container's own `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD` and `sqlite3` reads no
+    // credentials, so nothing is resolved for those rows, as before.
+    if let Some(id) = record.engine_database_id.as_deref()
+        && let Some(row) =
+            oxploy_infra::db::services::infra::find_engine_database_by_id(db, id).await?
+        && matches!(row.engine.as_str(), "postgis" | "timescaledb")
+    {
+        return Ok(Some(ResolvedBackupTarget {
+            user: row.database_user,
+            password: Some(decrypted(&row.database_password)?),
+            server_id: row.server_id,
+        }));
+    }
     Ok(None)
 }
 

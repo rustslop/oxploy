@@ -78,7 +78,8 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, patch, post, put};
 use oxploy_infra::databases::{
     ClickhouseStore, DragonflyStore, KeydbStore, LibsqlStore, MariadbStore, MongoStore, MysqlStore,
-    PostgresStore, RedisStore, SqliteStore,
+    PostgisStore, PostgresStore, RedisStore, RustfsStore, SqliteStore, TimescaledbStore,
+    ValkeyStore,
 };
 
 /// Who starts a task from a request: the signed-in user, and whether they
@@ -109,6 +110,10 @@ fn database_import_routes(state: &AppState) -> Router<AppState> {
         .route("/dragonfly/{id}/import", post(database::import::<DragonflyStore>))
         .route("/clickhouse/{id}/import", post(database::import::<ClickhouseStore>))
         .route("/sqlite/{id}/import", post(database::import::<SqliteStore>))
+        .route("/valkey/{id}/import", post(database::import::<ValkeyStore>))
+        .route("/postgis/{id}/import", post(database::import::<PostgisStore>))
+        .route("/timescaledb/{id}/import", post(database::import::<TimescaledbStore>))
+        .route("/rustfs/{id}/import", post(database::import::<RustfsStore>))
         // The limit the route checks as the dump is spooled, and room for the multipart envelope.
         .layer(DefaultBodyLimit::max(
             (oxploy_infra::databases::IMPORT_MAX_BYTES + 16 * MIB) as usize,
@@ -702,6 +707,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/backups/{id}/manual/libsql", post(backup::manual_backup_libsql))
         .route("/backups/{id}/manual/clickhouse", post(backup::manual_backup_clickhouse))
         .route("/backups/{id}/manual/sqlite", post(backup::manual_backup_sqlite))
+        .route("/backups/{id}/manual/postgis", post(backup::manual_backup_postgis))
+        .route("/backups/{id}/manual/timescaledb", post(backup::manual_backup_timescaledb))
         .route("/backups/{id}/manual/compose", post(backup::manual_backup_compose))
         .route("/backups/{id}/manual/webserver", post(backup::manual_backup_webserver))
         .route("/backups/{id}/restore/compose", post(backup::restore_compose_volume))
@@ -945,6 +952,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .nest("/dragonfly", database::routes::<DragonflyStore>())
         .nest("/clickhouse", database::routes::<ClickhouseStore>())
         .nest("/sqlite", database::routes::<SqliteStore>())
+        .nest("/valkey", database::routes::<ValkeyStore>())
+        .nest("/postgis", database::routes::<PostgisStore>())
+        .nest("/timescaledb", database::routes::<TimescaledbStore>())
+        .nest("/rustfs", database::routes::<RustfsStore>())
         // Resource transfers (clone and move between servers — P05.S09)
         .route("/transfers", get(transfer::list_transfers))
         .route("/transfers/clone", post(transfer::clone_resource))

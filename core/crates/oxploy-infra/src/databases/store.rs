@@ -3,8 +3,9 @@
 //!
 //! PostgreSQL, MySQL, MariaDB, MongoDB, Redis and LibSQL each keep the table they started with,
 //! because backups, transfers and mounts read them there. KeyDB, Dragonfly, ClickHouse and
-//! SQLite share `engine_database`. [`EngineStore`] hides which of the two an engine's rows are
-//! in, so nothing else needs to know.
+//! SQLite (P07.S02) and Valkey, PostGIS, TimescaleDB and RustFS (P07.S06) share
+//! `engine_database`. [`EngineStore`] hides which of the two an engine's rows are in, so nothing
+//! else needs to know.
 
 use sea_orm::{
     ActiveModelBehavior, ActiveModelTrait, DatabaseConnection, DbErr, EntityTrait, IntoActiveModel,
@@ -555,7 +556,7 @@ impl EngineActive for engine_database::ActiveModel {
     }
 }
 
-/// A store of the shared `engine_database` table, which four engines write to.
+/// A store of the shared `engine_database` table, which eight engines write to.
 macro_rules! shared_store {
     ($store:ident, $engine:ident) => {
         /// The rows of one of the engines that share `engine_database`.
@@ -632,6 +633,10 @@ shared_store!(KeydbStore, Keydb);
 shared_store!(DragonflyStore, Dragonfly);
 shared_store!(ClickhouseStore, Clickhouse);
 shared_store!(SqliteStore, Sqlite);
+shared_store!(ValkeyStore, Valkey);
+shared_store!(PostgisStore, Postgis);
+shared_store!(TimescaledbStore, Timescaledb);
+shared_store!(RustfsStore, Rustfs);
 
 /// Call one async method of the store of `engine` and wait for it.
 macro_rules! for_every_engine {
@@ -647,6 +652,10 @@ macro_rules! for_every_engine {
             Engine::Dragonfly => DragonflyStore::$method($($args)*).await,
             Engine::Clickhouse => ClickhouseStore::$method($($args)*).await,
             Engine::Sqlite => SqliteStore::$method($($args)*).await,
+            Engine::Valkey => ValkeyStore::$method($($args)*).await,
+            Engine::Postgis => PostgisStore::$method($($args)*).await,
+            Engine::Timescaledb => TimescaledbStore::$method($($args)*).await,
+            Engine::Rustfs => RustfsStore::$method($($args)*).await,
         }
     };
 }

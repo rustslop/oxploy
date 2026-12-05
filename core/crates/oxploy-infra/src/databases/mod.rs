@@ -10,8 +10,9 @@ pub mod types;
 
 pub use store::{
     ClickhouseStore, DatabaseRecord, DragonflyStore, EngineActive, EngineStore, KeydbStore,
-    LibsqlStore, MariadbStore, MongoStore, MysqlStore, NewDatabase, PostgresStore, RedisStore,
-    SqliteStore, find_database, set_database_status,
+    LibsqlStore, MariadbStore, MongoStore, MysqlStore, NewDatabase, PostgisStore, PostgresStore,
+    RedisStore, RustfsStore, SqliteStore, TimescaledbStore, ValkeyStore, find_database,
+    set_database_status,
 };
 pub use types::{
     ConnectionInfo, DatabaseConfig, Dump, Engine, EngineConfig, EngineSecrets, FILE_MAX_BYTES,

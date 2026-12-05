@@ -271,7 +271,7 @@ async fn count_objects(
     credentials: &Credentials,
 ) -> JobResult<u64> {
     let output = match engine {
-        Engine::Postgres => {
+        Engine::Postgres | Engine::Postgis | Engine::Timescaledb => {
             postgres_query(docker, container, database, credentials, POSTGRES_OBJECTS).await?
         }
         Engine::Mysql | Engine::Mariadb => {
@@ -314,7 +314,7 @@ async fn count_objects(
             .map_err(|e| {
                 JobError::RestoreFailed(format!("clickhouse-client could not run: {e}"))
             })?,
-        Engine::Redis | Engine::Keydb | Engine::Dragonfly => {
+        Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey | Engine::Rustfs => {
             return Err(JobError::RestoreFailed(format!(
                 "{} has no dump tool, so there is nothing to count",
                 engine.label()
@@ -526,7 +526,7 @@ async fn import_dump(
 ) -> JobResult<u64> {
     let mut reader = reader;
     let (argv, env): (Vec<String>, Vec<(&'static str, &str)>) = match engine {
-        Engine::Postgres => {
+        Engine::Postgres | Engine::Postgis | Engine::Timescaledb => {
             // A pg_dump archive starts with PGDMP; anything else is taken for the plain SQL
             // pg_dump writes, so that both of its formats are imported.
             let head = peek(&mut reader, 5)
@@ -634,7 +634,7 @@ async fn import_dump(
         Engine::Clickhouse => {
             return import_clickhouse(docker, container, database, reader, log).await;
         }
-        Engine::Redis | Engine::Keydb | Engine::Dragonfly => {
+        Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey | Engine::Rustfs => {
             return Err(JobError::RestoreFailed(format!(
                 "{} has no dump tool, so there is no dump of it to import",
                 engine.label()

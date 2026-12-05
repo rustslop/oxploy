@@ -326,14 +326,20 @@ async fn manual_route(
             let libsql = find_libsql_by_id(db, id).await?.ok_or_else(|| gone("libsql", id))?;
             ("libsql", libsql.app_name, libsql.name, libsql.server_id)
         }
-        (BackupType::Database, DatabaseType::Clickhouse | DatabaseType::Sqlite) => {
+        (
+            BackupType::Database,
+            DatabaseType::Clickhouse
+            | DatabaseType::Sqlite
+            | DatabaseType::Postgis
+            | DatabaseType::Timescaledb,
+        ) => {
             let id = record
                 .engine_database_id
                 .as_deref()
-                .ok_or_else(|| unlinked("clickhouse or sqlite"))?;
+                .ok_or_else(|| unlinked("clickhouse, sqlite, postgis or timescaledb"))?;
             let row = find_engine_database_by_id(db, id)
                 .await?
-                .ok_or_else(|| gone("clickhouse or sqlite", id))?;
+                .ok_or_else(|| gone("clickhouse, sqlite, postgis or timescaledb", id))?;
             let engine = Engine::parse(&row.engine).ok_or_else(|| {
                 JobError::Other(format!(
                     "the backup names a row of the unknown engine '{}'",
@@ -493,7 +499,8 @@ async fn stream_database_to_s3(
 ) -> JobResult<u64> {
     let container = resolve_db_container(docker, &job.service_name).await;
     match job.database_type.as_str() {
-        "postgres" => {
+        // PostGIS and TimescaleDB carry `pg_dump`, which speaks to their PostgreSQL as to any other.
+        "postgres" | "postgis" | "timescaledb" => {
             dump_postgres_to_s3(
                 docker,
                 s3,

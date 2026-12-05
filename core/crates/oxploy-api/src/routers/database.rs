@@ -36,15 +36,15 @@ use tracing::instrument;
 
 /// The permission an engine's databases are under: the Redis family has its own.
 fn resource_type(engine: Engine) -> ResourceType {
-    if matches!(engine, Engine::Redis | Engine::Keydb | Engine::Dragonfly) {
+    if matches!(engine, Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey) {
         ResourceType::Redis
     } else {
         ResourceType::Database
     }
 }
 
-/// The kind a dependency edge names the engine by. The four engines on the shared path take no
-/// edges yet, so nothing is redeployed after them.
+/// The kind a dependency edge names the engine by. The eight engines on the shared path alone
+/// take no edges yet, so nothing is redeployed after them.
 fn service_kind(engine: Engine) -> Option<ServiceKind> {
     match engine {
         Engine::Postgres => Some(ServiceKind::Postgres),
@@ -53,7 +53,14 @@ fn service_kind(engine: Engine) -> Option<ServiceKind> {
         Engine::Mongo => Some(ServiceKind::Mongo),
         Engine::Redis => Some(ServiceKind::Redis),
         Engine::Libsql => Some(ServiceKind::Libsql),
-        Engine::Keydb | Engine::Dragonfly | Engine::Clickhouse | Engine::Sqlite => None,
+        Engine::Keydb
+        | Engine::Dragonfly
+        | Engine::Clickhouse
+        | Engine::Sqlite
+        | Engine::Valkey
+        | Engine::Postgis
+        | Engine::Timescaledb
+        | Engine::Rustfs => None,
     }
 }
 
@@ -1080,8 +1087,9 @@ fn flush_command(engine: Engine) -> Result<&'static str, ApiError> {
             Ok(r#"REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli FLUSHALL ASYNC"#)
         }
         Engine::Keydb => Ok(r#"REDISCLI_AUTH="$REDIS_PASSWORD" keydb-cli FLUSHALL ASYNC"#),
+        Engine::Valkey => Ok(r#"REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli FLUSHALL ASYNC"#),
         other => Err(ApiError::BadRequest(format!(
-            "{} is not flushed: a flush removes the keys of Redis, KeyDB and Dragonfly",
+            "{} is not flushed: a flush removes the keys of Redis, KeyDB, Dragonfly and Valkey",
             other.label()
         ))),
     }
@@ -1208,11 +1216,18 @@ enum PasswordChange {
 
 fn password_change(engine: Engine) -> PasswordChange {
     match engine {
-        Engine::Postgres | Engine::Mysql | Engine::Mariadb | Engine::Mongo | Engine::Clickhouse => {
-            PasswordChange::InServer
+        Engine::Postgres
+        | Engine::Mysql
+        | Engine::Mariadb
+        | Engine::Mongo
+        | Engine::Clickhouse
+        | Engine::Postgis
+        | Engine::Timescaledb => PasswordChange::InServer,
+        Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey => {
+            PasswordChange::InServerBestEffort
         }
-        Engine::Redis | Engine::Keydb | Engine::Dragonfly => PasswordChange::InServerBestEffort,
-        Engine::Libsql => PasswordChange::OnNextStart,
+        // RustFS reads its keys where it starts, and offers nothing to change them while it runs.
+        Engine::Libsql | Engine::Rustfs => PasswordChange::OnNextStart,
         Engine::Sqlite => PasswordChange::None,
     }
 }
@@ -1252,7 +1267,7 @@ fn password_command(
     let user = || existing.database_user.clone().unwrap_or_default();
     let shell = |line: String| Ok(PasswordCommand::Shell(line));
     match engine {
-        Engine::Postgres => {
+        Engine::Postgres | Engine::Postgis | Engine::Timescaledb => {
             // `-U` is quoted because the user name is client-controlled, and `-d postgres` pins
             // the maintenance database that is always there: without it psql would look for a
             // database named after the user.
@@ -1303,6 +1318,11 @@ fn password_command(
             super::sh_quote(current),
             super::sh_quote(new_password)
         )),
+        Engine::Valkey => shell(format!(
+            "REDISCLI_AUTH={} valkey-cli CONFIG SET requirepass {}",
+            super::sh_quote(current),
+            super::sh_quote(new_password)
+        )),
         // The image makes the user once, from its environment, so the change has to reach the
         // server itself; a later start keeps whatever the server then has.
         Engine::Clickhouse => {
@@ -1322,7 +1342,7 @@ fn password_command(
                 environment: vec![("CLICKHOUSE_PASSWORD".to_owned(), current.to_owned())],
             })
         }
-        Engine::Libsql | Engine::Sqlite => Err(ApiError::BadRequest(format!(
+        Engine::Libsql | Engine::Rustfs | Engine::Sqlite => Err(ApiError::BadRequest(format!(
             "{} reads its password where it starts: there is nothing to change while it runs",
             engine.label()
         ))),

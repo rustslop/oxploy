@@ -34,7 +34,7 @@
 | BAK-023 | Restore plan: capability check and dry run | T | ❌ | `ref/temps/crates/temps-backup` | P08.S05 |
 | BAK-024 | Emergency export: password-protected archive of env and dumps | P | ❌ | `ref/pier/crates/pier-core/src/export/mod.rs` | P08.S06 |
 | BAK-025 | Bunny Storage as a destination | P | ❌ | `ref/pier/crates/pier-core/src/s3/bunny.rs` | P08.S06 |
-| BAK-026 | Restore a ClickHouse or SQLite backup | O | ❌ | `POST /backups/{id}/manual/clickhouse` and `manual/sqlite` dump them (P07.S02), but the restore routes answer 501 for a backup linked through `engineDatabaseId` (`resolve_database_credentials` in `core/crates/oxploy-api/src/routers/backup.rs`) | P08.S07 |
+| BAK-026 | Restore a ClickHouse or SQLite backup | O | ❌ | `POST /backups/{id}/manual/clickhouse` and `manual/sqlite` dump them (P07.S02), but the restore routes answer 501 for a backup linked through `engineDatabaseId` (`resolve_database_credentials` in `core/crates/oxploy-api/src/routers/backup.rs`), which is also how the PostGIS and TimescaleDB backups of P07.S06 are linked, whose dump an import takes back instead | P08.S07 |
 
 ## Steps
 

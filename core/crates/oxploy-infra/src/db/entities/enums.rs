@@ -315,6 +315,10 @@ pub enum DatabaseType {
     Clickhouse,
     #[sea_orm(string_value = "sqlite")]
     Sqlite,
+    #[sea_orm(string_value = "postgis")]
+    Postgis,
+    #[sea_orm(string_value = "timescaledb")]
+    Timescaledb,
 }
 
 /// Backup type enum.

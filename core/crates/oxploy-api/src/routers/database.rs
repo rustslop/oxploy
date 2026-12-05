@@ -1333,6 +1333,13 @@ enum PasswordCommand {
     Program { argv: Vec<String>, environment: Vec<(String, String)> },
 }
 
+/// `text` as a string literal of ClickHouse, quotes included. ClickHouse reads a backslash as
+/// the start of an escape and `''` as one quote, both in the same literal (the string literals
+/// of its syntax reference), so the backslash is doubled and the quote stays doubled (DBS-041).
+fn clickhouse_literal(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
+}
+
 /// The command that changes the password in the running container of `existing`, which has to be
 /// of an engine whose change runs in the server.
 fn password_command(
@@ -1406,9 +1413,9 @@ fn password_command(
         // server itself; a later start keeps whatever the server then has.
         Engine::Clickhouse => {
             let statement = format!(
-                "ALTER USER '{}' IDENTIFIED WITH sha256_password BY '{}'",
+                "ALTER USER '{}' IDENTIFIED WITH sha256_password BY {}",
                 super::sql_quote(&user()),
-                super::sql_quote(new_password)
+                clickhouse_literal(new_password)
             );
             Ok(PasswordCommand::Program {
                 argv: vec![

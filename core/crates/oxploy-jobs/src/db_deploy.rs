@@ -2,14 +2,18 @@
 //!
 //! Runs the container of every engine [`Engine`] names, from the durable `job` queue, so image
 //! pulls and container creation survive client disconnects and server restarts. The engine says
-//! which image variables, which command and which health check the container gets (P07.S02).
+//! which image variables, which command and which health check the container gets (P07.S02),
+//! and the job gives it the command, the extra arguments, the config file and the init scripts
+//! the database stored (P07.S04).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bollard::models::{HealthConfig, HealthStatusEnum};
 use oxploy_infra::databases::{
-    Engine, EngineSecrets, SqldSecrets, find_database, set_database_status,
+    Engine, EngineSecrets, SqldSecrets, check_init_scripts, find_database, parse_init_scripts,
+    set_database_status,
 };
 use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
 use oxploy_infra::docker::{ContainerResourceLimits, ContainerRunConfig, DockerClient};
@@ -36,7 +40,14 @@ use crate::{JobError, JobResult, secrets};
 #[instrument(skip_all, fields(deployment_id = %job.deployment_id, database_type = ?job.database_type, database_id = %job.database_id, server_id = ?job.server_id))]
 pub async fn run_database_deploy(db: &DatabaseConnection, job: DatabaseDeployJob) -> JobResult<()> {
     info!("starting queued database deployment");
-    deploy_database(db, job.database_type, &job.database_id, job.server_id.as_deref()).await
+    deploy_database(
+        db,
+        job.database_type,
+        &job.database_id,
+        job.server_id.as_deref(),
+        &job.data_dir,
+    )
+    .await
 }
 
 /// Deploy the database `id` of `engine`: its status reads `running` while its container starts,
@@ -49,6 +60,7 @@ async fn deploy_database(
     engine: Engine,
     id: &str,
     job_server_id: Option<&str>,
+    data_dir: &str,
 ) -> JobResult<()> {
     let item = find_database(db, engine, id).await?.ok_or_else(|| JobError::NotFound {
         resource_type: engine.slug().to_owned(),
@@ -57,7 +69,7 @@ async fn deploy_database(
 
     set_database_status(db, engine, id, ApplicationStatus::Running).await?;
 
-    let result = start_container(db, engine, &item, job_server_id).await;
+    let result = start_container(db, engine, &item, job_server_id, data_dir).await;
     let final_status =
         if result.is_ok() { ApplicationStatus::Done } else { ApplicationStatus::Error };
     let _ = set_database_status(db, engine, id, final_status).await;
@@ -134,17 +146,186 @@ fn parse_db_command_and_args(
     command: Option<&str>,
     args: Option<&serde_json::Value>,
 ) -> JobResult<(Vec<String>, Vec<String>)> {
-    let entrypoint = match command.map(str::trim).filter(|s| !s.is_empty()) {
+    let stored = match command.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => oxploy_domain::command::parse_command(raw)
             .map_err(|e| JobError::DeployFailed(format!("invalid database command: {e}")))?,
         None => Vec::new(),
     };
-    let cmd = match args {
+    let extra = match args {
         Some(raw) => oxploy_domain::command::parse_args_json(raw)
             .map_err(|e| JobError::DeployFailed(format!("invalid database args: {e}")))?,
         None => Vec::new(),
     };
-    Ok((entrypoint, cmd))
+    Ok((stored, extra))
+}
+
+/// What the container runs: the command it is given in full, or the one of its image followed by
+/// the arguments that come after it.
+enum Command {
+    /// The whole command.
+    Fixed(Vec<String>),
+    /// The command the image declares, then these arguments.
+    ImageThen(Vec<String>),
+}
+
+/// The command the image declares, which its entrypoint runs by default.
+async fn image_command(docker: &DockerClient, image: &str) -> JobResult<Vec<String>> {
+    let inspect = docker.inspect_image(image).await.map_err(|e| {
+        JobError::DeployFailed(format!("could not read the command of {image}: {e}"))
+    })?;
+    Ok(inspect.config.and_then(|config| config.cmd).unwrap_or_default())
+}
+
+/// The command of a container of `engine` from what its database stored: `stored` when it
+/// stored one, else the one of the image; then what comes after.
+///
+/// A database of the Redis family that stored a command still gets the server's password: it is
+/// read from the command line alone, so a command that left it out would start a server anyone
+/// could write to.
+fn container_command(
+    engine: Engine,
+    stored: Vec<String>,
+    password: &str,
+    after: Vec<String>,
+) -> Command {
+    if !stored.is_empty() {
+        let own = if engine.requires_pass_on_command_line() {
+            // Everything after the program: the password, and KeyDB's append-only files.
+            engine.server_command(password, Vec::new())[1..].to_vec()
+        } else {
+            Vec::new()
+        };
+        return Command::Fixed([stored, own, after].concat());
+    }
+    if engine.requires_pass_on_command_line() {
+        return Command::Fixed(engine.server_command(password, after));
+    }
+    if after.is_empty() {
+        return Command::Fixed(Vec::new());
+    }
+    Command::ImageThen(after)
+}
+
+/// Where the files a deploy mounts for `app_name` are written on the server, under the data
+/// directory. The name is the database's own, so it may hold nothing that makes a path.
+fn database_dir(data_dir: &str, app_name: &str) -> JobResult<PathBuf> {
+    let mut components = Path::new(app_name).components();
+    let plain = matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    if !plain {
+        return Err(JobError::DeployFailed(format!(
+            "app_name {app_name:?} is not a plain name, so there is no directory to write its              files to"
+        )));
+    }
+    oxploy_domain::path::OxployPath::new(data_dir)
+        .and_then(|base| base.resolve(&format!("databases/{app_name}")))
+        .map_err(|e| JobError::DeployFailed(format!("invalid data directory {data_dir:?}: {e}")))
+}
+
+/// How much of what the engine's check printed is repeated when the config is refused.
+const CONFIG_CHECK_CHARS: usize = 600;
+
+/// Write the config file and the init scripts of `item` onto the server, and return the binds
+/// that mount them where the engine reads them.
+///
+/// The config file is mounted read-only at the engine's path. The init scripts are written into
+/// one directory, emptied first so that a script the database dropped does not linger, which is
+/// mounted read-only at the engine's init directory.
+async fn write_database_files(
+    server_ctx: &ServerContext,
+    data_dir: &str,
+    engine: Engine,
+    item: &oxploy_infra::databases::DatabaseRecord,
+) -> JobResult<Vec<String>> {
+    let dir = database_dir(data_dir, &item.app_name)?;
+    let mut binds = Vec::new();
+
+    let config = item.config.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    if let (Some(config), Some(where_to)) = (config, engine.config()) {
+        let file = dir.join("config").join(where_to.path.rsplit('/').next().unwrap_or("config"));
+        let failed = |e: oxploy_infra::error::InfraError| {
+            JobError::DeployFailed(format!(
+                "could not write the config file of {}: {e}",
+                item.app_name
+            ))
+        };
+        server_ctx
+            .write_file_atomic(&file, engine.config_file(config).as_bytes())
+            .await
+            .map_err(failed)?;
+        // The image reads the file as a user of its own, so everyone has to be able to read it.
+        server_ctx.set_file_mode(&file, 0o644).await.map_err(failed)?;
+        binds.push(format!("{}:{}:ro", file.display(), where_to.path));
+    }
+
+    // A row is read again with the check a request gets, as its files end in a path.
+    let scripts =
+        parse_init_scripts(item.init_scripts.as_ref().unwrap_or(&serde_json::Value::Null))
+            .and_then(|scripts| check_init_scripts(engine, &scripts).map(|()| scripts))
+            .map_err(JobError::DeployFailed)?;
+    if let Some(init) = engine.init_directory()
+        && !scripts.is_empty()
+    {
+        let failed = |e: oxploy_infra::error::InfraError| {
+            JobError::DeployFailed(format!(
+                "could not write the init scripts of {}: {e}",
+                item.app_name
+            ))
+        };
+        let scripts_dir = dir.join("init");
+        server_ctx.remove_dir_all_if_exists(&scripts_dir).await.map_err(failed)?;
+        for script in &scripts {
+            let file = scripts_dir.join(&script.filename);
+            server_ctx.write_file_atomic(&file, script.content.as_bytes()).await.map_err(failed)?;
+            server_ctx.set_file_mode(&file, 0o644).await.map_err(failed)?;
+        }
+        binds.push(format!("{}:{}:ro", scripts_dir.display(), init.path));
+    }
+
+    Ok(binds)
+}
+
+/// Run the check the engine offers for its config file, in a one-off container of the image
+/// with the file mounted where the server reads it. It runs before the container of the
+/// database is touched, so that a config the engine refuses costs nothing that runs.
+async fn check_config(
+    docker: &DockerClient,
+    engine: Engine,
+    image: &str,
+    app_name: &str,
+    config_bind: Option<&str>,
+) -> JobResult<()> {
+    let (Some(config), Some(bind)) = (engine.config(), config_bind) else {
+        return Ok(());
+    };
+    let Some(check) = config.check else {
+        return Ok(());
+    };
+    let argv: Vec<String> = check.iter().map(|part| part.replace("$config", config.path)).collect();
+    let result = docker
+        .run_container_to_exit(image, Some(config.check_user), &argv, vec![bind.to_owned()])
+        .await
+        .map_err(|e| {
+            JobError::DeployFailed(format!("the config check of {app_name} could not run: {e}"))
+        })?;
+    if result.exit_code != 0 {
+        let said: String = format!("{}{}", result.stderr.trim(), result.stdout.trim())
+            .chars()
+            .rev()
+            .take(CONFIG_CHECK_CHARS)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        return Err(JobError::DeployFailed(format!(
+            "{} refused the custom config of {app_name} (exit code {}): {said}",
+            engine.label(),
+            result.exit_code
+        )));
+    }
+    Ok(())
 }
 
 struct ContainerSpec<'a> {
@@ -154,8 +335,7 @@ struct ContainerSpec<'a> {
     labels: HashMap<String, String>,
     binds: Vec<String>,
     port_bindings: Vec<(u16, u16, &'static str)>,
-    entrypoint: Vec<String>,
-    cmd: Vec<String>,
+    command: Command,
     resources: ContainerResourceLimits,
     target_network: &'a crate::deploy::ResolvedTargetNetwork,
     health_check: HealthConfig,
@@ -269,6 +449,13 @@ async fn pull_start_and_wait_healthy(
 ) -> JobResult<()> {
     ensure_db_network(docker, spec.target_network).await;
     docker.pull_image_blocking(spec.docker_image).await?;
+    // The image is there now, so its command can be read.
+    let cmd = match spec.command {
+        Command::Fixed(cmd) => cmd,
+        Command::ImageThen(after) => {
+            [image_command(docker, spec.docker_image).await?, after].concat()
+        }
+    };
     let network_name = spec.target_network.name.as_str();
     let cfg = ContainerRunConfig {
         name: spec.app_name,
@@ -279,8 +466,8 @@ async fn pull_start_and_wait_healthy(
         port_bindings: spec.port_bindings.clone(),
         network: Some(network_name),
         restart_policy: None,
-        entrypoint: spec.entrypoint.clone(),
-        cmd: spec.cmd.clone(),
+        entrypoint: Vec::new(),
+        cmd: cmd.clone(),
         resources: spec.resources.clone(),
         health_check: Some(spec.health_check.clone()),
     };
@@ -300,8 +487,8 @@ async fn pull_start_and_wait_healthy(
                     port_bindings: spec.port_bindings,
                     network: Some(network_name),
                     restart_policy: None,
-                    entrypoint: spec.entrypoint,
-                    cmd: spec.cmd,
+                    entrypoint: Vec::new(),
+                    cmd,
                     resources: spec.resources,
                     health_check: Some(spec.health_check),
                 })
@@ -314,11 +501,13 @@ async fn pull_start_and_wait_healthy(
 }
 
 /// Build what the container of `item` runs with, start it, and wait until it is healthy.
+#[allow(clippy::too_many_lines)]
 async fn start_container(
     db: &DatabaseConnection,
     engine: Engine,
     item: &oxploy_infra::databases::DatabaseRecord,
     job_server_id: Option<&str>,
+    data_dir: &str,
 ) -> JobResult<()> {
     let id = item.id.as_str();
     let target_server_id = job_server_id.or(item.server_id.as_deref());
@@ -382,19 +571,42 @@ async fn start_container(
             port_bindings.push((port, LIBSQL_ADMIN_PORT, "tcp"));
         }
     }
-    let binds = vec![format!("{}-data:{}", item.app_name, engine.volume_path())];
+    let mut binds = vec![format!("{}-data:{}", item.app_name, engine.volume_path())];
 
+    // The config file and the init scripts are written onto the server, and mounted.
+    // Boxed: the deploy is also one step of a move between servers, whose future has a size
+    // to keep.
+    let files = Box::pin(write_database_files(&server_ctx, data_dir, engine, item)).await?;
+    let config_bind = files
+        .iter()
+        .find(|bind| {
+            engine.config().is_some_and(|config| bind.ends_with(&format!(":{}:ro", config.path)))
+        })
+        .cloned();
+    Box::pin(check_config(
+        server_ctx.docker(),
+        engine,
+        &item.docker_image,
+        &item.app_name,
+        config_bind.as_deref(),
+    ))
+    .await?;
+    binds.extend(files);
+
+    // The command the database stored, and the arguments that come after it: what makes the
+    // server read its config file, then the extra arguments the database stored, which come last
+    // so that they win.
     let stored_args = item.args.as_ref().filter(|_| engine.has_args());
-    let (entrypoint, cmd) = match parse_db_command_and_args(item.command.as_deref(), stored_args) {
-        Ok(parsed) => parsed,
-        Err(e) => return Err(e),
-    };
-    // The Redis family takes its password on the command line, unless the database set one.
-    let cmd = if entrypoint.is_empty() && engine.requires_pass_on_command_line() {
-        engine.server_command(&password, cmd)
-    } else {
-        cmd
-    };
+    let (stored_command, extra_args) =
+        match parse_db_command_and_args(item.command.as_deref(), stored_args) {
+            Ok(parsed) => parsed,
+            Err(e) => return Err(e),
+        };
+    let mut after: Vec<String> = engine.config().map_or_else(Vec::new, |config| {
+        config.args.iter().map(|part| part.replace("$config", config.path)).collect::<Vec<_>>()
+    });
+    after.extend(extra_args);
+    let command = container_command(engine, stored_command, &password, after);
 
     let target_network = crate::deploy::resolve_target_network_for_server(
         db,
@@ -412,8 +624,7 @@ async fn start_container(
             labels,
             binds,
             port_bindings,
-            entrypoint,
-            cmd,
+            command,
             resources: build_db_resources(
                 item.cpu_limit.as_deref(),
                 item.memory_limit.as_deref(),

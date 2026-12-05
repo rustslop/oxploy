@@ -62,6 +62,7 @@ mod m20261204_000006_add_compose_build_command_and_raw_mode;
 mod m20261204_000007_add_compose_files_and_change_tracking;
 mod m20261204_000008_create_compose_policy;
 mod m20261205_000001_create_engine_database;
+mod m20261205_000002_add_database_config_and_init_scripts;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -125,6 +126,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261204_000007_add_compose_files_and_change_tracking::Migration),
             Box::new(m20261204_000008_create_compose_policy::Migration),
             Box::new(m20261205_000001_create_engine_database::Migration),
+            Box::new(m20261205_000002_add_database_config_and_init_scripts::Migration),
         ]
     }
 }

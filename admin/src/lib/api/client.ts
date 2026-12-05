@@ -1766,6 +1766,16 @@ export interface DatabaseService {
 	environment_id: string;
 	server_id: string | null;
 	created_at: string;
+	/** The engine's own configuration file; left out where the engine has none. */
+	config?: string | null;
+	/** Run by the image on the first start alone; left out where it runs none. */
+	init_scripts?: DatabaseInitScript[] | null;
+}
+
+/** One init script of a database: a file in the engine's init directory. */
+export interface DatabaseInitScript {
+	filename: string;
+	content: string;
 }
 
 export type DatabaseServiceType = "postgres" | "mysql" | "mariadb" | "mongo" | "redis" | "libsql";
@@ -1847,6 +1857,8 @@ function createDatabaseApi(prefix: DatabaseServiceType) {
 			description?: string;
 			command?: string;
 			args?: string[];
+			config?: string;
+			init_scripts?: DatabaseInitScript[];
 			memory_reservation?: string;
 			memory_limit?: string;
 			cpu_limit?: number;
@@ -1859,6 +1871,13 @@ function createDatabaseApi(prefix: DatabaseServiceType) {
 
 		rebuild: (id: string) =>
 			apiFetch<{ ok: boolean }>(`/${prefix}/${id}/rebuild`, { method: "POST" }),
+
+		// Removes every key. The API refuses a flush the request does not confirm.
+		flush: (id: string) =>
+			apiFetch<{ ok: boolean }>(`/${prefix}/${id}/flush`, {
+				method: "POST",
+				body: JSON.stringify({ confirm_flush: true }),
+			}),
 	};
 }
 

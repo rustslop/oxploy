@@ -859,6 +859,135 @@ impl Engine {
         .collect()
     }
 
+    /// The variables the entrypoint of the engine's image reads to make the database and its
+    /// users on a first start, or to let a client in, which [`Self::env`] does not give (DBS-048).
+    ///
+    /// A deploy applies the database's extra environment after those, so a line naming one would
+    /// set the password a client is asked for from elsewhere, let one in without it, or stop the
+    /// entrypoint before the users are made. They are the settings of that making, the `_FILE`
+    /// and `_HASH` forms the entrypoint reads beside the variables it is given, and the few it
+    /// consults for its own client and its temporary server: `PGPASSWORD`, `PGPORT` and `PGUSER`
+    /// for PostgreSQL and `TMPDIR` for MongoDB, while `VALKEY_EXTRA_FLAGS` and `KEYDB_PASSWORD`
+    /// come after the command line that gives the server its password. All were read in the
+    /// repositories of the images on 2026-12-05, and for KeyDB and SQLite in the layers of the
+    /// images, not by a run. What the server itself reads on every start is not here: `PGDATA`,
+    /// the `CLICKHOUSE_RUN_AS_ROOT` of ClickHouse, the `TS_TUNE_*` of TimescaleDB and the
+    /// addresses `sqld` listens on.
+    pub fn first_start_env_names(self) -> &'static [&'static str] {
+        match self {
+            // PostGIS and TimescaleDB are the image of PostgreSQL with an extension added, so
+            // their entrypoint is its. The script of TimescaleDB that makes its extension in the
+            // new database also reads `POSTGRESQL_PASSWORD`, the password its own `psql` logs in
+            // with.
+            Self::Postgres | Self::Postgis => &[
+                "PGPASSWORD",
+                "PGPORT",
+                "PGUSER",
+                "POSTGRES_DB_FILE",
+                "POSTGRES_HOST_AUTH_METHOD",
+                "POSTGRES_INITDB_ARGS",
+                "POSTGRES_INITDB_ARGS_FILE",
+                "POSTGRES_INITDB_WALDIR",
+                "POSTGRES_PASSWORD_FILE",
+                "POSTGRES_USER_FILE",
+            ],
+            Self::Timescaledb => &[
+                "PGPASSWORD",
+                "PGPORT",
+                "PGUSER",
+                "POSTGRES_DB_FILE",
+                "POSTGRES_HOST_AUTH_METHOD",
+                "POSTGRES_INITDB_ARGS",
+                "POSTGRES_INITDB_ARGS_FILE",
+                "POSTGRES_INITDB_WALDIR",
+                "POSTGRES_PASSWORD_FILE",
+                "POSTGRES_USER_FILE",
+                "POSTGRESQL_PASSWORD",
+            ],
+            Self::Mysql => &[
+                "MYSQL_ALLOW_EMPTY_PASSWORD",
+                "MYSQL_DATABASE_FILE",
+                "MYSQL_INITDB_SKIP_TZINFO",
+                "MYSQL_ONETIME_PASSWORD",
+                "MYSQL_PASSWORD_FILE",
+                "MYSQL_RANDOM_ROOT_PASSWORD",
+                "MYSQL_ROOT_HOST",
+                "MYSQL_ROOT_HOST_FILE",
+                "MYSQL_ROOT_PASSWORD_FILE",
+                "MYSQL_USER_FILE",
+            ],
+            // The entrypoint of MariaDB fills an unset `MARIADB_*` variable from the `MYSQL_*`
+            // one of the same name, so the row's database, user or passwords would come from
+            // there when it holds none.
+            Self::Mariadb => &[
+                "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD",
+                "MARIADB_DATABASE_FILE",
+                "MARIADB_HEALTHCHECK_GRANTS",
+                "MARIADB_INITDB_SKIP_TZINFO",
+                "MARIADB_MASTER_HOST",
+                "MARIADB_MASTER_HOST_FILE",
+                "MARIADB_MASTER_PORT",
+                "MARIADB_MASTER_PORT_FILE",
+                "MARIADB_MYSQL_LOCALHOST_GRANTS",
+                "MARIADB_MYSQL_LOCALHOST_USER",
+                "MARIADB_PASSWORD_FILE",
+                "MARIADB_PASSWORD_HASH",
+                "MARIADB_PASSWORD_HASH_FILE",
+                "MARIADB_RANDOM_ROOT_PASSWORD",
+                "MARIADB_REPLICATION_PASSWORD",
+                "MARIADB_REPLICATION_PASSWORD_FILE",
+                "MARIADB_REPLICATION_PASSWORD_HASH",
+                "MARIADB_REPLICATION_PASSWORD_HASH_FILE",
+                "MARIADB_REPLICATION_USER",
+                "MARIADB_REPLICATION_USER_FILE",
+                "MARIADB_ROOT_HOST",
+                "MARIADB_ROOT_HOST_FILE",
+                "MARIADB_ROOT_PASSWORD_FILE",
+                "MARIADB_ROOT_PASSWORD_HASH",
+                "MARIADB_ROOT_PASSWORD_HASH_FILE",
+                "MARIADB_USER_FILE",
+                "MARIADB_USER_HOST",
+                "MARIADB_USER_HOST_FILE",
+                "MYSQL_ALLOW_EMPTY_PASSWORD",
+                "MYSQL_DATABASE",
+                "MYSQL_DATABASE_FILE",
+                "MYSQL_INITDB_SKIP_TZINFO",
+                "MYSQL_PASSWORD",
+                "MYSQL_PASSWORD_FILE",
+                "MYSQL_RANDOM_ROOT_PASSWORD",
+                "MYSQL_ROOT_HOST",
+                "MYSQL_ROOT_HOST_FILE",
+                "MYSQL_ROOT_PASSWORD",
+                "MYSQL_ROOT_PASSWORD_FILE",
+                "MYSQL_USER",
+                "MYSQL_USER_FILE",
+            ],
+            Self::Mongo => &[
+                "MONGO_INITDB_DATABASE",
+                "MONGO_INITDB_ROOT_PASSWORD_FILE",
+                "MONGO_INITDB_ROOT_USERNAME_FILE",
+                "TMPDIR",
+            ],
+            // KeyDB reads its password from the command line, to which its entrypoint adds
+            // `KEYDB_PASSWORD` last, and Valkey adds the whole of `VALKEY_EXTRA_FLAGS` last.
+            Self::Keydb => &["KEYDB_PASSWORD"],
+            Self::Clickhouse => &[
+                "CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS",
+                "CLICKHOUSE_CONFIG",
+                "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT",
+                "CLICKHOUSE_INIT_TIMEOUT",
+                "CLICKHOUSE_PASSWORD_FILE",
+                "CLICKHOUSE_SKIP_USER_SETUP",
+            ],
+            Self::Sqlite => &["SQLITE_AUTO_VACUUM", "SQLITE_JOURNAL_MODE", "SQLITE_PAGE_SIZE"],
+            Self::Valkey => &["VALKEY_EXTRA_FLAGS"],
+            // The entrypoint of Redis reads no variable, and those of Dragonfly and RustFS and
+            // the two of libSQL give the server its arguments alone: none makes a database or
+            // a user.
+            Self::Redis | Self::Libsql | Self::Dragonfly | Self::Rustfs => &[],
+        }
+    }
+
     /// The command the container runs when the database stored none: the
     /// server with its password, for the engines that take it there, followed
     /// by the stored extra arguments.

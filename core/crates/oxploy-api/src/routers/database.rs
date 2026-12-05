@@ -745,34 +745,55 @@ pub async fn start<S: EngineStore>(
 #[derive(Debug, Deserialize)]
 pub struct SaveEnvironmentRequest {
     /// Extra environment lines, `KEY=VALUE` each. A line cannot name a variable of the engine's
-    /// own, which [`Engine::env`] gives the container from the database's row.
+    /// own, which [`Engine::env`] gives the container from the database's row, nor one that the
+    /// entrypoint of its image reads to make the database and its users on a first start, or to
+    /// let a client in.
     pub env: Option<String>,
 }
 
 /// Refuse an extra environment that names a variable the deploy gives the container from the
-/// database's row (DBS-045): a deploy applies the extra lines after [`Engine::env`], so one
-/// would put another password or user in place of the row's. The lines are read as the deploy
-/// reads them, in the order they come, and each name is refused once.
+/// database's row (DBS-045), or one that the entrypoint of its image reads to make the database
+/// and its users on a first start, or to let a client in (DBS-048). A deploy applies the extra
+/// lines after [`Engine::env`], so the first would put another password or user in place of the
+/// row's, and the second would set the password a client is asked for from elsewhere, let one in
+/// without it, or stop the entrypoint before the users are made. The lines are read as the
+/// deploy reads them, in the order they come, and each name is refused once.
 fn checked_extra_env(engine: Engine, env: Option<&str>) -> Result<(), ApiError> {
     let Some(env) = env else {
         return Ok(());
     };
     let own = engine.own_env_names();
-    let mut named = Vec::new();
+    let image = engine.first_start_env_names();
+    let mut named: Vec<String> = Vec::new();
+    let mut read: Vec<String> = Vec::new();
     for (name, _) in extra_env_pairs(env) {
         if own.contains(&name) && !named.contains(&name) {
             named.push(name);
+        } else if image.contains(&name.as_str()) && !read.contains(&name) {
+            read.push(name);
         }
     }
-    if named.is_empty() {
+    if !named.is_empty() {
+        let names = named.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+        return Err(super::field_validation_error(
+            "env",
+            format!(
+                "{names}: each is a variable a deploy gives a {} container from its row, so an \
+                 extra environment line cannot name it",
+                engine.label()
+            ),
+        ));
+    }
+    if read.is_empty() {
         return Ok(());
     }
-    let names = named.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+    let names = read.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
     Err(super::field_validation_error(
         "env",
         format!(
-            "{names}: each is a variable a deploy gives a {} container from its row, so an extra \
-             environment line cannot name it",
+            "{names}: each is a variable the entrypoint of a {} image reads to make the database \
+             and its users on a first start, or to let a client in, so an extra environment line \
+             cannot name it",
             engine.label()
         ),
     ))

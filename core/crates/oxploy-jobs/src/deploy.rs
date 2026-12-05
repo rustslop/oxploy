@@ -1824,6 +1824,11 @@ fn build_compose_git_url(
 ///
 /// The key the clone of the deploy `deployment_id` uses is registered with
 /// `cancel`, so the worker removes it when the deploy ends however it ends.
+///
+/// A GitHub compose whose `github_id` names an account that is for an App is
+/// cloned with an installation token of that App, minted as the job runs
+/// ([`github_app_credentials`]), so a private repository is read and no
+/// token is stored in the job's payload.
 // Complexity is inherent to the deploy pipeline: sequential stage ladder; splitting into stages is a tracked backlog item.
 async fn resolve_compose_source(
     db: &DatabaseConnection,
@@ -1845,14 +1850,34 @@ async fn resolve_compose_source(
     tokio::fs::create_dir_all(compose_dir).await.map_err(JobError::Io)?;
 
     let repo_url = build_compose_git_url(compose)?;
+
+    // An installation token of a GitHub App goes to github.com alone: a
+    // clone whose URL is not an HTTPS URL of that host goes without one.
+    let app_credentials = if matches!(compose.source_type, SourceTypeCompose::Github)
+        && is_github_https_url(&repo_url)
+    {
+        github_app_credentials(db, compose.github_id.as_deref()).await?
+    } else {
+        None
+    };
     let ssh_key_path =
         resolve_git_ssh_key(db, compose.custom_git_ssh_key_id.as_deref(), deployment_id, cancel)
             .await?;
-    let auth = GitAuth {
-        ssh_key_path: ssh_key_path.clone(),
-        ssh_key_content: None,
-        username: compose.owner.clone(),
-        password: None,
+    let auth = match app_credentials {
+        Some((username, token)) => GitAuth {
+            // No SSH key beside a token minted for this clone: git2 would
+            // read the token as the key's passphrase.
+            ssh_key_path: None,
+            ssh_key_content: None,
+            username: Some(username),
+            password: Some(token),
+        },
+        None => GitAuth {
+            ssh_key_path: ssh_key_path.clone(),
+            ssh_key_content: None,
+            username: compose.owner.clone(),
+            password: None,
+        },
     };
     let branch = match compose.source_type {
         SourceTypeCompose::Git => compose.custom_git_branch.clone(),

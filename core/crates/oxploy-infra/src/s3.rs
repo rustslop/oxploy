@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use aws_sdk_s3::{
     Client,
-    config::{Credentials, Region},
+    config::{Credentials, Region, RequestChecksumCalculation, ResponseChecksumValidation},
     error::SdkError,
     operation::{
         copy_object::CopyObjectError, delete_object::DeleteObjectError, get_object::GetObjectError,
@@ -67,9 +67,65 @@ pub enum S3Error {
     #[error("S3 multipart upload failed: {0}")]
     MultipartFailed(String),
 
-    /// S3 is not yet implemented (stub).
-    #[error("S3 storage is not yet implemented")]
-    NotImplemented,
+    /// The destination keeps in `additional_flags` something the client cannot
+    /// read: not a list of the flags it reads.
+    #[error("the destination's additional_flags cannot be read: {0}")]
+    UnreadableFlag(String),
+}
+
+/// A flag a destination keeps in `additional_flags`.
+///
+/// The client reads a closed set of them. A flag outside that set is refused
+/// when a destination is saved, so none is stored and then ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdditionalFlag {
+    /// `--s3-force-path-style`: the bucket is a path of the URL
+    /// (`endpoint/bucket/key`) and not a subdomain of it (`bucket.endpoint/key`),
+    /// which is how a self-hosted S3 server on one name usually wants it.
+    ForcePathStyle,
+    /// `--s3-checksums-when-required`: a request carries a checksum, and a
+    /// response is checked for one, only where the operation requires it. An S3
+    /// server that has no use for the checksums the SDK adds by default is
+    /// asked for none.
+    ChecksumsWhenRequired,
+}
+
+impl AdditionalFlag {
+    /// Every flag the client reads, as it is written in `additional_flags`.
+    const NAMES: [&'static str; 2] = ["--s3-force-path-style", "--s3-checksums-when-required"];
+
+    /// The flag written `name` in `additional_flags`, if the client reads it.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "--s3-force-path-style" => Some(Self::ForcePathStyle),
+            "--s3-checksums-when-required" => Some(Self::ChecksumsWhenRequired),
+            _ => None,
+        }
+    }
+
+    /// The flags a destination keeps in its `additional_flags` column.
+    ///
+    /// The column is `None`, or a JSON list of their names.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is wrong with the value when it is not a list of strings,
+    /// or when the client reads none of its flags.
+    pub fn read_stored(stored: Option<&serde_json::Value>) -> Result<Vec<Self>, String> {
+        let Some(stored) = stored else {
+            return Ok(Vec::new());
+        };
+        let unknown =
+            || format!("additional_flags must be a list made of {}", Self::NAMES.join(" and "));
+        let serde_json::Value::Array(items) = stored else {
+            return Err(unknown());
+        };
+        items
+            .iter()
+            .map(|item| item.as_str().and_then(Self::from_name).ok_or_else(unknown))
+            .collect()
+    }
 }
 
 /// Chunk size buffered per part during a streaming multipart upload (8 MiB,
@@ -297,6 +353,47 @@ impl S3Service {
         access_key: &str,
         secret_key: &str,
     ) -> Result<Self, S3Error> {
+        Self::with_flags(endpoint_url, region, bucket, access_key, secret_key, &[]).await
+    }
+
+    /// The client of a destination as it is stored: where the destination is,
+    /// with the keys given decrypted, reading every flag it keeps in
+    /// `additional_flags` ([`AdditionalFlag`]). What it keeps there that the
+    /// client cannot read is an error and not ignored.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`S3Error::UnreadableFlag`] when `additional_flags` is not a
+    /// list of the flags the client reads, and what [`Self::new`] returns.
+    #[instrument(skip(destination, access_key, secret_key), fields(bucket = %destination.bucket, region))]
+    pub async fn for_destination(
+        destination: &crate::db::entities::destination::Model,
+        access_key: &str,
+        secret_key: &str,
+    ) -> Result<Self, S3Error> {
+        let flags = AdditionalFlag::read_stored(destination.additional_flags.as_ref())
+            .map_err(S3Error::UnreadableFlag)?;
+        let endpoint = (!destination.endpoint.is_empty()).then_some(destination.endpoint.as_str());
+        Self::with_flags(
+            endpoint,
+            &destination.region,
+            &destination.bucket,
+            access_key,
+            secret_key,
+            &flags,
+        )
+        .await
+    }
+
+    /// [`Self::new`] with the flags of the destination applied to the client.
+    async fn with_flags(
+        endpoint_url: Option<&str>,
+        region: &str,
+        bucket: &str,
+        access_key: &str,
+        secret_key: &str,
+        flags: &[AdditionalFlag],
+    ) -> Result<Self, S3Error> {
         let mut loader = aws_config::defaults(aws_config::BehaviorVersion::latest())
             .region(Region::new(region.to_owned()))
             .credentials_provider(Credentials::new(
@@ -314,7 +411,16 @@ impl S3Service {
         }
 
         let sdk_config = loader.load().await;
-        let client = Client::new(&sdk_config);
+        let mut config = aws_sdk_s3::Config::from(&sdk_config).to_builder();
+        for flag in flags {
+            config = match flag {
+                AdditionalFlag::ForcePathStyle => config.force_path_style(true),
+                AdditionalFlag::ChecksumsWhenRequired => config
+                    .request_checksum_calculation(RequestChecksumCalculation::WhenRequired)
+                    .response_checksum_validation(ResponseChecksumValidation::WhenRequired),
+            };
+        }
+        let client = Client::from_conf(config.build());
 
         Ok(Self { client, bucket: bucket.to_owned() })
     }

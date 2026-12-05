@@ -267,10 +267,7 @@ async fn build_s3_for_destination(
         .map_err(|e| JobError::Other(format!("failed to decrypt destination access key: {e}")))?;
     let secret_key = secrets::decrypt_stored(&dest.secret_access_key)
         .map_err(|e| JobError::Other(format!("failed to decrypt destination secret key: {e}")))?;
-    let endpoint = if dest.endpoint.is_empty() { None } else { Some(dest.endpoint.as_str()) };
-    S3Service::new(endpoint, &dest.region, &dest.bucket, &access_key, &secret_key)
-        .await
-        .map_err(JobError::S3)
+    S3Service::for_destination(&dest, &access_key, &secret_key).await.map_err(JobError::S3)
 }
 
 struct ResolvedBackupTarget {

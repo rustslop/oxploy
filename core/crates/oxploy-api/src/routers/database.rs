@@ -1029,11 +1029,8 @@ async fn check_s3_object(
             ApiError::Internal(format!("failed to decrypt the destination's keys: {e}"))
         })
     };
-    let endpoint = (!destination.endpoint.is_empty()).then_some(destination.endpoint.as_str());
-    let s3 = oxploy_infra::s3::S3Service::new(
-        endpoint,
-        &destination.region,
-        &destination.bucket,
+    let s3 = oxploy_infra::s3::S3Service::for_destination(
+        &destination,
         &decrypt(&destination.access_key)?,
         &decrypt(&destination.secret_access_key)?,
     )

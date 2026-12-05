@@ -869,9 +869,6 @@ async fn resolve_latest_s3_key(
         format!("{}/{}/{}/", backup.prefix, backup.app_name, db_type_str)
     };
 
-    let endpoint =
-        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
-
     let access_key =
         crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
             .map_err(|e| ApiError::Internal(format!("failed to decrypt access key: {e}")))?;
@@ -879,15 +876,9 @@ async fn resolve_latest_s3_key(
         crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
             .map_err(|e| ApiError::Internal(format!("failed to decrypt secret key: {e}")))?;
 
-    let s3 = oxploy_infra::s3::S3Service::new(
-        endpoint,
-        &destination.region,
-        &destination.bucket,
-        &access_key,
-        &secret_key,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(format!("failed to create S3 client: {e}")))?;
+    let s3 = oxploy_infra::s3::S3Service::for_destination(destination, &access_key, &secret_key)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to create S3 client: {e}")))?;
 
     let mut keys = s3.list_objects(&prefix).await.map_err(|e| {
         ApiError::Internal(format!("failed to list S3 objects under {prefix}: {e}"))
@@ -1553,18 +1544,9 @@ pub async fn list_backup_files(
             ApiError::Internal(format!("failed to decrypt destination secret key: {e}"))
         })?;
 
-    let endpoint =
-        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
-
-    let s3 = oxploy_infra::s3::S3Service::new(
-        endpoint,
-        &destination.region,
-        &destination.bucket,
-        &access_key,
-        &secret_key,
-    )
-    .await
-    .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))?;
+    let s3 = oxploy_infra::s3::S3Service::for_destination(&destination, &access_key, &secret_key)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))?;
 
     let objects = s3
         .list_objects_with_sizes(&base_prefix)
@@ -1596,6 +1578,152 @@ pub async fn list_backup_files(
     let total = objects.len();
 
     Ok(Json(ListBackupFilesResponse { files: filtered, total }))
+}
+
+// ---------------------------------------------------------------------------
+// Download link
+// ---------------------------------------------------------------------------
+
+/// How long a download link works when the request does not say: ten minutes.
+const DOWNLOAD_LINK_DEFAULT_SECS: u64 = 600;
+
+/// The longest a download link works, in seconds: an hour. A link downloads a
+/// file with no account, so it is never a link for days.
+const DOWNLOAD_LINK_MAX_SECS: u64 = 3_600;
+
+/// Query parameters of the download link of a backup.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DownloadLinkParams {
+    /// The file to link to, as `GET /backups/{id}/files` names it. When empty,
+    /// the newest file of the backup.
+    pub s3_key: Option<String>,
+    /// How long the link works, in seconds, from 1 to 3600. The default is 600.
+    pub expires_in_secs: Option<u64>,
+}
+
+/// Response of `GET /api/v1/backups/{id}/download-url`.
+#[derive(Debug, Serialize)]
+pub struct DownloadLinkResponse {
+    /// A URL that downloads the file with no account, until `expires_at`.
+    pub url: String,
+    /// The file the URL downloads.
+    pub s3_key: String,
+    /// How many bytes the file holds.
+    pub size_bytes: u64,
+    /// How long the link works, in seconds.
+    pub expires_in_secs: u64,
+    /// When the link stops working, as RFC 3339.
+    pub expires_at: String,
+}
+
+/// GET /api/v1/backups/{id}/download-url
+///
+/// A signed URL that downloads one file of the backup from its destination
+/// with no account, for a short time and no longer. The request names the file
+/// or gets the newest one, and may say how long the link works, up to an hour.
+/// Only a file of this backup can be linked to: one under the application's
+/// own folder, which is all the backup ever writes.
+#[instrument(skip_all)]
+pub async fn download_url(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Query(params): Query<DownloadLinkParams>,
+) -> Result<Json<DownloadLinkResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Backup)?;
+    let expires_in_secs = match params.expires_in_secs {
+        Some(secs) if (1..=DOWNLOAD_LINK_MAX_SECS).contains(&secs) => secs,
+        Some(_) => {
+            return Err(ApiError::BadRequest(format!(
+                "expires_in_secs must be between 1 and {DOWNLOAD_LINK_MAX_SECS}"
+            )));
+        }
+        None => DOWNLOAD_LINK_DEFAULT_SECS,
+    };
+
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let destination =
+        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
+            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
+        })?;
+
+    let enc_key = state.encryption_key.as_deref();
+    let access_key = crypto::decrypt_value(enc_key, &destination.access_key).map_err(|e| {
+        ApiError::Internal(format!("failed to decrypt destination access key: {e}"))
+    })?;
+    let secret_key =
+        crypto::decrypt_value(enc_key, &destination.secret_access_key).map_err(|e| {
+            ApiError::Internal(format!("failed to decrypt destination secret key: {e}"))
+        })?;
+    let s3 = oxploy_infra::s3::S3Service::for_destination(&destination, &access_key, &secret_key)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))?;
+
+    // Everything the backup writes is under its application's folder, in its prefix.
+    let folder = if backup.prefix.is_empty() {
+        format!("backups/{}/", backup.app_name)
+    } else {
+        format!("{}/{}/", backup.prefix.trim_end_matches('/'), backup.app_name)
+    };
+    let s3_key = match params.s3_key.filter(|key| !key.is_empty()) {
+        Some(key) => key,
+        None => newest_file_under(&s3, &folder).await?,
+    };
+    if !s3_key.starts_with(&folder) || s3_key.ends_with('/') {
+        return Err(ApiError::BadRequest(format!(
+            "s3_key must name a file of this backup, under {folder}"
+        )));
+    }
+
+    let size_bytes = s3
+        .object_size(&s3_key)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to look up S3 object {s3_key}: {e}")))?;
+    let Some(size_bytes) = size_bytes else {
+        return Err(ApiError::NotFound(format!(
+            "the object {s3_key} is not in bucket {}",
+            destination.bucket
+        )));
+    };
+
+    let url = s3
+        .presigned_url(&s3_key, std::time::Duration::from_secs(expires_in_secs))
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to sign the download link: {e}")))?;
+
+    let seconds = i64::try_from(expires_in_secs).unwrap_or(i64::MAX);
+    let expires_at =
+        chrono::Utc::now() + chrono::Duration::try_seconds(seconds).unwrap_or_default();
+    tracing::info!(
+        backup_id = %backup.backup_id,
+        s3_key = %s3_key,
+        expires_in_secs,
+        "a download link was signed for a backup file"
+    );
+    Ok(Json(DownloadLinkResponse {
+        url,
+        s3_key,
+        size_bytes,
+        expires_in_secs,
+        expires_at: expires_at.to_rfc3339(),
+    }))
+}
+
+/// The newest file under `folder`, by its key: the keys hold the time of the
+/// run, so the last one is the newest.
+async fn newest_file_under(
+    s3: &oxploy_infra::s3::S3Service,
+    folder: &str,
+) -> Result<String, ApiError> {
+    let mut keys = s3.list_objects(folder).await.map_err(|e| {
+        ApiError::Upstream(format!("failed to list S3 objects under {folder}: {e}"))
+    })?;
+    keys.retain(|key| !key.ends_with('/'));
+    keys.sort();
+    keys.pop().ok_or_else(|| ApiError::NotFound(format!("no backup files found under {folder}")))
 }
 
 // ---------------------------------------------------------------------------

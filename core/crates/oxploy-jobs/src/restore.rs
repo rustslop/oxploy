@@ -22,6 +22,11 @@
 //! before anything changes. A Postgres restore that names a moment replaces
 //! the data directory with a base backup and replays the archived WAL up to
 //! the moment ([`crate::wal_archive`], P08.S05).
+//!
+//! A ClickHouse or a SQLite database that holds something is restored only
+//! when the request said `overwrite`: what it holds is dropped first, as an
+//! import does it ([`crate::db_import`]), and without `overwrite` the plan
+//! refuses the restore before anything changes (P08.S07).
 
 use std::io;
 use std::pin::Pin;
@@ -34,7 +39,7 @@ use oxploy_infra::docker::{DockerClient, ExecChunk, ExecResult};
 use oxploy_infra::s3::S3Service;
 use oxploy_infra::server::ServerContext;
 use sea_orm::DatabaseConnection;
-use tokio::io::{AsyncRead, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use tracing::{info, instrument, warn};
 
 use crate::backup::{Log, PROGRESS_INTERVAL, size};
@@ -104,6 +109,7 @@ pub async fn run_restore(
     let request = RestoreRequest {
         s3_key: Some(job.s3_key.clone()),
         restore_to: to_a_moment.map(str::to_owned),
+        overwrite: job.overwrite,
     };
     let plan = match crate::restore_plan::plan_restore(db, s3, &record, &target, &request).await {
         Ok(plan) => plan,
@@ -174,7 +180,32 @@ pub async fn run_restore(
         };
     }
 
-    // 4. Open streaming download from S3 (no full-file buffer on Oxploy host)
+    // 4. A ClickHouse or a SQLite database that holds something is restored
+    // only under `overwrite`, which drops what it holds first (P08.S07). The
+    // plan said how many tables that is; without `overwrite` it refused above.
+    let into_a_file = match &job.database_type {
+        DatabaseRestoreType::Clickhouse => Some(oxploy_infra::databases::Engine::Clickhouse),
+        DatabaseRestoreType::Sqlite => Some(oxploy_infra::databases::Engine::Sqlite),
+        _ => None,
+    };
+    if let Some(engine) = into_a_file
+        && job.overwrite
+        && plan.data_lost.tables.unwrap_or(0) > 0
+    {
+        let env = crate::restore_plan::clickhouse_env(&job.database_user, &job.database_password);
+        let said = crate::db_import::Log { path: path.as_str() };
+        crate::db_import::drop_what_it_holds(
+            docker,
+            engine,
+            &container_id,
+            &job.database,
+            &env,
+            &said,
+        )
+        .await?;
+    }
+
+    // 5. Open streaming download from S3 (no full-file buffer on Oxploy host)
     let stream = match s3.get_object_stream(&job.s3_key).await {
         Ok(s) => s,
         Err(e) => {
@@ -185,7 +216,9 @@ pub async fn run_restore(
     };
     let reader = stream.into_async_read();
 
-    // 5. Dispatch to engine-specific streaming restore
+    // 6. Dispatch to engine-specific streaming restore
+    let clickhouse_env =
+        crate::restore_plan::clickhouse_env(&job.database_user, &job.database_password);
     let dispatch = match &job.database_type {
         DatabaseRestoreType::Postgres => {
             restore_postgres(
@@ -239,6 +272,13 @@ pub async fn run_restore(
         }
         DatabaseRestoreType::Redis => {
             restore_redis(docker, &container_id, &job.database_password, reader, &path).await
+        }
+        DatabaseRestoreType::Clickhouse => {
+            restore_clickhouse(docker, &container_id, &job.database, &clickhouse_env, reader, &path)
+                .await
+        }
+        DatabaseRestoreType::Sqlite => {
+            restore_sqlite(docker, &container_id, &job.database, reader, &path).await
         }
     };
 
@@ -751,6 +791,183 @@ async fn restore_libsql<R: AsyncRead + Unpin + Send>(
     Ok(bytes_restored)
 }
 
+/// How much of the start of a file is read to tell what ClickHouse calls it.
+const ARCHIVE_HEAD: usize = 512;
+
+/// What ClickHouse calls an archive, read from the start of the file: a zip
+/// starts with `PK`, a tar has `ustar` at its 257th byte, and a
+/// gzip-compressed tar with the two bytes of gzip. The file the backup job
+/// uploads is named `.dump` whatever it holds, so its name says nothing.
+///
+/// That ClickHouse reads a file by how its name ends, and takes any other name
+/// for a directory, which the one file of a backup is not, is how its
+/// documentation was remembered on 2026-12-05, for `.zip`, `.tar` and
+/// `.tar.gz`: no restore has run on a ClickHouse server to confirm it.
+fn archive_suffix(head: &[u8]) -> Option<&'static str> {
+    let zip = [b"PK\x03\x04".as_slice(), b"PK\x05\x06", b"PK\x07\x08"]
+        .into_iter()
+        .any(|magic| head.starts_with(magic));
+    if zip {
+        Some(".zip")
+    } else if head.starts_with(&[0x1f, 0x8b]) {
+        Some(".tar.gz")
+    } else if head.get(257..262).is_some_and(|magic| magic == b"ustar".as_slice()) {
+        Some(".tar")
+    } else {
+        None
+    }
+}
+
+/// What a tool printed on its way out, in one line.
+fn said(output: &ExecResult) -> String {
+    format!("{} {}", output.stdout.trim(), output.stderr.trim()).trim().to_owned()
+}
+
+/// Remove the archive a ClickHouse restore wrote into the container, and warn
+/// when it was left in the database's volume.
+async fn remove_archive(docker: &DockerClient, container_id: &str, path: &str) {
+    let left = |said: String| {
+        warn!(
+            container_id,
+            path, "the archive of a restore was left in the database's volume: {said}"
+        );
+    };
+    match docker.exec_output(container_id, &["rm", "-f", path], &[]).await {
+        Ok(removed) if removed.exit_code != 0 => {
+            left(format!("rm ended with code {}: {}", removed.exit_code, removed.stderr.trim()));
+        }
+        Err(e) => left(e.to_string()),
+        Ok(_) => {}
+    }
+}
+
+/// Restore a ClickHouse database from a `BACKUP` archive stream via the Docker
+/// API.
+///
+/// The server reads an archive from a file of its own container, so the
+/// archive is written under the backups directory of the container first,
+/// ClickHouse restores the database from it with `RESTORE DATABASE ... FROM
+/// File(...)`, and the archive is removed again however the restore ended.
+/// `env` gives the ClickHouse client the user and the password of the
+/// database's row, so that no command line carries the password.
+#[instrument(skip(docker, container_id, database, env, reader), fields(
+    container_id = %container_id,
+    database = %database,
+))]
+async fn restore_clickhouse<R: AsyncRead + Unpin + Send>(
+    docker: &DockerClient,
+    container_id: &str,
+    database: &str,
+    env: &[(&str, &str)],
+    reader: R,
+    log_path: &str,
+) -> JobResult<u64> {
+    let mut reader = reader;
+    let head = crate::db_import::peek(&mut reader, ARCHIVE_HEAD)
+        .await
+        .map_err(|e| JobError::RestoreFailed(format!("the archive could not be read: {e}")))?;
+    let Some(suffix) = archive_suffix(&head) else {
+        use std::fmt::Write as _;
+
+        let mut shown = String::new();
+        for byte in head.iter().take(8) {
+            let _ = write!(shown, "{byte:02x} ");
+        }
+        return Err(JobError::RestoreFailed(if head.is_empty() {
+            "the file is empty, so there is no archive to give ClickHouse".to_owned()
+        } else {
+            format!(
+                "the file is not an archive this restore gives ClickHouse, which takes a .zip, a \
+                 .tar or a .tar.gz one: it starts with the bytes {shown}"
+            )
+        }));
+    };
+
+    let archive = format!("oxploy-restore-{}{suffix}", uuid::Uuid::new_v4().simple());
+    let path = format!("{}/{archive}", crate::backup::CLICKHOUSE_BACKUP_DIR);
+    append_restore_log(log_path, &format!("ClickHouse reads the archive as {suffix}")).await;
+    // The path is the script's first parameter, so no quoting stands between it and the shell.
+    let writer = "mkdir -p \"$(dirname \"$1\")\" && cat > \"$1\" && [ -s \"$1\" ] || { echo 'the \
+                  archive is empty or could not be written' >&2; exit 1; }";
+    let stream = io::Cursor::new(head).chain(reader);
+    let (written, bytes) =
+        run_tool(docker, container_id, &["sh", "-c", writer, "sh", &path], &[], stream, log_path)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to write the ClickHouse archive: {e}")))?;
+    if written.exit_code != 0 {
+        remove_archive(docker, container_id, &path).await;
+        return Err(JobError::RestoreFailed(format!(
+            "the ClickHouse archive could not be written into {container_id} (exit {}): {}",
+            written.exit_code,
+            said(&written)
+        )));
+    }
+
+    let restored = docker
+        .exec_output(
+            container_id,
+            &[
+                "clickhouse-client",
+                "--query",
+                &format!("RESTORE DATABASE `{database}` FROM File('{path}')"),
+            ],
+            env,
+        )
+        .await;
+    // The archive sits in the database's own volume, so it goes however the restore ended.
+    remove_archive(docker, container_id, &path).await;
+    let restored = restored
+        .map_err(|e| JobError::Other(format!("failed to run the ClickHouse restore: {e}")))?;
+    let printed = String::from_utf8_lossy(&restored.stdout).trim().to_owned();
+    if !printed.is_empty() {
+        append_restore_log(log_path, &printed).await;
+    }
+    if restored.exit_code != 0 {
+        return Err(JobError::RestoreFailed(format!(
+            "ClickHouse could not restore {database} (exit {}): {}",
+            restored.exit_code,
+            restored.stderr.trim()
+        )));
+    }
+
+    info!("clickhouse restore completed");
+    Ok(bytes)
+}
+
+/// Restore an SQLite database from a text dump stream via the Docker API.
+///
+/// The dump of SQLite is the text of `sqlite3 .dump`. It is run against the
+/// file of the database in the container, which it makes when it is not there,
+/// and it stops at its first error.
+#[instrument(skip(docker, container_id, database, reader), fields(
+    container_id = %container_id,
+    database = %database,
+))]
+async fn restore_sqlite<R: AsyncRead + Unpin + Send>(
+    docker: &DockerClient,
+    container_id: &str,
+    database: &str,
+    reader: R,
+    log_path: &str,
+) -> JobResult<u64> {
+    let db_path = format!("/var/lib/sqlite/{database}");
+    let (result, bytes_restored) =
+        run_tool(docker, container_id, &["sqlite3", "-bail", &db_path], &[], reader, log_path)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to run sqlite3 restore: {e}")))?;
+
+    if result.exit_code != 0 {
+        let stderr = result.stderr.trim();
+        return Err(JobError::RestoreFailed(format!(
+            "sqlite restore failed for {container_id}/{database} (exit {}): {stderr}",
+            result.exit_code
+        )));
+    }
+
+    info!("sqlite restore completed");
+    Ok(bytes_restored)
+}
+
 /// Restore a Redis database from a RESP protocol stream via Docker API.
 ///
 /// Streams data into `redis-cli --pipe`, passing any password via the
@@ -1217,6 +1434,8 @@ mod tests {
             DatabaseRestoreType::Mongo,
             DatabaseRestoreType::Libsql,
             DatabaseRestoreType::Redis,
+            DatabaseRestoreType::Clickhouse,
+            DatabaseRestoreType::Sqlite,
         ];
         for t in &types {
             let json = serde_json::to_string(t).expect("serialize");

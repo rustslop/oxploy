@@ -52,6 +52,10 @@ pub struct RestoreRequest {
     pub s3_key: Option<String>,
     /// The moment a restore of the archive ends at, as RFC 3339 writes it.
     pub restore_to: Option<String>,
+    /// Whether the restore replaces what the database holds already, which a
+    /// ClickHouse or a SQLite restore is refused without while the database is
+    /// not empty (P08.S07).
+    pub overwrite: bool,
 }
 
 /// How one check of the plan came out.
@@ -380,6 +384,8 @@ fn data_path(database_type: &DatabaseRestoreType) -> &'static str {
         DatabaseRestoreType::Mongo => "/data/db",
         DatabaseRestoreType::Libsql => "/var/lib/sqld",
         DatabaseRestoreType::Redis => "/data",
+        DatabaseRestoreType::Clickhouse => crate::backup::CLICKHOUSE_BACKUP_DIR,
+        DatabaseRestoreType::Sqlite => "/var/lib/sqlite",
     }
 }
 
@@ -611,6 +617,104 @@ async fn libsql_facts(
     })
 }
 
+/// The environment that gives the ClickHouse client the user and the password
+/// of the database's row, so that no command line carries the password.
+pub(crate) fn clickhouse_env<'a>(user: &'a str, password: &'a str) -> Vec<(&'static str, &'a str)> {
+    let mut env = Vec::new();
+    if !user.is_empty() {
+        env.push(("CLICKHOUSE_USER", user));
+    }
+    if !password.is_empty() {
+        env.push(("CLICKHOUSE_PASSWORD", password));
+    }
+    env
+}
+
+/// Ask a ClickHouse server its version, and what the database holds. The name
+/// of the database goes into the query unquoted: it was checked to be plain.
+async fn clickhouse_facts(
+    docker: &DockerClient,
+    container: &str,
+    target: &RestoreTarget,
+) -> Result<Facts, String> {
+    let output = asked(
+        docker,
+        container,
+        &[
+            "clickhouse-client",
+            "--multiquery",
+            "--query",
+            &format!(
+                "SELECT version(); SELECT count(), sum(total_rows), sum(bytes_on_disk) FROM \
+                 system.tables WHERE database = '{}'",
+                target.database
+            ),
+        ],
+        &clickhouse_env(&target.database_user, &target.database_password),
+    )
+    .await?;
+    let mut lines = output.lines();
+    let version = lines.next().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned);
+    let held = lines.next().unwrap_or_default();
+    let fields: Vec<&str> = held.split('\t').collect();
+    let number = |index: usize| fields.get(index).and_then(|field| field.trim().parse().ok());
+    let tables = number(0).ok_or_else(|| {
+        format!("ClickHouse answered {held:?} to the question what the database holds")
+    })?;
+    Ok(Facts {
+        major: version.as_deref().and_then(major_of),
+        version,
+        tables: Some(tables),
+        rows: number(1),
+        size_bytes: number(2),
+        names: None,
+    })
+}
+
+/// Ask an SQLite database how many tables its file holds, and how large the
+/// file is. A file that is not there holds nothing: the restore makes it.
+async fn sqlite_facts(
+    docker: &DockerClient,
+    container: &str,
+    target: &RestoreTarget,
+) -> Result<Facts, String> {
+    let path = format!("/var/lib/sqlite/{}", target.database);
+    // The path is the script's first parameter, so no quoting stands between it and the shell.
+    let there = docker
+        .exec_output(container, &["sh", "-c", "[ -f \"$1\" ]", "sh", &path], &[])
+        .await
+        .map_err(|e| e.to_string())?;
+    if there.exit_code != 0 {
+        return Ok(Facts::default());
+    }
+    let output = asked(
+        docker,
+        container,
+        &[
+            "sqlite3",
+            "-readonly",
+            &path,
+            "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'; SELECT \
+             (SELECT page_count FROM pragma_page_count) * (SELECT page_size FROM pragma_page_size);",
+        ],
+        &[],
+    )
+    .await?;
+    let mut lines = output.lines();
+    let held = lines.next().unwrap_or_default();
+    let tables = held.trim().parse().map_err(|_| {
+        format!("sqlite3 answered {held:?} to the question what the database holds")
+    })?;
+    Ok(Facts {
+        version: None,
+        major: None,
+        tables: Some(tables),
+        rows: None,
+        size_bytes: lines.next().and_then(|line| line.trim().parse().ok()),
+        names: None,
+    })
+}
+
 /// The base backup a restore to `restore_to` starts from, and the WAL it is
 /// replayed with: the newest base backup that had ended before the moment.
 async fn choose_moment(
@@ -742,6 +846,22 @@ pub async fn plan_restore(
         plan.refuse("the restore names no file of the backup");
         return Ok(plan);
     }
+    // The name of a ClickHouse or a SQLite database goes into a statement and
+    // into the path of a file in the container, so nothing that makes either
+    // may be in it (P08.S07).
+    let into_a_file = !pitr
+        && matches!(
+            target.database_type,
+            DatabaseRestoreType::Clickhouse | DatabaseRestoreType::Sqlite
+        );
+    if into_a_file && !crate::db_import::is_plain(&target.database) {
+        plan.refuse(format!(
+            "'{}' is not a name a {} restore can address: a letter or a digit, then letters, \
+             digits, '.', '_' or '-'",
+            target.database, plan.database_type
+        ));
+        return Ok(plan);
+    }
 
     let moment = if pitr {
         match choose_moment(s3, backup, request.restore_to.as_deref().unwrap_or_default()).await {
@@ -812,6 +932,8 @@ pub async fn plan_restore(
         DatabaseRestoreType::Mongo => mongo_facts(docker, container, target).await,
         DatabaseRestoreType::Libsql => libsql_facts(docker, container, target).await,
         DatabaseRestoreType::Redis => redis_facts(docker, container, target).await,
+        DatabaseRestoreType::Clickhouse => clickhouse_facts(docker, container, target).await,
+        DatabaseRestoreType::Sqlite => sqlite_facts(docker, container, target).await,
     };
     match facts {
         Ok(facts) => {
@@ -837,13 +959,52 @@ pub async fn plan_restore(
             let line = format!(
                 "the target could not be asked which version it runs and what it holds: {e}"
             );
-            if matches!(target.database_type, DatabaseRestoreType::Postgres) {
+            // A ClickHouse or a SQLite restore writes nothing into a database that holds
+            // something unless it was asked to overwrite, so it has to be told what the
+            // database holds before it starts (P08.S07).
+            if matches!(
+                target.database_type,
+                DatabaseRestoreType::Postgres
+                    | DatabaseRestoreType::Clickhouse
+                    | DatabaseRestoreType::Sqlite
+            ) {
                 plan.note("data_in_the_target", Verdict::Error, &line);
                 plan.refuse(line);
             } else {
                 plan.note("data_in_the_target", Verdict::Unknown, &line);
                 plan.warn(line);
             }
+        }
+    }
+
+    // Nothing the target holds is replaced without `overwrite` (P08.S07).
+    if into_a_file {
+        let held = plan.data_lost.tables.unwrap_or(0);
+        plan.destructive = held > 0;
+        let database = &target.database;
+        if held > 0 && !request.overwrite {
+            let line = format!(
+                "{database} holds {held} {} already: a restore into it replaces them only when \
+                 the request says overwrite",
+                if held == 1 { "table" } else { "tables" }
+            );
+            plan.note("overwrite", Verdict::Error, &line);
+            plan.refuse(line);
+        } else if held > 0 {
+            plan.note(
+                "overwrite",
+                Verdict::Warning,
+                format!(
+                    "{database} holds {held} {}, which the restore drops first, as overwrite asked",
+                    if held == 1 { "table" } else { "tables" }
+                ),
+            );
+        } else {
+            plan.note(
+                "overwrite",
+                Verdict::Ok,
+                format!("{database} holds nothing, so the restore replaces nothing"),
+            );
         }
     }
 
@@ -907,6 +1068,10 @@ pub async fn plan_restore(
         plan.backup.size_bytes.unwrap_or(0)
     };
     plan.disk.path = path.to_owned();
+    // A restore to a moment writes the data directory again, and a ClickHouse
+    // restore writes the archive into the container before the server reads
+    // it: both need the room, where a dump only streams through.
+    let written_to_disk = pitr || matches!(target.database_type, DatabaseRestoreType::Clickhouse);
     match free_on(docker, container, path).await {
         Ok((measured, free)) => {
             plan.disk.path = measured;
@@ -916,7 +1081,7 @@ pub async fn plan_restore(
                 "free_disk",
                 if enough {
                     Verdict::Ok
-                } else if pitr {
+                } else if written_to_disk {
                     Verdict::Error
                 } else {
                     Verdict::Warning
@@ -932,6 +1097,14 @@ pub async fn plan_restore(
                 if pitr {
                     plan.refuse(format!(
                         "the restore writes at least {} into the data directory, and {} is free",
+                        crate::backup::size(plan.disk.required_bytes),
+                        crate::backup::size(free)
+                    ));
+                } else if written_to_disk {
+                    plan.refuse(format!(
+                        "the archive is written under {} before ClickHouse reads it, and it takes \
+                         at least {}, of which {} is free",
+                        plan.disk.path,
                         crate::backup::size(plan.disk.required_bytes),
                         crate::backup::size(free)
                     ));
@@ -961,6 +1134,8 @@ pub async fn plan_restore(
         (DatabaseRestoreType::Mongo, _) => &["mongorestore"],
         (DatabaseRestoreType::Libsql, _) => &["sqlite3"],
         (DatabaseRestoreType::Redis, _) => &["redis-cli"],
+        (DatabaseRestoreType::Clickhouse, _) => &["clickhouse-client", "sh", "cat", "rm"],
+        (DatabaseRestoreType::Sqlite, _) => &["sqlite3", "sh"],
     };
     match missing_programs(docker, container, programs).await {
         Ok(missing) if missing.is_empty() => {
@@ -1006,6 +1181,33 @@ pub async fn plan_restore(
             moment.restore_to,
             plan.data_lost.databases.as_deref().unwrap_or("the databases could not be listed")
         ));
+    } else if matches!(target.database_type, DatabaseRestoreType::Clickhouse) {
+        // The server reads the archive from a file of its own container, so
+        // this restore is the one that writes what it reads (P08.S07).
+        let key = plan.s3_key.clone().unwrap_or_default();
+        let room = crate::backup::size(plan.disk.required_bytes);
+        plan.steps.extend([
+            format!(
+                "Stream {key} from the bucket {} into the container {container}, under {}: the \
+                 archive takes {room} there until the restore has ended",
+                s3.bucket(),
+                crate::backup::CLICKHOUSE_BACKUP_DIR
+            ),
+            format!(
+                "RESTORE DATABASE {database} FROM File(...): the server makes every table of the \
+                 archive in the database",
+                database = target.database
+            ),
+            "Remove the archive from the container again, however the restore ended".to_owned(),
+        ]);
+        plan.warn(match plan.data_lost.tables.unwrap_or(0) {
+            0 => "the target holds nothing, so nothing is lost".to_owned(),
+            held => format!(
+                "the {held} {} the target holds are gone afterwards, dropped before the restore as \
+                 overwrite asked",
+                if held == 1 { "table" } else { "tables" }
+            ),
+        });
     } else {
         let key = plan.s3_key.clone().unwrap_or_default();
         let (tool, into) = match target.database_type {
@@ -1032,15 +1234,35 @@ pub async fn plan_restore(
                 "redis-cli --pipe",
                 "runs the dump's statements, which replace the keys of the dump",
             ),
+            // Its steps are said above; the pair is here so the list is whole.
+            DatabaseRestoreType::Clickhouse => (
+                "RESTORE DATABASE ... FROM File(...)",
+                "makes every table of the archive in the database",
+            ),
+            DatabaseRestoreType::Sqlite => (
+                "sqlite3 -bail",
+                "runs the dump's statements into the file, and stops at its first error",
+            ),
         };
         plan.steps.extend([
             format!("Stream {key} from the bucket {} straight into {tool} in the container {container}: the file is written nowhere", s3.bucket()),
             format!("{tool} {} in the database {}", into, target.database),
         ]);
-        plan.warn(
-            "the rows the target holds in the tables of the dump are gone afterwards; a table the \
-             dump does not hold is left as it is",
-        );
+        if matches!(target.database_type, DatabaseRestoreType::Sqlite) {
+            plan.warn(match plan.data_lost.tables.unwrap_or(0) {
+                0 => "the target holds nothing, so nothing is lost".to_owned(),
+                held => format!(
+                    "the {held} {} the target holds are gone afterwards, dropped before the \
+                     restore as overwrite asked",
+                    if held == 1 { "table" } else { "tables" }
+                ),
+            });
+        } else {
+            plan.warn(
+                "the rows the target holds in the tables of the dump are gone afterwards; a table the \
+                 dump does not hold is left as it is",
+            );
+        }
     }
 
     plan.can_restore = plan.errors.is_empty();

@@ -388,6 +388,19 @@ async fn resolve_restore_target(
     backup_id: &str,
     db_type: &DatabaseRestoreType,
 ) -> JobResult<(Option<String>, Option<String>)> {
+    // A ClickHouse or a SQLite database keeps its row in `engine_database`, which resolves
+    // nothing for a backup (P08.S07): a restore of either reads the row's password and
+    // server here, as an import reads them.
+    if matches!(db_type, DatabaseRestoreType::Clickhouse | DatabaseRestoreType::Sqlite)
+        && let Some(record) = find_backup_by_id(db, backup_id).await?
+        && let Some(id) = record.engine_database_id.as_deref()
+        && let Some(row) =
+            oxploy_infra::db::services::infra::find_engine_database_by_id(db, id).await?
+    {
+        let password = secrets::decrypt_stored(&row.database_password)
+            .map_err(|e| JobError::Other(e.to_string()))?;
+        return Ok((Some(password), row.server_id));
+    }
     if let Some(resolved) = resolve_backup_target(db, backup_id).await? {
         return Ok((resolved.password, resolved.server_id));
     }

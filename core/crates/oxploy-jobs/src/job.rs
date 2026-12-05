@@ -263,6 +263,11 @@ pub enum DatabaseRestoreType {
     Libsql,
     /// Redis — restores via `redis-cli --pipe` or CONFIG SET.
     Redis,
+    /// ClickHouse — restores an archive the server made with `BACKUP DATABASE`
+    /// through `RESTORE DATABASE ... FROM File(...)` (P08.S07).
+    Clickhouse,
+    /// SQLite — restores a `sqlite3 .dump` text into the database's file (P08.S07).
+    Sqlite,
 }
 
 /// Job payload for a database restore from S3 backup.
@@ -305,6 +310,12 @@ pub struct RestoreJob {
     /// `None`.
     #[serde(default)]
     pub restore_to: Option<String>,
+    /// Whether the restore replaces what the database holds already. A
+    /// ClickHouse or a SQLite restore is refused before anything changes while
+    /// the database holds something and this is off (P08.S07). A job saved
+    /// before this field existed has it missing, which reads as `false`.
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -750,6 +761,7 @@ mod tests {
             database_password: String::new(),
             deployment_id: None,
             restore_to: None,
+            overwrite: false,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: RestoreJob = serde_json::from_str(&json).unwrap();
@@ -766,13 +778,15 @@ mod tests {
             DatabaseRestoreType::Mongo,
             DatabaseRestoreType::Libsql,
             DatabaseRestoreType::Redis,
+            DatabaseRestoreType::Clickhouse,
+            DatabaseRestoreType::Sqlite,
         ];
         for v in &variants {
             let json = serde_json::to_string(v).unwrap();
             let parsed: DatabaseRestoreType = serde_json::from_str(&json).unwrap();
             assert_eq!(json, serde_json::to_string(&parsed).unwrap());
         }
-        assert_eq!(variants.len(), 6);
+        assert_eq!(variants.len(), 8);
     }
 
     #[test]

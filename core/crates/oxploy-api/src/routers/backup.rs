@@ -720,6 +720,10 @@ async fn s3_key_to_restore(
 /// Put the restore of `backup` on the queue, with the deployment whose log
 /// the job writes while it runs.
 ///
+/// `overwrite` lets a ClickHouse or a SQLite restore replace what the database
+/// holds; without it the job refuses a database that is not empty before
+/// anything changes (P08.S07).
+///
 /// The job names the deployment in its payload, so the queue keeps the
 /// deployment's status in step with the job (JOB-013), and what the job does
 /// is read from `/ws/listen-deployment/{deployment_id}` as a deploy's log is.
@@ -731,10 +735,19 @@ async fn queue_restore(
     auth: &AuthUser,
     backup: &oxploy_infra::db::entities::backup::Model,
     body: &RestoreBackupRequest,
+    overwrite: bool,
 ) -> Result<QueuedRestore, ApiError> {
     let (database_type, database_user, _database_password, server_id) =
         resolve_database_credentials(&state.db, backup, state.encryption_key.as_deref()).await?;
 
+    if overwrite && !matches!(backup.database_type, DatabaseType::Clickhouse | DatabaseType::Sqlite)
+    {
+        return Err(ApiError::BadRequest(
+            "overwrite is for the restore of a ClickHouse or a SQLite backup: every other restore \
+             replaces what the dump names without being asked"
+                .to_owned(),
+        ));
+    }
     // A restore to a moment reads the continuous archive, which only a PostgreSQL
     // backup keeps (P08.S05); for any other engine it is not built.
     let to_a_moment = body.restore_to.as_deref().filter(|moment| !moment.is_empty());
@@ -783,6 +796,7 @@ async fn queue_restore(
         database_password: String::new(),
         deployment_id: Some(deployment.deployment_id.clone()),
         restore_to: to_a_moment.map(str::to_owned),
+        overwrite,
     };
     let new_job = oxploy_jobs::queue::NewJob::new(
         oxploy_infra::db::entities::enums::JobKind::Restore,
@@ -820,7 +834,7 @@ pub async fn restore_backup(
     let backup = find_backup_by_id(&state.db, &backup_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
-    let queued = queue_restore(&state, &auth, &backup, &body).await?;
+    let queued = queue_restore(&state, &auth, &backup, &body, false).await?;
     let message = queued.message();
 
     Ok((
@@ -1068,11 +1082,32 @@ async fn resolve_database_credentials(
         return Ok((DatabaseRestoreType::Libsql, String::new(), String::new(), libsql.server_id));
     }
 
-    if backup.engine_database_id.is_some() {
-        // Restoring a dump into a ClickHouse or SQLite database is not built (P07.S02).
-        return Err(ApiError::NotImplemented(
-            "restoring a ClickHouse or SQLite backup is not built yet".to_owned(),
-        ));
+    if let Some(id) = backup.engine_database_id.as_deref() {
+        // A ClickHouse or a SQLite database keeps its row in the shared table, and its backup
+        // is restored through `restore/clickhouse` or `restore/sqlite` (P08.S07). A dump of
+        // PostGIS or TimescaleDB goes back through an import, as a restore of it is not built.
+        let row = oxploy_infra::db::services::infra::find_engine_database_by_id(db, id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("database {id} not found")))?;
+        let restore_type = match row.engine.as_str() {
+            "clickhouse" => DatabaseRestoreType::Clickhouse,
+            "sqlite" => DatabaseRestoreType::Sqlite,
+            other => {
+                return Err(ApiError::NotImplemented(format!(
+                    "restoring a backup of a database of the engine '{other}' is not built yet: \
+                     the dump of PostGIS and TimescaleDB goes back through \
+                     POST /{{engine}}/{{id}}/import with the key of its file"
+                )));
+            }
+        };
+        let db_password = crypto::decrypt_value(encryption_key, &row.database_password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let user = if matches!(restore_type, DatabaseRestoreType::Sqlite) {
+            String::new()
+        } else {
+            row.database_user.unwrap_or_default()
+        };
+        return Ok((restore_type, user, db_password, row.server_id));
     }
 
     Err(ApiError::BadRequest("backup record has no linked database entity".to_owned()))
@@ -1858,7 +1893,7 @@ pub async fn restore_with_logs(
     let backup = find_backup_by_id(&state.db, &backup_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
-    let queued = queue_restore(&state, &auth, &backup, &body).await?;
+    let queued = queue_restore(&state, &auth, &backup, &body, false).await?;
     let log_stream = format!("/ws/listen-deployment/{}", queued.deployment_id);
     let message = format!(
         "{}: its log is written while it runs, and log_stream sends each line as it is written",
@@ -1881,6 +1916,111 @@ pub async fn restore_with_logs(
 }
 
 // ---------------------------------------------------------------------------
+// Restore of a ClickHouse or a SQLite backup (P08.S07)
+// ---------------------------------------------------------------------------
+
+/// Request body for the restore of a ClickHouse or a SQLite backup.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineRestoreRequest {
+    /// Specific S3 key to restore. If empty, restores the latest backup.
+    pub s3_key: Option<String>,
+    /// Whether to replace what the database holds. Without it, a restore into
+    /// a database that is not empty is refused before anything changes.
+    pub overwrite: Option<bool>,
+}
+
+/// Put the restore of the `engine` backup `backup` on the queue, as
+/// [`restore_with_logs`] does, and answer with where its log goes. The engine
+/// named in the URL has to be the one the backup is of, as the manual routes
+/// read it.
+#[instrument(skip_all)]
+async fn restore_engine(
+    auth: AuthUser,
+    state: AppState,
+    backup_id: String,
+    engine: Engine,
+    body: EngineRestoreRequest,
+) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let id = backup.engine_database_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest(format!("backup is not linked to a {} database", engine.label()))
+    })?;
+    oxploy_infra::databases::find_database(&state.db, engine, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("{} {id} not found", engine.slug())))?;
+
+    let overwrite = body.overwrite.unwrap_or(false);
+    let request = RestoreBackupRequest { s3_key: body.s3_key, restore_to: None };
+    let queued = queue_restore(&state, &auth, &backup, &request, overwrite).await?;
+    let log_stream = format!("/ws/listen-deployment/{}", queued.deployment_id);
+    let message = if overwrite {
+        format!(
+            "{} restore job queued with overwrite: its log is written while it runs, and \
+             log_stream sends each line as it is written",
+            engine.label()
+        )
+    } else {
+        format!(
+            "{} restore job queued: a database that is not empty is refused without overwrite. \
+             Its log is written while it runs, and log_stream sends each line as it is written",
+            engine.label()
+        )
+    };
+
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(RestoreWithLogsResponse {
+            job_id: queued.job_id,
+            deployment_id: queued.deployment_id,
+            log_path: queued.log_path,
+            log_stream,
+            ok: true,
+            backup_id: backup.backup_id,
+            s3_key: queued.s3_key,
+            message,
+        }),
+    ))
+}
+
+/// POST /api/v1/backups/{id}/restore/clickhouse
+///
+/// Puts the restore of a ClickHouse backup on the queue. The job writes the
+/// archive into the database's container and the server restores the database
+/// from it with `RESTORE DATABASE ... FROM File(...)` (P08.S07). A database
+/// that is not empty is refused before anything changes unless the request
+/// says `overwrite`, which drops its tables first.
+#[instrument(skip_all)]
+pub async fn restore_clickhouse(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Json(body): Json<EngineRestoreRequest>,
+) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
+    restore_engine(auth, state, backup_id, Engine::Clickhouse, body).await
+}
+
+/// POST /api/v1/backups/{id}/restore/sqlite
+///
+/// Puts the restore of a SQLite backup on the queue. The job streams the dump
+/// into `sqlite3` against the file of the database, which it makes when it is
+/// not there (P08.S07). A database that is not empty is refused before
+/// anything changes unless the request says `overwrite`, which drops its
+/// tables first.
+#[instrument(skip_all)]
+pub async fn restore_sqlite(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Json(body): Json<EngineRestoreRequest>,
+) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
+    restore_engine(auth, state, backup_id, Engine::Sqlite, body).await
+}
+
+// ---------------------------------------------------------------------------
 // Restore plan (P08.S05)
 // ---------------------------------------------------------------------------
 
@@ -1895,6 +2035,10 @@ pub struct RestorePlanParams {
     /// it. Given, the file is not looked at: the plan is of a restore to the
     /// moment.
     pub restore_to: Option<String>,
+    /// Whether the restore would replace what a ClickHouse or a SQLite
+    /// database holds, which it is refused without while the database is not
+    /// empty (P08.S07).
+    pub overwrite: Option<bool>,
 }
 
 /// The client of a backup's destination, with its keys read.
@@ -1961,7 +2105,11 @@ pub async fn restore_plan(
         database_password,
         server_id,
     };
-    let request = RestoreRequest { s3_key: params.s3_key, restore_to: params.restore_to };
+    let request = RestoreRequest {
+        s3_key: params.s3_key,
+        restore_to: params.restore_to,
+        overwrite: params.overwrite.unwrap_or(false),
+    };
     let plan = oxploy_jobs::restore_plan::plan_restore(&state.db, &s3, &backup, &target, &request)
         .await
         .map_err(api_error_of)?;

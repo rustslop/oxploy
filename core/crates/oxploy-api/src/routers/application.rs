@@ -5100,9 +5100,11 @@ pub struct NginxQuickstartRequest {
 
 /// `POST /applications/nginx-quickstart` — one-click hello-world demo.
 ///
-/// Creates a `nginxdemos/hello` docker-source application with a
-/// traefik.me domain on port 80 and auto-deploys it (upstream
-/// routers/application.ts:144 `deployNginxQuickstart`).
+/// Creates a `nginxdemos/hello` docker-source application with a default
+/// domain on port 80 and auto-deploys it (upstream
+/// routers/application.ts:144 `deployNginxQuickstart`). The domain is
+/// `{app}.{wildcard_domain}` under the wildcard domain of the server it is
+/// created on, or under `traefik.me` when the server has none (DOM-013).
 #[instrument(skip_all)]
 pub async fn deploy_nginx_quickstart(
     auth: AuthUser,
@@ -5136,8 +5138,12 @@ pub async fn deploy_nginx_quickstart(
     }
     let app = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
 
-    // traefik.me wildcard domain on port 80.
-    let host = format!("{app_name}.traefik.me");
+    // A default domain on port 80: under the server's wildcard domain, else
+    // under traefik.me (DOM-013).
+    let wildcard_domain =
+        oxploy_jobs::proxy_routes::default_wildcard_for_server(&state.db, app.server_id.as_deref())
+            .await;
+    let host = format!("{app_name}.{wildcard_domain}");
     let domain = oxploy_infra::db::services::infra::create_domain(
         &state.db,
         host.clone(),

@@ -36,6 +36,9 @@ use crate::{
 /// the added prefix follows the route's own strip and internal path; gzip is
 /// the last; and force HTTPS adds one plain-HTTP router per host served over
 /// HTTPS, which answers with a `301` and nothing else.
+///
+/// A disabled domain gets no router: nothing matches its host, and Traefik
+/// answers `404` on an address no router takes (P09.S05).
 pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
     let app_name = app_routes.app_name.as_str();
     let mut routers: HashMap<String, TraefikRouter> = HashMap::new();

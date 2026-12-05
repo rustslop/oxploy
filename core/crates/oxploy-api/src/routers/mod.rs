@@ -348,6 +348,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/servers/{id}/proxy",
             get(server::get_server_proxy).post(server::switch_server_proxy),
         )
+        // The wildcard domain a server generates its default URLs under
+        // (DOM-013, P09.S05); `local` names the local host.
+        .route(
+            "/servers/{id}/wildcard-domain",
+            get(server::get_server_wildcard_domain).put(server::update_server_wildcard_domain),
+        )
         .route("/servers/{id}/proxy/version", get(proxy_ops::get_server_proxy_version))
         .route("/servers/{id}/proxy/upgrade", post(proxy_ops::upgrade_server_proxy))
         .route("/servers/{id}/proxy/overview", get(proxy_ops::get_server_proxy_overview))
@@ -611,6 +617,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/domains/validate", get(domain::validate_domain))
         .route("/domains/traefik-me/can-generate", get(domain::can_generate_traefik_me_domains))
         .route("/domains/traefik-me/generate", post(domain::generate_traefik_me_domain_route))
+        // Switch a domain on and off; a disabled one answers 404 (DOM-007).
+        .route("/domains/{id}/toggle", post(domain::toggle_domain))
         .route(
             "/domains/{id}",
             get(domain::get_domain).patch(domain::update_domain).delete(domain::delete_domain),
@@ -660,7 +668,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route(
             "/certificates/{id}",
-            get(certificate::get_certificate).delete(certificate::delete_certificate),
+            get(certificate::get_certificate)
+                .patch(certificate::update_certificate)
+                .delete(certificate::delete_certificate),
         )
         // Registry
         .route("/registry", get(registry::list_registries).post(registry::create_registry))

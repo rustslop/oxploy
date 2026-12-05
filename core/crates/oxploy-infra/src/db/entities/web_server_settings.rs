@@ -57,6 +57,9 @@ pub struct Model {
     /// The reverse proxy the local host routes through (D-08, P09.S01). The
     /// local host has no row in `server`, so its choice lives here.
     pub proxy_type: String,
+    /// The domain default URLs of the local host are generated under
+    /// (DOM-013, P09.S05); `traefik.me` without one.
+    pub wildcard_domain: Option<String>,
 }
 
 /// This table relates to no other entity.

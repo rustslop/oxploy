@@ -374,6 +374,54 @@ pub async fn create_domain(
     Ok(Json(DomainResponse::from(domain)))
 }
 
+/// Whether a change to a domain reaches the proxy only through a redeploy:
+/// a compose domain, or one of an application on the Standalone runtime, is
+/// routed by Docker labels written when its application is deployed.
+async fn change_needs_redeploy(
+    db: &sea_orm::DatabaseConnection,
+    domain: &oxploy_infra::db::entities::domain::Model,
+) -> Result<bool, ApiError> {
+    if domain.compose_id.is_some() {
+        return Ok(true);
+    }
+    let server_id = proxy_sync::application_server(db, domain.application_id.as_deref()).await?;
+    Ok(oxploy_infra::server::resolve_server_runtime_target(db, server_id.as_deref()).await?
+        == oxploy_domain::RuntimeTarget::Standalone)
+}
+
+/// `POST /domains/{id}/toggle`: switch a domain on or off and apply it to the
+/// live proxy config (DOM-007).
+///
+/// A disabled domain gets no route, so the proxy answers `404` on it, and it
+/// is served again as it was once it is enabled. The answer says when a
+/// redeploy is needed for the change to reach the proxy.
+#[instrument(skip_all)]
+pub async fn toggle_domain(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<DomainResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Domain)?;
+    let existing = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+
+    // Read before the row is written, so a lookup that fails changes nothing.
+    let requires_redeploy = change_needs_redeploy(&state.db, &existing).await?;
+    let enabled = !existing.enabled;
+    let mut active: oxploy_infra::db::entities::domain::ActiveModel = existing.into();
+    active.enabled = Set(enabled);
+    let domain = active.update(&state.db).await?;
+
+    if let Some(app_id) = &domain.application_id {
+        proxy_sync::sync_application_proxy(&state.db, app_id, &state.config.data_dir).await;
+    }
+    let mut response = DomainResponse::from(domain);
+    response.requires_redeploy = requires_redeploy;
+    tracing::info!(host = %response.host, enabled = response.enabled, "domain toggled");
+    Ok(Json(response))
+}
+
 /// Request body for updating a domain (all fields optional).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -512,6 +560,32 @@ pub fn generate_traefik_me_domain(app_name: &str, server_ip: &str) -> String {
     format!("{truncated}-{hash}-{slug_ip}.sslip.io")
 }
 
+/// The label a name gets in a generated domain: lowercase, letters, digits
+/// and `-` only, 40 characters at most, and `app` when nothing is left.
+#[must_use]
+pub fn domain_label(name: &str) -> String {
+    let mut label = String::new();
+    for c in name.chars() {
+        let c = if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' };
+        if c == '-' && (label.is_empty() || label.ends_with('-')) {
+            continue;
+        }
+        label.push(c);
+    }
+    let label: String = label.chars().take(40).collect();
+    let label = label.trim_end_matches('-');
+    if label.is_empty() { "app".to_owned() } else { label.to_owned() }
+}
+
+/// Generate `{name}-{hash}.{wildcard}` under the wildcard domain of a server
+/// (DOM-013). The hash keeps two applications of one name apart.
+pub fn generate_wildcard_domain(app_name: &str, wildcard_domain: &str) -> String {
+    use rand::RngCore as _;
+    let mut bytes = [0u8; 3];
+    rand::rng().fill_bytes(&mut bytes);
+    format!("{}-{}.{}", domain_label(app_name), hex::encode(bytes), wildcard_domain)
+}
+
 /// Whether traefik.me (sslip.io) domain generation is available.
 ///
 /// Disabled explicitly via `OXPLOY_DISABLE_TRAEFIK_ME=true`; otherwise
@@ -540,8 +614,13 @@ pub struct GenerateTraefikMeRequest {
     pub server_id: Option<String>,
 }
 
-/// Generate a traefik.me domain for an app (optionally scoped to a server's
-/// IP address).
+/// Generate a default domain for an app (DOM-013).
+///
+/// A server with a wildcard domain of its own generates
+/// `{name}-{hash}.{wildcard_domain}` under it; without one, the generator
+/// falls back to the traefik.me (sslip.io) domain scoped to the server's IP
+/// address. The answer says which of the two it was in `source`: `server` or
+/// `default`.
 #[instrument(skip_all)]
 pub async fn generate_traefik_me_domain_route(
     auth: AuthUser,
@@ -567,8 +646,19 @@ pub async fn generate_traefik_me_domain_route(
             .unwrap_or_default()
     };
 
-    let domain = generate_traefik_me_domain(body.app_name.trim(), &server_ip);
-    Ok(Json(serde_json::json!({ "domain": domain })))
+    let wildcard_domain =
+        oxploy_jobs::proxy_routes::wildcard_domain_for_server(&state.db, body.server_id.as_deref())
+            .await;
+    let source = if wildcard_domain.is_some() { "server" } else { "default" };
+    let domain = match &wildcard_domain {
+        Some(wildcard) => generate_wildcard_domain(body.app_name.trim(), wildcard),
+        None => generate_traefik_me_domain(body.app_name.trim(), &server_ip),
+    };
+    Ok(Json(serde_json::json!({
+        "domain": domain,
+        "source": source,
+        "wildcard_domain": wildcard_domain,
+    })))
 }
 
 /// Query for host validation.

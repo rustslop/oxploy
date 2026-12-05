@@ -56,6 +56,9 @@ pub struct Model {
     /// The reverse proxy this server routes through: `"traefik"`, `"caddy"`
     /// or `"none"` for bring your own (D-08, P09.S01).
     pub proxy_type: String,
+    /// The domain default URLs of this server are generated under, as
+    /// `{name}.{wildcard_domain}`; `traefik.me` without one (DOM-013, P09.S05).
+    pub wildcard_domain: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

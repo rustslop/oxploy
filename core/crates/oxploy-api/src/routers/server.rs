@@ -34,6 +34,9 @@ pub struct ServerResponse {
     pub sysbox_installed: bool,
     /// The proxy the server routes through: `traefik`, `caddy` or `none`.
     pub proxy_type: String,
+    /// The domain this server generates its default URLs under, when it has
+    /// one; `traefik.me` without one (DOM-013).
+    pub wildcard_domain: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -59,6 +62,7 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
             runtime_target: m.runtime_target,
             sysbox_installed: m.sysbox_installed,
             proxy_type: m.proxy_type,
+            wildcard_domain: m.wildcard_domain,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -364,6 +368,82 @@ pub async fn get_server_proxy(
     let server_id = server_id_or_404(&state, &id).await?;
     let proxy_type = proxy_sync::server_proxy_type(&state.db, server_id.as_deref()).await?;
     Ok(Json(proxy_sync::ProxyStatus::of(proxy_type)))
+}
+
+/// The wildcard domain of a server, and what its default URLs are generated
+/// under without one.
+#[derive(Debug, Serialize)]
+pub struct WildcardDomain {
+    /// The domain of the server, when it has one.
+    pub wildcard_domain: Option<String>,
+    /// What a default URL is generated under: the server's own domain, else
+    /// `traefik.me`.
+    pub effective_domain: String,
+    /// Where `effective_domain` comes from: `server` or `default`.
+    pub source: &'static str,
+}
+
+/// The wildcard domain of a server (DOM-013): `local` names the local host.
+#[instrument(skip_all)]
+pub async fn get_server_wildcard_domain(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<WildcardDomain>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server_id = server_id_or_404(&state, &id).await?;
+    let wildcard_domain =
+        oxploy_jobs::proxy_routes::wildcard_domain_for_server(&state.db, server_id.as_deref())
+            .await;
+    Ok(Json(wildcard_domain_status(wildcard_domain)))
+}
+
+/// Request body for the wildcard domain of a server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateWildcardDomainRequest {
+    /// A domain such as `example.com`, of which every generated URL of the
+    /// server is a subdomain. A leading `*.` is accepted and dropped. Empty
+    /// or `null` removes the domain, and the server goes back to `traefik.me`.
+    pub wildcard_domain: Option<String>,
+}
+
+/// Set the wildcard domain of a server (DOM-013).
+///
+/// Only what is generated from now on uses it: domains and applications that
+/// exist keep the names they have.
+#[instrument(skip_all, fields(server_id = %id))]
+pub async fn update_server_wildcard_domain(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateWildcardDomainRequest>,
+) -> Result<Json<WildcardDomain>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    let server_id = server_id_or_404(&state, &id).await?;
+    let wildcard_domain = match &body.wildcard_domain {
+        Some(raw) => proxy_sync::parse_wildcard_domain(raw)?,
+        None => None,
+    };
+    proxy_sync::store_server_wildcard_domain(
+        &state.db,
+        server_id.as_deref(),
+        wildcard_domain.as_deref(),
+    )
+    .await?;
+    Ok(Json(wildcard_domain_status(wildcard_domain)))
+}
+
+/// What a server generates its default URLs under.
+fn wildcard_domain_status(wildcard_domain: Option<String>) -> WildcardDomain {
+    let source = if wildcard_domain.is_some() { "server" } else { "default" };
+    WildcardDomain {
+        effective_domain: wildcard_domain
+            .clone()
+            .unwrap_or_else(|| oxploy_domain::constants::DEFAULT_WILDCARD_DOMAIN.to_owned()),
+        source,
+        wildcard_domain,
+    }
 }
 
 /// `None` for the local host (`local`, or empty), `Some(id)` once the server
@@ -1272,6 +1352,7 @@ mod tests {
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
         }
     }
 
@@ -1658,6 +1739,7 @@ mod tests {
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
             created_at: "2025-06-15T10:30:00Z".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -1689,6 +1771,7 @@ mod tests {
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1720,6 +1803,7 @@ mod tests {
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
             created_at: "2024-01-01".to_string(),
             updated_at: "2024-12-31".to_string(),
         };
@@ -1745,6 +1829,7 @@ mod tests {
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1779,6 +1864,7 @@ mod tests {
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
             created_at: "2025-01-01".to_string(),
             updated_at: "2025-01-01".to_string(),
         };

@@ -472,11 +472,13 @@ pub struct SwitchProxyRequest {
 /// Switch the proxy a server routes through (D-08).
 ///
 /// Needs `confirm`. Stores the choice, then rewrites the routing config of
-/// every application on the server through the new proxy and replaces the
-/// old proxy container by the new one: on the local host with its saved
-/// ports and env, on a remote server with the first config of the new proxy
-/// written and its image pulled through that server's `ServerContext`
-/// (PRX-025). When the container cannot be replaced the response says why.
+/// every application on the server through the new proxy, and on the local
+/// host that of the panel itself (DOM-019), and replaces the old proxy
+/// container by the new one: on the local host with its saved ports and env,
+/// on a remote server with the first config of the new proxy written and its
+/// image pulled through that server's `ServerContext` (PRX-025). When the
+/// container cannot be replaced, or the panel's routes cannot be written, the
+/// response says why.
 #[instrument(skip_all, fields(server_id = %id))]
 pub async fn switch_server_proxy(
     auth: AuthUser,
@@ -500,6 +502,7 @@ pub async fn switch_server_proxy(
             proxy_type,
             changed: false,
             applications: Vec::new(),
+            panel: None,
             proxy_container_replaced: None,
             note: None,
         }));
@@ -514,12 +517,13 @@ pub async fn switch_server_proxy(
     )
     .await?;
 
+    let mut notes: Vec<String> = Vec::new();
     if server_id.is_none() {
         match proxy_sync::replace_local_proxy_container(&state, previous, proxy_type).await {
             Ok(()) => switched.proxy_container_replaced = Some(true),
             Err(e) => {
                 switched.proxy_container_replaced = Some(false);
-                switched.note = Some(format!("the proxy container was not replaced: {e}"));
+                notes.push(format!("the proxy container was not replaced: {e}"));
             }
         }
     } else {
@@ -535,16 +539,22 @@ pub async fn switch_server_proxy(
             Ok(()) => switched.proxy_container_replaced = Some(true),
             Err(e) => {
                 switched.proxy_container_replaced = Some(false);
-                switched.note = Some(format!("the proxy container was not replaced: {e}"));
+                notes.push(format!("the proxy container was not replaced: {e}"));
             }
         }
     }
-    if switched.note.is_none() && switched.applications.iter().any(|a| a.error.is_some()) {
-        switched.note = Some(
+    if let Some(panel) = &switched.panel
+        && let Some(error) = &panel.error
+    {
+        notes.push(format!("the panel's routes were not written for the new proxy: {error}"));
+    }
+    if switched.applications.iter().any(|a| a.error.is_some()) {
+        notes.push(
             "an application listed with an error asks an option the new proxy cannot honour: remove it, or switch back"
                 .to_owned(),
         );
     }
+    switched.note = (!notes.is_empty()).then(|| notes.join("; "));
     Ok(Json(switched))
 }
 

@@ -1904,12 +1904,15 @@ pub async fn clean_ssh_private_key(
     Ok(Json(serde_json::json!({"status": "ok"})))
 }
 
-/// Assign domain to the server (host, LE email, HTTPS).
+/// Assign domain to the server (host, LE email, HTTPS, certificate type).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssignDomainRequest {
     pub host: String,
     pub lets_encrypt_email: Option<String>,
+    /// `letsencrypt`, `none` or `custom`: what an address of the panel is
+    /// served with over HTTPS (DOM-020). Stored with the domain; `none`
+    /// names no certificate, so the panel is served over plain HTTP.
     pub certificate_type: Option<String>,
     pub https: Option<bool>,
 }
@@ -1918,7 +1921,8 @@ pub struct AssignDomainRequest {
 ///
 /// This is the path [`super::panel_domain::set_panel_domain`] takes (DOM-017):
 /// the proxy routes the panel there and at the addresses it answered at
-/// before, and a DNS provider whose zone covers the host gets its record.
+/// before, and a DNS provider whose zone covers the host gets its record. The
+/// certificate type the request names is stored and served (DOM-020).
 #[instrument(skip_all)]
 pub async fn assign_domain_server(
     auth: AuthUser,
@@ -1931,6 +1935,7 @@ pub async fn assign_domain_server(
         super::panel_domain::MovePanelDomainRequest {
             host: body.host,
             https: body.https,
+            certificate_type: body.certificate_type,
             create_dns_record: true,
         },
     )

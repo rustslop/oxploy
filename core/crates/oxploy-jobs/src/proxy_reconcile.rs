@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, instrument, warn};
 
 use crate::proxy_routes::{
-    application_routes, default_wildcard_for_server, forward_auth_routes, panel_addresses,
+    application_routes, default_wildcard_for_server, forward_auth_routes, panel_serving,
     preview_routes, proxy_of, proxy_type_for_server, reload, write_panel_routes, write_route_files,
 };
 use crate::queue::{Actor, NewJob, QueueError};
@@ -301,8 +301,8 @@ async fn reconcile(
     // The panel itself is routed through the proxy of the local host
     // (DOM-015): a fresh one at its nip.io name.
     if is_local_server_id(server_id) {
-        match panel_addresses(db).await.map(|(addresses, _)| addresses) {
-            Ok(addresses) if addresses.is_empty() => skip(
+        match panel_serving(db).await {
+            Ok(serving) if serving.addresses.is_empty() => skip(
                 &mut result,
                 "panel".to_owned(),
                 "the panel has no domain and the server no IPv4 address to make its nip.io name of",

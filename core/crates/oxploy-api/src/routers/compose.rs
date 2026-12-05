@@ -3276,7 +3276,10 @@ pub async fn fetch_source_type(
 ///
 /// The deployed file is read from where a deploy wrote it
 /// ([`deployed_compose_file`]): `docker-compose.yml` for a `raw` compose, its
-/// `composePath` for a Git-backed one.
+/// `composePath` for a Git-backed one. A deploy writes that file converted, so
+/// it is handed back as it was written; the stored suffix goes to the file a
+/// deploy would deploy alone, which stands in while the stack was never
+/// deployed (CMP-040).
 #[instrument(skip_all)]
 pub async fn get_converted_compose(
     auth: AuthUser,
@@ -3310,28 +3313,32 @@ pub async fn get_converted_compose(
         },
         None => None,
     };
-    let source = match deployed {
-        Some(content) => content,
-        None => deployable_compose(&state, &compose).await?,
-    };
-
-    // Raw mode converts nothing (CMP-013): what was deployed is what was
-    // given, so the parse-and-reserialize round trip is skipped, as it would
-    // hand back a file that is not the one on disk.
-    let content = if compose.raw_mode {
-        source
+    // A deploy writes its file converted, the suffix included, so the deployed
+    // file is handed back as it was written: suffixing it again would name
+    // every service with the suffix twice (CMP-040).
+    let content = if let Some(deployed) = deployed {
+        deployed
     } else {
-        match oxploy_domain::compose::parse_compose(&source) {
-            Ok(mut spec) => {
-                if compose.randomize && !compose.suffix.is_empty() {
-                    oxploy_domain::compose::apply_suffix(&mut spec, &compose.suffix);
+        let source = deployable_compose(&state, &compose).await?;
+
+        // Raw mode converts nothing (CMP-013): what would be deployed is what
+        // was given, so the parse-and-reserialize round trip is skipped, as it
+        // would hand back a file that is not the one on disk.
+        if compose.raw_mode {
+            source
+        } else {
+            match oxploy_domain::compose::parse_compose(&source) {
+                Ok(mut spec) => {
+                    if compose.randomize && !compose.suffix.is_empty() {
+                        oxploy_domain::compose::apply_suffix(&mut spec, &compose.suffix);
+                    }
+                    match oxploy_domain::compose::serialize_compose(&spec) {
+                        Ok(merged) => merged,
+                        Err(_) => source,
+                    }
                 }
-                match oxploy_domain::compose::serialize_compose(&spec) {
-                    Ok(merged) => merged,
-                    Err(_) => source,
-                }
+                Err(_) => source,
             }
-            Err(_) => source,
         }
     };
 

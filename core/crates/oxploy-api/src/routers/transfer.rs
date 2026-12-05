@@ -72,17 +72,17 @@ const fn resource_type_of(kind: TransferResourceKind) -> ResourceType {
     match kind {
         TransferResourceKind::Application => ResourceType::Application,
         TransferResourceKind::Compose => ResourceType::Compose,
+        TransferResourceKind::Redis
+        | TransferResourceKind::Keydb
+        | TransferResourceKind::Dragonfly
+        | TransferResourceKind::Valkey => ResourceType::Redis,
         TransferResourceKind::Postgres
         | TransferResourceKind::Mysql
         | TransferResourceKind::Mariadb
         | TransferResourceKind::Mongo
-        | TransferResourceKind::Redis
         | TransferResourceKind::Libsql
-        | TransferResourceKind::Keydb
-        | TransferResourceKind::Dragonfly
         | TransferResourceKind::Clickhouse
         | TransferResourceKind::Sqlite
-        | TransferResourceKind::Valkey
         | TransferResourceKind::Postgis
         | TransferResourceKind::Timescaledb
         | TransferResourceKind::Rustfs => ResourceType::Database,

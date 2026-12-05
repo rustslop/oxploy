@@ -308,6 +308,21 @@ fn is_plain_name(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+/// Refuse a ClickHouse user's name that holds a backslash. The image writes the name as an XML
+/// element (`<${CLICKHOUSE_USER}>` in its entrypoint), which a backslash cannot be in, so it
+/// cannot make such a user (DBS-044).
+fn check_clickhouse_user(engine: Engine, database_user: Option<&str>) -> Result<(), ApiError> {
+    if engine == Engine::Clickhouse && database_user.is_some_and(|user| user.contains('\\')) {
+        return Err(super::field_validation_error(
+            "database_user",
+            "a ClickHouse user's name cannot hold a backslash: its image writes the name as an \
+             XML element, which a backslash cannot be in"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the four `sqld` fields are in a request.
 fn names_sqld(body: &CreateDatabaseRequest) -> bool {
     body.sqld_node.is_some()
@@ -349,6 +364,7 @@ fn check_create_fields(engine: Engine, body: &CreateDatabaseRequest) -> Result<(
                 .to_owned(),
         ));
     }
+    check_clickhouse_user(engine, body.database_user.as_deref())?;
     if matches!(engine, Engine::Clickhouse | Engine::Sqlite)
         && let Some(name) = body.database_name.as_deref()
         && !is_plain_name(name)
@@ -1410,11 +1426,12 @@ fn password_command(
             super::sh_quote(new_password)
         )),
         // The image makes the user once, from its environment, so the change has to reach the
-        // server itself; a later start keeps whatever the server then has.
+        // server itself; a later start keeps whatever the server then has. The name goes in as a
+        // literal too, so that a backslash in it is read as one (DBS-044).
         Engine::Clickhouse => {
             let statement = format!(
-                "ALTER USER '{}' IDENTIFIED WITH sha256_password BY {}",
-                super::sql_quote(&user()),
+                "ALTER USER {} IDENTIFIED WITH sha256_password BY {}",
+                clickhouse_literal(&user()),
                 clickhouse_literal(new_password)
             );
             Ok(PasswordCommand::Program {
@@ -1795,6 +1812,7 @@ fn check_update_fields(engine: Engine, body: &UpdateDatabaseRequest) -> Result<(
     {
         return Err(unknown("sqld_node"));
     }
+    check_clickhouse_user(engine, body.database_user.as_deref())?;
     if matches!(engine, Engine::Clickhouse | Engine::Sqlite)
         && let Some(name) = body.database_name.as_deref()
         && !is_plain_name(name)

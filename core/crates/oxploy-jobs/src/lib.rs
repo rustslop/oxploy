@@ -20,6 +20,7 @@ mod deploy_hooks;
 pub mod job;
 pub mod monitoring;
 pub mod preset;
+pub mod proxy_routes;
 pub mod queue;
 pub mod reconcile;
 pub mod recovery;

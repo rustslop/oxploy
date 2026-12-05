@@ -106,6 +106,12 @@ pub async fn create_security(
 ) -> Result<Json<SecurityResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    proxy_sync::require_application_supported(
+        &state.db,
+        &body.application_id,
+        &[oxploy_proxy::ProxyFeature::BasicAuth],
+    )
+    .await?;
     let item = oxploy_infra::db::services::infra::create_security(
         &state.db,
         body.username,
@@ -143,6 +149,13 @@ pub async fn update_security(
     let existing = oxploy_infra::db::services::infra::find_security_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("security {id} not found")))?;
+
+    proxy_sync::require_application_supported(
+        &state.db,
+        &existing.application_id,
+        &[oxploy_proxy::ProxyFeature::BasicAuth],
+    )
+    .await?;
 
     let mut active: oxploy_infra::db::entities::security::ActiveModel = existing.into();
     if let Some(username) = body.username {

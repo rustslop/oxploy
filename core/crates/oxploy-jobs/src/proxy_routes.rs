@@ -1,0 +1,301 @@
+//! Routing config of an application, through the `ReverseProxy` its server
+//! routes with (D-08).
+//!
+//! The rows become a proxy-neutral [`ProxyAppRoutes`], the proxy of the
+//! server renders them into files, and they are written through the
+//! `ServerContext` of that server (D-05). The deploy, the domain, redirect
+//! and basic-auth sync, and a change of proxy all take this one path.
+
+use std::path::{Path, PathBuf};
+
+use oxploy_caddy::CaddyProxy;
+use oxploy_infra::db::entities::{domain, redirect, security, server};
+use oxploy_infra::db::services::core::find_web_server_settings;
+use oxploy_infra::error::InfraError;
+use oxploy_infra::server::{ServerContext, is_local_server_id};
+use oxploy_proxy::{
+    NoProxy, ProxyAppRoutes, ProxyAuthUser, ProxyCertificate, ProxyError, ProxyRedirect,
+    ProxyRoute, ProxyType, ReverseProxy,
+};
+use oxploy_traefik::TraefikProxy;
+use sea_orm::{DatabaseConnection, EntityTrait};
+use tracing::{instrument, warn};
+
+/// What went wrong while writing or reloading an application's routes.
+#[derive(Debug, thiserror::Error)]
+pub enum ProxyRouteError {
+    /// The proxy refused an option, or a value of the routes is invalid.
+    #[error(transparent)]
+    Proxy(#[from] ProxyError),
+    /// A rendered file could not be written on the server.
+    #[error("writing {}: {source}", path.display())]
+    Write {
+        /// The file, on the server.
+        path: PathBuf,
+        /// Why it failed.
+        #[source]
+        source: Box<InfraError>,
+    },
+    /// The files are written, but the running proxy did not read them again.
+    #[error("reloading {container}: {message}")]
+    Reload {
+        /// The proxy container that was asked to reload.
+        container: String,
+        /// What it said.
+        message: String,
+    },
+}
+
+/// The implementation of a proxy type.
+#[must_use]
+pub fn proxy_of(proxy_type: ProxyType) -> Box<dyn ReverseProxy> {
+    match proxy_type {
+        ProxyType::Traefik => Box::new(TraefikProxy::default()),
+        ProxyType::Caddy => Box::new(CaddyProxy::default()),
+        ProxyType::None => Box::new(NoProxy),
+    }
+}
+
+/// The proxy a server routes through (D-08).
+///
+/// The local host reads `OXPLOY_PROXY` and then its `web_server_settings`
+/// row; a remote server reads its `proxy_type` column. A value that is not a
+/// proxy type counts as Traefik, the default of every install.
+pub async fn proxy_type_for_server(db: &DatabaseConnection, server_id: Option<&str>) -> ProxyType {
+    let stored: Option<String> = if is_local_server_id(server_id) {
+        match std::env::var("OXPLOY_PROXY").ok().and_then(|v| ProxyType::from_str_ci(&v).ok()) {
+            Some(proxy) => return proxy,
+            None => {
+                find_web_server_settings(db, "default").await.ok().flatten().map(|s| s.proxy_type)
+            }
+        }
+    } else {
+        server::Entity::find_by_id(server_id.unwrap_or_default())
+            .one(db)
+            .await
+            .ok()
+            .flatten()
+            .map(|s| s.proxy_type)
+    };
+    stored.and_then(|s| ProxyType::from_str_ci(s.as_str()).ok()).unwrap_or(ProxyType::Traefik)
+}
+
+/// A port as the proxies take it. One out of range counts as `80`.
+fn port_of(port: i32) -> u16 {
+    u16::try_from(port).unwrap_or(80)
+}
+
+/// Turn the rows of an application into the routes every proxy renders.
+///
+/// Only an enabled domain becomes a route.
+#[must_use]
+pub fn routes_from_rows(
+    app_name: &str,
+    upstream: &str,
+    base_port: i32,
+    domains: &[domain::Model],
+    securities: &[security::Model],
+    redirects: &[redirect::Model],
+) -> ProxyAppRoutes {
+    ProxyAppRoutes {
+        app_name: app_name.to_owned(),
+        upstream: upstream.to_owned(),
+        base_port: port_of(base_port),
+        routes: domains
+            .iter()
+            .filter(|d| d.enabled)
+            .map(|d| ProxyRoute {
+                host: d.host.clone(),
+                https: d.https,
+                path: d.path.clone().filter(|p| !p.is_empty()),
+                strip_path: d.strip_path,
+                internal_path: d.internal_path.clone().filter(|p| !p.is_empty()),
+                service: d.service_name.clone().filter(|s| !s.is_empty()),
+                port: port_of(d.port.unwrap_or(base_port)),
+                custom_entrypoint: d.custom_entrypoint.clone().filter(|e| !e.is_empty()),
+                certificate: match d.certificate_type {
+                    oxploy_infra::db::entities::enums::CertificateType::Letsencrypt => {
+                        ProxyCertificate::LetsEncrypt
+                    }
+                    oxploy_infra::db::entities::enums::CertificateType::Custom => {
+                        ProxyCertificate::Custom
+                    }
+                    oxploy_infra::db::entities::enums::CertificateType::None => {
+                        ProxyCertificate::None
+                    }
+                },
+                custom_cert_resolver: d.custom_cert_resolver.clone(),
+                extra_middlewares: parse_middleware_names(d.middlewares.as_ref()),
+                forward_auth: d.forward_auth_enabled,
+            })
+            .collect(),
+        redirects: redirects
+            .iter()
+            .map(|r| ProxyRedirect {
+                regex: r.regex.clone(),
+                replacement: r.replacement.clone(),
+                permanent: r.permanent,
+                unique_config_key: r.unique_config_key,
+            })
+            .collect(),
+        basic_auth: securities
+            .iter()
+            .map(|s| ProxyAuthUser { username: s.username.clone(), password: s.password.clone() })
+            .collect(),
+    }
+}
+
+/// The middleware names of the `middlewares` JSON column of a domain.
+#[must_use]
+pub fn parse_middleware_names(value: Option<&serde_json::Value>) -> Vec<String> {
+    value.and_then(serde_json::Value::as_array).map_or_else(Vec::new, |arr| {
+        arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+    })
+}
+
+/// Render the routes, write the files on the server, and make the proxy read
+/// them again.
+///
+/// # Errors
+///
+/// [`ProxyRouteError::Proxy`] when the proxy cannot honour an option,
+/// [`ProxyRouteError::Write`] for a file it cannot write, and
+/// [`ProxyRouteError::Reload`] when the proxy did not reload.
+#[instrument(skip_all, fields(app_name = %routes.app_name, proxy = %proxy.proxy_type()))]
+pub async fn write_routes(
+    ctx: &ServerContext,
+    proxy: &dyn ReverseProxy,
+    routes: &ProxyAppRoutes,
+    data_dir: &str,
+) -> Result<(), ProxyRouteError> {
+    for file in proxy.render_app_routes(routes)? {
+        let path = Path::new(data_dir).join(&file.path);
+        ctx.write_file_atomic(&path, &file.content)
+            .await
+            .map_err(|source| ProxyRouteError::Write { path, source: Box::new(source) })?;
+    }
+    if let Some(command) = proxy.reload_command() {
+        reload(ctx, proxy.container_name(), &command).await?;
+    }
+    Ok(())
+}
+
+/// Ask a running proxy container to read its files again.
+///
+/// # Errors
+///
+/// [`ProxyRouteError::Reload`] when the container cannot be reached or the
+/// command fails.
+pub async fn reload(
+    ctx: &ServerContext,
+    container: &str,
+    command: &str,
+) -> Result<(), ProxyRouteError> {
+    let result = ctx.docker().exec_in_container(container, "sh", command).await.map_err(|e| {
+        ProxyRouteError::Reload { container: container.to_owned(), message: e.to_string() }
+    })?;
+    if result.exit_code == 0 {
+        return Ok(());
+    }
+    let stderr = result.stderr.trim();
+    let message =
+        if stderr.is_empty() { result.stdout.trim().to_owned() } else { stderr.to_owned() };
+    Err(ProxyRouteError::Reload { container: container.to_owned(), message })
+}
+
+/// Write the routes of an application, read from its rows, through the proxy
+/// of its server.
+///
+/// The base port is the application's first port row, `80` without one; a
+/// deploy passes the port it just published instead.
+///
+/// # Errors
+///
+/// [`ProxyRouteError::Proxy`] when the proxy cannot honour an option or the
+/// rows cannot be read, [`ProxyRouteError::Write`] and
+/// [`ProxyRouteError::Reload`] as for [`write_routes`].
+// The caller names an application and where it runs; a struct for eight
+// values would only move them.
+#[allow(clippy::too_many_arguments)]
+#[instrument(skip_all, fields(application_id = %application_id, app_name = %app_name))]
+pub async fn write_application_routes(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    server_id: Option<&str>,
+    application_id: &str,
+    app_name: &str,
+    service_name: &str,
+    internal_port: Option<i32>,
+    data_dir: &str,
+) -> Result<ProxyType, ProxyRouteError> {
+    let load =
+        |e: sea_orm::DbErr| ProxyError::InvalidConfig(format!("rows of the application: {e}"));
+    let domains =
+        oxploy_infra::db::services::infra::find_domains_by_application(db, application_id)
+            .await
+            .map_err(load)?;
+    let securities =
+        oxploy_infra::db::services::infra::find_securities_by_application(db, application_id)
+            .await
+            .map_err(load)?;
+    let redirects =
+        oxploy_infra::db::services::infra::find_redirects_by_application(db, application_id)
+            .await
+            .map_err(load)?;
+    let base_port = match oxploy_infra::db::services::infra::find_ports_by_application(
+        db,
+        application_id,
+    )
+    .await
+    {
+        Ok(ports) => ports.first().map_or(80, |p| p.target_port),
+        Err(e) => {
+            warn!(error = %e, "failed to read ports for application, using 80 as the base port");
+            80
+        }
+    };
+    let proxy_type = proxy_type_for_server(db, server_id).await;
+    let proxy = proxy_of(proxy_type);
+    let routes = routes_from_rows(
+        app_name,
+        service_name,
+        internal_port.unwrap_or(base_port),
+        &domains,
+        &securities,
+        &redirects,
+    );
+    write_routes(ctx, proxy.as_ref(), &routes, data_dir).await?;
+    Ok(proxy_type)
+}
+
+/// The routes of a preview deployment: one host under the wildcard, over
+/// plain HTTP.
+#[must_use]
+pub fn preview_routes(
+    preview_app_name: &str,
+    service_name: &str,
+    internal_port: Option<i32>,
+    wildcard: &str,
+) -> ProxyAppRoutes {
+    ProxyAppRoutes {
+        app_name: preview_app_name.to_owned(),
+        upstream: service_name.to_owned(),
+        base_port: port_of(internal_port.unwrap_or(80)),
+        routes: vec![ProxyRoute {
+            host: format!("{preview_app_name}.{wildcard}"),
+            https: false,
+            path: None,
+            strip_path: false,
+            internal_path: None,
+            service: None,
+            port: port_of(internal_port.unwrap_or(80)),
+            custom_entrypoint: None,
+            certificate: ProxyCertificate::None,
+            custom_cert_resolver: None,
+            extra_middlewares: Vec::new(),
+            forward_auth: false,
+        }],
+        redirects: Vec::new(),
+        basic_auth: Vec::new(),
+    }
+}

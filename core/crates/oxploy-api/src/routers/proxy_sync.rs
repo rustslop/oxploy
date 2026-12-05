@@ -1,27 +1,27 @@
-//! Live Traefik config synchronization for domain/security/redirect mutations.
+//! Live proxy config synchronization for domain/security/redirect mutations.
 //!
 //! Maps to: `dokploy/packages/server/src/utils/traefik/domain.ts` (`manageDomain`
 //! / `removeDomain`) — domain, security, and redirect mutations must be
 //! reflected in the live proxy config without a redeploy.
 //!
-//! Every write is atomic (temp file + fsync + rename via
-//! [`oxploy_traefik::writer::write_raw_config`]) into
-//! `/etc/oxploy/traefik/dynamic/{appName}.yml`, in the Traefik file-provider
-//! shape (middleware entries keyed by type at the top level).
+//! The routes go through the `ReverseProxy` of the application's server
+//! (D-08): [`oxploy_jobs::proxy_routes`] turns the rows into proxy-neutral
+//! routes, the proxy renders them, and they are written on the server through
+//! its `ServerContext`. An option the proxy cannot honour is refused with
+//! `422` before the row is written.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::error::ApiError;
 use crate::state::AppState;
-use oxploy_domain::traefik::{
-    TraefikDynamicConfig, TraefikHttpConfig, TraefikLoadBalancer, TraefikMiddleware, TraefikRouter,
-    TraefikServer, TraefikService, TraefikTlsConfig,
-};
-use oxploy_infra::db::entities::domain::Model as DomainModel;
-use oxploy_infra::db::entities::redirect::Model as RedirectModel;
-use oxploy_infra::db::entities::security::Model as SecurityModel;
+use oxploy_infra::db::entities::application;
+use oxploy_infra::db::services::core::find_application_by_id;
 use oxploy_infra::server::ServerContext;
+use oxploy_jobs::proxy_routes::{
+    proxy_of, proxy_type_for_server, reload as reload_proxy, write_application_routes,
+};
+use oxploy_proxy::{ProxyFeature, ProxyType};
 use sea_orm::DatabaseConnection;
 use tracing::{instrument, warn};
 
@@ -104,268 +104,9 @@ pub fn validate_entrypoint(name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Define one `redirectRegex` middleware per redirect and return the
-/// definition names (J-3, run 6).
-///
-/// Names are stable per `unique_config_key` so re-syncs reuse the same
-/// middleware instead of piling up duplicates; the returned names must be
-/// attached to the application's routers — an attached name without a
-/// definition (or the reverse) makes Traefik drop the router / the redirect.
-fn redirect_middleware_names(
-    app_name: &str,
-    redirects: &[RedirectModel],
-    middlewares: &mut HashMap<String, TraefikMiddleware>,
-) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for r in redirects {
-        let name = r.unique_config_key.map_or_else(
-            || format!("oxploy-{app_name}-redirect"),
-            |k| format!("oxploy-{app_name}-redirect-{k}"),
-        );
-        let mut mapping = serde_yaml::Mapping::new();
-        mapping.insert(
-            serde_yaml::Value::String("regex".to_owned()),
-            serde_yaml::Value::String(r.regex.clone()),
-        );
-        mapping.insert(
-            serde_yaml::Value::String("replacement".to_owned()),
-            serde_yaml::Value::String(r.replacement.clone()),
-        );
-        if r.permanent {
-            mapping.insert(
-                serde_yaml::Value::String("permanent".to_owned()),
-                serde_yaml::Value::Bool(true),
-            );
-        }
-        let mut wrapper = serde_yaml::Mapping::new();
-        wrapper.insert(
-            serde_yaml::Value::String("redirectRegex".to_owned()),
-            serde_yaml::Value::Mapping(mapping),
-        );
-        middlewares.insert(
-            name.clone(),
-            TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) },
-        );
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    names
-}
-
-/// Build the Traefik router rule for a host, honoring wildcard labels.
-///
-/// Traefik's `Host()` rule does not support wildcards; a `*.example.com`
-/// domain becomes a `HostRegexp` matching any single leading label.
-pub fn host_rule_for(host: &str) -> String {
-    if let Some(rest) = host.strip_prefix("*.") {
-        format!("HostRegexp(`^[^.]+\\.{rest}$`)")
-    } else {
-        format!("Host(`{host}`)")
-    }
-}
-
 // ---------------------------------------------------------------------------
-// Config builder (pure — unit-testable)
+// Feature support (D-08)
 // ---------------------------------------------------------------------------
-
-/// Build the per-application dynamic config from its DB rows.
-///
-/// Mirrors `generate_traefik_config` in `oxploy-jobs/src/deploy.rs` (the
-/// deploy-time generator) extended with security (basic-auth) and redirect
-/// middlewares so router-level edits apply without a redeploy
-/// (proxy-domains tasks 1/2/7).
-pub fn build_app_config(
-    app_name: &str,
-    swarm_service: &str,
-    base_port: i32,
-    domains: &[DomainModel],
-    securities: &[SecurityModel],
-    redirects: &[RedirectModel],
-) -> TraefikDynamicConfig {
-    let mut routers: HashMap<String, TraefikRouter> = HashMap::new();
-    let mut services: HashMap<String, TraefikService> = HashMap::new();
-    let mut middlewares: HashMap<String, TraefikMiddleware> = HashMap::new();
-
-    let traefik_service_name = format!("oxploy-{app_name}-service");
-    services.insert(
-        traefik_service_name.clone(),
-        TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(format!(
-            "http://{swarm_service}:{base_port}"
-        ))])),
-    );
-
-    // Shared basic-auth middleware aggregating every security entry.
-    let auth_mw: Option<String> = (!securities.is_empty()).then(|| {
-        let name = format!("oxploy-{app_name}-auth");
-        let users = securities.iter().map(|s| htpasswd_entry(&s.username, &s.password)).collect();
-        middlewares.insert(name.clone(), TraefikMiddleware::BasicAuth { users });
-        name
-    });
-
-    // Per-redirect regex middlewares (J-3 fix, run 6): the definitions are
-    // collected here and attached to EVERY router of the application below —
-    // previously they were written into the config but never referenced by
-    // any router, so redirects silently no-oped.
-    let redirect_mw = redirect_middleware_names(app_name, redirects, &mut middlewares);
-
-    let enabled: Vec<&DomainModel> = domains.iter().filter(|d| d.enabled).collect();
-
-    if enabled.is_empty() {
-        let router_name = format!("oxploy-{app_name}-router");
-        let mut router = TraefikRouter::new(host_rule_for(app_name), traefik_service_name);
-        if let Some(auth) = &auth_mw {
-            router.middlewares.push(auth.clone());
-        }
-        for name in &redirect_mw {
-            if !router.middlewares.contains(name) {
-                router.middlewares.push(name.clone());
-            }
-        }
-        routers.insert(router_name, router);
-    } else {
-        for (i, domain) in enabled.iter().enumerate() {
-            let router_name = format!("oxploy-{app_name}-router-{i}-{}", domain.host);
-
-            // Compose domains may target a specific service; a custom port
-            // gets a dedicated load-balancer service.
-            let effective_port = domain
-                .port
-                .or_else(|| domain.service_name.is_none().then_some(base_port))
-                .unwrap_or(base_port);
-            let router_service = if effective_port == base_port && domain.service_name.is_none() {
-                traefik_service_name.clone()
-            } else {
-                let svc = if let Some(ref sn) = domain.service_name {
-                    format!("oxploy-{app_name}-service-{sn}")
-                } else {
-                    format!("oxploy-{app_name}-service-{effective_port}")
-                };
-                services.entry(svc.clone()).or_insert_with(|| {
-                    let target =
-                        domain.service_name.clone().unwrap_or_else(|| swarm_service.to_owned());
-                    TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(
-                        format!("http://{target}:{effective_port}"),
-                    )]))
-                });
-                svc
-            };
-
-            let rule = match &domain.path {
-                Some(p) if !p.is_empty() => {
-                    let host = host_rule_for(&domain.host);
-                    format!("{host} && PathPrefix(`{p}`)")
-                }
-                _ => host_rule_for(&domain.host),
-            };
-
-            let mut router = TraefikRouter::new(rule, router_service);
-            router.entrypoints =
-                vec![domain.custom_entrypoint.clone().unwrap_or_else(|| {
-                    oxploy_domain::traefik::entrypoint(domain.https).to_owned()
-                })];
-
-            if domain.https {
-                router.tls = match domain.certificate_type {
-                    oxploy_infra::db::entities::enums::CertificateType::Letsencrypt => {
-                        Some(TraefikTlsConfig::letsencrypt())
-                    }
-                    oxploy_infra::db::entities::enums::CertificateType::Custom => {
-                        // Custom certificates are registered as
-                        // `tls.certificates` entries (SNI-matched by Traefik);
-                        // referencing a `certResolver` that is never defined
-                        // would make Traefik drop the router, so the stored
-                        // resolver name is honored ONLY when it refers to the
-                        // defined letsencrypt ACME resolver — otherwise TLS is
-                        // enabled without a resolver and SNI selects the
-                        // uploaded cert from the dynamic `tls.certificates`
-                        // file written by `write_certificate_files`.
-                        if domain.custom_cert_resolver.as_deref() == Some("letsencrypt") {
-                            Some(TraefikTlsConfig::letsencrypt())
-                        } else {
-                            serde_json::from_value::<TraefikTlsConfig>(
-                                serde_json::json!({ "enabled": true }),
-                            )
-                            .ok()
-                        }
-                    }
-                    oxploy_infra::db::entities::enums::CertificateType::None => None,
-                };
-            }
-
-            if domain.strip_path
-                && let Some(ref path) = domain.path
-                && !path.is_empty()
-            {
-                let name = format!("oxploy-{app_name}-strip-{i}");
-                middlewares.insert(
-                    name.clone(),
-                    TraefikMiddleware::StripPrefix { prefixes: vec![path.clone()] },
-                );
-                router.middlewares.push(name);
-            }
-
-            if let Some(ref internal_path) = domain.internal_path
-                && !internal_path.is_empty()
-            {
-                let name = format!("oxploy-{app_name}-internal-path-{i}");
-                let replacement = if internal_path.starts_with('/') {
-                    internal_path.trim_end_matches('/').to_owned()
-                } else {
-                    format!("/{internal_path}")
-                };
-                let mut inner = serde_yaml::Mapping::new();
-                inner.insert(
-                    serde_yaml::Value::String("^/(.*)".to_owned()),
-                    serde_yaml::Value::String(format!("{replacement}/$1")),
-                );
-                let mut wrapper = serde_yaml::Mapping::new();
-                wrapper.insert(
-                    serde_yaml::Value::String("replacePathRegex".to_owned()),
-                    serde_yaml::Value::Mapping(inner),
-                );
-                middlewares.insert(
-                    name.clone(),
-                    TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) },
-                );
-                router.middlewares.push(name);
-            }
-
-            // Per-domain extra middleware names (definitions must exist in
-            // this config — basic-auth/redirect entries — or in another
-            // dynamic file; unknown names would make Traefik drop the router).
-            if let Some(names) = parse_domain_middlewares(domain.middlewares.as_ref()) {
-                for name in names {
-                    if !router.middlewares.contains(&name) {
-                        router.middlewares.push(name);
-                    }
-                }
-            }
-            if let Some(auth) = &auth_mw
-                && !router.middlewares.contains(auth)
-            {
-                router.middlewares.push(auth.clone());
-            }
-            if domain.forward_auth_enabled {
-                let name = format!("oxploy-{app_name}-forward-auth");
-                if !middlewares.contains_key(&name) && !router.middlewares.contains(&name) {
-                    // Definition is provided by the cloud forward-auth
-                    // settings file (sso.rs) when configured; referenced here.
-                    router.middlewares.push(name);
-                }
-            }
-            for name in &redirect_mw {
-                if !router.middlewares.contains(name) {
-                    router.middlewares.push(name.clone());
-                }
-            }
-
-            routers.insert(router_name, router);
-        }
-    }
-
-    TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, middlewares))
-}
 
 /// `Some(s)` when non-empty after trimming, else `None`.
 pub fn non_empty(s: String) -> Option<String> {
@@ -373,150 +114,382 @@ pub fn non_empty(s: String) -> Option<String> {
     (!t.is_empty()).then_some(t)
 }
 
-/// Decode the `middlewares` JSON column into names.
+/// Decode the `middlewares` JSON column of a domain into names.
 pub fn parse_domain_middlewares(value: Option<&serde_json::Value>) -> Option<Vec<String>> {
     let arr = value?.as_array()?;
     Some(arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
 }
 
-/// Produce an htpasswd SHA-1 entry (`{SHA}` prefix) — supported by Traefik
-/// basicAuth and dependency-free.
-fn htpasswd_entry(username: &str, password: &str) -> String {
-    use base64::Engine as _;
-    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, password.as_bytes());
-    let b64 = base64::engine::general_purpose::STANDARD.encode(digest);
-    format!("{username}:{{SHA}}{b64}")
+/// The options of a domain, as a create or update request leaves them.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DomainOptions<'a> {
+    /// Hostname.
+    pub host: &'a str,
+    /// Whether the domain is served over HTTPS.
+    pub https: bool,
+    /// Path prefix, when there is one.
+    pub path: Option<&'a str>,
+    /// Whether the prefix is removed.
+    pub strip_path: bool,
+    /// Whether there is an internal path.
+    pub internal_path: bool,
+    /// `letsencrypt`, `custom` or `none`.
+    pub certificate_type: &'a str,
+    /// Name of an ACME resolver, when the domain names one.
+    pub custom_cert_resolver: Option<&'a str>,
+    /// Whether a custom entrypoint is named.
+    pub custom_entrypoint: bool,
+    /// Number of middleware names attached.
+    pub middlewares: usize,
+    /// Whether forward auth applies.
+    pub forward_auth: bool,
 }
 
-// ---------------------------------------------------------------------------
-// File-provider YAML shape
-// ---------------------------------------------------------------------------
+/// Every feature a domain with these options asks of its proxy.
+#[must_use]
+pub fn domain_features(o: &DomainOptions<'_>) -> Vec<ProxyFeature> {
+    let mut used = Vec::new();
+    if !o.https {
+        used.push(ProxyFeature::PlainHttp);
+    }
+    if o.host.starts_with("*.") {
+        used.push(ProxyFeature::WildcardHost);
+    }
+    if o.path.is_some_and(|p| !p.is_empty()) {
+        used.push(ProxyFeature::PathPrefix);
+    }
+    if o.strip_path {
+        used.push(ProxyFeature::StripPath);
+    }
+    if o.internal_path {
+        used.push(ProxyFeature::InternalPath);
+    }
+    match o.certificate_type {
+        "letsencrypt" => used.push(ProxyFeature::LetsEncrypt),
+        "custom" => used.push(ProxyFeature::CustomCertificate),
+        _ => {}
+    }
+    if o.custom_cert_resolver.is_some_and(|r| !r.is_empty() && r != "letsencrypt") {
+        used.push(ProxyFeature::CustomCertResolver);
+    }
+    if o.custom_entrypoint {
+        used.push(ProxyFeature::CustomEntrypoint);
+    }
+    if o.middlewares > 0 {
+        used.push(ProxyFeature::ExtraMiddlewares);
+    }
+    if o.forward_auth {
+        used.push(ProxyFeature::ForwardAuth);
+    }
+    used
+}
 
-/// Convert a typed config into the YAML shape Traefik's file provider
-/// requires (middleware entries keyed by type at the top level).
+/// The server an application is deployed on: `None` when no application is
+/// named, or when it does not exist.
+pub async fn application_server(
+    db: &DatabaseConnection,
+    application_id: Option<&str>,
+) -> Result<Option<String>, ApiError> {
+    let Some(id) = application_id else { return Ok(None) };
+    Ok(find_application_by_id(db, id).await?.and_then(|app| app.server_id))
+}
+
+/// Refuse, with `422`, an option the proxy of a server cannot honour.
 ///
-/// Same rewrite as `oxploy-jobs/src/deploy.rs::to_file_provider_yaml` —
-/// that one is private to the jobs crate, so it is replicated here for
-/// router-driven writes.
-pub fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, serde_yaml::Error> {
-    let mut value = serde_yaml::to_value(config)?;
-
-    // Normalize router TLS mappings to the file-provider shape: the typed
-    // `TraefikTlsConfig` serializes `cert_resolver`/`enabled`, but Traefik
-    // expects `certResolver` and has no `enabled` key (TLS is enabled by the
-    // presence of the `tls` mapping itself).
-    if let Some(http) = value.get_mut("http").and_then(|h| h.as_mapping_mut())
-        && let Some(routers) = http.get_mut("routers").and_then(|r| r.as_mapping_mut())
-    {
-        let entries: Vec<(serde_yaml::Value, serde_yaml::Value)> =
-            std::mem::take(routers).into_iter().collect();
-        for (name, mut router) in entries {
-            if let Some(tls) = router.get_mut("tls").and_then(|t| t.as_mapping_mut()) {
-                let normalized = camel_case_tls(tls);
-                *tls = normalized;
-            }
-            routers.insert(name, router);
-        }
+/// The `none` proxy honours nothing and is not asked: the rows are stored
+/// and nothing is written, which the UI warns about.
+pub async fn require_supported(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    used: &[ProxyFeature],
+) -> Result<(), ApiError> {
+    let proxy = proxy_type_for_server(db, server_id).await;
+    if proxy == ProxyType::None {
+        return Ok(());
     }
-
-    let Some(http) = value
-        .get_mut("http")
-        .and_then(|h| h.as_mapping_mut())
-        .and_then(|h| h.get_mut("middlewares"))
-        .and_then(|m| m.as_mapping_mut())
-    else {
-        return serde_yaml::to_string(&value);
-    };
-
-    let entries: Vec<(serde_yaml::Value, serde_yaml::Value)> =
-        std::mem::take(http).into_iter().collect();
-    for (name, middleware) in entries {
-        let Some(mapping) = middleware.as_mapping().cloned() else {
-            http.insert(name, middleware);
+    let capabilities = proxy.capabilities();
+    let mut fields: HashMap<String, Vec<String>> = HashMap::new();
+    for feature in used {
+        if capabilities.supports(*feature) {
             continue;
-        };
-        let type_tag = mapping
-            .get(serde_yaml::Value::String("type".to_owned()))
-            .and_then(|t| t.as_str())
-            .unwrap_or_default()
-            .to_owned();
-        let mut params = mapping;
-        params.remove(serde_yaml::Value::String("type".to_owned()));
-
-        let rewritten = if type_tag == "custom" {
-            params
-                .get(serde_yaml::Value::String("config".to_owned()))
-                .cloned()
-                .unwrap_or(serde_yaml::Value::Mapping(params.clone()))
-        } else {
-            let type_key = match type_tag.as_str() {
-                "strip_prefix" => "stripPrefix",
-                "basic_auth" => "basicAuth",
-                "rate_limit" => "rateLimit",
-                "ip_allow_list" => "ipAllowList",
-                "redirect" => "redirectScheme",
-                "headers" => "headers",
-                other => other,
-            };
-            let mut wrapper = serde_yaml::Mapping::new();
-            wrapper.insert(
-                serde_yaml::Value::String(type_key.to_owned()),
-                serde_yaml::Value::Mapping(camel_case_keys(params)),
-            );
-            serde_yaml::Value::Mapping(wrapper)
-        };
-        http.insert(name, rewritten);
+        }
+        fields.entry(feature.field().to_owned()).or_default().push(format!(
+            "{} does not support {} ({}). Remove it, or switch the server's proxy",
+            proxy,
+            feature.as_str(),
+            feature.unsupported_reason()
+        ));
     }
-
-    serde_yaml::to_string(&value)
+    if fields.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::Validation { fields })
 }
 
-/// Rewrite a TLS mapping to the file-provider key shape (drop `enabled`,
-/// `cert_resolver` -> `certResolver`).
-fn camel_case_tls(tls: &serde_yaml::Mapping) -> serde_yaml::Mapping {
-    let mut out = serde_yaml::Mapping::new();
-    for (k, v) in tls {
-        let key = k.as_str().map_or_default(str::to_owned);
-        match key.as_str() {
-            "enabled" => {}
-            "cert_resolver" => {
-                out.insert(serde_yaml::Value::String("certResolver".to_owned()), v.clone());
-            }
-            other => {
-                out.insert(serde_yaml::Value::String(other.to_owned()), v.clone());
-            }
+/// Refuse, with `422`, options asked of the proxy of an application's
+/// server.
+pub async fn require_application_supported(
+    db: &DatabaseConnection,
+    application_id: &str,
+    used: &[ProxyFeature],
+) -> Result<(), ApiError> {
+    let server_id = find_application_by_id(db, application_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?
+        .server_id;
+    require_supported(db, server_id.as_deref(), used).await
+}
+
+/// Refuse the options of a domain before its row is written.
+pub async fn require_domain_supported(
+    db: &DatabaseConnection,
+    application_id: Option<&str>,
+    options: &DomainOptions<'_>,
+) -> Result<(), ApiError> {
+    let server_id = application_server(db, application_id).await?;
+    require_supported(db, server_id.as_deref(), &domain_features(options)).await
+}
+
+/// The proxy a server routes through.
+pub async fn server_proxy_type(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+) -> Result<ProxyType, ApiError> {
+    Ok(proxy_type_for_server(db, server_id).await)
+}
+
+/// What the UI shows for the proxy of a server.
+#[derive(Debug, serde::Serialize)]
+pub struct ProxyStatus {
+    /// `traefik`, `caddy` or `none`.
+    pub proxy_type: ProxyType,
+    /// The feature-support table of that proxy.
+    pub capabilities: &'static oxploy_proxy::ProxyCapabilities,
+    /// Set when the proxy is `none`: nothing is written on that server.
+    pub warning: Option<&'static str>,
+    /// The features the proxy cannot honour.
+    pub unsupported: Vec<ProxyFeature>,
+}
+
+impl ProxyStatus {
+    /// The status of a proxy type.
+    #[must_use]
+    pub fn of(proxy_type: ProxyType) -> Self {
+        Self {
+            warning: (proxy_type == ProxyType::None).then_some(oxploy_proxy::NONE_PROXY_WARNING),
+            capabilities: proxy_type.capabilities(),
+            unsupported: proxy_type.capabilities().unsupported(),
+            proxy_type,
         }
     }
-    out
 }
 
-/// CamelCase known snake_case param keys inside a middleware body
-/// (`custom_response_headers` → `customResponseHeaders`,
-/// `source_range` → `sourceRange`; defer #4).
-fn camel_case_keys(mapping: serde_yaml::Mapping) -> serde_yaml::Mapping {
-    let mut out = serde_yaml::Mapping::new();
-    for (k, v) in mapping {
-        let key = k.as_str().map_or_default(str::to_owned);
-        let renamed = match key.as_str() {
-            "custom_response_headers" => "customResponseHeaders".to_owned(),
-            "source_range" => "sourceRange".to_owned(),
-            other => other.to_owned(),
-        };
-        out.insert(serde_yaml::Value::String(renamed), v);
+// ---------------------------------------------------------------------------
+// Switching the proxy of a server
+// ---------------------------------------------------------------------------
+
+/// One application of the server, and why its routes were not rewritten
+/// when they were not.
+#[derive(Debug, serde::Serialize)]
+pub struct SwitchedApplication {
+    /// The application.
+    pub application_id: String,
+    /// Its name, which keys its config files.
+    pub app_name: String,
+    /// Set when the new proxy could not write its routes.
+    pub error: Option<String>,
+}
+
+/// What a switch of proxy did on a server.
+#[derive(Debug, serde::Serialize)]
+pub struct ProxySwitch {
+    /// The proxy the server routed through before.
+    pub previous: ProxyType,
+    /// The proxy it routes through now.
+    pub proxy_type: ProxyType,
+    /// False when the server already used that proxy and nothing was done.
+    pub changed: bool,
+    /// Every application of the server, and whether its routes were rewritten.
+    pub applications: Vec<SwitchedApplication>,
+    /// Whether the proxy container on the local host was replaced.
+    pub proxy_container_replaced: Option<bool>,
+    /// What is left to do by hand, when something is.
+    pub note: Option<String>,
+}
+
+/// Store the proxy a server routes through: the local host in its settings
+/// row, a remote server in its own row.
+pub async fn store_server_proxy_type(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    proxy_type: ProxyType,
+) -> Result<(), ApiError> {
+    use sea_orm::{ActiveModelTrait, Set};
+    if oxploy_infra::server::is_local_server_id(server_id) {
+        let existing =
+            oxploy_infra::db::services::core::find_web_server_settings(db, "default").await?;
+        let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel =
+            match existing {
+                Some(model) => model.into(),
+                None => oxploy_infra::db::entities::web_server_settings::ActiveModel {
+                    id: Set("default".to_owned()),
+                    ..Default::default()
+                },
+            };
+        active.proxy_type = Set(proxy_type.to_string());
+        active
+            .update(db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to store the proxy: {e}")))?;
+        return Ok(());
     }
-    out
+    let id = server_id.unwrap_or_default();
+    let existing = oxploy_infra::db::services::core::find_server_by_id(db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    let mut active: oxploy_infra::db::entities::server::ActiveModel = existing.into();
+    active.proxy_type = Set(proxy_type.to_string());
+    oxploy_infra::db::services::core::update_server(db, active)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to store the proxy: {e}")))?;
+    Ok(())
+}
+
+/// Rewrite the routing config of every application of a server through its
+/// new proxy, after the files of the old one are gone.
+///
+/// An application the new proxy cannot route keeps its rows and is listed
+/// with the reason: the switch does not undo itself over one application.
+pub async fn regenerate_server_routes(
+    db: &DatabaseConnection,
+    data_dir: &str,
+    server_id: Option<&str>,
+    previous: ProxyType,
+    proxy_type: ProxyType,
+) -> Result<ProxySwitch, ApiError> {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    let mut query = application::Entity::find();
+    if oxploy_infra::server::is_local_server_id(server_id) {
+        query = query.filter(application::Column::ServerId.is_null());
+    } else {
+        query = query.filter(application::Column::ServerId.eq(server_id.unwrap_or_default()));
+    }
+    let apps = query.all(db).await?;
+    let mut switched = ProxySwitch {
+        previous,
+        proxy_type,
+        changed: true,
+        applications: Vec::new(),
+        proxy_container_replaced: None,
+        note: None,
+    };
+    if apps.is_empty() {
+        return Ok(switched);
+    }
+    let ctx = ServerContext::resolve(db, server_id).await?;
+    let old_proxy = proxy_of(previous);
+    for app in &apps {
+        for relative in old_proxy.app_route_files(&app.app_name) {
+            let _ = ctx.remove_file_if_exists(&PathBuf::from(data_dir).join(relative)).await;
+        }
+        let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
+        let error = write_application_routes(
+            db,
+            &ctx,
+            server_id,
+            &app.application_id,
+            &app.app_name,
+            &service_name,
+            None,
+            data_dir,
+        )
+        .await
+        .err()
+        .map(|e| e.to_string());
+        switched.applications.push(SwitchedApplication {
+            application_id: app.application_id.clone(),
+            app_name: app.app_name.clone(),
+            error,
+        });
+    }
+    ctx.close().await;
+    Ok(switched)
+}
+
+/// Replace the proxy container of the local host after a switch of proxy.
+///
+/// Writes the initial config of the new proxy, removes the container of the
+/// old one, and starts the new one with the config directories mounted.
+///
+/// # Errors
+///
+/// The reason the container was not replaced. The routes on disk are already
+/// those of the new proxy.
+pub async fn replace_local_proxy_container(
+    state: &AppState,
+    previous: ProxyType,
+    proxy_type: ProxyType,
+) -> Result<(), String> {
+    let data_dir = PathBuf::from(&state.config.data_dir);
+    let new_proxy = proxy_of(proxy_type);
+    if proxy_type != ProxyType::None {
+        let config_dir = match proxy_type {
+            ProxyType::Traefik => data_dir.join("traefik"),
+            ProxyType::Caddy | ProxyType::None => data_dir.clone(),
+        };
+        new_proxy.write_initial_config(&config_dir).map_err(|e| e.to_string())?;
+    }
+    let ctx = state.resolve_server(None).await.map_err(|e| e.to_string())?;
+    if previous != ProxyType::None {
+        let _ = ctx.docker().remove_container(proxy_of(previous).container_name(), true).await;
+    }
+    let result = match proxy_type {
+        ProxyType::Traefik => {
+            recreate_traefik_container(state, merged_proxy_process_env(&state.config.data_dir))
+                .await
+                .map_err(|e| format!("{e:?}"))
+        }
+        ProxyType::Caddy => {
+            let spec = new_proxy.container_spec(&data_dir, oxploy_domain::compose::OXPLOY_NETWORK);
+            let started = async {
+                ctx.docker().pull_image_blocking(&spec.image).await.ok();
+                ctx.docker()
+                    .create_and_start_full(
+                        &spec.name,
+                        &spec.image,
+                        spec.env,
+                        spec.labels,
+                        spec.binds,
+                        spec.port_bindings
+                            .iter()
+                            .map(|(h, c, p)| (*h, *c, p.as_str()))
+                            .collect::<Vec<_>>(),
+                        spec.network.as_deref(),
+                        spec.restart_policy.as_deref(),
+                        spec.cmd,
+                    )
+                    .await
+            }
+            .await;
+            started.map(|_| ()).map_err(|e| e.to_string())
+        }
+        ProxyType::None => Ok(()),
+    };
+    ctx.close().await;
+    result
 }
 
 // ---------------------------------------------------------------------------
 // Live-sync entry points
 // ---------------------------------------------------------------------------
 
-/// Regenerate and atomically write the live Traefik dynamic config for an
-/// application after a domain/security/redirect mutation.
+/// Regenerate and write the live routing config of the proxy an
+/// application's server uses, after a domain/security/redirect mutation.
 #[instrument(skip(db), fields(application_id = %application_id))]
 pub async fn sync_application_proxy(db: &DatabaseConnection, application_id: &str, data_dir: &str) {
     if let Err(e) = sync_application_proxy_result(db, application_id, data_dir).await {
-        warn!(application_id, error = ?e, "failed to sync live Traefik config");
+        warn!(application_id, error = ?e, "failed to sync the live proxy config");
     }
 }
 
@@ -526,52 +499,33 @@ pub async fn sync_application_proxy_result(
     application_id: &str,
     data_dir: &str,
 ) -> Result<(), ApiError> {
-    let app =
-        oxploy_infra::db::services::core::find_application_by_id(db, application_id)
-            .await?
-            .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
-
-    let domains =
-        oxploy_infra::db::services::infra::find_domains_by_application(db, application_id).await?;
-    let securities =
-        oxploy_infra::db::services::infra::find_securities_by_application(db, application_id)
-            .await?;
-    let redirects =
-        oxploy_infra::db::services::infra::find_redirects_by_application(db, application_id)
-            .await?;
-
-    let base_port = resolve_base_port(db, application_id).await;
-
-    let swarm_service = oxploy_infra::docker::swarm_service_name(&app.app_name);
-    let config = build_app_config(
-        &app.app_name,
-        &swarm_service,
-        base_port,
-        &domains,
-        &securities,
-        &redirects,
-    );
-    let yaml = to_file_provider_yaml(&config)
-        .map_err(|e| ApiError::Internal(format!("failed to serialize proxy config: {e}")))?;
-
-    let path = traefik_dynamic_dir(data_dir).join(format!("{}.yml", app.app_name));
-    let ctx = ServerContext::resolve(db, app.server_id.as_deref())
+    let app = find_application_by_id(db, application_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
+    let server_id = app.server_id.clone();
+    let ctx = ServerContext::resolve(db, server_id.as_deref())
         .await
         .map_err(|e| ApiError::Internal(format!("failed to resolve server for proxy sync: {e}")))?;
-    let write_res = ctx.write_file_atomic(&path, yaml.as_bytes()).await;
+    let result = write_application_routes(
+        db,
+        &ctx,
+        server_id.as_deref(),
+        application_id,
+        &app.app_name,
+        &oxploy_infra::docker::swarm_service_name(&app.app_name),
+        None,
+        data_dir,
+    )
+    .await;
     ctx.close().await;
-    write_res.map_err(|e| ApiError::Internal(format!("failed to write proxy config: {e}")))?;
-    Ok(())
+    result.map(|_| ()).map_err(|e| ApiError::Internal(format!("failed to write proxy config: {e}")))
 }
 
-async fn resolve_base_port(db: &DatabaseConnection, application_id: &str) -> i32 {
-    match oxploy_infra::db::services::infra::find_ports_by_application(db, application_id).await {
-        Ok(ports) => ports.first().map_or(80, |p| p.target_port),
-        Err(_) => 80,
-    }
-}
-
-/// Remove the live dynamic config for an application on its owning server.
+/// Remove the live routing config for an application on its owning server.
+///
+/// The files of every proxy are removed, not only of the one the server uses
+/// now: one a server no longer routes through would otherwise keep the
+/// application's file until it was switched back.
 #[instrument(skip(db), fields(app_name = %app_name, server_id = ?server_id))]
 pub async fn remove_proxy_config(
     db: &DatabaseConnection,
@@ -579,14 +533,23 @@ pub async fn remove_proxy_config(
     app_name: &str,
     data_dir: &str,
 ) -> Result<(), ApiError> {
-    let path = traefik_dynamic_dir(data_dir).join(format!("{app_name}.yml"));
     let ctx = ServerContext::resolve(db, server_id).await.map_err(|e| {
         ApiError::Internal(format!("failed to resolve server for proxy removal: {e}"))
     })?;
-    let remove_res = ctx.remove_file_if_exists(&path).await;
-    ctx.close().await;
-    if let Err(e) = remove_res {
-        warn!(path = %path.display(), error = %e, "failed to remove proxy config");
+    let proxy_type = proxy_type_for_server(db, server_id).await;
+    for other in ProxyType::ALL {
+        for relative in proxy_of(other).app_route_files(app_name) {
+            let path = PathBuf::from(data_dir).join(relative);
+            if let Err(e) = ctx.remove_file_if_exists(&path).await {
+                warn!(path = %path.display(), error = %e, "failed to remove proxy config");
+            }
+        }
+    }
+    let proxy = proxy_of(proxy_type);
+    if let Some(command) = proxy.reload_command()
+        && let Err(e) = reload_proxy(&ctx, proxy.container_name(), &command).await
+    {
+        warn!(proxy = %proxy_type, error = %e, "proxy not reloaded after a route file was removed");
     }
     Ok(())
 }
@@ -1077,8 +1040,38 @@ pub(crate) fn merged_proxy_env_from(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use oxploy_domain::traefik::{TraefikDynamicConfig, TraefikHttpConfig, TraefikMiddleware};
+    use oxploy_infra::db::entities::domain::Model as DomainModel;
+    use oxploy_infra::db::entities::redirect::Model as RedirectModel;
+    use oxploy_infra::db::entities::security::Model as SecurityModel;
+    use oxploy_jobs::proxy_routes::routes_from_rows;
+    use oxploy_traefik::routes::{
+        app_config, host_rule_for, htpasswd_entry, to_file_provider_yaml,
+    };
+    use sea_orm::DatabaseConnection;
+
+    /// The Traefik config of the rows of an application, through the path
+    /// the deploy and the sync take.
+    fn build_app_config(
+        app_name: &str,
+        swarm_service: &str,
+        base_port: i32,
+        domains: &[DomainModel],
+        securities: &[SecurityModel],
+        redirects: &[RedirectModel],
+    ) -> TraefikDynamicConfig {
+        app_config(&routes_from_rows(
+            app_name,
+            swarm_service,
+            base_port,
+            domains,
+            securities,
+            redirects,
+        ))
+    }
 
     fn domain(host: &str) -> DomainModel {
         DomainModel {

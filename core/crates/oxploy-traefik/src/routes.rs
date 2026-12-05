@@ -1,0 +1,395 @@
+//! Traefik rendering of the proxy-neutral [`ProxyAppRoutes`], the one path
+//! the deploy and the domain, redirect and basic-auth sync both take (D-08).
+//!
+//! [`app_config`] turns the routes into a [`TraefikDynamicConfig`] and
+//! [`to_file_provider_yaml`] into the YAML the file provider reads. Both are
+//! pure: the caller writes the file through the `ServerContext` of the
+//! application's server.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use oxploy_proxy::{ProxyAppRoutes, ProxyConfigFile, ProxyError};
+use serde_yaml::Mapping;
+
+use crate::{
+    TraefikDynamicConfig, TraefikHttpConfig, TraefikLoadBalancer, TraefikMiddleware, TraefikRouter,
+    TraefikServer, TraefikService, TraefikTlsConfig,
+};
+
+/// Build the per-application dynamic config from its routes.
+///
+/// With no enabled domain, one router on the application name keeps the
+/// service reachable inside the network. Every router carries the basic-auth
+/// middleware and every redirect middleware: a definition no router
+/// references is dropped by Traefik, and a name no definition backs makes it
+/// drop the router.
+pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
+    let app_name = app_routes.app_name.as_str();
+    let mut routers: HashMap<String, TraefikRouter> = HashMap::new();
+    let mut services: HashMap<String, TraefikService> = HashMap::new();
+    let mut middlewares: HashMap<String, TraefikMiddleware> = HashMap::new();
+
+    let traefik_service_name = format!("oxploy-{app_name}-service");
+    services.insert(
+        traefik_service_name.clone(),
+        TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(format!(
+            "http://{}:{}",
+            app_routes.upstream, app_routes.base_port
+        ))])),
+    );
+
+    // One basic-auth middleware holding every user of the application.
+    let auth_mw: Option<String> = (!app_routes.basic_auth.is_empty()).then(|| {
+        let name = format!("oxploy-{app_name}-auth");
+        let users = app_routes
+            .basic_auth
+            .iter()
+            .map(|s| htpasswd_entry(&s.username, &s.password))
+            .collect();
+        middlewares.insert(name.clone(), TraefikMiddleware::BasicAuth { users });
+        name
+    });
+
+    let redirect_mw = redirect_middleware_names(app_name, &app_routes.redirects, &mut middlewares);
+
+    if app_routes.routes.is_empty() {
+        let router_name = format!("oxploy-{app_name}-router");
+        let mut router = TraefikRouter::new(host_rule_for(app_name), traefik_service_name);
+        if let Some(auth) = &auth_mw {
+            router.middlewares.push(auth.clone());
+        }
+        for name in &redirect_mw {
+            if !router.middlewares.contains(name) {
+                router.middlewares.push(name.clone());
+            }
+        }
+        routers.insert(router_name, router);
+    } else {
+        for (i, route) in app_routes.routes.iter().enumerate() {
+            let router_name = format!("oxploy-{app_name}-router-{i}-{}", route.host);
+
+            // A route with its own port or its own service gets a
+            // load-balancer service of its own.
+            let router_service = if route.port == app_routes.base_port && route.service.is_none() {
+                traefik_service_name.clone()
+            } else {
+                let svc = route.service.as_ref().map_or_else(
+                    || format!("oxploy-{app_name}-service-{}", route.port),
+                    |sn| format!("oxploy-{app_name}-service-{sn}"),
+                );
+                services.entry(svc.clone()).or_insert_with(|| {
+                    let target =
+                        route.service.clone().unwrap_or_else(|| app_routes.upstream.clone());
+                    TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(
+                        format!("http://{target}:{}", route.port),
+                    )]))
+                });
+                svc
+            };
+
+            let rule = match &route.path {
+                Some(p) if !p.is_empty() => {
+                    format!("{} && PathPrefix(`{p}`)", host_rule_for(&route.host))
+                }
+                _ => host_rule_for(&route.host),
+            };
+
+            let mut router = TraefikRouter::new(rule, router_service);
+            router.entrypoints = vec![
+                route
+                    .custom_entrypoint
+                    .clone()
+                    .unwrap_or_else(|| oxploy_domain::traefik::entrypoint(route.https).to_owned()),
+            ];
+
+            if route.https {
+                router.tls = match route.certificate {
+                    oxploy_proxy::ProxyCertificate::LetsEncrypt => {
+                        Some(TraefikTlsConfig::letsencrypt())
+                    }
+                    oxploy_proxy::ProxyCertificate::Custom => {
+                        // Custom certificates are registered as
+                        // `tls.certificates` entries (SNI-matched by Traefik);
+                        // referencing a `certResolver` that is never defined
+                        // would make Traefik drop the router, so the stored
+                        // resolver name is honored ONLY when it refers to the
+                        // defined letsencrypt ACME resolver — otherwise TLS is
+                        // enabled without a resolver and SNI selects the
+                        // uploaded cert from the dynamic `tls.certificates`
+                        // file written beside the certificate.
+                        if route.custom_cert_resolver.as_deref() == Some("letsencrypt") {
+                            Some(TraefikTlsConfig::letsencrypt())
+                        } else {
+                            serde_json::from_value::<TraefikTlsConfig>(
+                                serde_json::json!({ "enabled": true }),
+                            )
+                            .ok()
+                        }
+                    }
+                    oxploy_proxy::ProxyCertificate::None => None,
+                };
+            }
+
+            if route.strip_path
+                && let Some(ref path) = route.path
+                && !path.is_empty()
+            {
+                let name = format!("oxploy-{app_name}-strip-{i}");
+                middlewares.insert(
+                    name.clone(),
+                    TraefikMiddleware::StripPrefix { prefixes: vec![path.clone()] },
+                );
+                router.middlewares.push(name);
+            }
+
+            if let Some(ref internal_path) = route.internal_path
+                && !internal_path.is_empty()
+            {
+                let name = format!("oxploy-{app_name}-internal-path-{i}");
+                let replacement = if internal_path.starts_with('/') {
+                    internal_path.trim_end_matches('/').to_owned()
+                } else {
+                    format!("/{internal_path}")
+                };
+                let mut inner = Mapping::new();
+                inner.insert(
+                    serde_yaml::Value::String("^/(.*)".to_owned()),
+                    serde_yaml::Value::String(format!("{replacement}/$1")),
+                );
+                let mut wrapper = Mapping::new();
+                wrapper.insert(
+                    serde_yaml::Value::String("replacePathRegex".to_owned()),
+                    serde_yaml::Value::Mapping(inner),
+                );
+                middlewares.insert(
+                    name.clone(),
+                    TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) },
+                );
+                router.middlewares.push(name);
+            }
+
+            // Middleware names defined in another dynamic file.
+            for name in &route.extra_middlewares {
+                if !router.middlewares.contains(name) {
+                    router.middlewares.push(name.clone());
+                }
+            }
+            if let Some(auth) = &auth_mw
+                && !router.middlewares.contains(auth)
+            {
+                router.middlewares.push(auth.clone());
+            }
+            if route.forward_auth {
+                let name = format!("oxploy-{app_name}-forward-auth");
+                // The definition is provided by the forward-auth settings
+                // file (sso.rs) when configured; referenced here.
+                if !middlewares.contains_key(&name) && !router.middlewares.contains(&name) {
+                    router.middlewares.push(name);
+                }
+            }
+            for name in &redirect_mw {
+                if !router.middlewares.contains(name) {
+                    router.middlewares.push(name.clone());
+                }
+            }
+
+            routers.insert(router_name, router);
+        }
+    }
+
+    TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, middlewares))
+}
+
+/// Define one `redirectRegex` middleware per redirect and return the
+/// definition names, which every router of the application then carries.
+fn redirect_middleware_names(
+    app_name: &str,
+    redirects: &[oxploy_proxy::ProxyRedirect],
+    middlewares: &mut HashMap<String, TraefikMiddleware>,
+) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for r in redirects {
+        let name = r.unique_config_key.map_or_else(
+            || format!("oxploy-{app_name}-redirect"),
+            |k| format!("oxploy-{app_name}-redirect-{k}"),
+        );
+        let mut mapping = Mapping::new();
+        mapping.insert(
+            serde_yaml::Value::String("regex".to_owned()),
+            serde_yaml::Value::String(r.regex.clone()),
+        );
+        mapping.insert(
+            serde_yaml::Value::String("replacement".to_owned()),
+            serde_yaml::Value::String(r.replacement.clone()),
+        );
+        if r.permanent {
+            mapping.insert(
+                serde_yaml::Value::String("permanent".to_owned()),
+                serde_yaml::Value::Bool(true),
+            );
+        }
+        let mut wrapper = Mapping::new();
+        wrapper.insert(
+            serde_yaml::Value::String("redirectRegex".to_owned()),
+            serde_yaml::Value::Mapping(mapping),
+        );
+        middlewares.insert(
+            name.clone(),
+            TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) },
+        );
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// Build the Traefik router rule for a host, honoring wildcard labels.
+///
+/// Traefik's `Host()` rule does not support wildcards; a `*.example.com`
+/// domain becomes a `HostRegexp` matching any single leading label.
+pub fn host_rule_for(host: &str) -> String {
+    host.strip_prefix("*.")
+        .map_or_else(|| format!("Host(`{host}`)"), |rest| format!("HostRegexp(`^[^.]+\\.{rest}$`)"))
+}
+
+/// Produce an htpasswd SHA-1 entry (`{SHA}` prefix) — supported by Traefik
+/// basicAuth and dependency-free.
+pub fn htpasswd_entry(username: &str, password: &str) -> String {
+    use base64::Engine as _;
+    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, password.as_bytes());
+    let b64 = base64::engine::general_purpose::STANDARD.encode(digest);
+    format!("{username}:{{SHA}}{b64}")
+}
+
+/// Convert a typed config into the YAML shape Traefik's file provider
+/// requires (middleware entries keyed by type at the top level).
+pub fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, serde_yaml::Error> {
+    let mut value = serde_yaml::to_value(config)?;
+
+    // Router TLS mappings: the typed `TraefikTlsConfig` serializes
+    // `cert_resolver`/`enabled`, Traefik expects `certResolver` and has no
+    // `enabled` key (TLS is enabled by the presence of the `tls` mapping).
+    if let Some(routers) =
+        value.get_mut("http").and_then(|h| h.get_mut("routers")).and_then(|r| r.as_mapping_mut())
+    {
+        let entries: Vec<(serde_yaml::Value, serde_yaml::Value)> =
+            std::mem::take(routers).into_iter().collect();
+        for (name, mut router) in entries {
+            if let Some(tls) = router.get_mut("tls").and_then(|t| t.as_mapping_mut()) {
+                *tls = camel_case_tls(tls);
+            }
+            routers.insert(name, router);
+        }
+    }
+
+    let Some(middlewares) = value
+        .get_mut("http")
+        .and_then(|h| h.get_mut("middlewares"))
+        .and_then(|m| m.as_mapping_mut())
+    else {
+        return serde_yaml::to_string(&value);
+    };
+
+    let entries: Vec<(serde_yaml::Value, serde_yaml::Value)> =
+        std::mem::take(middlewares).into_iter().collect();
+    for (name, middleware) in entries {
+        let Some(mapping) = middleware.as_mapping().cloned() else {
+            middlewares.insert(name, middleware);
+            continue;
+        };
+        let type_tag = mapping
+            .get(serde_yaml::Value::String("type".to_owned()))
+            .and_then(|t| t.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let mut params = mapping;
+        params.remove(serde_yaml::Value::String("type".to_owned()));
+
+        let rewritten = if type_tag == "custom" {
+            params
+                .get(serde_yaml::Value::String("config".to_owned()))
+                .cloned()
+                .unwrap_or(serde_yaml::Value::Mapping(params.clone()))
+        } else {
+            let type_key = match type_tag.as_str() {
+                "strip_prefix" => "stripPrefix",
+                "basic_auth" => "basicAuth",
+                "rate_limit" => "rateLimit",
+                "ip_allow_list" => "ipAllowList",
+                "redirect" => "redirectScheme",
+                "headers" => "headers",
+                other => other,
+            };
+            let mut wrapper = Mapping::new();
+            wrapper.insert(
+                serde_yaml::Value::String(type_key.to_owned()),
+                serde_yaml::Value::Mapping(camel_case_keys(params)),
+            );
+            serde_yaml::Value::Mapping(wrapper)
+        };
+        middlewares.insert(name, rewritten);
+    }
+
+    serde_yaml::to_string(&value)
+}
+
+/// Rewrite a TLS mapping to the file-provider key shape (drop `enabled`,
+/// `cert_resolver` -> `certResolver`).
+fn camel_case_tls(tls: &Mapping) -> Mapping {
+    let mut out = Mapping::new();
+    for (k, v) in tls {
+        let key = k.as_str().map_or_default(str::to_owned);
+        match key.as_str() {
+            "enabled" => {}
+            "cert_resolver" => {
+                out.insert(serde_yaml::Value::String("certResolver".to_owned()), v.clone());
+            }
+            other => {
+                out.insert(serde_yaml::Value::String(other.to_owned()), v.clone());
+            }
+        }
+    }
+    out
+}
+
+/// CamelCase known snake_case param keys inside a middleware body
+/// (`custom_response_headers` → `customResponseHeaders`, `source_range` →
+/// `sourceRange`).
+fn camel_case_keys(mapping: Mapping) -> Mapping {
+    let mut out = Mapping::new();
+    for (k, v) in mapping {
+        let key = k.as_str().map_or_default(str::to_owned);
+        let renamed = match key.as_str() {
+            "custom_response_headers" => "customResponseHeaders".to_owned(),
+            "source_range" => "sourceRange".to_owned(),
+            other => other.to_owned(),
+        };
+        out.insert(serde_yaml::Value::String(renamed), v);
+    }
+    out
+}
+
+/// Drop what could take a file name out of the dynamic-config directory.
+fn file_stem(app_name: &str) -> String {
+    let stem: String = app_name.chars().filter(|c| !matches!(c, '/' | '\\' | '\0')).collect();
+    if stem.trim_matches('.').is_empty() { "unnamed".to_owned() } else { stem }
+}
+
+/// The dynamic-config file of an application, relative to the data dir.
+#[must_use]
+pub fn app_route_file(app_name: &str) -> PathBuf {
+    PathBuf::from("traefik").join("dynamic").join(format!("{}.yml", file_stem(app_name)))
+}
+
+/// Render the routes into the one file Traefik's file provider reads.
+///
+/// # Errors
+///
+/// [`ProxyError::Yaml`] when the config does not serialize.
+pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>, ProxyError> {
+    let yaml =
+        to_file_provider_yaml(&app_config(routes)).map_err(|e| ProxyError::Yaml(e.to_string()))?;
+    Ok(vec![ProxyConfigFile { path: app_route_file(&routes.app_name), content: yaml.into_bytes() }])
+}

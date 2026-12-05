@@ -5,6 +5,7 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::routers::proxy_sync;
 use crate::state::AppState;
 use axum::{
     Json,
@@ -31,6 +32,8 @@ pub struct ServerResponse {
     pub jump_server_id: Option<String>,
     pub runtime_target: String,
     pub sysbox_installed: bool,
+    /// The proxy the server routes through: `traefik`, `caddy` or `none`.
+    pub proxy_type: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -55,6 +58,7 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
             jump_server_id: m.jump_server_id,
             runtime_target: m.runtime_target,
             sysbox_installed: m.sysbox_installed,
+            proxy_type: m.proxy_type,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -347,6 +351,106 @@ pub async fn update_server(
     let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
     oxploy_infra::ssh::SshPool::global().evict(&id).await;
     Ok(Json(ServerResponse::from(updated)))
+}
+
+/// The proxy a server routes through, with what the UI warns about.
+#[instrument(skip_all)]
+pub async fn get_server_proxy(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<proxy_sync::ProxyStatus>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server_id = server_id_or_404(&state, &id).await?;
+    let proxy_type = proxy_sync::server_proxy_type(&state.db, server_id.as_deref()).await?;
+    Ok(Json(proxy_sync::ProxyStatus::of(proxy_type)))
+}
+
+/// `None` for the local host (`local`, or empty), `Some(id)` once the server
+/// is known to exist.
+async fn server_id_or_404(state: &AppState, id: &str) -> Result<Option<String>, ApiError> {
+    if oxploy_infra::server::is_local_server_id(Some(id)) {
+        return Ok(None);
+    }
+    oxploy_infra::db::services::core::find_server_by_id(&state.db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    Ok(Some(id.to_owned()))
+}
+
+/// Request body for switching the proxy of a server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchProxyRequest {
+    /// `traefik`, `caddy` or `none`.
+    pub proxy_type: String,
+    /// Must be `true`: the switch rewrites the routing config of every
+    /// application on the server.
+    pub confirm: bool,
+}
+
+/// Switch the proxy a server routes through (D-08).
+///
+/// Needs `confirm`. Stores the choice, then rewrites the routing config of
+/// every application on the server through the new proxy. On the local host
+/// the old proxy container is replaced by the new one; on a remote server
+/// the container is left as it is and the response says so.
+#[instrument(skip_all, fields(server_id = %id))]
+pub async fn switch_server_proxy(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SwitchProxyRequest>,
+) -> Result<Json<proxy_sync::ProxySwitch>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    if !body.confirm {
+        return Err(ApiError::BadRequest(
+            "confirm must be true: switching the proxy rewrites the routing config of every application on the server".into(),
+        ));
+    }
+    let proxy_type =
+        oxploy_proxy::ProxyType::from_str_ci(&body.proxy_type).map_err(ApiError::BadRequest)?;
+    let server_id = server_id_or_404(&state, &id).await?;
+    let previous = proxy_sync::server_proxy_type(&state.db, server_id.as_deref()).await?;
+    if previous == proxy_type {
+        return Ok(Json(proxy_sync::ProxySwitch {
+            previous,
+            proxy_type,
+            changed: false,
+            applications: Vec::new(),
+            proxy_container_replaced: None,
+            note: None,
+        }));
+    }
+    proxy_sync::store_server_proxy_type(&state.db, server_id.as_deref(), proxy_type).await?;
+    let mut switched = proxy_sync::regenerate_server_routes(
+        &state.db,
+        &state.config.data_dir,
+        server_id.as_deref(),
+        previous,
+        proxy_type,
+    )
+    .await?;
+
+    if server_id.is_none() {
+        match proxy_sync::replace_local_proxy_container(&state, previous, proxy_type).await {
+            Ok(()) => switched.proxy_container_replaced = Some(true),
+            Err(e) => {
+                switched.proxy_container_replaced = Some(false);
+                switched.note = Some(format!("the proxy container was not replaced: {e}"));
+            }
+        }
+    } else {
+        switched.note =
+            Some("the proxy container on a remote server is not replaced from here: start the new proxy on that server".to_owned());
+    }
+    if switched.note.is_none() && switched.applications.iter().any(|a| a.error.is_some()) {
+        switched.note = Some(
+            "an application listed with an error asks an option the new proxy cannot honour: remove it, or switch back"
+                .to_owned(),
+        );
+    }
+    Ok(Json(switched))
 }
 
 /// Delete a server by ID.
@@ -1167,6 +1271,7 @@ mod tests {
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
         }
     }
 
@@ -1552,6 +1657,7 @@ mod tests {
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
             created_at: "2025-06-15T10:30:00Z".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -1582,6 +1688,7 @@ mod tests {
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1612,6 +1719,7 @@ mod tests {
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
             created_at: "2024-01-01".to_string(),
             updated_at: "2024-12-31".to_string(),
         };
@@ -1636,6 +1744,7 @@ mod tests {
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1669,6 +1778,7 @@ mod tests {
             jump_server_id: None,
             runtime_target: "swarm".to_string(),
             sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
             created_at: "2025-01-01".to_string(),
             updated_at: "2025-01-01".to_string(),
         };

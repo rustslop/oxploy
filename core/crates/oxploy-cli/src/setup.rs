@@ -88,13 +88,14 @@ pub async fn run(
     let proxy: Box<dyn ReverseProxy> = match proxy_type {
         ProxyType::Traefik => Box::new(TraefikProxy { image: traefik_image }),
         ProxyType::Caddy => Box::new(CaddyProxy::default()),
+        ProxyType::None => Box::new(oxploy_proxy::NoProxy),
     };
 
     // 5. Write initial proxy config (only-if-missing — never clobbers
     //    certificatesResolvers edited by a dns-provider save).
     let proxy_config_dir = match proxy_type {
         ProxyType::Traefik => base.join("traefik"),
-        ProxyType::Caddy => base.to_path_buf(),
+        ProxyType::Caddy | ProxyType::None => base.to_path_buf(),
     };
     proxy.write_initial_config(&proxy_config_dir)?;
     info!(proxy = %proxy_type, "Wrote initial proxy config");
@@ -240,12 +241,11 @@ async fn start_proxy_container(
     // Build the container spec. For Traefik the dns-challenge.env credentials
     // are injected as process env (Traefik/lego reads provider credentials
     // from env, never from the static config).
-    let mut spec = match proxy_type {
-        ProxyType::Traefik => {
-            let traefik = TraefikProxy { image: traefik_image() };
-            traefik.container_spec_with_env(config_dir, "oxploy-network", dns_env.clone())
-        }
-        ProxyType::Caddy => proxy.container_spec(config_dir, "oxploy-network"),
+    let Some(mut spec) = container_spec_for(proxy, proxy_type, config_dir, &dns_env) else {
+        // Bring your own proxy (D-08): none of ours runs on this host, and
+        // the loop above stopped any that did.
+        info!("Bring your own proxy: no proxy container is started");
+        return Ok(());
     };
     remap_traefik_ports(&mut spec.port_bindings);
 
@@ -300,6 +300,24 @@ async fn start_proxy_container(
         "Proxy container started on :80/:443"
     );
     Ok(())
+}
+
+/// The container `oxploy setup` starts for a proxy type, `None` when it
+/// manages no proxy container for it.
+fn container_spec_for(
+    proxy: &dyn ReverseProxy,
+    proxy_type: ProxyType,
+    config_dir: &Path,
+    dns_env: &HashMap<String, String>,
+) -> Option<oxploy_proxy::ProxyContainerSpec> {
+    match proxy_type {
+        ProxyType::Traefik => {
+            let traefik = TraefikProxy { image: traefik_image() };
+            Some(traefik.container_spec_with_env(config_dir, "oxploy-network", dns_env.clone()))
+        }
+        ProxyType::Caddy => Some(proxy.container_spec(config_dir, "oxploy-network")),
+        ProxyType::None => None,
+    }
 }
 
 // ---------------------------------------------------------------------------

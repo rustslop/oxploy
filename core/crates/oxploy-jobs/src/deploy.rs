@@ -43,10 +43,7 @@ use oxploy_domain::compose::{
 };
 use oxploy_domain::deploy_hooks::{DeployHook, HookKind};
 use oxploy_domain::env::EnvResolver;
-use oxploy_domain::traefik::{
-    TraefikDynamicConfig, TraefikHttpConfig, TraefikLoadBalancer, TraefikRouter, TraefikServer,
-    TraefikService, TraefikTlsConfig, host_path_rule, host_rule,
-};
+use oxploy_domain::traefik::{host_path_rule, host_rule};
 use oxploy_domain::types::{BuildType, RuntimeTarget};
 use oxploy_infra::db::entities::enums::{CertificateType, DeploymentStatus};
 use oxploy_infra::db::entities::environment::Entity as EnvironmentEntity;
@@ -72,6 +69,7 @@ use oxploy_infra::server::{FileApi, ServerContext, build_and_target_servers_diff
 use crate::build::{self, generate_image_tag_with_prefix};
 use crate::deploy_hooks::{run_post_deploy_hook, run_pre_deploy_hook};
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
+use crate::proxy_routes;
 use crate::{JobError, JobResult};
 
 /// Optional registry auth configuration for pull/push operations.
@@ -1000,32 +998,38 @@ async fn run_application_deploy_with_contexts(
             )
             .await?;
 
-            // 6. Generate Traefik config: previews get a dedicated subdomain router;
-            // regular deploys route from the domains table.
+            // 6. Write the routing config through the proxy of this server
+            // (D-08): previews get one router on their subdomain.
             if job.is_preview {
                 let wildcard = app
                     .preview_wildcard
                     .clone()
                     .filter(|w| !w.is_empty())
                     .unwrap_or_else(|| "traefik.me".to_owned());
-                generate_preview_traefik_config(
-                    server_ctx,
+                let routes = proxy_routes::preview_routes(
                     &job.app_name,
                     &service_name,
                     internal_port,
                     &wildcard,
-                    &dynamic_dir,
-                )
-                .await;
+                );
+                let proxy = proxy_routes::proxy_of(
+                    proxy_routes::proxy_type_for_server(db, server_ctx.server_id()).await,
+                );
+                if let Err(e) =
+                    proxy_routes::write_routes(server_ctx, proxy.as_ref(), &routes, &job.data_dir)
+                        .await
+                {
+                    warn!(error = %e, "failed to write preview proxy config");
+                }
             } else {
-                generate_traefik_config(
+                write_application_proxy_config(
                     db,
                     server_ctx,
                     &job.application_id,
                     &job.app_name,
                     &service_name,
                     internal_port,
-                    &dynamic_dir,
+                    &job.data_dir,
                 )
                 .await;
             }
@@ -2265,49 +2269,34 @@ async fn update_preview_status(
     }
 }
 
-/// Generate the Traefik dynamic config for a preview deployment
-/// (apps-builds task 2): one router on `{subdomain}.{wildcard}` pointing at
-/// the preview Swarm service, written to the standard dynamic-config dir.
-#[instrument(skip_all, fields(preview_app_name = %preview_app_name))]
-async fn generate_preview_traefik_config(
+/// Write the routing config of a deployed application.
+///
+/// It goes through the proxy of its server (D-08). A failure is logged and
+/// the deploy goes on: the next domain, redirect or basic-auth change writes
+/// the routes again.
+#[instrument(skip_all, fields(application_id = %application_id, app_name = %app_name))]
+pub async fn write_application_proxy_config(
+    db: &DatabaseConnection,
     server_ctx: &ServerContext,
-    preview_app_name: &str,
+    application_id: &str,
+    app_name: &str,
     service_name: &str,
     internal_port: Option<i32>,
-    wildcard: &str,
-    traefik_dynamic_dir: &str,
+    data_dir: &str,
 ) {
-    let port = internal_port.unwrap_or(80);
-    let host = format!("{preview_app_name}.{wildcard}");
-
-    let traefik_service_name = format!("oxploy-{preview_app_name}-service");
-    let mut routers = HashMap::new();
-    let mut services = HashMap::new();
-    routers.insert(
-        format!("oxploy-{preview_app_name}-router"),
-        TraefikRouter::new(host_rule(&host), traefik_service_name.clone()),
-    );
-    services.insert(
-        traefik_service_name,
-        TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(format!(
-            "http://{service_name}:{port}"
-        ))])),
-    );
-
-    let config =
-        TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, HashMap::new()));
-
-    let config_path =
-        std::path::PathBuf::from(traefik_dynamic_dir).join(format!("{preview_app_name}.yml"));
-    match to_file_provider_yaml(&config) {
-        Ok(yaml) => {
-            if let Err(e) = server_ctx.write_file_atomic(&config_path, yaml.as_bytes()).await {
-                warn!(path = %config_path.display(), error = %e, "failed to write preview Traefik config");
-            } else {
-                info!(path = %config_path.display(), host = %host, "wrote preview Traefik dynamic config");
-            }
-        }
-        Err(e) => warn!(error = %e, "failed to serialize preview Traefik config"),
+    if let Err(e) = proxy_routes::write_application_routes(
+        db,
+        server_ctx,
+        server_ctx.server_id(),
+        application_id,
+        app_name,
+        service_name,
+        internal_port,
+        data_dir,
+    )
+    .await
+    {
+        warn!(application_id, app_name, error = %e, "failed to write the proxy routing config");
     }
 }
 
@@ -5558,307 +5547,6 @@ async fn deploy_standalone_container(
 // Traefik config generation
 // ---------------------------------------------------------------------------
 
-/// Generate Traefik dynamic configuration for the deployed application
-/// (wiring-fixes task 2).
-///
-/// Queries the `domain` table for the application and builds one router per
-/// domain with real Host rules, entrypoints, and TLS. The load balancer
-/// targets the Swarm service by its real name (`oxploy-{app_name}`, which
-/// also resolves as `{app_name}` via the network alias). When the
-/// application has no domains configured, a fallback router on the app name
-/// is written so the service stays reachable inside the network.
-#[instrument(skip(db, server_ctx), fields(application_id = %application_id, app_name = %app_name))]
-async fn generate_traefik_config(
-    db: &DatabaseConnection,
-    server_ctx: &ServerContext,
-    application_id: &str,
-    app_name: &str,
-    service_name: &str,
-    internal_port: Option<i32>,
-    traefik_dynamic_dir: &str,
-) {
-    let port = internal_port.unwrap_or(80);
-
-    let traefik_service_name = format!("oxploy-{app_name}-service");
-    let service_url = format!("http://{service_name}:{port}");
-
-    let mut routers = HashMap::new();
-    let mut services = HashMap::new();
-    // Middleware definitions — every name referenced by a router MUST have an
-    // entry here, or Traefik drops the router (judge wiring-fixes round 1,
-    // finding 2).
-    let mut middlewares = HashMap::new();
-
-    services.insert(
-        traefik_service_name.clone(),
-        TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(service_url)])),
-    );
-
-    let domains = match find_domains_by_application(db, application_id).await {
-        Ok(domains) => domains,
-        Err(e) => {
-            warn!(error = %e, "failed to load domains for application, using fallback router");
-            Vec::new()
-        }
-    };
-
-    if domains.is_empty() {
-        // Fallback: route the app name (resolvable inside the overlay network).
-        let router_name = format!("oxploy-{app_name}-router");
-        routers.insert(router_name, TraefikRouter::new(host_rule(app_name), traefik_service_name));
-    } else {
-        for (i, domain) in domains.iter().enumerate() {
-            let router_name = format!("oxploy-{app_name}-router-{i}-{}", domain.host);
-
-            // A domain may override the target port; route it to a dedicated
-            // service when it does.
-            let effective_port = domain.port.unwrap_or(port);
-            let router_service = if effective_port == port {
-                traefik_service_name.clone()
-            } else {
-                let svc = format!("oxploy-{app_name}-service-{effective_port}");
-                services.entry(svc.clone()).or_insert_with(|| {
-                    TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(
-                        format!("http://{service_name}:{effective_port}"),
-                    )]))
-                });
-                svc
-            };
-
-            let rule = match &domain.path {
-                Some(path) if !path.is_empty() => host_path_rule(&domain.host, path),
-                _ => host_rule(&domain.host),
-            };
-
-            let mut router = TraefikRouter::new(rule, router_service);
-
-            // Entrypoints: https when enabled, honoring a custom entrypoint.
-            let entrypoint_name = domain
-                .custom_entrypoint
-                .clone()
-                .unwrap_or_else(|| oxploy_domain::traefik::entrypoint(domain.https).to_owned());
-            router.entrypoints = vec![entrypoint_name];
-
-            // TLS configuration driven by the domain's certificate type.
-            if domain.https {
-                let tls = match domain.certificate_type {
-                    CertificateType::Letsencrypt => Some(TraefikTlsConfig::letsencrypt()),
-                    CertificateType::Custom => {
-                        domain.custom_cert_resolver.as_deref().and_then(|resolver| {
-                            // `TraefikTlsConfig` is `#[non_exhaustive]` with only the
-                            // letsencrypt constructor exposed; build a custom-resolver
-                            // config via its Deserialize impl.
-                            serde_json::from_value::<TraefikTlsConfig>(serde_json::json!({
-                                "enabled": true,
-                                "cert_resolver": resolver,
-                            }))
-                            .ok()
-                        })
-                    }
-                    CertificateType::None => None,
-                };
-                router.tls = tls;
-            }
-
-            if domain.strip_path
-                && let Some(ref path) = domain.path
-                && !path.is_empty()
-            {
-                let strip_name = format!("oxploy-{app_name}-strip-{i}");
-                middlewares.insert(
-                    strip_name.clone(),
-                    oxploy_domain::traefik::TraefikMiddleware::StripPrefix {
-                        prefixes: vec![path.clone()],
-                    },
-                );
-                router.middlewares.push(strip_name);
-            }
-
-            if let Some(ref internal_path) = domain.internal_path
-                && !internal_path.is_empty()
-            {
-                let internal_name = format!("oxploy-{app_name}-internal-path-{i}");
-                // Rewrite the matched request path to the configured
-                // internal path (upstream dokploy uses a replacePathRegex
-                // middleware for domain.internalPath).
-                let replacement = if internal_path.starts_with('/') {
-                    internal_path.trim_end_matches('/').to_owned()
-                } else {
-                    format!("/{internal_path}")
-                };
-                let mut replace = serde_yaml::Mapping::new();
-                let mut inner = serde_yaml::Mapping::new();
-                inner.insert(
-                    serde_yaml::Value::String("^/(.*)".to_owned()),
-                    serde_yaml::Value::String(format!("{replacement}/$1")),
-                );
-                replace.insert(
-                    serde_yaml::Value::String("replacePathRegex".to_owned()),
-                    serde_yaml::Value::Mapping(inner),
-                );
-                middlewares.insert(
-                    internal_name.clone(),
-                    oxploy_domain::traefik::TraefikMiddleware::Custom {
-                        config: serde_yaml::Value::Mapping(replace),
-                    },
-                );
-                router.middlewares.push(internal_name);
-            }
-
-            routers.insert(router_name, router);
-        }
-    }
-
-    let config = TraefikDynamicConfig::new(TraefikHttpConfig::new(routers, services, middlewares));
-
-    let config_path = std::path::PathBuf::from(traefik_dynamic_dir).join(format!("{app_name}.yml"));
-
-    // Serialize to the Traefik file-provider shape (middleware entries keyed
-    // by type at the top level) and write atomically through the owning
-    // server's file API (temp file + rename) so Traefik never reads a partial
-    // file.
-    let yaml = match to_file_provider_yaml(&config) {
-        Ok(yaml) => yaml,
-        Err(e) => {
-            warn!(
-                path = %config_path.display(),
-                error = %e,
-                "failed to serialize Traefik config"
-            );
-            return;
-        }
-    };
-    match server_ctx.write_file_atomic(&config_path, yaml.as_bytes()).await {
-        Ok(()) => info!(path = %config_path.display(), "wrote Traefik dynamic config"),
-        Err(e) => warn!(
-            path = %config_path.display(),
-            error = %e,
-            "failed to write Traefik config"
-        ),
-    }
-}
-
-/// Convert a [`TraefikDynamicConfig`] into the YAML shape Traefik's file
-/// provider requires (judge wiring-fixes round 2).
-///
-/// `TraefikMiddleware` serializes with an internal `type` tag
-/// (`{type: strip_prefix, prefixes: [...]}`), which the file provider
-/// rejects. Traefik requires middleware entries keyed by type name at the
-/// top level (`{stripPrefix: {prefixes: [...]}}`, `custom` configs
-/// flattened). This rewrites the serialized config accordingly; routers and
-/// services pass through unchanged.
-fn to_file_provider_yaml(config: &TraefikDynamicConfig) -> Result<String, serde_yaml::Error> {
-    let mut value = serde_yaml::to_value(config)?;
-
-    // Normalize router TLS mappings to the file-provider shape (defer #4 —
-    // same rewrite as the router-side copy in proxy_sync.rs):
-    // `cert_resolver` -> `certResolver`, `enabled` dropped.
-    if let Some(http) = value.get_mut("http").and_then(|h| h.as_mapping_mut())
-        && let Some(routers) = http.get_mut("routers").and_then(|r| r.as_mapping_mut())
-    {
-        let entries: Vec<(serde_yaml::Value, serde_yaml::Value)> =
-            std::mem::take(routers).into_iter().collect();
-        for (name, mut router) in entries {
-            if let Some(tls) = router.get_mut("tls").and_then(|t| t.as_mapping_mut()) {
-                let normalized = camel_case_tls(tls);
-                *tls = normalized;
-            }
-            routers.insert(name, router);
-        }
-    }
-
-    let Some(http) = value
-        .get_mut("http")
-        .and_then(|h| h.as_mapping_mut())
-        .and_then(|h| h.get_mut("middlewares"))
-        .and_then(|m| m.as_mapping_mut())
-    else {
-        // No middlewares — the typed serialization is already valid.
-        return serde_yaml::to_string(&value);
-    };
-
-    let entries: Vec<(serde_yaml::Value, serde_yaml::Value)> =
-        std::mem::take(http).into_iter().collect();
-    for (name, middleware) in entries {
-        let Some(mapping) = middleware.as_mapping().cloned() else {
-            http.insert(name, middleware);
-            continue;
-        };
-        let type_tag = mapping
-            .get(serde_yaml::Value::String("type".to_owned()))
-            .and_then(|t| t.as_str())
-            .unwrap_or_default()
-            .to_owned();
-        let mut params = mapping;
-        params.remove(serde_yaml::Value::String("type".to_owned()));
-
-        let rewritten = if type_tag == "custom" {
-            // Flatten the custom config mapping to the entry's top level
-            // (e.g. `{config: {replacePathRegex: ...}}` →
-            // `{replacePathRegex: ...}`).
-            params
-                .get(serde_yaml::Value::String("config".to_owned()))
-                .cloned()
-                .unwrap_or(serde_yaml::Value::Mapping(params.clone()))
-        } else {
-            let type_key = match type_tag.as_str() {
-                "strip_prefix" => "stripPrefix",
-                "basic_auth" => "basicAuth",
-                "rate_limit" => "rateLimit",
-                "ip_allow_list" => "ipAllowList",
-                "redirect" => "redirectScheme",
-                "headers" => "headers",
-                other => other,
-            };
-            let mut wrapper = serde_yaml::Mapping::new();
-            wrapper.insert(
-                serde_yaml::Value::String(type_key.to_owned()),
-                serde_yaml::Value::Mapping(camel_case_keys(params)),
-            );
-            serde_yaml::Value::Mapping(wrapper)
-        };
-        http.insert(name, rewritten);
-    }
-
-    serde_yaml::to_string(&value)
-}
-
-/// Rewrite a TLS mapping to the file-provider key shape (drop `enabled`,
-/// `cert_resolver` -> `certResolver`). Mirrors proxy_sync.rs (defer #4).
-fn camel_case_tls(tls: &serde_yaml::Mapping) -> serde_yaml::Mapping {
-    let mut out = serde_yaml::Mapping::new();
-    for (k, v) in tls {
-        let key = k.as_str().map_or_default(str::to_owned);
-        match key.as_str() {
-            "enabled" => {}
-            "cert_resolver" => {
-                out.insert(serde_yaml::Value::String("certResolver".to_owned()), v.clone());
-            }
-            other => {
-                out.insert(serde_yaml::Value::String(other.to_owned()), v.clone());
-            }
-        }
-    }
-    out
-}
-
-/// CamelCase known snake_case param keys inside a middleware body
-/// (`custom_response_headers` -> `customResponseHeaders`,
-/// `source_range` -> `sourceRange`). Mirrors proxy_sync.rs (defer #4).
-fn camel_case_keys(mapping: serde_yaml::Mapping) -> serde_yaml::Mapping {
-    let mut out = serde_yaml::Mapping::new();
-    for (k, v) in mapping {
-        let key = k.as_str().map_or_default(str::to_owned);
-        let renamed = match key.as_str() {
-            "custom_response_headers" => "customResponseHeaders".to_owned(),
-            "source_range" => "sourceRange".to_owned(),
-            other => other.to_owned(),
-        };
-        out.insert(serde_yaml::Value::String(renamed), v);
-    }
-    out
-}
-
 // ---------------------------------------------------------------------------
 // Compose deployment via Docker CLI
 // ---------------------------------------------------------------------------
@@ -6021,7 +5709,9 @@ async fn sync_dir_to_remote(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use oxploy_domain::traefik::{TraefikDynamicConfig, TraefikHttpConfig, TraefikRouter};
     use oxploy_domain::types::BuildType;
+    use oxploy_traefik::routes::to_file_provider_yaml;
 
     /// Helper to build a minimal `DeployJob` for testing.
     /// Note: `repository` stores just the repo name (without owner), since

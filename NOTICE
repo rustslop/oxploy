@@ -80,3 +80,13 @@ app/Jobs/CheckTraefikVersionJob.php and
 app/Jobs/CheckTraefikVersionForServerJob.php), Copyright Coolify Contributors,
 licensed under the Apache License, Version 2.0. No code was taken; the
 behaviour was read and rebuilt.
+
+The DNS pre-check of a domain (core/crates/oxploy-domain/src/dns_check.rs and
+core/crates/oxploy-jobs/src/dns_check.rs) follows the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Actions/Shared/CheckDomainDns.php,
+app/Jobs/CheckDomainDnsJob.php and app/Services/Dns/ServerDnsAddresses.php: a
+host is resolved and its addresses compared with the server's, a name given as
+the server's address is resolved first, and the record to add names the type
+of the server's address), Copyright Coolify Contributors, licensed under the
+Apache License, Version 2.0. No code was taken; the behaviour was read and
+rebuilt.

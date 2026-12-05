@@ -17,6 +17,7 @@ pub mod db_import;
 pub mod dependencies;
 pub mod deploy;
 mod deploy_hooks;
+pub mod dns_check;
 pub mod job;
 pub mod monitoring;
 pub mod preset;

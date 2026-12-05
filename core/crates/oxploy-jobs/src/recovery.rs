@@ -39,11 +39,13 @@
 //! [`remove_staged_imports`] runs in the same sweep, for the same reason: the
 //! dump an import staged under the data directory goes once the jobs that
 //! name it have all ended, so a dump of up to 10 GiB does not stay because its
-//! import was cancelled from the queue or lost its worker (DBS-037).
+//! import was cancelled from the queue or lost its worker (DBS-037). A dump
+//! that no job names goes once it has gone an hour without being written to:
+//! that is an upload whose request died before its job was queued (DBS-040).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use oxploy_infra::db::entities::enums::{DeploymentStatus, JobKind, JobStatus};
 use oxploy_infra::db::entities::{deployment, job};
@@ -69,6 +71,16 @@ pub const STALE_AFTER: Duration = Duration::from_secs(3 * queue::HEARTBEAT_INTER
 
 /// How often the sweeper looks for the jobs of dead workers.
 pub const SWEEP_INTERVAL: Duration = queue::HEARTBEAT_INTERVAL;
+
+/// How long a staged dump that no job names must go without being written to
+/// for the request that staged it to count as gone (DBS-040): an hour.
+///
+/// Nothing writes to such a file but the request that streams the upload, and
+/// that request is gone for good when the server stopped under it or let go
+/// of it. An hour, so that an upload whose connection stalls and comes back
+/// still finds its file: a shorter wait would take it from under a request
+/// that is only slow to be sent the rest of its dump.
+pub const STAGED_STALE_AFTER: Duration = Duration::from_hours(1);
 
 /// The reason written on a job when its worker is found gone.
 const INTERRUPTED: &str = "interrupted: the worker that ran it stopped";
@@ -231,7 +243,7 @@ pub async fn recover_stale(db: &DatabaseConnection) -> Result<Recovered, QueueEr
 }
 
 /// Look for the jobs of dead workers once, remove what the deploys no worker
-/// runs left under the temp dir and the dumps of the imports that ended, and
+/// runs left under the temp dir and the staged dumps nothing will read, and
 /// tell of the backups and the restores that failed.
 ///
 /// `data_dir` is the data directory of this server, under which an import
@@ -251,7 +263,7 @@ pub async fn sweep(db: &DatabaseConnection, data_dir: &str) -> Result<Recovered,
         error!(error = %e, "what the deploys no worker runs left under the temp dir could not be looked for; it is looked for again");
     }
     if let Err(e) = remove_staged_imports(db, data_dir).await {
-        error!(error = %e, "the staged dumps of the imports that ended could not be looked for; they are looked for again");
+        error!(error = %e, "the staged dumps that nothing will read could not be looked for; they are looked for again");
     }
     crate::transfer::recover_interrupted_transfers(db, &recovered.failed).await;
     // After recovery, so that the job of a worker that has just gone stale
@@ -327,7 +339,7 @@ pub async fn remove_unheld_clones(db: &DatabaseConnection) -> Result<(), QueueEr
     Ok(())
 }
 
-/// Remove the staged dumps of the imports that will never read them (DBS-037).
+/// Remove the staged dumps that will never be read (DBS-037, DBS-040).
 ///
 /// A route stages the upload of an import as a file under `imports/` of the
 /// data directory, and the job removes it once it has run, however the import
@@ -340,10 +352,17 @@ pub async fn remove_unheld_clones(db: &DatabaseConnection) -> Result<(), QueueEr
 /// has ended: `done`, `failed` or `cancelled`, which
 /// [`queue::is_legal_transition`] never leaves.
 ///
-/// A file whose job is queued, held or interrupted is left for that job. So
-/// is a file that no job names: that is an upload on its way in, whose job is
-/// not on the queue yet. Nothing is read from the database while the
-/// directory holds no file.
+/// A file whose job is queued, held or interrupted is left for that job. A
+/// file that no job names is an upload on its way in, whose job is not on the
+/// queue yet, or the dump of a request that died before it queued its job:
+/// the server stopped under the upload or in the moment between the two, or
+/// let go of the request. The two look the same, and only the time tells
+/// them apart (DBS-040). Nothing writes to the file but the request that
+/// streams it, so the file goes once it has gone [`STAGED_STALE_AFTER`]
+/// without a write. A request that streams, or one that paused for less than
+/// that, keeps its file; one that is gone never comes back for it.
+///
+/// Nothing is read from the database while the directory holds no file.
 ///
 /// No lock is taken on the rows. A job that ended is never reopened, and a
 /// worker that still reads its file holds it open, which a removal does not
@@ -352,7 +371,8 @@ pub async fn remove_unheld_clones(db: &DatabaseConnection) -> Result<(), QueueEr
 /// # Errors
 ///
 /// Returns [`QueueError::Database`] if the read fails. A directory that
-/// cannot be read is logged, and nothing is removed.
+/// cannot be read is logged, and nothing is removed. A file no job names
+/// whose time of last write cannot be read is logged, and left.
 #[instrument(skip_all)]
 pub async fn remove_staged_imports(
     db: &DatabaseConnection,
@@ -367,7 +387,7 @@ pub async fn remove_staged_imports(
     {
         Ok(dir) => dir,
         Err(e) => {
-            warn!(error = %e, "the imports directory could not be named, so the dumps of the imports that ended were not looked for");
+            warn!(error = %e, "the imports directory could not be named, so the staged dumps that nothing will read were not looked for");
             return Ok(());
         }
     };
@@ -399,24 +419,54 @@ pub async fn remove_staged_imports(
     }
     for path in staged {
         let named = path.display().to_string();
-        let unread_again = readers
-            .get(&named)
-            .is_some_and(|statuses| statuses.iter().all(|status| queue::is_final(*status)));
+        let unread_again = match readers.get(&named) {
+            Some(statuses) => statuses.iter().all(|status| queue::is_final(*status)),
+            // No job names it, so only the time tells an upload on its way in
+            // from one whose request died (DBS-040).
+            None => last_written_ago(&path).await.is_some_and(|ago| ago >= STAGED_STALE_AFTER),
+        };
         if !unread_again {
             continue;
         }
+        let whose = if readers.contains_key(&named) {
+            "an import that will not read it"
+        } else {
+            "an upload whose request died before its job was queued"
+        };
         match tokio::fs::remove_file(&path).await {
             Ok(()) => {
-                info!(path = %named, "the staged dump of an import that will not read it was removed");
+                info!(path = %named, "the staged dump of {whose} was removed");
             }
-            // Gone since the directory was read: its job removed it.
+            // Gone since the directory was read: its job or its request removed it.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                warn!(path = %named, error = %e, "the staged dump of an import that ended could not be removed; it is removed at the next look");
+                warn!(path = %named, error = %e, "a staged dump that nothing will read could not be removed; it is removed at the next look");
             }
         }
     }
     Ok(())
+}
+
+/// How long ago the file at `path` was last written to.
+///
+/// `None` when that cannot be said, which leaves the file where it is: it is
+/// gone since the directory was read, or its time of last write could not be
+/// read, which is logged. A file dated later than now, because the clock was
+/// put back, counts as written to a moment ago.
+async fn last_written_ago(path: &Path) -> Option<Duration> {
+    let modified = match tokio::fs::metadata(path).await.and_then(|metadata| metadata.modified()) {
+        Ok(modified) => modified,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            warn!(
+                path = %path.display(),
+                error = %e,
+                "the time a staged dump that no job names was last written to could not be read; it is left, and looked at again"
+            );
+            return None;
+        }
+    };
+    Some(SystemTime::now().duration_since(modified).unwrap_or_default())
 }
 
 /// The files under the imports directory `dir`. Only plain files count: a

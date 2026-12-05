@@ -262,7 +262,7 @@ async fn import(
             if held == 1 { "thing" } else { "things" }
         ))
         .await;
-        drop_what_it_holds(docker, engine, &container, &database, log).await?;
+        drop_what_it_holds(docker, engine, &container, &database, &[], log).await?;
     }
 
     let reader: Box<dyn AsyncRead + Unpin + Send> = match &job.source {
@@ -337,7 +337,7 @@ fn database_of(engine: Engine, item: &DatabaseRecord) -> JobResult<String> {
 
 /// Whether a name is plain: it starts with a letter or a digit, and holds letters, digits, a
 /// dot, an underscore or a dash and nothing else.
-fn is_plain(name: &str) -> bool {
+pub(crate) fn is_plain(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|first| first.is_ascii_alphanumeric())
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
@@ -484,12 +484,14 @@ fn parse_count(output: &ExecOutput, engine: Engine) -> JobResult<u64> {
 /// of these two engines take on standard input cannot replace anything in it.
 ///
 /// PostgreSQL, MySQL, MariaDB and MongoDB are left to their tools, which drop what a dump names
-/// before they make it again.
-async fn drop_what_it_holds(
+/// before they make it again. `env` is the environment of the ClickHouse client, which reads its
+/// user and password from it (P08.S07).
+pub(crate) async fn drop_what_it_holds(
     docker: &DockerClient,
     engine: Engine,
     container: &str,
     database: &str,
+    env: &[(&str, &str)],
     log: &Log<'_>,
 ) -> JobResult<()> {
     let statements = match engine {
@@ -525,7 +527,7 @@ async fn drop_what_it_holds(
                         "--query",
                         &format!("SELECT name FROM system.tables WHERE database = '{database}'"),
                     ],
-                    &[],
+                    env,
                 )
                 .await
                 .map_err(|e| {
@@ -578,7 +580,7 @@ async fn drop_what_it_holds(
             }
             _ => {
                 let dropped = docker
-                    .exec_output(container, &["clickhouse-client", "--query", statement], &[])
+                    .exec_output(container, &["clickhouse-client", "--query", statement], env)
                     .await
                     .map_err(|e| {
                         JobError::RestoreFailed(format!("clickhouse-client could not run: {e}"))
@@ -784,7 +786,10 @@ async fn import_clickhouse(
 }
 
 /// The first `len` bytes of `reader`, however few it holds.
-async fn peek(reader: &mut (impl AsyncRead + Unpin), len: usize) -> std::io::Result<Vec<u8>> {
+pub(crate) async fn peek(
+    reader: &mut (impl AsyncRead + Unpin),
+    len: usize,
+) -> std::io::Result<Vec<u8>> {
     let mut head = vec![0u8; len];
     let mut filled = 0;
     while filled < len {
@@ -870,8 +875,8 @@ fn locked(buffer: &Mutex<LogBuffer>) -> MutexGuard<'_, LogBuffer> {
 }
 
 /// The log of the import's deployment, which is read while the job runs.
-struct Log<'a> {
-    path: &'a str,
+pub(crate) struct Log<'a> {
+    pub(crate) path: &'a str,
 }
 
 impl Log<'_> {

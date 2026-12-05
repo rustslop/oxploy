@@ -1235,11 +1235,11 @@ async fn dump_described_to_s3(
 }
 
 /// The directory ClickHouse's `BACKUP ... TO File(...)` writes into.
-const CLICKHOUSE_BACKUP_DIR: &str = "/var/lib/clickhouse/backups";
+pub(crate) const CLICKHOUSE_BACKUP_DIR: &str = "/var/lib/clickhouse/backups";
 
 /// Whether `name` can go into a ClickHouse statement unquoted: letters, digits, a dot, an
 /// underscore or a dash, nothing else.
-fn is_plain_name(name: &str) -> bool {
+pub(crate) fn is_plain_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()

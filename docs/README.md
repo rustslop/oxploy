@@ -23,11 +23,11 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 591 | 170 | 181 | 240 | 29% |
+| **All reference features** | 591 | 170 | 183 | 238 | 29% |
 | Dokploy | 304 | 168 | 94 | 42 | 55% |
 | Coolify | 334 | 118 | 118 | 98 | 35% |
 | Komodo | 79 | 27 | 21 | 31 | 34% |
-| Pier | 107 | 56 | 16 | 35 | 52% |
+| Pier | 107 | 56 | 18 | 33 | 52% |
 | Temps | 128 | 34 | 16 | 78 | 27% |
 | Ployer | 38 | 20 | 6 | 12 | 53% |
 | Oxploy engineering (O) | 166 | 71 | 76 | 19 | 43% |
@@ -46,7 +46,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P05 | [Applications and builds](plans/05-applications.md) | 22 | 76 | 29 | 42 | 5 | 38% | 74 | P00, P01, P02, P03, P04, P10 |
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 16 | 40 | 0 | 29% | 43 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 20 | 47 | 12 | 32 | 3 | 26% | 63 | P00, P01, P02, P03, P04, P09 |
-| P08 | [Backups and restore](plans/08-backups.md) | 10 | 28 | 8 | 8 | 12 | 29% | 31 | P00, P01, P02, P03, P07, P13 |
+| P08 | [Backups and restore](plans/08-backups.md) | 10 | 28 | 8 | 10 | 10 | 29% | 31 | P00, P01, P02, P03, P07, P13 |
 | P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 12 | 49 | 18 | 3 | 28 | 37% | 52 | P00, P01, P02, P03, P04, P11, P13 |
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 5 | 21 | 7 | 5 | 9 | 33% | 9 | P00, P01 |
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 13 | 55 | 19 | 3 | 33 | 35% | 67 | P00, P01, P02, P03, P13 |

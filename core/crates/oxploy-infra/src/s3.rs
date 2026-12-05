@@ -71,6 +71,49 @@ pub enum S3Error {
     /// read: not a list of the flags it reads.
     #[error("the destination's additional_flags cannot be read: {0}")]
     UnreadableFlag(String),
+
+    /// A Bunny Storage destination has no endpoint of its own and names a
+    /// region where Bunny has no S3 endpoint.
+    #[error("Bunny Storage has no S3 endpoint in the region '{region}'")]
+    UnknownBunnyRegion { region: String },
+}
+
+/// A `provider` a destination names that the S3 client builds itself for.
+///
+/// The `provider` of a destination is a label the client does not read: the
+/// endpoint and the region say where a destination is. A name in here is the
+/// exception, for a store whose S3 service needs a client set up its own way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    /// Bunny Storage, through its S3-compatible API. The access key is the
+    /// name of the storage zone and the secret key its password.
+    Bunny,
+}
+
+impl Provider {
+    /// The regions of Bunny Storage that have an S3 endpoint, as its dashboard
+    /// writes them: Frankfurt, New York, Singapore, London, Stockholm, Los
+    /// Angeles, Johannesburg and Sydney.
+    pub const BUNNY_REGIONS: [&'static str; 8] = ["de", "ny", "sg", "uk", "se", "la", "jh", "syd"];
+
+    /// The provider `name` names, when the client builds its client itself.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "bunny" => Some(Self::Bunny),
+            _ => None,
+        }
+    }
+
+    /// The S3 endpoint of Bunny Storage in `region`, `https://de-s3.storage.bunnycdn.com`, or
+    /// `None` where Bunny has none.
+    #[must_use]
+    pub fn bunny_endpoint(region: &str) -> Option<String> {
+        let region = region.trim().to_ascii_lowercase();
+        Self::BUNNY_REGIONS
+            .contains(&region.as_str())
+            .then(|| format!("https://{region}-s3.storage.bunnycdn.com"))
+    }
 }
 
 /// A flag a destination keeps in `additional_flags`.
@@ -373,19 +416,42 @@ impl S3Service {
     ///
     /// # Errors
     ///
+    /// A destination whose `provider` is Bunny Storage ([`Provider::Bunny`]) is
+    /// reached at the S3 endpoint of its region when it keeps no endpoint, with
+    /// the bucket as a path of the URL and no checksum beyond what the
+    /// operation requires, whatever flags it keeps.
+    ///
     /// Returns [`S3Error::UnreadableFlag`] when `additional_flags` is not a
-    /// list of the flags the client reads, and what [`Self::new`] returns.
+    /// list of the flags the client reads, [`S3Error::UnknownBunnyRegion`] for
+    /// a Bunny Storage destination in a region without an S3 endpoint, and what
+    /// [`Self::new`] returns.
     #[instrument(skip(destination, access_key, secret_key), fields(bucket = %destination.bucket, region))]
     pub async fn for_destination(
         destination: &crate::db::entities::destination::Model,
         access_key: &str,
         secret_key: &str,
     ) -> Result<Self, S3Error> {
-        let flags = AdditionalFlag::read_stored(destination.additional_flags.as_ref())
+        let mut flags = AdditionalFlag::read_stored(destination.additional_flags.as_ref())
             .map_err(S3Error::UnreadableFlag)?;
-        let endpoint = (!destination.endpoint.is_empty()).then_some(destination.endpoint.as_str());
+        let is_bunny =
+            destination.provider.as_deref().and_then(Provider::from_name) == Some(Provider::Bunny);
+        let endpoint = if !destination.endpoint.is_empty() {
+            destination.endpoint.clone()
+        } else if is_bunny {
+            Provider::bunny_endpoint(&destination.region)
+                .ok_or_else(|| S3Error::UnknownBunnyRegion { region: destination.region.clone() })?
+        } else {
+            String::new()
+        };
+        if is_bunny {
+            // Bunny serves the bucket as a path of the URL and has no use for
+            // the checksums the SDK adds by default, so both are set here and
+            // a flag the destination keeps cannot undo them.
+            flags.push(AdditionalFlag::ForcePathStyle);
+            flags.push(AdditionalFlag::ChecksumsWhenRequired);
+        }
         Self::with_flags(
-            endpoint,
+            (!endpoint.is_empty()).then_some(endpoint.as_str()),
             &destination.region,
             &destination.bucket,
             access_key,

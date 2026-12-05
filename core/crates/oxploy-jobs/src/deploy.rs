@@ -6573,6 +6573,7 @@ mod tests {
                 mysql_id: None,
                 postgres_id: None,
                 redis_id: None,
+                engine_database_id: None,
             }
         }
 

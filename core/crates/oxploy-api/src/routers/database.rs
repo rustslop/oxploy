@@ -28,7 +28,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_domain::service_dependency::{ServiceKind, ServiceRef};
 use oxploy_infra::databases::{
     DatabaseRecord, Engine, EngineActive, EngineStore, FILE_MAX_BYTES, IMPORT_MAX_BYTES,
-    InitScript, NewDatabase, check_init_scripts, parse_init_scripts,
+    InitScript, NewDatabase, PROBE_PASSWORD_FILE, check_init_scripts, parse_init_scripts,
 };
 use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
 use oxploy_infra::server::ServerContext;
@@ -45,8 +45,8 @@ pub(crate) fn resource_type(engine: Engine) -> ResourceType {
     }
 }
 
-/// The kind a dependency edge names the engine by. The eight engines on the shared path alone
-/// take no edges yet, so nothing is redeployed after them.
+/// The kind a dependency edge names the engine by. Valkey, PostGIS, TimescaleDB and RustFS
+/// (P07.S06) take no edges yet, so nothing is redeployed after them.
 fn service_kind(engine: Engine) -> Option<ServiceKind> {
     match engine {
         Engine::Postgres => Some(ServiceKind::Postgres),
@@ -55,14 +55,10 @@ fn service_kind(engine: Engine) -> Option<ServiceKind> {
         Engine::Mongo => Some(ServiceKind::Mongo),
         Engine::Redis => Some(ServiceKind::Redis),
         Engine::Libsql => Some(ServiceKind::Libsql),
-        Engine::Keydb
-        | Engine::Dragonfly
-        | Engine::Clickhouse
-        | Engine::Sqlite
-        | Engine::Valkey
-        | Engine::Postgis
-        | Engine::Timescaledb
-        | Engine::Rustfs => None,
+        Engine::Keydb | Engine::Dragonfly | Engine::Clickhouse | Engine::Sqlite => {
+            engine.transfer_kind()
+        }
+        Engine::Valkey | Engine::Postgis | Engine::Timescaledb | Engine::Rustfs => None,
     }
 }
 
@@ -1440,10 +1436,48 @@ async fn run_password_command(
     })
 }
 
+/// Write `password` into the running container where its health probe reads it, and say whether
+/// that took.
+///
+/// The line is shell builtins alone, so that it wants no program of the image, and the password
+/// comes in the environment of the exec: it is on no command line.
+async fn probe_password_written(ctx: &ServerContext, container: &str, password: &str) -> bool {
+    let line = format!("umask 077; printf '%s' \"$OXPLOY_PASSWORD\" > {PROBE_PASSWORD_FILE}");
+    match ctx
+        .docker()
+        .exec_output(container, &["sh", "-c", line.as_str()], &[("OXPLOY_PASSWORD", password)])
+        .await
+    {
+        Ok(output) if output.exit_code == 0 => true,
+        // What the exec printed is not logged: it can hold the password.
+        Ok(output) => {
+            tracing::warn!(
+                container,
+                exit_code = output.exit_code,
+                "the probe password file was not written in the container"
+            );
+            false
+        }
+        Err(error) => {
+            tracing::warn!(
+                container,
+                error = %error,
+                "the probe password file could not be written in the container"
+            );
+            false
+        }
+    }
+}
+
 /// `POST /{engine}/{id}/change-password`: change the application user's password.
 ///
 /// The change reaches the running server first and then the row. A change that fails in the
 /// server leaves the row as it was, so the row keeps describing the credentials the server has.
+///
+/// Where the engine's health probe logs in, the new password is also written into the container,
+/// to [`PROBE_PASSWORD_FILE`], which the probe reads before the environment a change cannot
+/// reach: the container stays healthy with no deploy (P07.S08). When that write fails the answer
+/// says so in `warning`, and a deploy brings the probe back in line.
 #[instrument(skip_all)]
 pub async fn change_password<S: EngineStore>(
     auth: AuthUser,
@@ -1460,6 +1494,8 @@ pub async fn change_password<S: EngineStore>(
             .map_err(|e| ApiError::Internal(e.to_string()))
     };
 
+    // Set when the server took the new password and the probe was not told of it.
+    let mut probe_stale = false;
     match password_change(engine) {
         PasswordChange::None => {
             return Err(ApiError::BadRequest(format!(
@@ -1491,6 +1527,11 @@ pub async fn change_password<S: EngineStore>(
                         engine = engine.slug(),
                         "password changed in the running container"
                     );
+                    // The server now refuses the password the probe reads from the environment.
+                    if engine.probe_reads_password() {
+                        probe_stale =
+                            !probe_password_written(&ctx, &container, &body.new_password).await;
+                    }
                 }
                 Ok(result) if best_effort => {
                     tracing::warn!(
@@ -1526,7 +1567,14 @@ pub async fn change_password<S: EngineStore>(
     S::edit(&state.db, &id, |row| row.set_password(encrypted))
         .await?
         .ok_or_else(|| missing::<S>(&id))?;
-    Ok(Json(serde_json::json!({"ok": true})))
+    let mut answer = serde_json::json!({ "ok": true });
+    if probe_stale {
+        answer["warning"] = serde_json::json!(
+            "the password changed in the server, but its health probe was not told and still \
+             reads the old one: the container reads unhealthy until the database is deployed"
+        );
+    }
+    Ok(Json(answer))
 }
 
 /// `POST /{engine}/{id}/rebuild`: remove the container and queue a deploy that makes it again.

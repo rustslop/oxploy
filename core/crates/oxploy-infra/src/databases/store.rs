@@ -14,6 +14,8 @@ use sea_orm::{
 
 use std::future::Future;
 
+use oxploy_domain::transfer::TransferResourceKind;
+
 use crate::db::entities::enums::{ApplicationStatus, SqldNode};
 use crate::db::entities::{engine_database, libsql, mariadb, mongo, mysql, postgres, redis};
 use crate::db::services::infra::{
@@ -638,6 +640,26 @@ shared_store!(PostgisStore, Postgis);
 shared_store!(TimescaledbStore, Timescaledb);
 shared_store!(RustfsStore, Rustfs);
 
+/// An engine a clone, a move between servers, a mount or a dependency edge can name (P07.S08).
+/// A handler mounted with a store that is not one fails to compile, so no check is left to a run.
+pub trait TransferableStore: EngineStore {
+    /// The kind that names a database of this engine.
+    const KIND: TransferResourceKind;
+}
+
+macro_rules! transferable {
+    ($store:ident, $kind:ident) => {
+        impl TransferableStore for $store {
+            const KIND: TransferResourceKind = TransferResourceKind::$kind;
+        }
+    };
+}
+
+transferable!(KeydbStore, Keydb);
+transferable!(DragonflyStore, Dragonfly);
+transferable!(ClickhouseStore, Clickhouse);
+transferable!(SqliteStore, Sqlite);
+
 /// Call one async method of the store of `engine` and wait for it.
 macro_rules! for_every_engine {
     ($engine:expr, $method:ident($($args:tt)*)) => {
@@ -658,6 +680,46 @@ macro_rules! for_every_engine {
             Engine::Rustfs => RustfsStore::$method($($args)*).await,
         }
     };
+}
+
+/// The row in `engine_database` of the database `id` that `engine` has there (P07.S08), with
+/// every column of its table, or `None` when no row of that engine has the id.
+pub async fn find_engine_database(
+    db: &DatabaseConnection,
+    engine: Engine,
+    id: &str,
+) -> Result<Option<engine_database::Model>, DbErr> {
+    use sea_orm::{ColumnTrait, QueryFilter};
+    engine_database::Entity::find_by_id(id)
+        .filter(engine_database::Column::Engine.eq(engine.slug()))
+        .one(db)
+        .await
+}
+
+/// [`find_engine_database`] for the engine a kind names, or `None` for a kind that names no
+/// engine of `engine_database`.
+pub async fn find_engine_database_of_kind(
+    db: &DatabaseConnection,
+    kind: TransferResourceKind,
+    id: &str,
+) -> Result<Option<engine_database::Model>, DbErr> {
+    match Engine::of_transfer_kind(kind) {
+        Some(engine) => find_engine_database(db, engine, id).await,
+        None => Ok(None),
+    }
+}
+
+/// [`find_database`] for the engine a kind names, or `None` for a kind that names no engine of
+/// `engine_database`.
+pub async fn find_database_of_kind(
+    db: &DatabaseConnection,
+    kind: TransferResourceKind,
+    id: &str,
+) -> Result<Option<DatabaseRecord>, DbErr> {
+    match Engine::of_transfer_kind(kind) {
+        Some(engine) => find_database(db, engine, id).await,
+        None => Ok(None),
+    }
 }
 
 /// The row of the database `id` of `engine`, whichever table it is in.

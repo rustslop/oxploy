@@ -10,6 +10,7 @@
 
 use oxploy_domain::service_dependency::{DependencyEdge, ServiceRef, dependents_in_order};
 use oxploy_domain::transfer::TransferResourceKind;
+use oxploy_infra::databases::{Engine, find_database};
 use oxploy_infra::db::entities::deployment;
 use oxploy_infra::db::entities::enums::{ApplicationStatus, DeploymentStatus, JobActor, JobKind};
 use oxploy_infra::db::entities::job;
@@ -191,9 +192,16 @@ pub async fn queue_dependent(
     match service.service_type {
         Kind::Application => queue_application(db, data_dir, service, rest, actor).await,
         Kind::Compose => queue_compose(db, data_dir, service, rest, actor).await,
-        Kind::Postgres | Kind::Mysql | Kind::Mariadb | Kind::Mongo | Kind::Redis | Kind::Libsql => {
-            queue_database(db, data_dir, service, rest, actor).await
-        }
+        Kind::Postgres
+        | Kind::Mysql
+        | Kind::Mariadb
+        | Kind::Mongo
+        | Kind::Redis
+        | Kind::Libsql
+        | Kind::Keydb
+        | Kind::Dragonfly
+        | Kind::Clickhouse
+        | Kind::Sqlite => queue_database(db, data_dir, service, rest, actor).await,
     }
 }
 
@@ -356,8 +364,12 @@ async fn database_row(
         TransferResourceKind::Libsql => {
             find_libsql_by_id(db, id).await?.map(|row| (row.app_name, row.server_id))
         }
-        // A cascade step never asks for these two: `queue_dependent` routes them.
-        TransferResourceKind::Application | TransferResourceKind::Compose => None,
+        // KeyDB, Dragonfly, ClickHouse and SQLite, in `engine_database` (P07.S08).
+        _ => {
+            let engine =
+                Engine::of_transfer_kind(kind).ok_or_else(|| missing(kind.as_str(), id))?;
+            find_database(db, engine, id).await?.map(|row| (row.app_name, row.server_id))
+        }
     })
 }
 

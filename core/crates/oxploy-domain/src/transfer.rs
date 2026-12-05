@@ -31,6 +31,14 @@ pub enum TransferResourceKind {
     Redis,
     /// Managed libSQL database.
     Libsql,
+    /// Managed KeyDB database (P07.S08).
+    Keydb,
+    /// Managed Dragonfly database (P07.S08).
+    Dragonfly,
+    /// Managed ClickHouse database (P07.S08).
+    Clickhouse,
+    /// Managed SQLite database (P07.S08).
+    Sqlite,
 }
 
 impl TransferResourceKind {
@@ -46,6 +54,10 @@ impl TransferResourceKind {
             Self::Mongo => "mongo",
             Self::Redis => "redis",
             Self::Libsql => "libsql",
+            Self::Keydb => "keydb",
+            Self::Dragonfly => "dragonfly",
+            Self::Clickhouse => "clickhouse",
+            Self::Sqlite => "sqlite",
         }
     }
 
@@ -65,8 +77,12 @@ impl TransferResourceKind {
             "mongo" => Ok(Self::Mongo),
             "redis" => Ok(Self::Redis),
             "libsql" => Ok(Self::Libsql),
+            "keydb" => Ok(Self::Keydb),
+            "dragonfly" => Ok(Self::Dragonfly),
+            "clickhouse" => Ok(Self::Clickhouse),
+            "sqlite" => Ok(Self::Sqlite),
             other => Err(DomainError::MissingConfig(format!(
-                "unknown resource_type '{other}' (expected one of application, compose, postgres, mysql, mariadb, mongo, redis, libsql)"
+                "unknown resource_type '{other}' (expected one of application, compose, postgres, mysql, mariadb, mongo, redis, libsql, keydb, dragonfly, clickhouse, sqlite)"
             ))),
         }
     }
@@ -76,8 +92,24 @@ impl TransferResourceKind {
     pub const fn is_database(self) -> bool {
         matches!(
             self,
-            Self::Postgres | Self::Mysql | Self::Mariadb | Self::Mongo | Self::Redis | Self::Libsql
+            Self::Postgres
+                | Self::Mysql
+                | Self::Mariadb
+                | Self::Mongo
+                | Self::Redis
+                | Self::Libsql
+                | Self::Keydb
+                | Self::Dragonfly
+                | Self::Clickhouse
+                | Self::Sqlite
         )
+    }
+
+    /// Whether a database of this kind has its row in the shared `engine_database` table, which
+    /// tells its engines apart by name, rather than in a table of its own (P07.S08).
+    #[must_use]
+    pub const fn is_in_engine_database(self) -> bool {
+        matches!(self, Self::Keydb | Self::Dragonfly | Self::Clickhouse | Self::Sqlite)
     }
 
     /// Default named Docker data volume bound by managed database containers

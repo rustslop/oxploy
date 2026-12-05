@@ -5,7 +5,8 @@
 //!
 //! Every [`POLL_INTERVAL`] the scheduler runs [`Reconciler::run_pass`]. The
 //! pass reads every application, compose, database and preview deployment
-//! once, groups them by the server they run on, and polls only the servers
+//! once, the engines whose rows are in `engine_database` included (P07.S08),
+//! groups them by the server they run on, and polls only the servers
 //! that have something. On a server it asks Docker what became of each
 //! resource's containers or Swarm tasks and, when that means something else
 //! than the status the row stores ([`is_status_change`]), writes the new
@@ -44,13 +45,14 @@ use oxploy_domain::RuntimeTarget;
 use oxploy_domain::status::{
     ContainerObservation, LiveStatus, aggregate_containers, aggregate_service, is_status_change,
 };
+use oxploy_infra::databases::Engine;
 use oxploy_infra::db::entities::enums::{
     ApplicationStatus, ComposeType, DeploymentStatus, JobKind, ServerStatus,
 };
 use oxploy_infra::db::entities::resource_status;
 use oxploy_infra::db::entities::{
-    application, compose, deployment, libsql, mariadb, mongo, mysql, postgres, preview_deployment,
-    redis, server,
+    application, compose, deployment, engine_database, libsql, mariadb, mongo, mysql, postgres,
+    preview_deployment, redis, server,
 };
 use oxploy_infra::db::services::core::find_application_servers;
 use oxploy_infra::docker::{DockerClient, swarm_service_name};
@@ -95,6 +97,9 @@ pub enum ResourceKind {
     Redis,
     /// A managed LibSQL.
     Libsql,
+    /// A managed database whose row is in `engine_database`, which are KeyDB, Dragonfly,
+    /// ClickHouse and SQLite (P07.S08) and the engines P07.S06 added to that table.
+    EngineDatabase(Engine),
     /// A preview deployment (RUN-038).
     PreviewDeployment,
 }
@@ -112,6 +117,7 @@ impl ResourceKind {
             Self::Mongo => "mongo",
             Self::Redis => "redis",
             Self::Libsql => "libsql",
+            Self::EngineDatabase(engine) => engine.slug(),
             Self::PreviewDeployment => "preview_deployment",
         }
     }
@@ -127,6 +133,7 @@ impl ResourceKind {
             Self::Mongo => "MongoDB",
             Self::Redis => "Redis",
             Self::Libsql => "LibSQL",
+            Self::EngineDatabase(engine) => engine.label(),
             Self::PreviewDeployment => "Preview deployment",
         }
     }
@@ -161,6 +168,8 @@ struct Row {
     server_id: Option<String>,
     /// Only a compose row has this column.
     compose_type: Option<ComposeType>,
+    /// Only a row of `engine_database` has this column: the engine's slug.
+    engine: Option<String>,
 }
 
 /// A resource id, which may be absent on a deployment row.
@@ -503,6 +512,29 @@ async fn load_resources(
     load!(mongo, MongoId, ApplicationStatus, Mongo);
     load!(redis, RedisId, ApplicationStatus, Redis);
     load!(libsql, LibsqlId, ApplicationStatus, Libsql);
+
+    // One table for several engines, so the kind comes from each row.
+    let shared: Vec<Row> = engine_database::Entity::find()
+        .select_only()
+        .columns([engine_database::Column::Name, engine_database::Column::AppName])
+        .column_as(engine_database::Column::EngineDatabaseId, "id")
+        .column_as(engine_database::Column::ApplicationStatus, "status")
+        .column_as(engine_database::Column::ServerId, "server_id")
+        .column_as(engine_database::Column::Engine, "engine")
+        .into_model::<Row>()
+        .all(db)
+        .await?;
+    for row in shared {
+        if let Some(engine) = row.engine.as_deref().and_then(Engine::parse) {
+            push(&mut by_server, row, ResourceKind::EngineDatabase(engine));
+        } else {
+            warn!(
+                engine = ?row.engine,
+                database_id = %row.id,
+                "status poll: a row of engine_database names no engine this build knows; skipped"
+            );
+        }
+    }
     Ok(by_server)
 }
 
@@ -832,6 +864,9 @@ async fn write_status(
         }
         ResourceKind::Libsql => {
             set!(libsql, LibsqlId, ApplicationStatus);
+        }
+        ResourceKind::EngineDatabase(_) => {
+            set!(engine_database, EngineDatabaseId, ApplicationStatus);
         }
         ResourceKind::PreviewDeployment => {
             set!(preview_deployment, PreviewDeploymentId, PreviewStatus);

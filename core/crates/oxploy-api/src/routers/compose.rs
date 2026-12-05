@@ -340,6 +340,8 @@ pub async fn create_compose(
     State(state): State<AppState>,
     Json(body): Json<CreateComposeRequest>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
     auth.require_permission(Action::Create, ResourceType::Compose)?;
     body.validate()?;
     // J-22 (run 6): the name doubles as `app_name` and later becomes a
@@ -394,13 +396,11 @@ pub async fn create_compose(
             })?
     };
 
-    // The source type is stored as the row is made: the row never exists as
-    // GitHub-backed while the request meant another source.
-    let source_type = body
-        .compose_source_type
-        .as_deref()
-        .and_then(parse_source_type)
-        .unwrap_or(oxploy_infra::db::entities::enums::SourceTypeCompose::Github);
+    let source_type = match body.compose_source_type.as_deref().and_then(parse_source_type) {
+        Some(named) => named,
+        None if body.compose_content.is_some() => SourceTypeCompose::Raw,
+        None => SourceTypeCompose::Github,
+    };
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),

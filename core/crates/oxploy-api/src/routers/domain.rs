@@ -114,6 +114,10 @@ pub struct CreateDomainRequest {
     pub enabled: bool,
     /// Preview deployment this domain belongs to.
     pub preview_deployment_id: Option<String>,
+    /// Whether the auth service of the application's server checks every
+    /// request (P09.S04).
+    #[serde(default)]
+    pub forward_auth_enabled: bool,
 }
 
 const fn default_true() -> bool {
@@ -325,10 +329,14 @@ pub async fn create_domain(
             body.custom_cert_resolver.as_deref(),
             body.custom_entrypoint.as_deref(),
             body.middlewares.len(),
-            false,
+            body.forward_auth_enabled,
         ),
     )
     .await?;
+    if body.forward_auth_enabled {
+        proxy_sync::require_forward_auth_deployed(&state.db, body.application_id.as_deref())
+            .await?;
+    }
 
     let domain_model = oxploy_infra::db::services::infra::create_domain(
         &state.db,
@@ -355,6 +363,7 @@ pub async fn create_domain(
     active.custom_cert_resolver = Set(body.custom_cert_resolver.filter(|r| !r.is_empty()));
     active.enabled = Set(body.enabled);
     active.preview_deployment_id = Set(body.preview_deployment_id);
+    active.forward_auth_enabled = Set(body.forward_auth_enabled);
     let domain = active.update(&state.db).await?;
 
     if let Some(app_id) = &domain.application_id {
@@ -429,6 +438,10 @@ pub async fn update_domain(
         ),
     )
     .await?;
+    if body.forward_auth_enabled.unwrap_or(existing.forward_auth_enabled) {
+        proxy_sync::require_forward_auth_deployed(&state.db, existing.application_id.as_deref())
+            .await?;
+    }
 
     let mut active: oxploy_infra::db::entities::domain::ActiveModel = existing.clone().into();
     if let Some(host) = body.host {

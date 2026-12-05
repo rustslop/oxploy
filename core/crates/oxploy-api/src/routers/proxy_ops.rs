@@ -66,7 +66,7 @@ const PANEL_PORT_FILE: &str = "panel-port.env";
 
 /// `None` for the local host (`local`, or empty), `Some(id)` once the server
 /// is known to exist.
-async fn server_ref(state: &AppState, id: &str) -> Result<Option<String>, ApiError> {
+pub(crate) async fn server_ref(state: &AppState, id: &str) -> Result<Option<String>, ApiError> {
     if oxploy_infra::server::is_local_server_id(Some(id)) {
         return Ok(None);
     }

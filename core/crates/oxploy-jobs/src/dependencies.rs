@@ -201,7 +201,11 @@ pub async fn queue_dependent(
         | Kind::Keydb
         | Kind::Dragonfly
         | Kind::Clickhouse
-        | Kind::Sqlite => queue_database(db, data_dir, service, rest, actor).await,
+        | Kind::Sqlite
+        | Kind::Valkey
+        | Kind::Postgis
+        | Kind::Timescaledb
+        | Kind::Rustfs => queue_database(db, data_dir, service, rest, actor).await,
     }
 }
 
@@ -364,7 +368,7 @@ async fn database_row(
         TransferResourceKind::Libsql => {
             find_libsql_by_id(db, id).await?.map(|row| (row.app_name, row.server_id))
         }
-        // KeyDB, Dragonfly, ClickHouse and SQLite, in `engine_database` (P07.S08).
+        // The eight engines in `engine_database` (P07.S08, P07.S11).
         _ => {
             let engine =
                 Engine::of_transfer_kind(kind).ok_or_else(|| missing(kind.as_str(), id))?;

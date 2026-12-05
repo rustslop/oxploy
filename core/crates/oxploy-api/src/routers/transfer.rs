@@ -1,8 +1,9 @@
 //! Resource clone and cross-server move endpoints (P05.S09: APP-005, APP-006, DBS-024).
 //!
 //! Covers applications, compose stacks, and the managed database engines: the six that
-//! have a table of their own (PostgreSQL, MySQL, MariaDB, MongoDB, Redis, LibSQL) and KeyDB,
-//! Dragonfly, ClickHouse and SQLite, whose rows are in `engine_database` (P07.S08).
+//! have a table of their own (PostgreSQL, MySQL, MariaDB, MongoDB, Redis, LibSQL) and the eight
+//! whose rows are in `engine_database` (P07.S08, P07.S11): KeyDB, Dragonfly, ClickHouse, SQLite,
+//! Valkey, PostGIS, TimescaleDB and RustFS.
 //!
 //! - **Clone** copies config, environment, mounts (with non-colliding volume
 //!   names), middleware/patches, and optionally volume data (`copy_volume_data`);
@@ -80,7 +81,11 @@ const fn resource_type_of(kind: TransferResourceKind) -> ResourceType {
         | TransferResourceKind::Keydb
         | TransferResourceKind::Dragonfly
         | TransferResourceKind::Clickhouse
-        | TransferResourceKind::Sqlite => ResourceType::Database,
+        | TransferResourceKind::Sqlite
+        | TransferResourceKind::Valkey
+        | TransferResourceKind::Postgis
+        | TransferResourceKind::Timescaledb
+        | TransferResourceKind::Rustfs => ResourceType::Database,
     }
 }
 
@@ -94,11 +99,15 @@ const fn to_service_type(kind: TransferResourceKind) -> ServiceType {
         TransferResourceKind::Mongo => ServiceType::Mongo,
         TransferResourceKind::Redis => ServiceType::Redis,
         TransferResourceKind::Libsql => ServiceType::Libsql,
-        // The row names its engine, so one service type serves the four.
+        // The row names its engine, so one service type serves the eight.
         TransferResourceKind::Keydb
         | TransferResourceKind::Dragonfly
         | TransferResourceKind::Clickhouse
-        | TransferResourceKind::Sqlite => ServiceType::EngineDatabase,
+        | TransferResourceKind::Sqlite
+        | TransferResourceKind::Valkey
+        | TransferResourceKind::Postgis
+        | TransferResourceKind::Timescaledb
+        | TransferResourceKind::Rustfs => ServiceType::EngineDatabase,
     }
 }
 
@@ -412,7 +421,8 @@ pub async fn clone_libsql(
     .await
 }
 
-/// `POST /{engine}/{id}/clone` for an engine whose rows are in `engine_database` (P07.S08).
+/// `POST /{engine}/{id}/clone` for an engine whose rows are in `engine_database` (P07.S08,
+/// P07.S11).
 #[instrument(skip_all)]
 pub async fn clone_engine_database<S: TransferableStore>(
     auth: AuthUser,
@@ -423,7 +433,8 @@ pub async fn clone_engine_database<S: TransferableStore>(
     clone_resource_impl(&auth, &state, S::KIND, &id, body.map_or_default(|Json(b)| b)).await
 }
 
-/// `POST /{engine}/{id}/move-server` for an engine whose rows are in `engine_database` (P07.S08).
+/// `POST /{engine}/{id}/move-server` for an engine whose rows are in `engine_database` (P07.S08,
+/// P07.S11).
 #[instrument(skip_all)]
 pub async fn move_engine_database_server<S: TransferableStore>(
     auth: AuthUser,
@@ -1285,8 +1296,9 @@ async fn load_source_basics(
             let r = find_libsql_by_id(db, id).await?.ok_or_else(nf)?;
             Ok((r.server_id, r.name, r.app_name, r.environment_id, r.replicas))
         }
-        // KeyDB, Dragonfly, ClickHouse and SQLite, in `engine_database` (P07.S08). The table has
-        // no replicas column: a database is one container.
+        // The eight engines in `engine_database` (P07.S08, P07.S11): KeyDB, Dragonfly, ClickHouse,
+        // SQLite, Valkey, PostGIS, TimescaleDB and RustFS. The table has no replicas column: a
+        // database is one container.
         _ => {
             let r = find_engine_database_of_kind(db, kind, id).await?.ok_or_else(nf)?;
             Ok((r.server_id, r.name, r.app_name, r.environment_id, 1))

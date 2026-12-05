@@ -47,8 +47,8 @@ pub(crate) fn resource_type(engine: Engine) -> ResourceType {
     }
 }
 
-/// The kind a dependency edge names the engine by. Valkey, PostGIS, TimescaleDB and RustFS
-/// (P07.S06) take no edges yet, so nothing is redeployed after them.
+/// The kind a dependency edge names the engine by, which every engine has since P07.S11, so
+/// what depends on a database is redeployed once it is healthy.
 fn service_kind(engine: Engine) -> Option<ServiceKind> {
     match engine {
         Engine::Postgres => Some(ServiceKind::Postgres),
@@ -57,10 +57,14 @@ fn service_kind(engine: Engine) -> Option<ServiceKind> {
         Engine::Mongo => Some(ServiceKind::Mongo),
         Engine::Redis => Some(ServiceKind::Redis),
         Engine::Libsql => Some(ServiceKind::Libsql),
-        Engine::Keydb | Engine::Dragonfly | Engine::Clickhouse | Engine::Sqlite => {
-            engine.transfer_kind()
-        }
-        Engine::Valkey | Engine::Postgis | Engine::Timescaledb | Engine::Rustfs => None,
+        Engine::Keydb
+        | Engine::Dragonfly
+        | Engine::Clickhouse
+        | Engine::Sqlite
+        | Engine::Valkey
+        | Engine::Postgis
+        | Engine::Timescaledb
+        | Engine::Rustfs => engine.transfer_kind(),
     }
 }
 

@@ -113,7 +113,8 @@ async fn locate(db: &DatabaseConnection, service: &ServiceRef) -> Result<Located
             let row = find_libsql_by_id(db, id).await?.ok_or_else(not_found)?;
             (row.app_name, row.environment_id)
         }
-        // KeyDB, Dragonfly, ClickHouse and SQLite, whose rows are in `engine_database` (P07.S08).
+        // The eight engines whose rows are in `engine_database` (P07.S08, P07.S11): the kind
+        // says which one the row has to name.
         _ => {
             let kind = service.service_type;
             let engine = Engine::of_transfer_kind(kind)

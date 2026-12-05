@@ -685,8 +685,9 @@ pub enum ServiceType {
     Compose,
     #[sea_orm(string_value = "libsql")]
     Libsql,
-    /// A database whose row is in `engine_database`: KeyDB, Dragonfly, ClickHouse or SQLite, told
-    /// apart by its row, which names its engine (P07.S08).
+    /// A database whose row is in `engine_database`: KeyDB, Dragonfly, ClickHouse, SQLite,
+    /// Valkey, PostGIS, TimescaleDB and RustFS, told apart by its row, which names its engine
+    /// (P07.S08, P07.S11).
     #[sea_orm(string_value = "engine_database")]
     EngineDatabase,
 }

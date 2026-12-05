@@ -534,13 +534,17 @@ impl Engine {
     }
 
     /// The kind a clone, a move between servers, a mount or a dependency edge names a database of
-    /// this engine by (P07.S08), or `None` where nothing of those can name it.
+    /// this engine by (P07.S08, P07.S11), or `None` where nothing of those can name it.
     pub const fn transfer_kind(self) -> Option<TransferResourceKind> {
         match self {
             Self::Keydb => Some(TransferResourceKind::Keydb),
             Self::Dragonfly => Some(TransferResourceKind::Dragonfly),
             Self::Clickhouse => Some(TransferResourceKind::Clickhouse),
             Self::Sqlite => Some(TransferResourceKind::Sqlite),
+            Self::Valkey => Some(TransferResourceKind::Valkey),
+            Self::Postgis => Some(TransferResourceKind::Postgis),
+            Self::Timescaledb => Some(TransferResourceKind::Timescaledb),
+            Self::Rustfs => Some(TransferResourceKind::Rustfs),
             _ => None,
         }
     }
@@ -553,6 +557,10 @@ impl Engine {
             TransferResourceKind::Dragonfly => Some(Self::Dragonfly),
             TransferResourceKind::Clickhouse => Some(Self::Clickhouse),
             TransferResourceKind::Sqlite => Some(Self::Sqlite),
+            TransferResourceKind::Valkey => Some(Self::Valkey),
+            TransferResourceKind::Postgis => Some(Self::Postgis),
+            TransferResourceKind::Timescaledb => Some(Self::Timescaledb),
+            TransferResourceKind::Rustfs => Some(Self::Rustfs),
             _ => None,
         }
     }

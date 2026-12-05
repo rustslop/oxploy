@@ -952,8 +952,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(preview_deployment::delete_preview_deployment),
         )
         // Databases: one router for every engine (P07.S02), mounted under the engine's name.
-        // Clone and move-between-servers are mounted for the ten engines a transfer can carry:
-        // the six with a table of their own, and four whose rows are in `engine_database`.
+        // Clone and move-between-servers are mounted for the fourteen engines a transfer can
+        // carry: the six with a table of their own, and eight whose rows are in `engine_database`.
         .nest("/postgres", database::routes::<PostgresStore>())
         .route("/postgres/{id}/clone", post(transfer::clone_postgres))
         .route("/postgres/{id}/move-server", post(transfer::move_postgres_server))
@@ -994,9 +994,29 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             post(transfer::move_engine_database_server::<SqliteStore>),
         )
         .nest("/valkey", database::routes::<ValkeyStore>())
+        .route("/valkey/{id}/clone", post(transfer::clone_engine_database::<ValkeyStore>))
+        .route(
+            "/valkey/{id}/move-server",
+            post(transfer::move_engine_database_server::<ValkeyStore>),
+        )
         .nest("/postgis", database::routes::<PostgisStore>())
+        .route("/postgis/{id}/clone", post(transfer::clone_engine_database::<PostgisStore>))
+        .route(
+            "/postgis/{id}/move-server",
+            post(transfer::move_engine_database_server::<PostgisStore>),
+        )
         .nest("/timescaledb", database::routes::<TimescaledbStore>())
+        .route("/timescaledb/{id}/clone", post(transfer::clone_engine_database::<TimescaledbStore>))
+        .route(
+            "/timescaledb/{id}/move-server",
+            post(transfer::move_engine_database_server::<TimescaledbStore>),
+        )
         .nest("/rustfs", database::routes::<RustfsStore>())
+        .route("/rustfs/{id}/clone", post(transfer::clone_engine_database::<RustfsStore>))
+        .route(
+            "/rustfs/{id}/move-server",
+            post(transfer::move_engine_database_server::<RustfsStore>),
+        )
         // Resource transfers (clone and move between servers — P05.S09)
         .route("/transfers", get(transfer::list_transfers))
         .route("/transfers/clone", post(transfer::clone_resource))

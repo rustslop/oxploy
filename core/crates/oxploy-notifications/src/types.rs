@@ -92,6 +92,10 @@ pub enum NotificationEvent {
     /// The proxy of a server runs an older version than the recommended one
     /// (PRX-011, emitted by the daily proxy version check).
     ProxyOutdated,
+    /// The proxy of a server stopped answering and the watchdog restarted it,
+    /// or Docker restarted it on its own (PRX-019, emitted by the proxy
+    /// watchdog).
+    ProxyDown,
 }
 
 impl NotificationEvent {
@@ -111,6 +115,7 @@ impl NotificationEvent {
             Self::RestartLimitReached => "Restart Limit",
             Self::ImageUpdateAvailable => "Image Update",
             Self::ProxyOutdated => "Proxy Outdated",
+            Self::ProxyDown => "Proxy Down",
         }
     }
 
@@ -130,6 +135,7 @@ impl NotificationEvent {
             Self::RestartLimitReached => "restart_limit_reached",
             Self::ImageUpdateAvailable => "image_update_available",
             Self::ProxyOutdated => "proxy_outdated",
+            Self::ProxyDown => "proxy_down",
         }
     }
 }

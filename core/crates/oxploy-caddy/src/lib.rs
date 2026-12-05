@@ -167,6 +167,10 @@ impl ReverseProxy for CaddyProxy {
     fn reload_command(&self) -> Option<String> {
         Some(routes::RELOAD_COMMAND.to_owned())
     }
+
+    fn probe_command(&self) -> Option<String> {
+        Some(routes::PROBE_COMMAND.to_owned())
+    }
 }
 
 /// Atomic write — temp file + rename, same pattern as traefik crate.

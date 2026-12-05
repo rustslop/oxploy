@@ -118,7 +118,8 @@ enum Released {
 ///
 /// An upgrade of the proxy image can: it first brings back the container a
 /// run that did not finish left aside, so the proxy is never left without
-/// its container.
+/// its container. A reconcile of the routes can: it writes the same files
+/// again from the rows, so a second run ends where the first would have.
 #[must_use]
 pub const fn runs_again(kind: JobKind) -> bool {
     matches!(
@@ -129,6 +130,7 @@ pub const fn runs_again(kind: JobKind) -> bool {
             | JobKind::Cleanup
             | JobKind::Build
             | JobKind::ProxyUpgrade
+            | JobKind::ProxyReconcile
     )
 }
 
@@ -901,7 +903,8 @@ fn failure_notice(failed: &job::Model) -> Option<(NotificationEvent, Notificatio
         | JobKind::ResourceTransfer
         | JobKind::Build
         | JobKind::DatabaseImport
-        | JobKind::ProxyUpgrade => {
+        | JobKind::ProxyUpgrade
+        | JobKind::ProxyReconcile => {
             return None;
         }
     };

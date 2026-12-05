@@ -1,0 +1,349 @@
+//! Every route of a server written again from the database (PRX-020).
+//!
+//! A route file can be lost: deleted by hand, or left out by a run that died
+//! between its steps. The reconcile writes the files the rows describe, for
+//! every application, every running preview and the auth service, and makes
+//! the proxy read them again once at the end. It removes nothing: a file
+//! that belongs to no row is left as it is, because Oxploy cannot tell it
+//! from one somebody wrote by hand.
+//!
+//! It runs when the daemon starts, for every server, and on demand through
+//! `POST /servers/{id}/proxy/reconcile`.
+//!
+//! On the Standalone runtime an application and its previews are routed by
+//! the labels their deploy wrote, so the reconcile cannot restore their
+//! routes: each is listed as skipped, and needs a redeploy (PRX-024).
+
+use oxploy_domain::RuntimeTarget;
+use std::time::Duration;
+
+use oxploy_infra::db::entities::application;
+use oxploy_infra::db::entities::enums::{ApplicationStatus, JobKind};
+use oxploy_infra::db::entities::{forward_auth_settings, preview_deployment};
+use oxploy_infra::db::services::core::find_all_servers;
+use oxploy_infra::docker::swarm_service_name;
+use oxploy_infra::server::{ServerContext, is_local_server_id};
+use oxploy_proxy::ProxyType;
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use serde::{Deserialize, Serialize};
+use tracing::{info, instrument, warn};
+
+use crate::proxy_routes::{
+    application_routes, default_wildcard_for_server, forward_auth_routes, preview_routes, proxy_of,
+    proxy_type_for_server, reload, write_route_files,
+};
+use crate::queue::{Actor, NewJob, QueueError};
+use crate::{JobError, JobResult};
+
+/// Why the routes of an application on the Standalone runtime are not
+/// written.
+const STANDALONE_REASON: &str =
+    "its deploy wrote its labels on the standalone runtime, and only a redeploy writes them again";
+
+/// Job payload: write every route of a server again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxyReconcileJob {
+    /// The server whose routes are written; `None` for the local host.
+    pub server_id: Option<String>,
+    /// The data directory of that server, where the route files go.
+    pub data_dir: String,
+    /// `startup` when the daemon queued it at boot, `manual` when an admin
+    /// asked for it.
+    pub trigger: String,
+}
+
+/// What became of the routes of one thing on the server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReconciledRoutes {
+    /// What the routes belong to: `application:<name>`, `preview:<name>` or
+    /// `forward-auth`.
+    pub target: String,
+    /// `written`, `failed` or `skipped`.
+    pub status: String,
+    /// Why the routes were not written, when they were not.
+    pub error: Option<String>,
+}
+
+/// What a reconcile did on a server.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProxyReconcileResult {
+    /// The proxy the files were written for.
+    pub proxy_type: String,
+    /// `swarm` or `standalone`.
+    pub runtime_target: String,
+    /// Every application, every running preview and the auth service, and
+    /// what became of its routes.
+    pub routes: Vec<ReconciledRoutes>,
+    /// How many had their files written.
+    pub written: usize,
+    /// How many could not be written.
+    pub failed: usize,
+    /// How many were left alone, with the reason.
+    pub skipped: usize,
+    /// Whether the proxy had to be asked to read its files again, and was.
+    /// Traefik watches its files and is asked nothing.
+    pub reloaded: bool,
+    /// What is left to do by hand, when something is.
+    pub note: Option<String>,
+}
+
+/// Put the reconcile of a server's routes on the queue.
+///
+/// # Errors
+///
+/// [`QueueError`] when the row cannot be written.
+#[instrument(skip_all, fields(server_id = ?job.server_id, trigger = %job.trigger))]
+pub async fn enqueue(
+    db: &DatabaseConnection,
+    job: &ProxyReconcileJob,
+    actor: Actor,
+) -> Result<String, QueueError> {
+    let queued = crate::queue::enqueue(
+        db,
+        NewJob::new(JobKind::ProxyReconcile, job, job.server_id.as_deref(), actor)?
+            .target(format!("proxy:reconcile:{}", job.trigger)),
+    )
+    .await?;
+    Ok(queued.id)
+}
+
+/// How long after the daemon starts its reconcile of every server runs, so
+/// that the proxy container is up to read the files.
+pub const STARTUP_DELAY: Duration = Duration::from_secs(60);
+
+/// Put the reconcile of every server on the queue, as the daemon starts:
+/// the local host and every remote server, each due in `delay`.
+///
+/// # Errors
+///
+/// When a server cannot be read. What was queued by then stands.
+pub async fn enqueue_for_all_servers(
+    db: &DatabaseConnection,
+    data_dir: &str,
+    delay: Duration,
+) -> Result<usize, sea_orm::DbErr> {
+    let now = time::OffsetDateTime::now_utc();
+    let mut queued = 0usize;
+    let mut servers: Vec<Option<String>> = vec![None];
+    servers.extend(find_all_servers(db).await?.into_iter().map(|server| Some(server.server_id)));
+    for server_id in servers {
+        let job = ProxyReconcileJob {
+            server_id: server_id.clone(),
+            data_dir: data_dir.to_owned(),
+            trigger: "startup".to_owned(),
+        };
+        let new = match NewJob::new(
+            JobKind::ProxyReconcile,
+            &job,
+            server_id.as_deref(),
+            Actor::System,
+        ) {
+            Ok(new) => new,
+            Err(e) => {
+                warn!(server_id = ?server_id, error = %e, "the startup reconcile could not be built");
+                continue;
+            }
+        };
+        let new = new.target("proxy:reconcile:startup").run_after(now + delay);
+        match crate::queue::enqueue(db, new).await {
+            Ok(_) => queued += 1,
+            Err(e) => {
+                warn!(server_id = ?server_id, error = %e, "the startup reconcile could not be queued");
+            }
+        }
+    }
+    Ok(queued)
+}
+
+/// Run the reconcile: write the files, then make the proxy read them again.
+///
+/// # Errors
+///
+/// When the server cannot be reached, when the proxy did not read its files
+/// again, or when the routes of anything could not be written. The error
+/// names each, and the files that were written stand.
+#[instrument(skip_all, fields(server_id = ?job.server_id, trigger = %job.trigger))]
+pub async fn run(
+    db: &DatabaseConnection,
+    job: &ProxyReconcileJob,
+) -> JobResult<ProxyReconcileResult> {
+    let ctx = ServerContext::resolve(db, job.server_id.as_deref()).await?;
+    let result = Box::pin(reconcile(db, &ctx, job)).await;
+    ctx.close().await;
+    result
+}
+
+fn record(result: &mut ProxyReconcileResult, target: String, outcome: Result<(), String>) {
+    let (status, error) = match outcome {
+        Ok(()) => {
+            result.written += 1;
+            ("written".to_owned(), None)
+        }
+        Err(reason) => {
+            warn!(target = %target, reason = %reason, "the routes could not be written again");
+            result.failed += 1;
+            ("failed".to_owned(), Some(reason))
+        }
+    };
+    result.routes.push(ReconciledRoutes { target, status, error });
+}
+
+fn skip(result: &mut ProxyReconcileResult, target: String, reason: &str) {
+    result.skipped += 1;
+    result.routes.push(ReconciledRoutes {
+        target,
+        status: "skipped".to_owned(),
+        error: Some(reason.to_owned()),
+    });
+}
+
+/// The port a preview's service answers on: the application's preview port,
+/// else its first port row, else `80`, as its deploy takes it.
+async fn preview_port(db: &DatabaseConnection, app: &application::Model) -> i32 {
+    if let Some(port) = app.preview_port {
+        return port;
+    }
+    match oxploy_infra::db::services::infra::find_ports_by_application(db, &app.application_id)
+        .await
+    {
+        Ok(ports) => ports.first().map_or(80, |p| p.target_port),
+        Err(e) => {
+            warn!(application_id = %app.application_id, error = %e, "failed to read ports, using 80 for the preview routes");
+            80
+        }
+    }
+}
+
+async fn reconcile(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    job: &ProxyReconcileJob,
+) -> JobResult<ProxyReconcileResult> {
+    let server_id = ctx.server_id();
+    let proxy_type = proxy_type_for_server(db, server_id).await;
+    let proxy = proxy_of(proxy_type);
+    let mut result = ProxyReconcileResult {
+        proxy_type: proxy_type.to_string(),
+        runtime_target: ctx.runtime_target().to_string(),
+        routes: Vec::new(),
+        written: 0,
+        failed: 0,
+        skipped: 0,
+        reloaded: false,
+        note: None,
+    };
+    if proxy_type == ProxyType::None {
+        result.note = Some(
+            "This server runs its own reverse proxy: Oxploy writes no routing config here, so there is nothing to write again."
+                .to_owned(),
+        );
+        return Ok(result);
+    }
+
+    let standalone = ctx.runtime_target() == RuntimeTarget::Standalone;
+    let mut query = application::Entity::find();
+    if is_local_server_id(server_id) {
+        query = query.filter(application::Column::ServerId.is_null());
+    } else {
+        query = query.filter(application::Column::ServerId.eq(server_id.unwrap_or_default()));
+    }
+    let apps = query.all(db).await?;
+
+    for app in &apps {
+        let target = format!("application:{}", app.app_name);
+        if standalone {
+            skip(&mut result, target, STANDALONE_REASON);
+            continue;
+        }
+        let routes = application_routes(
+            db,
+            server_id,
+            &app.application_id,
+            &app.app_name,
+            &swarm_service_name(&app.app_name),
+            None,
+        )
+        .await;
+        let outcome = match routes {
+            Ok(routes) => write_route_files(ctx, proxy.as_ref(), &routes, &job.data_dir)
+                .await
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        record(&mut result, target, outcome);
+    }
+
+    if !standalone {
+        let previews = preview_deployment::Entity::find()
+            .filter(preview_deployment::Column::PreviewStatus.eq(ApplicationStatus::Running))
+            .all(db)
+            .await?;
+        for preview in &previews {
+            let Some(app) = apps.iter().find(|app| app.application_id == preview.application_id)
+            else {
+                continue;
+            };
+            let wildcard = match app.preview_wildcard.as_deref().filter(|w| !w.is_empty()) {
+                Some(own) => own.to_owned(),
+                None => default_wildcard_for_server(db, server_id).await,
+            };
+            let routes = preview_routes(
+                &preview.app_name,
+                &swarm_service_name(&preview.app_name),
+                Some(preview_port(db, app).await),
+                &wildcard,
+            );
+            let outcome = write_route_files(ctx, proxy.as_ref(), &routes, &job.data_dir)
+                .await
+                .map_err(|e| e.to_string());
+            record(&mut result, format!("preview:{}", preview.app_name), outcome);
+        }
+    }
+
+    let mut query = forward_auth_settings::Entity::find();
+    if is_local_server_id(server_id) {
+        query = query.filter(forward_auth_settings::Column::ServerId.is_null());
+    } else {
+        query =
+            query.filter(forward_auth_settings::Column::ServerId.eq(server_id.unwrap_or_default()));
+    }
+    if let Some(settings) = query.one(db).await? {
+        let routes = forward_auth_routes(&settings);
+        let outcome = write_route_files(ctx, proxy.as_ref(), &routes, &job.data_dir)
+            .await
+            .map_err(|e| e.to_string());
+        record(&mut result, "forward-auth".to_owned(), outcome);
+    }
+
+    if result.written > 0
+        && let Some(command) = proxy.reload_command()
+    {
+        reload(ctx, proxy.container_name(), &command).await.map_err(|e| {
+            JobError::Other(format!(
+                "the files are written, but the proxy did not read them again: {e}"
+            ))
+        })?;
+        result.reloaded = true;
+    }
+    info!(
+        proxy = %proxy_type,
+        written = result.written,
+        skipped = result.skipped,
+        failed = result.failed,
+        "the routes of the server were written again from the database"
+    );
+    if result.failed > 0 {
+        let failed: Vec<String> = result
+            .routes
+            .iter()
+            .filter(|r| r.status == "failed")
+            .map(|r| format!("{} ({})", r.target, r.error.as_deref().unwrap_or_default()))
+            .collect();
+        return Err(JobError::Other(format!(
+            "{} route file(s) could not be written again: {}",
+            failed.len(),
+            failed.join("; ")
+        )));
+    }
+    Ok(result)
+}

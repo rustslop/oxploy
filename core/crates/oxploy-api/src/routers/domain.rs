@@ -338,7 +338,8 @@ async fn domain_dns_check(
     check_domain(db, server_id.as_deref(), CertificateDomain::from(domain)).await
 }
 
-/// Create a new domain and apply it to the live proxy config.
+/// `POST /domains`: create a new domain and apply it to the live proxy
+/// config.
 #[instrument(skip_all)]
 pub async fn create_domain(
     auth: AuthUser,
@@ -346,6 +347,18 @@ pub async fn create_domain(
     Json(body): Json<CreateDomainRequest>,
 ) -> Result<Json<DomainResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Domain)?;
+    Ok(Json(create_domain_row(&state, body).await?))
+}
+
+/// Create a domain row and apply it to the live proxy config.
+///
+/// The import of a discovered router takes this path too (PRX-021), so an
+/// imported host is checked, stored and written exactly as one an admin
+/// creates. The check of who asks is the caller's.
+pub(crate) async fn create_domain_row(
+    state: &AppState,
+    body: CreateDomainRequest,
+) -> Result<DomainResponse, ApiError> {
     validate_domain_shape(
         Some(&body.host),
         body.path.as_deref(),
@@ -414,7 +427,7 @@ pub async fn create_domain(
     let dns_check = domain_dns_check(&state.db, &domain).await;
 
     // A zone of a DNS provider may cover the host: make its record there.
-    let managed_dns = super::managed_dns::ensure_domain_record(&state, &domain).await;
+    let managed_dns = super::managed_dns::ensure_domain_record(state, &domain).await;
 
     if let Some(app_id) = &domain.application_id {
         proxy_sync::sync_application_proxy(&state.db, app_id, &state.config.data_dir).await;
@@ -424,7 +437,7 @@ pub async fn create_domain(
     response.dns_check = dns_check;
     response.managed_dns = managed_dns;
     tracing::info!(host = %response.host, "domain created");
-    Ok(Json(response))
+    Ok(response)
 }
 
 /// Whether a change to a domain reaches the proxy only through a redeploy:

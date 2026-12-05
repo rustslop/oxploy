@@ -12,6 +12,7 @@ pub mod labels;
 pub mod middleware;
 pub mod reader;
 pub mod routes;
+pub mod rules;
 pub mod setup;
 pub mod version;
 pub mod writer;
@@ -213,5 +214,9 @@ impl ReverseProxy for TraefikProxy {
 
     fn app_route_files(&self, app_name: &str) -> Vec<std::path::PathBuf> {
         vec![routes::app_route_file(app_name)]
+    }
+
+    fn probe_command(&self) -> Option<String> {
+        Some(routes::PROBE_COMMAND.to_owned())
     }
 }

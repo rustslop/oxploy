@@ -675,6 +675,13 @@ pub trait ReverseProxy: Send + Sync {
     fn reload_command(&self) -> Option<String> {
         None
     }
+
+    /// The command, run with `sh -c` inside the proxy container, that ends
+    /// with `0` while the proxy answers. The watchdog probes it (PRX-019).
+    /// `None` when Oxploy manages no proxy container there.
+    fn probe_command(&self) -> Option<String> {
+        None
+    }
 }
 
 /// What the UI shows for a server whose proxy is `none`.

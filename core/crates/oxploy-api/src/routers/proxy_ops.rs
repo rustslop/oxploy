@@ -1,9 +1,10 @@
-//! Proxy operations of a server (P09.S02).
+//! Proxy operations of a server (P09.S02, P09.S11).
 //!
 //! The version its proxy runs and the controlled upgrade of it (PRX-011), the
 //! routers and services it holds (PRX-012), the daily check that tells the
-//! channels of an outdated proxy, and the host port the panel is published on
-//! (PRX-013).
+//! channels of an outdated proxy, the host port the panel is published on
+//! (PRX-013), and the reconcile that writes every route of a server again
+//! from the database (PRX-020).
 //!
 //! Every proxy route here is asked of the Traefik API, so a server that routes
 //! through another proxy is refused with `422`, as an option a proxy cannot
@@ -24,6 +25,7 @@ use oxploy_infra::db::services::core::{
     find_all_servers, find_server_by_id, find_web_server_settings,
 };
 use oxploy_jobs::proxy_ops::{self, ProxyOverview, ProxyUpgradeJob, ProxyVersionReport};
+use oxploy_jobs::proxy_reconcile::{self, ProxyReconcileJob};
 use oxploy_jobs::queue::Actor;
 use oxploy_notifications::NotificationEvent;
 use oxploy_proxy::ProxyType;
@@ -82,6 +84,18 @@ fn refuse_other_proxy(proxy_type: ProxyType) -> ApiError {
             "proxy_type".to_owned(),
             vec![format!(
                 "this server routes through {proxy_type}: the version, the upgrade and the overview read the Traefik API"
+            )],
+        )]),
+    }
+}
+
+/// The `422` for something only a proxy Oxploy manages can do.
+fn refuse_none_proxy(what: &str) -> ApiError {
+    ApiError::Validation {
+        fields: HashMap::from([(
+            "proxy_type".to_owned(),
+            vec![format!(
+                "this server routes through none: Oxploy writes no routing config here, so there is nothing to {what}"
             )],
         )]),
     }
@@ -192,17 +206,17 @@ pub struct UpgradeProxyRequest {
     pub confirm: bool,
 }
 
-async fn upgrade_in_flight(
+async fn proxy_job_in_flight(
     db: &DatabaseConnection,
+    kind: JobKind,
     server_id: Option<&str>,
 ) -> Result<bool, ApiError> {
-    let mut query = job::Entity::find().filter(job::Column::Kind.eq(JobKind::ProxyUpgrade)).filter(
-        job::Column::Status.is_in([
+    let mut query =
+        job::Entity::find().filter(job::Column::Kind.eq(kind)).filter(job::Column::Status.is_in([
             JobStatus::Queued,
             JobStatus::Running,
             JobStatus::CancelRequested,
-        ]),
-    );
+        ]));
     query = match server_id {
         Some(id) => query.filter(job::Column::ServerId.eq(id)),
         None => query.filter(job::Column::ServerId.is_null()),
@@ -250,7 +264,7 @@ pub async fn upgrade_server_proxy(
             }
         })?,
     };
-    if upgrade_in_flight(&state.db, server_id.as_deref()).await? {
+    if proxy_job_in_flight(&state.db, JobKind::ProxyUpgrade, server_id.as_deref()).await? {
         return Err(ApiError::Conflict(
             "an upgrade of the proxy of this server is already queued or running".to_owned(),
         ));
@@ -395,6 +409,52 @@ pub async fn check_proxy_versions(
 ) -> Result<Json<VersionCheckReport>, ApiError> {
     auth.require_admin()?;
     Ok(Json(run_version_check(&state).await?))
+}
+
+// ---------------------------------------------------------------------------
+// PRX-020: every route written again from the database
+// ---------------------------------------------------------------------------
+
+/// `POST /servers/{id}/proxy/reconcile`: write every route of the server
+/// again from the database, as a job.
+///
+/// The job writes the files of every application, of every running preview
+/// and of the auth service, and makes the proxy read them again once. It
+/// removes nothing. The same job runs for every server when the daemon
+/// starts; the task history holds what it did.
+#[instrument(skip_all, fields(server_id = %id))]
+pub async fn reconcile_server_proxy(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    let server_id = server_ref(&state, &id).await?;
+    let proxy_type = proxy_sync::server_proxy_type(&state.db, server_id.as_deref()).await?;
+    if proxy_type == ProxyType::None {
+        return Err(refuse_none_proxy("write again"));
+    }
+    if proxy_job_in_flight(&state.db, JobKind::ProxyReconcile, server_id.as_deref()).await? {
+        return Err(ApiError::Conflict(
+            "a reconcile of the routes of this server is already queued or running".to_owned(),
+        ));
+    }
+    let payload = ProxyReconcileJob {
+        server_id: server_id.clone(),
+        data_dir: state.config.data_dir.clone(),
+        trigger: "manual".to_owned(),
+    };
+    let job_id = proxy_reconcile::enqueue(&state.db, &payload, Actor::User(auth.user_id()))
+        .await
+        .map_err(ApiError::from)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "job_id": job_id,
+            "status": "queued",
+            "server_id": server_id,
+        })),
+    ))
 }
 
 // ---------------------------------------------------------------------------

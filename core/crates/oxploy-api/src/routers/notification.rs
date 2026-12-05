@@ -54,6 +54,8 @@ pub struct NotificationResponse {
     pub image_update_available: bool,
     /// The proxy of a server runs an older version than the recommended one (PRX-011).
     pub proxy_outdated: bool,
+    /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
+    pub proxy_down: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -78,6 +80,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             restart_limit_reached: m.restart_limit_reached,
             image_update_available: m.image_update_available,
             proxy_outdated: m.proxy_outdated,
+            proxy_down: m.proxy_down,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -175,6 +178,10 @@ pub struct CreateNotificationRequest {
     #[garde(skip)]
     /// The proxy of a server runs an older version than the recommended one (PRX-011).
     pub proxy_outdated: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
+    pub proxy_down: bool,
 }
 
 /// New channels get every event. A channel that silently receives nothing is a
@@ -211,6 +218,8 @@ pub struct EventFlags {
     pub image_update_available: Option<bool>,
     /// The proxy of a server runs an older version than the recommended one (PRX-011).
     pub proxy_outdated: Option<bool>,
+    /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
+    pub proxy_down: Option<bool>,
 }
 
 /// Apply the event choices a channel was created with.
@@ -258,6 +267,9 @@ async fn apply_event_flags(
     }
     if let Some(v) = events.proxy_outdated {
         active.proxy_outdated = sea_orm::Set(v);
+    }
+    if let Some(v) = events.proxy_down {
+        active.proxy_down = sea_orm::Set(v);
     }
     Ok(sea_orm::ActiveModelTrait::update(active, &state.db).await?)
 }
@@ -322,6 +334,7 @@ pub async fn create_notification(
             restart_limit_reached: Set(body.restart_limit_reached),
             image_update_available: Set(body.image_update_available),
             proxy_outdated: Set(body.proxy_outdated),
+            proxy_down: Set(body.proxy_down),
             notification_type: Set(notification_type),
             created_at: Set(now.clone()),
             updated_at: Set(now),
@@ -382,6 +395,8 @@ pub struct UpdateNotificationRequest {
     pub image_update_available: Option<bool>,
     /// The proxy of a server runs an older version than the recommended one (PRX-011).
     pub proxy_outdated: Option<bool>,
+    /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
+    pub proxy_down: Option<bool>,
 }
 
 /// Update a notification by ID.
@@ -439,6 +454,9 @@ pub async fn update_notification(
     }
     if let Some(proxy_outdated) = body.proxy_outdated {
         active.proxy_outdated = Set(proxy_outdated);
+    }
+    if let Some(proxy_down) = body.proxy_down {
+        active.proxy_down = Set(proxy_down);
     }
 
     let updated = oxploy_infra::db::services::infra::update_notification(&state.db, active).await?;
@@ -705,7 +723,8 @@ pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiE
             "app_build_error", "database_backup", "volume_backup",
             "server_threshold", "docker_cleanup", "build_success",
             "server_backup", "server_restart", "container_status_changed",
-            "restart_limit_reached", "image_update_available", "proxy_outdated"
+            "restart_limit_reached", "image_update_available", "proxy_outdated",
+            "proxy_down"
         ]
     })))
 }
@@ -2357,6 +2376,7 @@ mod tests {
             restart_limit_reached: false,
             image_update_available: false,
             proxy_outdated: false,
+            proxy_down: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
         };
@@ -2400,6 +2420,7 @@ mod tests {
             restart_limit_reached: false,
             image_update_available: false,
             proxy_outdated: false,
+            proxy_down: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };

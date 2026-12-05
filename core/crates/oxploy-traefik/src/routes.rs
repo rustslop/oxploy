@@ -14,6 +14,14 @@ use oxploy_proxy::{
 };
 use serde_yaml::Mapping;
 
+/// The port the Traefik API listens on inside the proxy container, where
+/// `api.insecure` puts it whatever ports the daemon publishes.
+pub const API_PORT: u16 = 8080;
+
+/// The command the watchdog runs inside the proxy container (PRX-019): it
+/// ends with `0` while the Traefik API answers on the container's loopback.
+pub const PROBE_COMMAND: &str = "wget -qO- -T 5 http://127.0.0.1:8080/api/version";
+
 use crate::middleware::{
     AddPrefixConfig, build_add_prefix_middleware, build_redirect_regex_middleware,
     build_redirect_scheme_middleware,

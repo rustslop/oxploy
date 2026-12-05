@@ -422,6 +422,10 @@ pub enum JobKind {
     /// `oxploy_jobs::proxy_ops::ProxyUpgradeJob` (PRX-011).
     #[sea_orm(string_value = "proxy_upgrade")]
     ProxyUpgrade,
+    /// Every route of a server written again from the database:
+    /// `oxploy_jobs::proxy_reconcile::ProxyReconcileJob` (PRX-020).
+    #[sea_orm(string_value = "proxy_reconcile")]
+    ProxyReconcile,
 }
 
 impl JobKind {
@@ -441,6 +445,7 @@ impl JobKind {
             Self::Build => "build",
             Self::DatabaseImport => "database_import",
             Self::ProxyUpgrade => "proxy_upgrade",
+            Self::ProxyReconcile => "proxy_reconcile",
         }
     }
 }

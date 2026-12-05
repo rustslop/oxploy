@@ -53,6 +53,7 @@ pub mod port;
 pub mod preset;
 pub mod preview_deployment;
 pub mod project;
+pub mod proxy_discovery;
 pub mod proxy_ops;
 pub mod proxy_sync;
 pub mod redirects;
@@ -358,6 +359,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/proxy/version", get(proxy_ops::get_server_proxy_version))
         .route("/servers/{id}/proxy/upgrade", post(proxy_ops::upgrade_server_proxy))
         .route("/servers/{id}/proxy/overview", get(proxy_ops::get_server_proxy_overview))
+        .route("/servers/{id}/proxy/reconcile", post(proxy_ops::reconcile_server_proxy))
+        .route("/servers/{id}/proxy/discovery", get(proxy_discovery::discover_routers))
+        .route("/servers/{id}/proxy/discovery/import", post(proxy_discovery::import_routers))
         // Forward auth (P09.S04): the providers that can sign users in, and
         // the auth service of a server: its status, deploy and removal.
         .route("/forward-auth/providers", get(sso::list_providers))

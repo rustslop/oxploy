@@ -40,6 +40,15 @@ pub const CONTAINER_CADDYFILE: &str = "/etc/caddy/Caddyfile";
 /// own loopback.
 pub const RELOAD_COMMAND: &str = "caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile";
 
+/// The port the admin API listens on inside the Caddy container, where the
+/// main Caddyfile keeps it.
+pub const ADMIN_PORT: u16 = 2019;
+
+/// The command the watchdog runs inside the proxy container (PRX-019): it
+/// ends with `0` while the admin API answers on the container's loopback,
+/// which only happens while Caddy itself serves.
+pub const PROBE_COMMAND: &str = "wget -qO- -T 5 http://127.0.0.1:2019/config/";
+
 /// bcrypt cost of a basic-auth hash. Caddy's `basic_auth` reads bcrypt only.
 const HASH_COST: u32 = 10;
 

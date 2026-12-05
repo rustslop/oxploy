@@ -238,6 +238,13 @@ impl QueueDispatcher {
                     })?;
                 Ok(output(Box::pin(crate::proxy_ops::run_upgrade(db, &job.id, &payload)).await?)?)
             }
+            JobKind::ProxyReconcile => {
+                let payload: crate::proxy_reconcile::ProxyReconcileJob =
+                    serde_json::from_value(job.payload.clone()).map_err(|e| {
+                        JobError::Other(format!("invalid proxy_reconcile payload: {e}"))
+                    })?;
+                Ok(output(Box::pin(crate::proxy_reconcile::run(db, &payload)).await?)?)
+            }
             JobKind::DatabaseImport => {
                 let payload: DatabaseImportJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| {

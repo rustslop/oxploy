@@ -24,6 +24,8 @@ pub struct DestinationResponse {
     pub bucket: String,
     pub region: String,
     pub endpoint: String,
+    /// The flags the S3 client reads for this destination, as they were saved.
+    pub additional_flags: Option<serde_json::Value>,
     pub organization_id: String,
     pub created_at: String,
 }
@@ -37,6 +39,7 @@ impl From<oxploy_infra::db::entities::destination::Model> for DestinationRespons
             bucket: m.bucket,
             region: m.region,
             endpoint: m.endpoint,
+            additional_flags: m.additional_flags,
             organization_id: m.organization_id,
             created_at: m.created_at.to_string(),
         }
@@ -134,7 +137,9 @@ pub struct UpdateDestinationRequest {
     pub bucket: Option<String>,
     pub region: Option<String>,
     pub endpoint: Option<String>,
-    /// Extra S3 client flags (opaque JSON, upstream additionalFlags).
+    /// Extra S3 client flags: a list of the flags the S3 client reads when it is
+    /// built from this destination, each `--s3-force-path-style` or
+    /// `--s3-checksums-when-required`. Anything else is refused with 422.
     pub additional_flags: Option<serde_json::Value>,
     /// Rotated credentials; when omitted the stored ones are kept.
     pub access_key: Option<String>,
@@ -171,6 +176,15 @@ pub async fn update_destination(
         active.endpoint = sea_orm::Set(v);
     }
     if let Some(v) = body.additional_flags {
+        // A flag the S3 client cannot read is refused here, so none is saved to be ignored.
+        oxploy_infra::s3::AdditionalFlag::read_stored(Some(&v)).map_err(|detail| {
+            ApiError::Validation {
+                fields: std::collections::HashMap::from([(
+                    "additional_flags".to_owned(),
+                    vec![detail],
+                )]),
+            }
+        })?;
         active.additional_flags = sea_orm::Set(Some(v));
     }
     if let Some(v) = body.access_key.filter(|k| !k.is_empty()) {
@@ -275,9 +289,6 @@ pub async fn test_destination(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;
 
-    let endpoint_opt =
-        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
-
     let access_key =
         crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -285,15 +296,9 @@ pub async fn test_destination(
         crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let s3 = oxploy_infra::s3::S3Service::new(
-        endpoint_opt,
-        &destination.region,
-        &destination.bucket,
-        &access_key,
-        &secret_key,
-    )
-    .await
-    .map_err(|e| ApiError::Upstream(format!("S3 configuration error: {e}")))?;
+    let s3 = oxploy_infra::s3::S3Service::for_destination(&destination, &access_key, &secret_key)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("S3 configuration error: {e}")))?;
 
     // Perform a list operation with empty prefix to verify connectivity
     let objects = s3
@@ -335,6 +340,7 @@ mod tests {
             bucket: "my-bucket".into(),
             region: "us-east-1".into(),
             endpoint: "https://s3.amazonaws.com".into(),
+            additional_flags: None,
             organization_id: "org_abc".into(),
             created_at: "2025-06-15T10:30:00Z".into(),
         };
@@ -358,6 +364,7 @@ mod tests {
             bucket: "data".into(),
             region: "us-east-1".into(),
             endpoint: "http://localhost:9000".into(),
+            additional_flags: None,
             organization_id: "org_1".into(),
             created_at: "2025-01-01T00:00:00Z".into(),
         };

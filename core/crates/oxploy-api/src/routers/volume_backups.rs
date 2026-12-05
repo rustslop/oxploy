@@ -522,9 +522,7 @@ async fn s3_of(
         crate::crypto::decrypt_value(key, &destination.secret_access_key).map_err(|e| {
             ApiError::Internal(format!("failed to decrypt destination secret key: {e}"))
         })?;
-    let endpoint =
-        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
-    S3Service::new(endpoint, &destination.region, &destination.bucket, &access_key, &secret_key)
+    S3Service::for_destination(&destination, &access_key, &secret_key)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to create S3 client: {e}")))
 }

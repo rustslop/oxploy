@@ -196,6 +196,34 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         verify_infrastructure(&docker).await;
     }
 
+    // Every route of every server is written again from the database as the
+    // daemon starts (PRX-020), a minute from now so that each proxy container
+    // is up to read its files. The jobs are on the queue, so the task history
+    // holds what each did.
+    {
+        let boot_db = db.clone();
+        let data_dir = args.data_dir.clone();
+        tokio::spawn(async move {
+            match oxploy_jobs::proxy_reconcile::enqueue_for_all_servers(
+                &boot_db,
+                &data_dir,
+                oxploy_jobs::proxy_reconcile::STARTUP_DELAY,
+            )
+            .await
+            {
+                Ok(0) => tracing::info!("no route reconcile was queued at startup"),
+                Ok(n) => tracing::info!(
+                    servers = n,
+                    "route reconcile queued at startup for every server"
+                ),
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "the route reconcile could not be queued at startup for every server"
+                ),
+            }
+        });
+    }
+
     let mut state = AppState::new(db.clone(), config.clone());
 
     // Start the durable job queue worker pool (P02.S03), with the sweeper of

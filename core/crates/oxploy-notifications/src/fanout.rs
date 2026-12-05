@@ -46,6 +46,7 @@ pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool 
         NotificationEvent::RestartLimitReached => n.restart_limit_reached,
         NotificationEvent::ImageUpdateAvailable => n.image_update_available,
         NotificationEvent::ProxyOutdated => n.proxy_outdated,
+        NotificationEvent::ProxyDown => n.proxy_down,
     }
 }
 
@@ -404,6 +405,62 @@ pub fn proxy_outdated_message(
     .field("recommended", recommended.to_owned())
 }
 
+/// Proxy down message (PRX-019).
+///
+/// The proxy of `server` did not answer for `failures` probes in a row, each
+/// for `reason`. The watchdog restarted its container, or `restart_error`
+/// says why it could not. `server` is the name of the local host when it is
+/// empty.
+#[must_use]
+pub fn proxy_down_message(
+    server: &str,
+    proxy: &str,
+    failures: u32,
+    reason: &str,
+    restart_error: Option<&str>,
+) -> NotificationMessage {
+    let place = if server.is_empty() { "this server" } else { server };
+    let what_next = restart_error.map_or_else(
+        || {
+            "The watchdog restarted its container; look at its logs if it does not answer again."
+                .to_owned()
+        },
+        |error| format!("The watchdog could not restart it ({error}): start the proxy yourself."),
+    );
+    NotificationMessage::new(
+        "Proxy Down",
+        format!(
+            "The proxy on {place} ({proxy}) did not answer {failures} probes in a row: {reason}. {what_next}"
+        ),
+    )
+    .severity(Severity::Error)
+    .field("server", server.to_owned())
+    .field("event", NotificationEvent::ProxyDown.as_str().to_owned())
+    .field("proxy", proxy.to_owned())
+    .field_opt("restart_error", restart_error.map(str::to_owned))
+}
+
+/// Proxy restart message (PRX-019).
+///
+/// Docker restarted the proxy container of `server` on its own since the last
+/// probe, `count` times in all, so it stopped or was killed. `server` is the
+/// name of the local host when it is empty.
+#[must_use]
+pub fn proxy_restarted_message(server: &str, proxy: &str, count: i64) -> NotificationMessage {
+    NotificationMessage::new(
+        "Proxy Restarted",
+        format!(
+            "Docker restarted the proxy on {} ({proxy}) on its own: it has done so {count} time(s) since it was created. It answers again; nothing was done.",
+            if server.is_empty() { "this server" } else { server }
+        ),
+    )
+    .severity(Severity::Warn)
+    .field("server", server.to_owned())
+    .field("event", NotificationEvent::ProxyDown.as_str().to_owned())
+    .field("proxy", proxy.to_owned())
+    .field("restart_count", count.to_string())
+}
+
 /// Database backup completion message (`database-backup.ts`).
 #[must_use]
 pub fn database_backup_message(
@@ -500,6 +557,7 @@ mod tests {
             restart_limit_reached: false,
             image_update_available: false,
             proxy_outdated: false,
+            proxy_down: false,
             notification_type: enums::NotificationType::Slack,
             created_at: String::new(),
             updated_at: String::new(),

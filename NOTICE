@@ -90,3 +90,13 @@ the server's address is resolved first, and the record to add names the type
 of the server's address), Copyright Coolify Contributors, licensed under the
 Apache License, Version 2.0. No code was taken; the behaviour was read and
 rebuilt.
+
+The discovery of the routes an existing Traefik holds
+(core/crates/oxploy-traefik/src/rules.rs,
+core/crates/oxploy-jobs/src/proxy_ops.rs and
+core/crates/oxploy-api/src/routers/proxy_discovery.rs) takes its subject from
+Temps (https://github.com/gotempsh/temps,
+crates/temps-traefik-discovery), Copyright Temps Contributors, licensed under
+the MIT or the Apache License, Version 2.0: a listing of the routes found in a
+Traefik that Oxploy did not make, each with the reason it cannot be taken
+over. No code was taken; the behaviour was read and rebuilt.

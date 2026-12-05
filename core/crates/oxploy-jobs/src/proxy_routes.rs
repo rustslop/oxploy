@@ -305,14 +305,33 @@ pub async fn write_routes(
     routes: &ProxyAppRoutes,
     data_dir: &str,
 ) -> Result<(), ProxyRouteError> {
+    write_route_files(ctx, proxy, routes, data_dir).await?;
+    if let Some(command) = proxy.reload_command() {
+        reload(ctx, proxy.container_name(), &command).await?;
+    }
+    Ok(())
+}
+
+/// Write the files of the routes on the server and nothing else: the proxy
+/// is not asked to read them again. The reconcile writes every file of a
+/// server this way and reloads once at the end (PRX-020).
+///
+/// # Errors
+///
+/// [`ProxyRouteError::Proxy`] when the proxy cannot honour an option, and
+/// [`ProxyRouteError::Write`] for a file it cannot write.
+#[instrument(skip_all, fields(app_name = %routes.app_name, proxy = %proxy.proxy_type()))]
+pub async fn write_route_files(
+    ctx: &ServerContext,
+    proxy: &dyn ReverseProxy,
+    routes: &ProxyAppRoutes,
+    data_dir: &str,
+) -> Result<(), ProxyRouteError> {
     for file in proxy.render_app_routes(routes)? {
         let path = Path::new(data_dir).join(&file.path);
         ctx.write_file_atomic(&path, &file.content)
             .await
             .map_err(|source| ProxyRouteError::Write { path, source: Box::new(source) })?;
-    }
-    if let Some(command) = proxy.reload_command() {
-        reload(ctx, proxy.container_name(), &command).await?;
     }
     Ok(())
 }
@@ -340,31 +359,24 @@ pub async fn reload(
     Err(ProxyRouteError::Reload { container: container.to_owned(), message })
 }
 
-/// Write the routes of an application, read from its rows, through the proxy
-/// of its server.
+/// The routes of an application, read from its rows.
 ///
 /// The base port is the application's first port row, `80` without one; a
-/// deploy passes the port it just published instead.
+/// deploy passes the port it just published instead. The auth service of the
+/// server is the one a protected route asks.
 ///
 /// # Errors
 ///
-/// [`ProxyRouteError::Proxy`] when the proxy cannot honour an option or the
-/// rows cannot be read, [`ProxyRouteError::Write`] and
-/// [`ProxyRouteError::Reload`] as for [`write_routes`].
-// The caller names an application and where it runs; a struct for eight
-// values would only move them.
-#[allow(clippy::too_many_arguments)]
+/// [`ProxyError::InvalidConfig`] when the rows cannot be read.
 #[instrument(skip_all, fields(application_id = %application_id, app_name = %app_name))]
-pub async fn write_application_routes(
+pub async fn application_routes(
     db: &DatabaseConnection,
-    ctx: &ServerContext,
     server_id: Option<&str>,
     application_id: &str,
     app_name: &str,
     service_name: &str,
     internal_port: Option<i32>,
-    data_dir: &str,
-) -> Result<ProxyType, ProxyRouteError> {
+) -> Result<ProxyAppRoutes, ProxyRouteError> {
     let load =
         |e: sea_orm::DbErr| ProxyError::InvalidConfig(format!("rows of the application: {e}"));
     let domains =
@@ -396,8 +408,6 @@ pub async fn write_application_routes(
             80
         }
     };
-    let proxy_type = proxy_type_for_server(db, server_id).await;
-    let proxy = proxy_of(proxy_type);
     let mut routes = routes_from_rows(
         app_name,
         service_name,
@@ -408,6 +418,39 @@ pub async fn write_application_routes(
         &options,
     );
     routes.forward_auth = forward_auth_service(db, server_id).await?;
+    Ok(routes)
+}
+
+/// Write the routes of an application, read from its rows, through the proxy
+/// of its server.
+///
+/// The base port is the application's first port row, `80` without one; a
+/// deploy passes the port it just published instead.
+///
+/// # Errors
+///
+/// [`ProxyRouteError::Proxy`] when the proxy cannot honour an option or the
+/// rows cannot be read, [`ProxyRouteError::Write`] and
+/// [`ProxyRouteError::Reload`] as for [`write_routes`].
+// The caller names an application and where it runs; a struct for eight
+// values would only move them.
+#[allow(clippy::too_many_arguments)]
+#[instrument(skip_all, fields(application_id = %application_id, app_name = %app_name))]
+pub async fn write_application_routes(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    server_id: Option<&str>,
+    application_id: &str,
+    app_name: &str,
+    service_name: &str,
+    internal_port: Option<i32>,
+    data_dir: &str,
+) -> Result<ProxyType, ProxyRouteError> {
+    let proxy_type = proxy_type_for_server(db, server_id).await;
+    let proxy = proxy_of(proxy_type);
+    let routes =
+        application_routes(db, server_id, application_id, app_name, service_name, internal_port)
+            .await?;
     write_routes(ctx, proxy.as_ref(), &routes, data_dir).await?;
     Ok(proxy_type)
 }

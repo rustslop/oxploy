@@ -192,6 +192,11 @@ impl JobScheduler {
             warn!(error = %e, "failed to register status poller cron");
         }
 
+        // The proxy watchdog (PRX-019): every 30 seconds, on every server.
+        if let Err(e) = self.register_proxy_watchdog_cron().await {
+            warn!(error = %e, "failed to register proxy watchdog cron");
+        }
+
         Ok(count)
     }
 
@@ -217,6 +222,34 @@ impl JobScheduler {
             .await
             .map_err(|e| JobError::Other(format!("failed to add status poller cron: {e}")))?;
         info!("registered status poller cron (*/30 * * * * *)");
+        Ok(())
+    }
+
+    /// Register the proxy watchdog, every
+    /// [`crate::proxy_watchdog::PROBE_INTERVAL`].
+    ///
+    /// Probes the proxy of every server, restarts it after repeated failures,
+    /// and tells the channels once per outage (PRX-019).
+    #[instrument(skip(self))]
+    pub async fn register_proxy_watchdog_cron(&self) -> Result<(), JobError> {
+        let watchdog = Arc::new(crate::proxy_watchdog::ProxyWatchdog::new());
+        let db = self.db.clone();
+
+        let job = Job::new_async(crate::proxy_watchdog::PROBE_CRON, move |_uuid, _l| {
+            let watchdog = Arc::clone(&watchdog);
+            let db = db.clone();
+            Box::pin(async move { watchdog.run_pass(&db).await })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build proxy watchdog cron: {e}")))?;
+
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add proxy watchdog cron: {e}")))?;
+        info!(
+            "registered proxy watchdog cron ({} s)",
+            crate::proxy_watchdog::PROBE_INTERVAL.as_secs()
+        );
         Ok(())
     }
 

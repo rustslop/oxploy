@@ -33,6 +33,11 @@ pub struct Model {
     /// (PRX-011). Off until a channel turns it on.
     #[sea_orm(column_name = "proxyOutdated")]
     pub proxy_outdated: bool,
+    /// The proxy of a server stopped answering and the watchdog restarted it,
+    /// or Docker restarted it on its own (PRX-019). Off until a channel turns
+    /// it on.
+    #[sea_orm(column_name = "proxyDown")]
+    pub proxy_down: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

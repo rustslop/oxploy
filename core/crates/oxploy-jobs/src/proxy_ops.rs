@@ -74,7 +74,7 @@ pub struct ProxyVersionReport {
 }
 
 /// One HTTP router of the Traefik API.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TraefikRouter {
     /// Its name in the dynamic configuration.
     pub name: String,
@@ -90,6 +90,9 @@ pub struct TraefikRouter {
     pub provider: Option<String>,
     /// `enabled` or `disabled`, with the reason appended when it is disabled.
     pub status: String,
+    /// The ACME resolver the router asks a certificate from, when it names
+    /// one.
+    pub cert_resolver: Option<String>,
 }
 
 /// One HTTP service of the Traefik API.
@@ -149,7 +152,23 @@ async fn traefik_api(
     container: &str,
     path: &str,
 ) -> Result<serde_json::Value, String> {
-    let url = format!("http://127.0.0.1:{TRAEFIK_API_PORT}{path}");
+    traefik_api_at(ctx, container, TRAEFIK_API_PORT, path).await
+}
+
+/// Ask the Traefik API of `container` for `path`, on `port` of the
+/// container's own loopback. The container is any Traefik the server runs,
+/// the one Oxploy made or one that was already there (PRX-021).
+///
+/// # Errors
+///
+/// When the container cannot be reached or its API does not answer.
+pub async fn traefik_api_at(
+    ctx: &ServerContext,
+    container: &str,
+    port: u16,
+    path: &str,
+) -> Result<serde_json::Value, String> {
+    let url = format!("http://127.0.0.1:{port}{path}");
     let out = ctx
         .docker()
         .exec_output(container, &["wget", "-qO-", "-T", "5", &url], &[])
@@ -270,6 +289,7 @@ fn router_of(value: &serde_json::Value) -> TraefikRouter {
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned),
         status: reason.map_or_else(|| status.clone(), |reason| format!("{status}: {reason}")),
+        cert_resolver: value["tls"]["certResolver"].as_str().map(str::to_owned),
     }
 }
 
@@ -312,6 +332,25 @@ pub async fn overview(ctx: &ServerContext) -> Result<ProxyOverview, String> {
             .as_array()
             .map_or_else(Vec::new, |services| services.iter().map(service_of).collect()),
     })
+}
+
+/// The HTTP routers a Traefik on the server holds, from its API (PRX-021).
+///
+/// `container` is the Traefik container to ask and `port` the port of its API
+/// on the container's own loopback. A router that is disabled is returned
+/// like the others, with its status.
+///
+/// # Errors
+///
+/// When the container cannot be reached or its API does not answer.
+#[instrument(skip_all, fields(container, port))]
+pub async fn discover_routers(
+    ctx: &ServerContext,
+    container: &str,
+    port: u16,
+) -> Result<Vec<TraefikRouter>, String> {
+    let routers = traefik_api_at(ctx, container, port, "/api/http/routers").await?;
+    Ok(routers.as_array().map_or_else(Vec::new, |routers| routers.iter().map(router_of).collect()))
 }
 
 /// The name the swap keeps the previous proxy container under, after the job

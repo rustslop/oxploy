@@ -1,7 +1,8 @@
 //! Resource clone and cross-server move endpoints (P05.S09: APP-005, APP-006, DBS-024).
 //!
-//! Covers applications, compose stacks, and all six managed database engines
-//! (PostgreSQL, MySQL, MariaDB, MongoDB, Redis, LibSQL).
+//! Covers applications, compose stacks, and the managed database engines: the six that
+//! have a table of their own (PostgreSQL, MySQL, MariaDB, MongoDB, Redis, LibSQL) and KeyDB,
+//! Dragonfly, ClickHouse and SQLite, whose rows are in `engine_database` (P07.S08).
 //!
 //! - **Clone** copies config, environment, mounts (with non-colliding volume
 //!   names), middleware/patches, and optionally volume data (`copy_volume_data`);
@@ -25,12 +26,13 @@ use oxploy_domain::transfer::{
     canonical_server_id, derive_clone_app_name, derive_clone_display_name,
     derive_cloned_volume_name, validate_move_servers,
 };
+use oxploy_infra::databases::{Engine, TransferableStore, find_engine_database_of_kind};
 use oxploy_infra::db::entities::enums::{
     ApplicationStatus, JobKind, MountType, ServerStatus, ServerTypeEnum, ServiceType,
 };
 use oxploy_infra::db::entities::{
-    application, application_server, compose, job, libsql, mariadb, mongo, mount, mysql, patch,
-    port, postgres, redirect, redis, resource_transfer, security, server,
+    application, application_server, compose, engine_database, job, libsql, mariadb, mongo, mount,
+    mysql, patch, port, postgres, redirect, redis, resource_transfer, security, server,
 };
 use oxploy_infra::db::services::core::{
     find_application_by_id, find_compose_by_id, find_environment_by_id, generate_id,
@@ -74,7 +76,11 @@ const fn resource_type_of(kind: TransferResourceKind) -> ResourceType {
         | TransferResourceKind::Mariadb
         | TransferResourceKind::Mongo
         | TransferResourceKind::Redis
-        | TransferResourceKind::Libsql => ResourceType::Database,
+        | TransferResourceKind::Libsql
+        | TransferResourceKind::Keydb
+        | TransferResourceKind::Dragonfly
+        | TransferResourceKind::Clickhouse
+        | TransferResourceKind::Sqlite => ResourceType::Database,
     }
 }
 
@@ -88,6 +94,11 @@ const fn to_service_type(kind: TransferResourceKind) -> ServiceType {
         TransferResourceKind::Mongo => ServiceType::Mongo,
         TransferResourceKind::Redis => ServiceType::Redis,
         TransferResourceKind::Libsql => ServiceType::Libsql,
+        // The row names its engine, so one service type serves the four.
+        TransferResourceKind::Keydb
+        | TransferResourceKind::Dragonfly
+        | TransferResourceKind::Clickhouse
+        | TransferResourceKind::Sqlite => ServiceType::EngineDatabase,
     }
 }
 
@@ -399,6 +410,28 @@ pub async fn clone_libsql(
         body.map_or_default(|Json(b)| b),
     )
     .await
+}
+
+/// `POST /{engine}/{id}/clone` for an engine whose rows are in `engine_database` (P07.S08).
+#[instrument(skip_all)]
+pub async fn clone_engine_database<S: TransferableStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<CloneResourceRequest>>,
+) -> Result<(StatusCode, Json<CloneResourceResponse>), ApiError> {
+    clone_resource_impl(&auth, &state, S::KIND, &id, body.map_or_default(|Json(b)| b)).await
+}
+
+/// `POST /{engine}/{id}/move-server` for an engine whose rows are in `engine_database` (P07.S08).
+#[instrument(skip_all)]
+pub async fn move_engine_database_server<S: TransferableStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MoveServerRequest>,
+) -> Result<(StatusCode, Json<TransferResponse>), ApiError> {
+    move_resource_impl(&auth, &state, S::KIND, &id, body).await
 }
 
 #[instrument(skip_all)]
@@ -1252,6 +1285,12 @@ async fn load_source_basics(
             let r = find_libsql_by_id(db, id).await?.ok_or_else(nf)?;
             Ok((r.server_id, r.name, r.app_name, r.environment_id, r.replicas))
         }
+        // KeyDB, Dragonfly, ClickHouse and SQLite, in `engine_database` (P07.S08). The table has
+        // no replicas column: a database is one container.
+        _ => {
+            let r = find_engine_database_of_kind(db, kind, id).await?.ok_or_else(nf)?;
+            Ok((r.server_id, r.name, r.app_name, r.environment_id, 1))
+        }
     }
 }
 
@@ -1443,6 +1482,31 @@ async fn clone_primary_row(
             let active: libsql::ActiveModel = m.into();
             active.reset_all().insert(tx).await?;
         }
+        _ => {
+            // The same query as `find_engine_database`, on the transaction the clone runs in.
+            let mut m = match Engine::of_transfer_kind(kind) {
+                Some(engine) => engine_database::Entity::find_by_id(source_id.to_owned())
+                    .filter(engine_database::Column::Engine.eq(engine.slug()))
+                    .one(tx)
+                    .await?
+                    .ok_or_else(nf)?,
+                None => return Err(nf()),
+            };
+            m.engine_database_id = new_id.to_owned();
+            m.name = display_name.to_owned();
+            m.app_name = new_app_name.to_owned();
+            m.application_status = ApplicationStatus::Idle;
+            m.environment_id = target_env_id.to_owned();
+            m.server_id = target_server_id;
+            m.network_id =
+                explicit_network_id.or_else(|| same_server.then_some(m.network_id).flatten());
+            if same_server {
+                m.external_port = None;
+            }
+            m.created_at = now;
+            let active: engine_database::ActiveModel = m.into();
+            active.reset_all().insert(tx).await?;
+        }
     }
 
     Ok(())
@@ -1467,6 +1531,7 @@ async fn clone_mounts(
         TransferResourceKind::Mongo => mount::Column::MongoId,
         TransferResourceKind::Redis => mount::Column::RedisId,
         TransferResourceKind::Libsql => mount::Column::LibsqlId,
+        _ => mount::Column::EngineDatabaseId,
     };
     let rows = mount::Entity::find()
         .filter(mount::Column::ServiceType.eq(service_type))
@@ -1491,6 +1556,7 @@ async fn clone_mounts(
         m.mongo_id = None;
         m.redis_id = None;
         m.libsql_id = None;
+        m.engine_database_id = None;
         match kind {
             TransferResourceKind::Application => m.application_id = Some(new_id.to_owned()),
             TransferResourceKind::Compose => m.compose_id = Some(new_id.to_owned()),
@@ -1500,6 +1566,7 @@ async fn clone_mounts(
             TransferResourceKind::Mongo => m.mongo_id = Some(new_id.to_owned()),
             TransferResourceKind::Redis => m.redis_id = Some(new_id.to_owned()),
             TransferResourceKind::Libsql => m.libsql_id = Some(new_id.to_owned()),
+            _ => m.engine_database_id = Some(new_id.to_owned()),
         }
         let active: mount::ActiveModel = m.into();
         active.reset_all().insert(tx).await?;

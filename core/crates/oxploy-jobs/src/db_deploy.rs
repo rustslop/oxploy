@@ -3,8 +3,8 @@
 //! Runs the container of every engine [`Engine`] names, from the durable `job` queue, so image
 //! pulls and container creation survive client disconnects and server restarts. The engine says
 //! which image variables, which command and which health check the container gets (P07.S02),
-//! and the job gives it the command, the extra arguments, the config file and the init scripts
-//! the database stored (P07.S04).
+//! and the job gives it the command, the extra arguments, the config file, the init scripts and
+//! the mounts the database stored (P07.S04, P07.S08).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,8 @@ use oxploy_infra::databases::{
     Engine, EngineSecrets, SqldSecrets, check_init_scripts, find_database, parse_init_scripts,
     set_database_status,
 };
-use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
+use oxploy_infra::db::entities::enums::{ApplicationStatus, MountType, ServiceType, SqldNode};
+use oxploy_infra::db::services::infra::find_mounts_by_service;
 use oxploy_infra::docker::{ContainerResourceLimits, ContainerRunConfig, DockerClient};
 use oxploy_infra::server::ServerContext;
 use sea_orm::DatabaseConnection;
@@ -232,8 +233,9 @@ const CONFIG_CHECK_CHARS: usize = 600;
 ///
 /// The config file is mounted read-only at the engine's path. The init scripts are written into
 /// one directory, emptied first so that a script the database dropped does not linger, which is
-/// mounted read-only at the engine's init directory.
+/// mounted read-only at the engine's init directory. Then come the mounts the database stored.
 async fn write_database_files(
+    db: &DatabaseConnection,
     server_ctx: &ServerContext,
     data_dir: &str,
     engine: Engine,
@@ -284,6 +286,92 @@ async fn write_database_files(
         binds.push(format!("{}:{}:ro", scripts_dir.display(), init.path));
     }
 
+    // Boxed, as the call above is: this deploy is also one step of a move between servers, whose
+    // future has a size to keep.
+    binds.extend(Box::pin(database_mounts(db, server_ctx, &dir, engine, &item.id)).await?);
+
+    Ok(binds)
+}
+
+/// The column of the `mount` table that names a database of `engine`, or `None` where no mount can
+/// name one: Valkey, PostGIS, TimescaleDB and RustFS have none (P07.S06).
+const fn mount_service_type(engine: Engine) -> Option<ServiceType> {
+    Some(match engine {
+        Engine::Postgres => ServiceType::Postgres,
+        Engine::Mysql => ServiceType::Mysql,
+        Engine::Mariadb => ServiceType::Mariadb,
+        Engine::Mongo => ServiceType::Mongo,
+        Engine::Redis => ServiceType::Redis,
+        Engine::Libsql => ServiceType::Libsql,
+        Engine::Keydb | Engine::Dragonfly | Engine::Clickhouse | Engine::Sqlite => {
+            ServiceType::EngineDatabase
+        }
+        Engine::Valkey | Engine::Postgis | Engine::Timescaledb | Engine::Rustfs => return None,
+    })
+}
+
+/// The mounts the database stored, as the binds its container gets (P07.S08).
+///
+/// A bind mount and a named volume are mounted as they are named. A file mount has its content
+/// written under `mounts/` of the database's directory, where a path with `..` in it is refused,
+/// and that file is mounted at the mount's path. A mount with no source is skipped, as an
+/// application's is.
+async fn database_mounts(
+    db: &DatabaseConnection,
+    server_ctx: &ServerContext,
+    dir: &Path,
+    engine: Engine,
+    id: &str,
+) -> JobResult<Vec<String>> {
+    let Some(service_type) = mount_service_type(engine) else {
+        return Ok(Vec::new());
+    };
+    let mounts = find_mounts_by_service(db, service_type, id).await.map_err(JobError::Database)?;
+    let mut binds = Vec::new();
+    for mount in mounts {
+        let (MountType::File, Some(file_path)) = (mount.mount_type, mount.file_path.as_deref())
+        else {
+            let source = match mount.mount_type {
+                MountType::Bind => mount.host_path,
+                MountType::Volume => mount.volume_name,
+                MountType::File => None,
+            };
+            let Some(source) = source.filter(|source| !source.trim().is_empty()) else {
+                debug!(mount_id = %mount.mount_id, "a mount of the database has no source; skipped");
+                continue;
+            };
+            binds.push(format!("{source}:{}", mount.mount_path));
+            continue;
+        };
+        // A leading slash is dropped, as for an application's file mount: the file is the
+        // database's own, under its directory.
+        let relative = file_path.trim_start_matches('/');
+        let plain = !relative.is_empty()
+            && Path::new(relative)
+                .components()
+                .all(|component| matches!(component, std::path::Component::Normal(_)));
+        if !plain {
+            return Err(JobError::DeployFailed(format!(
+                "the file mount {} of a database names a path that is not under its \
+                 directory: {file_path:?}",
+                mount.mount_id
+            )));
+        }
+        let file = dir.join("mounts").join(relative);
+        let failed = |e: oxploy_infra::error::InfraError| {
+            JobError::DeployFailed(format!(
+                "could not write the file mount {}: {e}",
+                mount.mount_id
+            ))
+        };
+        server_ctx
+            .write_file_atomic(&file, mount.content.as_deref().unwrap_or_default().as_bytes())
+            .await
+            .map_err(failed)?;
+        // The image reads the file as a user of its own, so everyone has to be able to read it.
+        server_ctx.set_file_mode(&file, 0o644).await.map_err(failed)?;
+        binds.push(format!("{}:{}", file.display(), mount.mount_path));
+    }
     Ok(binds)
 }
 
@@ -362,7 +450,7 @@ const LIBSQL_ADMIN_PORT: u16 = 5000;
 /// The health check of an engine's container, as Docker takes it.
 fn health_check(engine: Engine) -> HealthConfig {
     HealthConfig {
-        test: Some(engine.health_check().test.iter().map(|part| (*part).to_owned()).collect()),
+        test: Some(engine.health_check().test),
         interval: Some(5_000),
         timeout: Some(5_000),
         retries: Some(3),
@@ -576,7 +664,7 @@ async fn start_container(
     // The config file and the init scripts are written onto the server, and mounted.
     // Boxed: the deploy is also one step of a move between servers, whose future has a size
     // to keep.
-    let files = Box::pin(write_database_files(&server_ctx, data_dir, engine, item)).await?;
+    let files = Box::pin(write_database_files(db, &server_ctx, data_dir, engine, item)).await?;
     let config_bind = files
         .iter()
         .find(|bind| {

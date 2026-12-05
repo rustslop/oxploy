@@ -36,6 +36,7 @@ pub struct MountResponse {
     pub mongo_id: Option<String>,
     pub redis_id: Option<String>,
     pub libsql_id: Option<String>,
+    pub engine_database_id: Option<String>,
 }
 
 impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
@@ -57,6 +58,7 @@ impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
             mongo_id: m.mongo_id,
             redis_id: m.redis_id,
             libsql_id: m.libsql_id,
+            engine_database_id: m.engine_database_id,
         }
     }
 }
@@ -70,7 +72,8 @@ pub struct ListMountsQuery {
     /// Scope to one compose service.
     pub compose_id: Option<String>,
     /// Scope by service type (`application`, `compose`, `postgres`, `mysql`,
-    /// `mariadb`, `mongo`, `redis`, `libsql`).
+    /// `mariadb`, `mongo`, `redis`, `libsql`, or `engine_database` for a KeyDB,
+    /// Dragonfly, ClickHouse or SQLite database).
     pub service_type: Option<String>,
     /// Scope by parent service ID (paired with `service_type`).
     pub service_id: Option<String>,
@@ -111,10 +114,15 @@ fn parse_service_type(raw: &str) -> Result<ServiceType, ApiError> {
         "redis" => Ok(ServiceType::Redis),
         "compose" => Ok(ServiceType::Compose),
         "libsql" => Ok(ServiceType::Libsql),
+        // The four engines whose rows are in `engine_database` (P07.S08): the mount names its
+        // database in `engine_database_id`, and an engine's own name is taken for the type.
+        "engine_database" | "keydb" | "dragonfly" | "clickhouse" | "sqlite" => {
+            Ok(ServiceType::EngineDatabase)
+        }
         other => Err(super::field_validation_error(
             "service_type",
             format!(
-                "unknown service_type '{other}' (expected one of application, compose, postgres, mysql, mariadb, mongo, redis, libsql)"
+                "unknown service_type '{other}' (expected one of application, compose, postgres, mysql, mariadb, mongo, redis, libsql, engine_database)"
             ),
         )),
     }
@@ -182,6 +190,9 @@ pub struct CreateMountRequest {
     pub redis_id: Option<String>,
     #[garde(skip)]
     pub libsql_id: Option<String>,
+    /// With `service_type` `engine_database`: the KeyDB, Dragonfly, ClickHouse or SQLite database.
+    #[garde(skip)]
+    pub engine_database_id: Option<String>,
     #[garde(length(max = 500))]
     pub host_path: Option<String>,
     #[garde(length(max = 255))]
@@ -238,6 +249,9 @@ fn build_mount_input(body: CreateMountRequest) -> Result<MountCreateInput, ApiEr
             .flatten(),
         libsql_id: matches!(service_type, ServiceType::Libsql)
             .then(|| body.libsql_id.or(body.application_id))
+            .flatten(),
+        engine_database_id: matches!(service_type, ServiceType::EngineDatabase)
+            .then_some(body.engine_database_id)
             .flatten(),
         host_path: body.host_path,
         volume_name: body.volume_name,
@@ -435,6 +449,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
         };
         let json = serde_json::to_value(&resp).expect("serialize MountResponse");
         assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
@@ -464,6 +479,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["mount_type"], r#""volume""#);
@@ -491,6 +507,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["mount_type"], r#""file""#);
@@ -517,6 +534,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["host_path"], serde_json::Value::Null);
@@ -637,6 +655,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
             host_path: Some("/host/data".into()),
             volume_name: None,
             file_path: None,
@@ -659,6 +678,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
             host_path: None,
             volume_name: None,
             file_path: None,
@@ -681,6 +701,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
             host_path: None,
             volume_name: None,
             file_path: None,
@@ -703,6 +724,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
             host_path: None,
             volume_name: None,
             file_path: None,
@@ -726,6 +748,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
             host_path: Some(long_path),
             volume_name: None,
             file_path: None,
@@ -749,6 +772,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
             host_path: None,
             volume_name: Some(long_name),
             file_path: None,
@@ -772,6 +796,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
             host_path: None,
             volume_name: None,
             file_path: Some(long_path),
@@ -795,6 +820,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
             host_path: None,
             volume_name: None,
             file_path: None,
@@ -817,6 +843,7 @@ mod tests {
             mongo_id: None,
             redis_id: None,
             libsql_id: None,
+            engine_database_id: None,
             host_path: None,
             volume_name: None,
             file_path: Some("/config.yml".into()),

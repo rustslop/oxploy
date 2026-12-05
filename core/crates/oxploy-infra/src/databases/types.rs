@@ -1,5 +1,6 @@
 //! Common types for database service management.
 
+use oxploy_domain::transfer::TransferResourceKind;
 use serde::{Deserialize, Serialize};
 
 /// Database types supported by Oxploy.
@@ -315,12 +316,20 @@ pub struct SqldSecrets<'a> {
     pub admin_api: bool,
 }
 
+/// The file inside a database's container that holds the password its health probe reads after
+/// a password change wrote it there (P07.S08).
+///
+/// A change cannot reach the environment of a running container, which is where every probe reads
+/// the password until then. The file is in the container's own writable layer, so it is gone with
+/// the container: a container made again reads the row's password, which the change updated.
+pub const PROBE_PASSWORD_FILE: &str = "/var/run/oxploy-password";
+
 /// The health check of an engine's container: the arguments of Docker's
 /// `test`, which the container runs against itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthCheck {
     /// `CMD-SHELL` and a shell line, or `CMD` and a program.
-    pub test: &'static [&'static str],
+    pub test: Vec<String>,
 }
 
 /// The custom config of an engine's database: where the deploy mounts the file, how the server
@@ -522,6 +531,30 @@ impl Engine {
     /// Redis image and the images like it ignore `REDIS_PASSWORD`.
     pub const fn requires_pass_on_command_line(self) -> bool {
         matches!(self, Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey)
+    }
+
+    /// The kind a clone, a move between servers, a mount or a dependency edge names a database of
+    /// this engine by (P07.S08), or `None` where nothing of those can name it.
+    pub const fn transfer_kind(self) -> Option<TransferResourceKind> {
+        match self {
+            Self::Keydb => Some(TransferResourceKind::Keydb),
+            Self::Dragonfly => Some(TransferResourceKind::Dragonfly),
+            Self::Clickhouse => Some(TransferResourceKind::Clickhouse),
+            Self::Sqlite => Some(TransferResourceKind::Sqlite),
+            _ => None,
+        }
+    }
+
+    /// The engine whose rows are in `engine_database` that a kind names, or `None` for every other
+    /// kind.
+    pub const fn of_transfer_kind(kind: TransferResourceKind) -> Option<Self> {
+        match kind {
+            TransferResourceKind::Keydb => Some(Self::Keydb),
+            TransferResourceKind::Dragonfly => Some(Self::Dragonfly),
+            TransferResourceKind::Clickhouse => Some(Self::Clickhouse),
+            TransferResourceKind::Sqlite => Some(Self::Sqlite),
+            _ => None,
+        }
     }
 
     /// Whether the engine is PostgreSQL, which its three images carry: the one of PostgreSQL itself,
@@ -790,6 +823,25 @@ impl Engine {
         cmd
     }
 
+    /// Whether the health check of a container of this engine logs in with the application user's
+    /// password, which a password change therefore has to keep current for it (P07.S08).
+    pub const fn probe_reads_password(self) -> bool {
+        matches!(
+            self,
+            Self::Postgres
+                | Self::Mysql
+                | Self::Mariadb
+                | Self::Mongo
+                | Self::Redis
+                | Self::Keydb
+                | Self::Dragonfly
+                | Self::Clickhouse
+                | Self::Valkey
+                | Self::Postgis
+                | Self::Timescaledb
+        )
+    }
+
     /// The health check of a container of this engine.
     ///
     /// The official images of PostgreSQL, MySQL and MariaDB first start a
@@ -797,54 +849,62 @@ impl Engine {
     /// and MongoDB a temporary `mongod` on loopback without authentication. So
     /// every probe goes over TCP, as a client with the engine's own
     /// credentials, which it reads from the container's environment.
-    pub const fn health_check(self) -> HealthCheck {
+    ///
+    /// Where a probe logs in, the password is [`PROBE_PASSWORD_FILE`] when a
+    /// password change wrote it there, and the environment's until then (P07.S08).
+    pub fn health_check(self) -> HealthCheck {
+        let shell = |line: String| vec!["CMD-SHELL".to_owned(), line];
+        // `variable` in a double quote, with the password of the file ahead of the environment's.
+        let quoted = |variable: &str| {
+            format!("\"$(cat {PROBE_PASSWORD_FILE} 2>/dev/null || echo \"${variable}\")\"")
+        };
         HealthCheck {
             test: match self {
-                Self::Postgres | Self::Postgis | Self::Timescaledb => &[
-                    "CMD-SHELL",
-                    r#"PGPASSWORD="$POSTGRES_PASSWORD" psql -X -h 127.0.0.1 -U "$POSTGRES_USER" -d postgres -Atc 'select 1' >/dev/null 2>&1"#,
-                ],
-                Self::Mysql => &[
-                    "CMD-SHELL",
-                    r#"mysql -h 127.0.0.1 -u "$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -N -B -e 'select 1' >/dev/null 2>&1"#,
-                ],
-                Self::Mariadb => &[
-                    "CMD-SHELL",
-                    r#"mariadb -h 127.0.0.1 -u "$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE" -N -B -e 'select 1' >/dev/null 2>&1"#,
-                ],
+                Self::Postgres | Self::Postgis | Self::Timescaledb => shell(format!(
+                    "PGPASSWORD={} psql -X -h 127.0.0.1 -U \"$POSTGRES_USER\" -d postgres -Atc 'select 1' >/dev/null 2>&1",
+                    quoted("POSTGRES_PASSWORD")
+                )),
+                Self::Mysql => shell(format!(
+                    "PW={}; mysql -h 127.0.0.1 -u \"$MYSQL_USER\" -p\"$PW\" \"$MYSQL_DATABASE\" -N -B -e 'select 1' >/dev/null 2>&1",
+                    quoted("MYSQL_PASSWORD")
+                )),
+                Self::Mariadb => shell(format!(
+                    "PW={}; mariadb -h 127.0.0.1 -u \"$MARIADB_USER\" -p\"$PW\" \"$MARIADB_DATABASE\" -N -B -e 'select 1' >/dev/null 2>&1",
+                    quoted("MARIADB_PASSWORD")
+                )),
                 // The `mongod` that stays listens on every interface; the temporary one on loopback alone.
-                Self::Mongo => &[
-                    "CMD-SHELL",
-                    r#"mongosh --quiet --host "$(hostname)" -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval 'db.adminCommand({ ping: 1 }).ok || quit(1)' >/dev/null 2>&1"#,
-                ],
-                Self::Redis | Self::Dragonfly => &[
-                    "CMD-SHELL",
-                    r#"REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping 2>/dev/null | grep -q PONG"#,
-                ],
-                Self::Keydb => &[
-                    "CMD-SHELL",
-                    r#"REDISCLI_AUTH="$REDIS_PASSWORD" keydb-cli ping 2>/dev/null | grep -q PONG"#,
-                ],
-                Self::Valkey => &[
-                    "CMD-SHELL",
-                    r#"REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli ping 2>/dev/null | grep -q PONG"#,
-                ],
+                Self::Mongo => shell(format!(
+                    "PW={}; mongosh --quiet --host \"$(hostname)\" -u \"$MONGO_INITDB_ROOT_USERNAME\" -p \"$PW\" --authenticationDatabase admin --eval 'db.adminCommand({{ ping: 1 }}).ok || quit(1)' >/dev/null 2>&1",
+                    quoted("MONGO_INITDB_ROOT_PASSWORD")
+                )),
+                Self::Redis | Self::Dragonfly => shell(format!(
+                    "REDISCLI_AUTH={} redis-cli ping 2>/dev/null | grep -q PONG",
+                    quoted("REDIS_PASSWORD")
+                )),
+                Self::Keydb => shell(format!(
+                    "REDISCLI_AUTH={} keydb-cli ping 2>/dev/null | grep -q PONG",
+                    quoted("REDIS_PASSWORD")
+                )),
+                Self::Valkey => shell(format!(
+                    "REDISCLI_AUTH={} valkey-cli ping 2>/dev/null | grep -q PONG",
+                    quoted("VALKEY_PASSWORD")
+                )),
                 // The image ships `curl`, and its health route answers without credentials: it
                 // says the server is up, and the stored keys say who may use it.
-                Self::Rustfs => {
-                    &["CMD-SHELL", r#"curl -sf http://127.0.0.1:9000/health >/dev/null 2>&1"#]
-                }
+                Self::Rustfs => shell(
+                    "curl -sf http://127.0.0.1:9000/health >/dev/null 2>&1".to_owned(),
+                ),
                 // The image has no HTTP client: bash asks the one route that needs no credentials.
-                Self::Libsql => &[
-                    "CMD-SHELL",
-                    r#"bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n" >&3 && head -n 1 <&3 | grep -q " 200 "'"#,
-                ],
-                Self::Clickhouse => &[
-                    "CMD-SHELL",
-                    r#"clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query 'SELECT 1' >/dev/null 2>&1"#,
-                ],
+                Self::Libsql => shell(
+                    r#"bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n" >&3 && head -n 1 <&3 | grep -q " 200 "'"#
+                        .to_owned(),
+                ),
+                Self::Clickhouse => shell(format!(
+                    "clickhouse-client --user \"$CLICKHOUSE_USER\" --password {} --query 'SELECT 1' >/dev/null 2>&1",
+                    quoted("CLICKHOUSE_PASSWORD")
+                )),
                 // The image ships this script, which runs `SELECT 1` against each database.
-                Self::Sqlite => &["CMD", "healthcheck.sh"],
+                Self::Sqlite => vec!["CMD".to_owned(), "healthcheck.sh".to_owned()],
             },
         }
     }

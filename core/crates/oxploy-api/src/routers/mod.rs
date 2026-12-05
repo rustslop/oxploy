@@ -952,7 +952,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(preview_deployment::delete_preview_deployment),
         )
         // Databases: one router for every engine (P07.S02), mounted under the engine's name.
-        // Clone and move-between-servers stay with the six engines a transfer can carry.
+        // Clone and move-between-servers are mounted for the ten engines a transfer can carry:
+        // the six with a table of their own, and four whose rows are in `engine_database`.
         .nest("/postgres", database::routes::<PostgresStore>())
         .route("/postgres/{id}/clone", post(transfer::clone_postgres))
         .route("/postgres/{id}/move-server", post(transfer::move_postgres_server))
@@ -972,9 +973,26 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/libsql/{id}/clone", post(transfer::clone_libsql))
         .route("/libsql/{id}/move-server", post(transfer::move_libsql_server))
         .nest("/keydb", database::routes::<KeydbStore>())
+        .route("/keydb/{id}/clone", post(transfer::clone_engine_database::<KeydbStore>))
+        .route("/keydb/{id}/move-server", post(transfer::move_engine_database_server::<KeydbStore>))
         .nest("/dragonfly", database::routes::<DragonflyStore>())
+        .route("/dragonfly/{id}/clone", post(transfer::clone_engine_database::<DragonflyStore>))
+        .route(
+            "/dragonfly/{id}/move-server",
+            post(transfer::move_engine_database_server::<DragonflyStore>),
+        )
         .nest("/clickhouse", database::routes::<ClickhouseStore>())
+        .route("/clickhouse/{id}/clone", post(transfer::clone_engine_database::<ClickhouseStore>))
+        .route(
+            "/clickhouse/{id}/move-server",
+            post(transfer::move_engine_database_server::<ClickhouseStore>),
+        )
         .nest("/sqlite", database::routes::<SqliteStore>())
+        .route("/sqlite/{id}/clone", post(transfer::clone_engine_database::<SqliteStore>))
+        .route(
+            "/sqlite/{id}/move-server",
+            post(transfer::move_engine_database_server::<SqliteStore>),
+        )
         .nest("/valkey", database::routes::<ValkeyStore>())
         .nest("/postgis", database::routes::<PostgisStore>())
         .nest("/timescaledb", database::routes::<TimescaledbStore>())

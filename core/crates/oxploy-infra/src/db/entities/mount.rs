@@ -35,6 +35,9 @@ pub struct Model {
     pub postgres_id: Option<String>,
     #[sea_orm(column_name = "redisId")]
     pub redis_id: Option<String>,
+    /// The database in `engine_database` the mount is for, with `service_type` `engine_database`.
+    #[sea_orm(column_name = "engineDatabaseId")]
+    pub engine_database_id: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -87,6 +90,12 @@ pub enum Relation {
         to = "super::redis::Column::RedisId"
     )]
     Redis,
+    #[sea_orm(
+        belongs_to = "super::engine_database::Entity",
+        from = "Column::EngineDatabaseId",
+        to = "super::engine_database::Column::EngineDatabaseId"
+    )]
+    EngineDatabase,
 }
 
 impl ActiveModelBehavior for ActiveModel {}

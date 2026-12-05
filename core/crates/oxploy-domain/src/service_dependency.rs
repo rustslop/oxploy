@@ -16,9 +16,9 @@ use crate::transfer::TransferResourceKind;
 
 /// The kind of service a dependency edge can join.
 ///
-/// An application, a compose stack or one of the six managed databases: the
-/// same closed set as [`TransferResourceKind`], under the name this feature
-/// uses for it.
+/// An application, a compose stack or one of the managed databases: the same
+/// closed set as [`TransferResourceKind`], under the name this feature uses
+/// for it.
 pub type ServiceKind = TransferResourceKind;
 
 /// One service in a project's dependency graph.

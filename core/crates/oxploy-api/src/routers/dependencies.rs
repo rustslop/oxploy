@@ -22,6 +22,7 @@ use axum::{
 };
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_domain::service_dependency::{DependencyEdge, ServiceKind, ServiceRef, validate_edge};
+use oxploy_infra::databases::{Engine, find_database};
 use oxploy_infra::db::entities::project;
 use oxploy_infra::db::entities::service_dependency;
 use oxploy_infra::db::services::core::{
@@ -110,6 +111,14 @@ async fn locate(db: &DatabaseConnection, service: &ServiceRef) -> Result<Located
         }
         ServiceKind::Libsql => {
             let row = find_libsql_by_id(db, id).await?.ok_or_else(not_found)?;
+            (row.app_name, row.environment_id)
+        }
+        // KeyDB, Dragonfly, ClickHouse and SQLite, whose rows are in `engine_database` (P07.S08).
+        _ => {
+            let kind = service.service_type;
+            let engine = Engine::of_transfer_kind(kind)
+                .ok_or_else(|| ApiError::Internal(format!("{kind} names no engine")))?;
+            let row = find_database(db, engine, id).await?.ok_or_else(not_found)?;
             (row.app_name, row.environment_id)
         }
     };

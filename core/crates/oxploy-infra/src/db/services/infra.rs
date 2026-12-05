@@ -605,6 +605,7 @@ pub async fn create_mount(
         mysql_id: Set(None),
         postgres_id: Set(None),
         redis_id: Set(None),
+        engine_database_id: Set(None),
     };
     model.insert(db).await
 }
@@ -639,6 +640,8 @@ pub struct MountCreateInput {
     pub mongo_id: Option<String>,
     pub redis_id: Option<String>,
     pub libsql_id: Option<String>,
+    /// The database in `engine_database` the mount is for.
+    pub engine_database_id: Option<String>,
     pub host_path: Option<String>,
     pub volume_name: Option<String>,
     pub file_path: Option<String>,
@@ -667,6 +670,7 @@ pub async fn create_mount_for_service(
         mysql_id: Set(input.mysql_id),
         postgres_id: Set(input.postgres_id),
         redis_id: Set(input.redis_id),
+        engine_database_id: Set(input.engine_database_id),
     };
     model.insert(db).await
 }
@@ -686,6 +690,7 @@ pub async fn find_mounts_by_service(
         ServiceType::Mongo => mount::Column::MongoId,
         ServiceType::Redis => mount::Column::RedisId,
         ServiceType::Libsql => mount::Column::LibsqlId,
+        ServiceType::EngineDatabase => mount::Column::EngineDatabaseId,
     };
     mount::Entity::find().filter(col.eq(service_id)).all(db).await
 }

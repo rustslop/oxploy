@@ -141,18 +141,21 @@ async fn no_fake_success_not_implemented_is_501_problem_json() {
     assert_eq!(body["detail"], "restore-with-logs is not implemented");
 }
 
-/// `restore-with-logs` promised log streaming it never had; the plain
-/// `/restore` endpoint performs the same restore. It must say 501, not `ok`.
+/// `restore-with-logs` promised log streaming it never had and said 501
+/// (P00.S06). Since P08.S01 it queues the restore of `/restore` with the
+/// deployment whose log the job writes, so it no longer answers 501: for a
+/// backup that does not exist it says 404, as `/restore` does.
 #[tokio::test]
-async fn no_fake_success_restore_with_logs_returns_501() {
+async fn no_fake_success_restore_with_logs_is_no_longer_501() {
     if skip_without_database().await {
         return;
     }
     let state = state().await;
-    let (status, body) = call(&state, "POST", "/backups/any-id/restore-with-logs").await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    let (status, body) =
+        call_json(&state, "POST", "/backups/any-id/restore-with-logs", json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let detail = body["detail"].as_str().unwrap_or_default();
-    assert!(!detail.is_empty(), "the 501 must carry a clear message: {body}");
+    assert!(!detail.is_empty(), "the 404 must carry a clear message: {body}");
 }
 
 /// `drop-deployment` accepted a build path it stored but never used, and

@@ -10,15 +10,27 @@
 //!    the Docker API, streaming backup bytes directly into stdin without
 //!    buffering the whole dump on the Oxploy host
 //! 5. Verify the restore command succeeded
+//!
+//! What the restore does, what the tool prints and how far the dump has got
+//! go to the log of its deployment while it runs, which the WebSocket of
+//! deployments streams as it does for a deploy (P08.S01). The route that
+//! queues the restore names that log; a job that names none writes nothing.
 
+use std::io;
+use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
-use oxploy_infra::docker::DockerClient;
+use oxploy_infra::docker::{DockerClient, ExecChunk, ExecResult};
 use oxploy_infra::s3::S3Service;
 use oxploy_infra::server::ServerContext;
 use sea_orm::DatabaseConnection;
-use tokio::io::AsyncRead;
+use tokio::io::{AsyncRead, ReadBuf};
 use tracing::{info, instrument, warn};
+
+use crate::backup::{Log, PROGRESS_INTERVAL, size};
 
 use crate::job::{
     DatabaseRestoreType, RestoreJob, RestoreResult, VolumeRestoreJob, VolumeRestoreResult,
@@ -52,15 +64,17 @@ pub async fn run_restore(
         "starting database restore from S3"
     );
 
-    append_restore_log(&job.log_path, &format!("--- Restore started for {} ---", job.app_name))
-        .await;
+    let path = job.log_path.clone().unwrap_or_default();
+    let log = Log::new(path.as_str());
+    log.say(format!("Restore of {} started", job.app_name)).await;
+    log.say(format!("Restoring the file {}", job.s3_key)).await;
 
     // 1. Resolve owning server context
     let server_ctx = match ServerContext::resolve(db, job.server_id.as_deref()).await {
         Ok(ctx) => ctx,
         Err(e) => {
             let err = JobError::Infra(e);
-            append_restore_log(&job.log_path, &format!("restore failed: {err}")).await;
+            log.say(format!("Restore failed: {err}")).await;
             return Err(err);
         }
     };
@@ -68,9 +82,12 @@ pub async fn run_restore(
 
     // 2. Find the running container for the service on the target server
     let container_id = match find_container_for_service(docker, &job.service_name).await {
-        Ok(id) => id,
+        Ok(id) => {
+            log.say(format!("Restoring into the container {id} of {}", job.service_name)).await;
+            id
+        }
         Err(e) => {
-            append_restore_log(&job.log_path, &format!("restore failed: {e}")).await;
+            log.say(format!("Restore failed: {e}")).await;
             return Err(e);
         }
     };
@@ -80,7 +97,7 @@ pub async fn run_restore(
         Ok(s) => s,
         Err(e) => {
             let err = JobError::S3(e);
-            append_restore_log(&job.log_path, &format!("restore failed: {err}")).await;
+            log.say(format!("Restore failed: {err}")).await;
             return Err(err);
         }
     };
@@ -96,12 +113,20 @@ pub async fn run_restore(
                 &job.database_user,
                 &job.database_password,
                 reader,
+                &path,
             )
             .await
         }
         DatabaseRestoreType::Mysql => {
-            restore_mysql(docker, &container_id, &job.database, &job.database_password, reader)
-                .await
+            restore_mysql(
+                docker,
+                &container_id,
+                &job.database,
+                &job.database_password,
+                reader,
+                &path,
+            )
+            .await
         }
         DatabaseRestoreType::Mariadb => {
             restore_mariadb(
@@ -111,6 +136,7 @@ pub async fn run_restore(
                 &job.database_user,
                 &job.database_password,
                 reader,
+                &path,
             )
             .await
         }
@@ -122,31 +148,28 @@ pub async fn run_restore(
                 &job.database_user,
                 &job.database_password,
                 reader,
+                &path,
             )
             .await
         }
         DatabaseRestoreType::Libsql => {
-            restore_libsql(docker, &container_id, &job.database, reader).await
+            restore_libsql(docker, &container_id, &job.database, reader, &path).await
         }
         DatabaseRestoreType::Redis => {
-            restore_redis(docker, &container_id, &job.database_password, reader).await
+            restore_redis(docker, &container_id, &job.database_password, reader, &path).await
         }
     };
 
     let bytes_restored = match dispatch {
         Ok(bytes) => bytes,
         Err(e) => {
-            append_restore_log(&job.log_path, &format!("restore failed: {e}")).await;
+            log.say(format!("Restore failed: {e}")).await;
             return Err(e);
         }
     };
 
     info!(backup_id = %job.backup_id, bytes = bytes_restored, "restore completed successfully");
-    append_restore_log(
-        &job.log_path,
-        &format!("Restore completed successfully ({bytes_restored} bytes streamed)"),
-    )
-    .await;
+    log.say(format!("Restore completed successfully ({bytes_restored} bytes streamed)")).await;
 
     Ok(RestoreResult { backup_id: job.backup_id, s3_key: job.s3_key, bytes_restored })
 }
@@ -154,25 +177,147 @@ pub async fn run_restore(
 /// Append a line to the restore log file (if configured), creating parent
 /// directories on demand (wiring-fixes task 11: restore outcome must be
 /// observable).
-async fn append_restore_log(log_path: &Option<String>, line: &str) {
-    use tokio::io::AsyncWriteExt;
+/// Write one line of a restore to the log at `log_path`. An empty path is a
+/// job that names no log, which writes nothing.
+async fn append_restore_log(log_path: &str, line: &str) {
+    if log_path.is_empty() {
+        return;
+    }
+    info!("restore: {line}");
+    crate::deploy::append_log(&Some(log_path.to_owned()), line).await;
+}
 
-    let Some(path) = log_path else {
-        return;
+/// How often what the restore tool printed, and how far the dump has got, is
+/// written to the log while the tool runs.
+const LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The most of what a tool prints that the log keeps. What the tool said at
+/// the end is in the error it fails with.
+const MAX_SAID_BYTES: usize = 16_384;
+
+/// What the restore tool printed, and how far the dump has got, that the log
+/// does not hold yet.
+#[derive(Default)]
+struct Said {
+    /// The lines waiting to be written.
+    text: String,
+    /// Whether the output of the tool was cut off for being more than
+    /// [`MAX_SAID_BYTES`].
+    full: bool,
+}
+
+/// Take the lock of what was said, which is held for no longer than a memory
+/// operation.
+fn locked(said: &Mutex<Said>) -> std::sync::MutexGuard<'_, Said> {
+    said.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Add a line the job itself says, which is never left out.
+fn remark(said: &Mutex<Said>, line: &str) {
+    let mut said = locked(said);
+    said.text.push_str(line);
+    said.text.push('\n');
+}
+
+/// Add what the tool printed, line by line, until [`MAX_SAID_BYTES`] of it is
+/// waiting; then the log is told the rest is left out.
+fn note(said: &Mutex<Said>, text: &str) {
+    let mut said = locked(said);
+    for line in text.lines().map(str::trim_end).filter(|line| !line.trim().is_empty()) {
+        if said.full {
+            return;
+        }
+        let room = MAX_SAID_BYTES.saturating_sub(said.text.len());
+        if line.len() > room {
+            said.text.push_str(&line[..line.floor_char_boundary(room)]);
+            said.text.push_str(
+                "\n...the rest of what the restore tool printed is left out of this log\n",
+            );
+            said.full = true;
+            return;
+        }
+        said.text.push_str(line);
+        said.text.push('\n');
+    }
+}
+
+/// Write to the log what was said since the last time.
+async fn write_said(said: &Mutex<Said>, log_path: &str) {
+    let text = std::mem::take(&mut locked(said).text);
+    for line in text.lines() {
+        append_restore_log(log_path, line).await;
+    }
+}
+
+/// A dump on its way into a restore tool, which notes every
+/// [`PROGRESS_INTERVAL`] how far it has got.
+struct Counting<R> {
+    inner: R,
+    streamed: u64,
+    last: Option<Instant>,
+    said: Arc<Mutex<Said>>,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Counting<R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut this.inner).poll_read(cx, buf);
+        if matches!(polled, Poll::Ready(Ok(()))) {
+            let read = u64::try_from(buf.filled().len().saturating_sub(before)).unwrap_or(u64::MAX);
+            this.streamed = this.streamed.saturating_add(read);
+            if this.last.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL) {
+                this.last = Some(Instant::now());
+                remark(
+                    &this.said,
+                    &format!("{} of the dump streamed into the tool so far", size(this.streamed)),
+                );
+            }
+        }
+        polled
+    }
+}
+
+/// Stream `reader` into the restore tool `argv`, run with no shell around it
+/// in `container`, and write what the tool prints, and how far the dump has
+/// got, to `log_path` while it runs.
+async fn run_tool<R>(
+    docker: &DockerClient,
+    container: &str,
+    argv: &[&str],
+    env: &[(&str, &str)],
+    reader: R,
+    log_path: &str,
+) -> Result<(ExecResult, u64), oxploy_infra::error::InfraError>
+where
+    R: AsyncRead + Unpin + Send,
+{
+    let said = Arc::new(Mutex::new(Said::default()));
+    let counting = Counting { inner: reader, streamed: 0, last: None, said: Arc::clone(&said) };
+    let tapped = Arc::clone(&said);
+    append_restore_log(log_path, &format!("Running {} in {container}", argv.join(" "))).await;
+    let run = docker.exec_with_stdin_stream_tapping(container, argv, env, counting, move |chunk| {
+        let text = match chunk {
+            ExecChunk::Stdout(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            ExecChunk::Stderr(text) => text,
+        };
+        note(&tapped, &text);
+    });
+    tokio::pin!(run);
+    let outcome = loop {
+        tokio::select! {
+            // Cancellation safety: `run` is polled where it is pinned, so a tick of the timer that ends first drops nothing of it.
+            outcome = &mut run => break outcome,
+            // Cancellation safety: a sleep dropped midway only delays the next write.
+            () = tokio::time::sleep(LOG_INTERVAL) => write_said(&said, log_path).await,
+        }
     };
-    if path.is_empty() {
-        return;
-    }
-    let file_path = std::path::Path::new(path);
-    if let Some(parent) = file_path.parent()
-        && let Err(e) = tokio::fs::create_dir_all(parent).await
-    {
-        warn!(path = %parent.display(), error = %e, "could not create restore log directory");
-        return;
-    }
-    if let Ok(mut file) = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await {
-        let _ = file.write_all(format!("{line}\n").as_bytes()).await;
-    }
+    write_said(&said, log_path).await;
+    outcome
 }
 
 // ---------------------------------------------------------------------------
@@ -231,17 +376,19 @@ async fn restore_postgres<R: AsyncRead + Unpin + Send>(
     username: &str,
     password: &str,
     reader: R,
+    log_path: &str,
 ) -> JobResult<u64> {
     let env = if password.is_empty() { Vec::new() } else { vec![("PGPASSWORD", password)] };
-    let (result, bytes_restored) = docker
-        .exec_with_stdin_stream(
-            container_id,
-            &["pg_restore", "-U", username, "-d", database, "--clean", "--if-exists"],
-            &env,
-            reader,
-        )
-        .await
-        .map_err(|e| JobError::Other(format!("failed to run pg_restore: {e}")))?;
+    let (result, bytes_restored) = run_tool(
+        docker,
+        container_id,
+        &["pg_restore", "-U", username, "-d", database, "--clean", "--if-exists"],
+        &env,
+        reader,
+        log_path,
+    )
+    .await
+    .map_err(|e| JobError::Other(format!("failed to run pg_restore: {e}")))?;
 
     if result.exit_code != 0 {
         let stderr = result.stderr.trim();
@@ -279,16 +426,18 @@ async fn restore_mysql<R: AsyncRead + Unpin + Send>(
     database: &str,
     password: &str,
     reader: R,
+    log_path: &str,
 ) -> JobResult<u64> {
-    let (result, bytes_restored) = docker
-        .exec_with_stdin_stream(
-            container_id,
-            &["mysql", "-u", "root", database],
-            &password_env(password),
-            reader,
-        )
-        .await
-        .map_err(|e| JobError::Other(format!("failed to run the mysql restore: {e}")))?;
+    let (result, bytes_restored) = run_tool(
+        docker,
+        container_id,
+        &["mysql", "-u", "root", database],
+        &password_env(password),
+        reader,
+        log_path,
+    )
+    .await
+    .map_err(|e| JobError::Other(format!("failed to run the mysql restore: {e}")))?;
 
     if result.exit_code != 0 {
         let stderr = result.stderr.trim();
@@ -314,16 +463,18 @@ async fn restore_mariadb<R: AsyncRead + Unpin + Send>(
     username: &str,
     password: &str,
     reader: R,
+    log_path: &str,
 ) -> JobResult<u64> {
-    let (result, bytes_restored) = docker
-        .exec_with_stdin_stream(
-            container_id,
-            &["mariadb", "-u", username, database],
-            &password_env(password),
-            reader,
-        )
-        .await
-        .map_err(|e| JobError::Other(format!("failed to run the mariadb restore: {e}")))?;
+    let (result, bytes_restored) = run_tool(
+        docker,
+        container_id,
+        &["mariadb", "-u", username, database],
+        &password_env(password),
+        reader,
+        log_path,
+    )
+    .await
+    .map_err(|e| JobError::Other(format!("failed to run the mariadb restore: {e}")))?;
 
     if result.exit_code != 0 {
         let stderr = result.stderr.trim();
@@ -429,6 +580,7 @@ async fn restore_mongo<R: AsyncRead + Unpin + Send>(
     username: &str,
     password: &str,
     reader: R,
+    log_path: &str,
 ) -> JobResult<u64> {
     let config_path = write_mongo_password_config(docker, container_id, password)
         .await
@@ -443,8 +595,7 @@ async fn restore_mongo<R: AsyncRead + Unpin + Send>(
     }
     args.extend(["--db", database, "--archive", "--drop"]);
 
-    let exec_result = docker
-        .exec_with_stdin_stream(container_id, &args, &[], reader)
+    let exec_result = run_tool(docker, container_id, &args, &[], reader, log_path)
         .await
         .map_err(|e| JobError::Other(format!("failed to run the mongo restore: {e}")));
 
@@ -476,12 +627,13 @@ async fn restore_libsql<R: AsyncRead + Unpin + Send>(
     container_id: &str,
     database: &str,
     reader: R,
+    log_path: &str,
 ) -> JobResult<u64> {
     let db_path = format!("/var/lib/libsql/{database}");
-    let (result, bytes_restored) = docker
-        .exec_with_stdin_stream(container_id, &["sqlite3", &db_path], &[], reader)
-        .await
-        .map_err(|e| JobError::Other(format!("failed to run sqlite3 restore: {e}")))?;
+    let (result, bytes_restored) =
+        run_tool(docker, container_id, &["sqlite3", &db_path], &[], reader, log_path)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to run sqlite3 restore: {e}")))?;
 
     if result.exit_code != 0 {
         let stderr = result.stderr.trim();
@@ -507,12 +659,13 @@ async fn restore_redis<R: AsyncRead + Unpin + Send>(
     container_id: &str,
     password: &str,
     reader: R,
+    log_path: &str,
 ) -> JobResult<u64> {
     let env = if password.is_empty() { Vec::new() } else { vec![("REDISCLI_AUTH", password)] };
-    let (result, bytes_restored) = docker
-        .exec_with_stdin_stream(container_id, &["redis-cli", "--pipe"], &env, reader)
-        .await
-        .map_err(|e| JobError::Other(format!("failed to run redis-cli restore: {e}")))?;
+    let (result, bytes_restored) =
+        run_tool(docker, container_id, &["redis-cli", "--pipe"], &env, reader, log_path)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to run redis-cli restore: {e}")))?;
 
     if result.exit_code != 0 {
         let stderr = result.stderr.trim();

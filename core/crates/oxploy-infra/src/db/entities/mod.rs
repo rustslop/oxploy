@@ -9,6 +9,7 @@ pub mod application;
 pub mod application_server;
 pub mod audit_log;
 pub mod backup;
+pub mod backup_execution;
 pub mod bitbucket;
 pub mod build;
 pub mod builder;

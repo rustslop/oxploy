@@ -723,6 +723,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/backups/{id}/restore", post(backup::restore_backup))
         .route("/backups/{id}/restore-with-logs", post(backup::restore_with_logs))
         .route("/backups/{id}/files", get(backup::list_backup_files))
+        .route("/backups/{id}/executions", get(backup::list_backup_executions))
         .route("/backups/{id}/manual/postgres", post(backup::manual_backup_postgres))
         .route("/backups/{id}/manual/mysql", post(backup::manual_backup_mysql))
         .route("/backups/{id}/manual/mariadb", post(backup::manual_backup_mariadb))

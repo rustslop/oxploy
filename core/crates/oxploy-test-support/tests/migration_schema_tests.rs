@@ -171,6 +171,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         application::Entity,
         audit_log::Entity,
         backup::Entity,
+        backup_execution::Entity,
         bitbucket::Entity,
         certificate::Entity,
         compose::Entity,

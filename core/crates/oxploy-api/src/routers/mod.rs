@@ -33,6 +33,7 @@ pub mod docker;
 pub mod docker_image;
 pub mod domain;
 pub mod environment;
+pub mod export;
 pub mod git_provider;
 pub mod gitea;
 pub mod github;
@@ -935,6 +936,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/destinations/{id}/test", post(destination::test_destination))
         // Pre-save connectivity test (databases-backups task 13)
         .route("/destinations/test", post(destination::test_destination_unsaved))
+        // Emergency export (BAK-024): a password-protected zip streamed as the response
+        .route("/export/{kind}/{id}", post(export::export_resource))
         // Patches
         .route("/patches", get(patch::list_patches).post(patch::create_patch))
         .route("/patches/clean-repos", post(patch::clean_patch_repos))

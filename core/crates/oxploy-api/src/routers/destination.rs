@@ -69,6 +69,10 @@ pub async fn list_destinations(
 pub struct CreateDestinationRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
+    /// The store behind the destination, as a destination of that kind is reached its own way:
+    /// `bunny` for Bunny Storage. With none, the endpoint and the region say where it is.
+    #[garde(skip)]
+    pub provider: Option<String>,
     #[garde(length(min = 1, max = 255))]
     pub access_key: String,
     #[garde(length(min = 1, max = 255))]
@@ -83,6 +87,29 @@ pub struct CreateDestinationRequest {
     pub organization_id: String,
 }
 
+/// Refuse a Bunny Storage destination that keeps no endpoint and names a region where Bunny has
+/// none: the S3 client derives its endpoint from the region.
+fn check_bunny(provider: Option<&str>, region: &str, endpoint: &str) -> Result<(), ApiError> {
+    let is_bunny = provider.and_then(oxploy_infra::s3::Provider::from_name)
+        == Some(oxploy_infra::s3::Provider::Bunny);
+    if is_bunny
+        && endpoint.is_empty()
+        && oxploy_infra::s3::Provider::bunny_endpoint(region).is_none()
+    {
+        return Err(ApiError::Validation {
+            fields: std::collections::HashMap::from([(
+                "region".to_owned(),
+                vec![format!(
+                    "Bunny Storage has no S3 endpoint in the region '{region}': one of {} is \
+                     expected, or the endpoint is given",
+                    oxploy_infra::s3::Provider::BUNNY_REGIONS.join(", ")
+                )],
+            )]),
+        });
+    }
+    Ok(())
+}
+
 /// Create a new destination.
 #[instrument(skip_all)]
 pub async fn create_destination(
@@ -92,12 +119,13 @@ pub async fn create_destination(
 ) -> Result<Json<DestinationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Destination)?;
     body.validate()?;
+    check_bunny(body.provider.as_deref(), &body.region, &body.endpoint)?;
     let enc_access_key = crypto::encrypt_value(state.encryption_key.as_deref(), &body.access_key)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let enc_secret =
         crypto::encrypt_value(state.encryption_key.as_deref(), &body.secret_access_key)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let destination = oxploy_infra::db::services::infra::create_destination(
+    let created = oxploy_infra::db::services::infra::create_destination(
         &state.db,
         body.name,
         enc_access_key,
@@ -108,6 +136,19 @@ pub async fn create_destination(
         body.organization_id,
     )
     .await?;
+
+    // The service that creates a destination keeps no provider, so one that is given is written
+    // on the row it made.
+    let destination = match body.provider.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()) {
+        Some(provider) => {
+            let mut active: oxploy_infra::db::entities::destination::ActiveModel = created.into();
+            active.provider = sea_orm::Set(Some(provider));
+            sea_orm::ActiveModelTrait::update(active, &state.db)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to update destination: {e}")))?
+        }
+        None => created,
+    };
 
     Ok(Json(DestinationResponse::from(destination)))
 }
@@ -159,6 +200,15 @@ pub async fn update_destination(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;
 
+    // The destination as it would be saved: a Bunny Storage one with no endpoint is reached
+    // through the S3 endpoint of its region, so the region has to have one.
+    let provider = body
+        .provider
+        .clone()
+        .map_or_else(|| existing.provider.clone(), |v| (!v.is_empty()).then_some(v));
+    let region = body.region.clone().unwrap_or_else(|| existing.region.clone());
+    let endpoint = body.endpoint.clone().unwrap_or_else(|| existing.endpoint.clone());
+    check_bunny(provider.as_deref(), &region, &endpoint)?;
     let mut active: oxploy_infra::db::entities::destination::ActiveModel = existing.into();
     if let Some(v) = body.name {
         active.name = sea_orm::Set(v);
@@ -399,6 +449,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_passes() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "valid".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -413,6 +464,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_name_empty() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: String::new(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -427,6 +479,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_name_too_long() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "a".repeat(256),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -441,6 +494,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_access_key_empty() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: String::new(),
             secret_access_key: "secret123".into(),
@@ -455,6 +509,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_secret_empty() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: String::new(),
@@ -469,6 +524,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_bucket_empty() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -483,6 +539,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_region_empty() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -497,6 +554,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_endpoint_empty_allowed() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -512,6 +570,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_endpoint_max_length() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -527,6 +586,7 @@ mod tests {
     fn create_destination_request_validate_org_id_skipped() {
         // organization_id has #[garde(skip)] so empty is allowed
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),

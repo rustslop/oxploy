@@ -630,7 +630,7 @@ pub(crate) fn mongo_password_config(password: &str) -> String {
 /// Upload a private (`0600`) temporary MongoDB `--config` file holding
 /// `password` into `/tmp` of `container_id`, returning its path inside the
 /// container, or `None` when `password` is empty.
-pub(crate) async fn write_mongo_password_config(
+pub async fn write_mongo_password_config(
     docker: &DockerClient,
     container_id: &str,
     password: &str,
@@ -648,11 +648,7 @@ pub(crate) async fn write_mongo_password_config(
 
 /// Remove a temporary MongoDB `--config` file inside `container_id`, logging
 /// a warning if removal fails.
-pub(crate) async fn remove_mongo_password_config(
-    docker: &DockerClient,
-    container_id: &str,
-    path: &str,
-) {
+pub async fn remove_mongo_password_config(docker: &DockerClient, container_id: &str, path: &str) {
     match docker.exec_output(container_id, &["rm", "-f", path], &[]).await {
         Ok(rm) if rm.exit_code == 0 => {}
         Ok(rm) => warn!(

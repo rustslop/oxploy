@@ -14,6 +14,7 @@ pub mod databases;
 pub mod db;
 pub mod docker;
 pub mod error;
+pub mod export;
 pub mod git;
 pub mod gpu;
 pub mod process;

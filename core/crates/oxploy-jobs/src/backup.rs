@@ -869,16 +869,16 @@ async fn stream_container_to_s3(
 /// A database that is a service of a compose (P06.S05), as its container is
 /// found on the daemon of the compose's server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ComposeService {
+pub struct ComposeService {
     /// The compose project, as `com.docker.compose.project` names it, or the
     /// name of the Swarm stack.
-    project: String,
+    pub project: String,
     /// The service as Docker names it: the key of the deployed compose file,
     /// with the suffix a randomized compose gives it.
-    service: String,
+    pub service: String,
     /// Whether the compose deploys as a Swarm stack, whose services have no
     /// containers of their own.
-    stack: bool,
+    pub stack: bool,
 }
 
 /// The compose service the backup `backup_id` dumps, when it is a database
@@ -927,7 +927,7 @@ pub(crate) async fn recorded_service(
 /// so a container name a file sets and a suffix a randomized compose adds are
 /// both honored; a one-off container (`docker compose run`) is not the
 /// service.
-pub(crate) async fn find_compose_service_container(
+pub async fn find_compose_service_container(
     docker: &DockerClient,
     target: &ComposeService,
 ) -> JobResult<String> {

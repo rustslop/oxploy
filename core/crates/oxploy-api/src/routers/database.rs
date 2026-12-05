@@ -309,15 +309,47 @@ fn is_plain_name(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-/// Refuse a ClickHouse user's name that holds a backslash. The image writes the name as an XML
-/// element (`<${CLICKHOUSE_USER}>` in its entrypoint), which a backslash cannot be in, so it
-/// cannot make such a user (DBS-044).
+/// Whether `c` may start the name of an XML element as the parser of the ClickHouse image reads
+/// it: `NameStartChar` of XML 1.0, without the colon, which that parser (Expat, with namespaces
+/// on) reads as the separator of a namespace prefix, and it refuses an element whose prefix is
+/// not declared.
+fn is_xml_name_start_char(c: char) -> bool {
+    matches!(
+        c,
+        'A'..='Z' | '_' | 'a'..='z' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}'
+            | '\u{F8}'..='\u{2FF}' | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}'
+            | '\u{200C}'..='\u{200D}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
+            | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}'
+    )
+}
+
+/// Whether `c` may follow the first character of the name of an XML element: `NameChar` of XML
+/// 1.0, without the colon, for the reason [`is_xml_name_start_char`] gives.
+fn is_xml_name_char(c: char) -> bool {
+    is_xml_name_start_char(c)
+        || matches!(
+            c,
+            '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}'
+        )
+}
+
+/// Whether `name` is a name an XML element can hold: `Name` of XML 1.0, as the parser of the
+/// ClickHouse image reads it.
+fn is_xml_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(is_xml_name_start_char) && chars.all(is_xml_name_char)
+}
+
+/// Refuse a ClickHouse user's name that is not a name an XML element can hold. The image writes
+/// the name as an XML element (`<${CLICKHOUSE_USER}>` in its entrypoint), so it cannot make such
+/// a user: the server refuses that config (DBS-044, DBS-047).
 fn check_clickhouse_user(engine: Engine, database_user: Option<&str>) -> Result<(), ApiError> {
-    if engine == Engine::Clickhouse && database_user.is_some_and(|user| user.contains('\\')) {
+    if engine == Engine::Clickhouse && database_user.is_some_and(|user| !is_xml_name(user)) {
         return Err(super::field_validation_error(
             "database_user",
-            "a ClickHouse user's name cannot hold a backslash: its image writes the name as an \
-             XML element, which a backslash cannot be in"
+            "a ClickHouse user's name must be a name an XML element can hold, as its image \
+             writes it as one: a letter or '_' first, then letters, digits, '_', '-' and '.'; a \
+             space, a colon, a quote or '@' is refused"
                 .to_owned(),
         ));
     }

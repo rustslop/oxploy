@@ -2176,6 +2176,21 @@ fn parse_build_type(build_type: &str) -> Result<BuildType, ApiError> {
     }
 }
 
+/// Map a request `trigger_type` string to the entity enum. A value that names
+/// no trigger is a 400 naming the field, the answer `PATCH /compose/{id}` gives.
+fn parse_trigger_type(
+    trigger_type: &str,
+) -> Result<oxploy_infra::db::entities::enums::TriggerType, ApiError> {
+    use oxploy_infra::db::entities::enums::TriggerType;
+    match trigger_type {
+        "push" => Ok(TriggerType::Push),
+        "tag" => Ok(TriggerType::Tag),
+        other => Err(ApiError::BadRequest(format!(
+            "unknown trigger type {other:?}: trigger_type must be one of push, tag"
+        ))),
+    }
+}
+
 /// Update an application by ID.
 #[instrument(skip_all)]
 pub async fn update_application(
@@ -4047,6 +4062,9 @@ pub async fn save_github_provider(
     active.github_id = Set(body.github_id);
     if let Some(v) = body.watch_paths {
         active.watch_paths = Set(Some(v));
+    }
+    if let Some(named) = body.trigger_type.as_deref() {
+        active.trigger_type = Set(Some(parse_trigger_type(named)?));
     }
     if let Some(v) = body.enable_submodules {
         active.enable_submodules = Set(v);

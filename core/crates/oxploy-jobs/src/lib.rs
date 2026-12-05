@@ -10,6 +10,7 @@ pub mod catchup;
 pub mod cleanup;
 pub mod cloud_builder;
 pub mod compose_builder;
+pub mod compose_magic;
 pub mod concurrency;
 pub mod db_deploy;
 pub mod dependencies;

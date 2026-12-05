@@ -169,10 +169,16 @@ fn actor_of(job: &job::Model) -> Actor {
 /// deploy started from the API: a job the queue refuses leaves no deployment
 /// row behind (JOB-022). Returns the deployment and the job.
 ///
+/// A compose gets its magic variables first (CMP-039): the file a deploy would
+/// deploy is read before the transaction opens, and the scan runs inside it,
+/// as `start_compose_deploy` does, so a compose first deployed by a cascade
+/// gets its `SERVICE_*` values.
+///
 /// # Errors
 ///
 /// Returns [`JobError::NotFound`] if the dependent service no longer exists,
-/// or [`JobError::Database`] / [`JobError::Other`] if enqueueing fails.
+/// or [`JobError::Database`] / [`JobError::Other`] if its file cannot be read
+/// or enqueueing fails.
 #[instrument(skip_all, fields(service = %service))]
 pub async fn queue_dependent(
     db: &DatabaseConnection,
@@ -275,8 +281,14 @@ async fn queue_compose(
         data_dir.trim_end_matches('/'),
         compose.compose_id
     );
+    // Read before the transaction opens: cloning a repository is no work to
+    // do under a row lock.
+    let source = crate::compose_magic::deployable_compose(db, data_dir, &compose).await?;
 
     let tx = db.begin().await?;
+    let compose =
+        &crate::compose_magic::materialize_magic_variables(&tx, db, &service.service_id, &source)
+            .await?;
     let deployment = create_deployment(
         &tx,
         format!("compose-deploy-{}", compose.app_name),

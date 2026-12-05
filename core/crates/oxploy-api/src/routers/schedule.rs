@@ -383,8 +383,22 @@ pub async fn run_schedule_manually(
                         })?;
                 // The deployment record and its job are one transaction: a
                 // job the queue refuses leaves no record behind (JOB-022).
+                //
+                // The compose gets its magic variables first (CMP-039): the
+                // file a deploy would deploy is read before the transaction
+                // opens, and the scan runs inside it, as `start_compose_deploy`
+                // does, so a compose first deployed from here gets its
+                // `SERVICE_*` values.
+                let source = crate::routers::compose::deployable_compose(&state, &compose).await?;
                 use sea_orm::TransactionTrait;
                 let tx = state.db.begin().await?;
+                let compose = &crate::routers::compose::materialize_magic_variables(
+                    &tx,
+                    &state,
+                    compose_id,
+                    &source,
+                )
+                .await?;
                 let deployment = oxploy_infra::db::services::core::create_deployment(
                     &tx,
                     format!("schedule-manual-{}", compose.app_name),
@@ -396,7 +410,7 @@ pub async fn run_schedule_manually(
                 crate::routers::compose::enqueue_compose_deploy(
                     &tx,
                     &state,
-                    &compose,
+                    compose,
                     &deployment,
                     false,
                     crate::routers::actor_of(&auth),

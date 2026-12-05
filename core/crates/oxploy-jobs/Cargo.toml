@@ -13,6 +13,7 @@ oxploy-auth = { path = "../oxploy-auth" }
 oxploy-notifications = { path = "../oxploy-notifications" }
 oxploy-monitoring = { path = "../oxploy-monitoring" }
 oxploy-providers = { path = "../oxploy-providers" }
+oxploy-templates = { path = "../oxploy-templates" }
 tokio = { workspace = true, features = ["process", "fs"] }
 tokio-cron-scheduler = { workspace = true }
 croner = { workspace = true }

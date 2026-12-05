@@ -1779,7 +1779,7 @@ fn compose_code_dir(data_dir: &str, app_name: &str) -> PathBuf {
 }
 
 /// Build the git URL for a git-sourced compose service from its entity fields.
-fn build_compose_git_url(
+pub(crate) fn build_compose_git_url(
     compose: &oxploy_infra::db::entities::compose::Model,
 ) -> JobResult<String> {
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
@@ -3296,7 +3296,7 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
 
 /// Whether a clone URL is an HTTPS URL of github.com, with nothing before the
 /// host: the only place an installation token of a GitHub App is sent to.
-fn is_github_https_url(url: &str) -> bool {
+pub(crate) fn is_github_https_url(url: &str) -> bool {
     url.strip_prefix("https://github.com/")
         .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
 }

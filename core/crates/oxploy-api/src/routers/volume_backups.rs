@@ -538,7 +538,9 @@ async fn s3_of(
 }
 
 /// The newest archive of the volume of `backup` in its destination, as the
-/// job of a restore reads when the request names no file.
+/// job of a restore reads when the request names no file. Every page of the
+/// listing is read, as it is for a database, a compose and a web-server backup
+/// (P08.S10).
 async fn newest_archive(
     state: &AppState,
     backup: &oxploy_infra::db::entities::volume_backup::Model,
@@ -549,17 +551,24 @@ async fn newest_archive(
         &backup.prefix,
         &backup.volume_name,
     );
-    let mut keys = s3.list_objects(&folder).await.map_err(|e| {
-        ApiError::Upstream(format!("failed to list the archives of the volume under {folder}: {e}"))
-    })?;
-    keys.retain(|key| std::path::Path::new(key).extension().is_some_and(|ext| ext == "tar"));
-    keys.sort();
-    keys.pop().ok_or_else(|| {
-        ApiError::NotFound(format!(
+    match oxploy_jobs::backup::newest_volume_archive(
+        &s3,
+        &backup.app_name,
+        &backup.prefix,
+        &backup.volume_name,
+    )
+    .await
+    {
+        Ok(newest) => Ok(newest),
+        Err(oxploy_jobs::JobError::NotFound { .. }) => Err(ApiError::NotFound(format!(
             "no archive of the volume {} under {folder}",
             backup.volume_name
-        ))
-    })
+        ))),
+        Err(error @ oxploy_jobs::JobError::S3(_)) => Err(ApiError::Upstream(format!(
+            "failed to list the archives of the volume under {folder}: {error}"
+        ))),
+        Err(other) => Err(job_error(other)),
+    }
 }
 
 /// Delete a volume backup by ID.

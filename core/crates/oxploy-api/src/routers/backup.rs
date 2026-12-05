@@ -701,7 +701,7 @@ impl QueuedRestore {
 }
 
 /// The file a restore reads: the one the request names, or the newest one
-/// under the backup's prefix.
+/// under the backup's folder, where the job writes.
 async fn s3_key_to_restore(
     state: &AppState,
     backup: &oxploy_infra::db::entities::backup::Model,
@@ -714,7 +714,8 @@ async fn s3_key_to_restore(
         find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
             ApiError::NotFound(format!("destination {} not found", backup.destination_id))
         })?;
-    resolve_latest_s3_key(state, backup, &destination).await
+    let s3 = destination_client(state, &destination).await?;
+    newest_backup_file(&s3, backup).await
 }
 
 /// Put the restore of `backup` on the queue, with the deployment whose log
@@ -906,7 +907,10 @@ pub async fn restore_compose_volume(
     // 3. Resolve the S3 key
     let s3_key = match body.s3_key {
         Some(key) if !key.is_empty() => key,
-        _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
+        _ => {
+            let s3 = destination_client(&state, &destination).await?;
+            newest_backup_file(&s3, &backup).await?
+        }
     };
 
     // 4. Build and enqueue the volume restore job targeting the compose server
@@ -922,7 +926,6 @@ pub async fn restore_compose_volume(
         deployment_id: None,
     };
 
-    let _ = &destination;
     let new_job = oxploy_jobs::queue::NewJob::new(
         oxploy_infra::db::entities::enums::JobKind::VolumeRestore,
         &job,
@@ -944,47 +947,22 @@ pub async fn restore_compose_volume(
     ))
 }
 
-/// Resolve the latest S3 backup key by listing objects under the backup prefix
-/// and returning the most recently-named key (sorted lexicographically, which
-/// works for ISO-timestamped keys like `20250101_120000.dump`).
-async fn resolve_latest_s3_key(
-    state: &AppState,
+/// The newest file of `backup` in `s3`, the client of its destination: what
+/// every route of a backup reads when the request names no file (P08.S10,
+/// BAK-029).
+///
+/// The folder is the one the job writes into, for a web-server, a compose and
+/// an engine backup alike, and every page of its listing is read. Answered
+/// with 404 when the folder holds no file, and 502 when it cannot be listed.
+async fn newest_backup_file(
+    s3: &oxploy_infra::s3::S3Service,
     backup: &oxploy_infra::db::entities::backup::Model,
-    destination: &oxploy_infra::db::entities::destination::Model,
 ) -> Result<String, ApiError> {
-    let db_type_str = format!("{:?}", backup.database_type).to_lowercase();
-    let prefix = if backup.prefix.is_empty() {
-        format!("backups/{}/{}/", backup.app_name, db_type_str)
-    } else {
-        format!("{}/{}/{}/", backup.prefix, backup.app_name, db_type_str)
-    };
-
-    let access_key =
-        crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
-            .map_err(|e| ApiError::Internal(format!("failed to decrypt access key: {e}")))?;
-    let secret_key =
-        crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
-            .map_err(|e| ApiError::Internal(format!("failed to decrypt secret key: {e}")))?;
-
-    let s3 = oxploy_infra::s3::S3Service::for_destination(destination, &access_key, &secret_key)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to create S3 client: {e}")))?;
-
-    let mut keys = s3.list_objects(&prefix).await.map_err(|e| {
-        ApiError::Internal(format!("failed to list S3 objects under {prefix}: {e}"))
-    })?;
-
-    if keys.is_empty() {
-        return Err(ApiError::NotFound(format!("no backup files found under S3 prefix {prefix}")));
-    }
-
-    keys.sort();
-    let latest = keys
-        .into_iter()
-        .next_back()
-        .unwrap_or_else(|| unreachable!("keys is non-empty after sort"));
-    tracing::info!(%latest, "resolved latest S3 backup key");
-    Ok(latest)
+    oxploy_jobs::backup::newest_backup_file(s3, backup).await.map_err(|error| match error {
+        error @ oxploy_jobs::JobError::NotFound { .. } => ApiError::NotFound(error.to_string()),
+        error @ oxploy_jobs::JobError::S3(_) => ApiError::Upstream(error.to_string()),
+        other => ApiError::Internal(other.to_string()),
+    })
 }
 
 /// Resolve database credentials and owning server ID from the linked entity.
@@ -1551,7 +1529,10 @@ pub async fn restore_webserver(
     // 3. Resolve the S3 key
     let s3_key = match body.s3_key {
         Some(key) if !key.is_empty() => key,
-        _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
+        _ => {
+            let s3 = destination_client(&state, &destination).await?;
+            newest_backup_file(&s3, &backup).await?
+        }
     };
 
     // 4. Write the deployment and the job together
@@ -1805,27 +1786,14 @@ pub async fn download_url(
         .await
         .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))?;
 
-    // Everything the backup writes is under its application's folder, in its prefix.
-    let folder = if backup.prefix.is_empty() {
-        format!("backups/{}/", backup.app_name)
-    } else {
-        format!("{}/{}/", backup.prefix.trim_end_matches('/'), backup.app_name)
-    };
+    // Everything the backup writes is under its application's folder, in its
+    // prefix, where the job writes it.
+    let folder = oxploy_jobs::backup::app_folder(&backup.app_name, &backup.prefix);
     // The newest file of a database backup is its newest dump, not a segment of
     // the WAL archive that lies beside the dumps (P08.S05).
-    let newest_under = if backup.database_type == DatabaseType::WebServer {
-        folder.clone()
-    } else {
-        let db_type = format!("{:?}", backup.database_type).to_lowercase();
-        if backup.prefix.is_empty() {
-            format!("backups/{}/{db_type}/", backup.app_name)
-        } else {
-            format!("{}/{}/{db_type}/", backup.prefix, backup.app_name)
-        }
-    };
     let s3_key = match params.s3_key.filter(|key| !key.is_empty()) {
         Some(key) => key,
-        None => newest_file_under(&s3, &newest_under).await?,
+        None => newest_backup_file(&s3, &backup).await?,
     };
     if !s3_key.starts_with(&folder) || s3_key.ends_with('/') {
         return Err(ApiError::BadRequest(format!(
@@ -1865,21 +1833,6 @@ pub async fn download_url(
         expires_in_secs,
         expires_at: expires_at.to_rfc3339(),
     }))
-}
-
-/// The newest file under `folder`, by its key: the keys hold the time of the
-/// run, so the last one is the newest. Every page of the listing is read.
-async fn newest_file_under(
-    s3: &oxploy_infra::s3::S3Service,
-    folder: &str,
-) -> Result<String, ApiError> {
-    let keys = s3.list_every_object_with_sizes(folder).await.map_err(|e| {
-        ApiError::Upstream(format!("failed to list S3 objects under {folder}: {e}"))
-    })?;
-    let mut keys: Vec<String> =
-        keys.into_iter().map(|object| object.key).filter(|key| !key.ends_with('/')).collect();
-    keys.sort();
-    keys.pop().ok_or_else(|| ApiError::NotFound(format!("no backup files found under {folder}")))
 }
 
 // ---------------------------------------------------------------------------
@@ -2124,6 +2077,18 @@ pub async fn restore_plan(
             ApiError::NotFound(format!("destination {} not found", backup.destination_id))
         })?;
     let s3 = destination_client(&state, &destination).await?;
+    // A moment written as an empty string is no moment, as the restore reads it.
+    let restore_to = params.restore_to.filter(|moment| !moment.is_empty());
+    // A plan of a restore that names no file is the plan of the newest one,
+    // which is the file the restore would read (P08.S10).
+    let s3_key = if restore_to.is_some() {
+        params.s3_key
+    } else {
+        match params.s3_key.filter(|key| !key.is_empty()) {
+            Some(key) => Some(key),
+            None => Some(newest_backup_file(&s3, &backup).await?),
+        }
+    };
     let target = RestoreTarget {
         database_type,
         service_name: backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone()),
@@ -2132,11 +2097,8 @@ pub async fn restore_plan(
         database_password,
         server_id,
     };
-    let request = RestoreRequest {
-        s3_key: params.s3_key,
-        restore_to: params.restore_to,
-        overwrite: params.overwrite.unwrap_or(false),
-    };
+    let request =
+        RestoreRequest { s3_key, restore_to, overwrite: params.overwrite.unwrap_or(false) };
     let plan = oxploy_jobs::restore_plan::plan_restore(&state.db, &s3, &backup, &target, &request)
         .await
         .map_err(api_error_of)?;

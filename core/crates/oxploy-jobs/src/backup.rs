@@ -27,6 +27,10 @@
 //! [`queue_volume_backup`] (P08.S08, BAK-027), and what it stops while it
 //! copies the volume is kept in `volume_backup_hold` until it is started again
 //! ([`Stopped`], BAK-028).
+//!
+//! Where the job writes is known here alone ([`backup_folder`] and
+//! [`volume_archive_folder`]), and a restore that names no file reads the
+//! newest one there ([`newest_backup_file`], BAK-029).
 
 #![allow(clippy::cast_sign_loss)]
 
@@ -222,10 +226,8 @@ async fn run(
     let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
     let s3_key = if of_a_volume {
         volume_archive_key(&job.app_name, &job.prefix, &job.service_name, &timestamp)
-    } else if job.prefix.is_empty() {
-        format!("backups/{}/{}/{}.dump", job.app_name, job.database_type, timestamp)
     } else {
-        format!("{}/{}/{}/{}.dump", job.prefix, job.app_name, job.database_type, timestamp)
+        backup_key(&job.app_name, &job.prefix, &job.database_type, &timestamp)
     };
     let streamed = if of_a_volume { "archive" } else { "dump" };
     log.say(format!("Streaming the {streamed} into {s3_key}")).await;
@@ -813,6 +815,26 @@ pub async fn queue_volume_backup(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Where a backup is written, and its newest file (P08.S10, BAK-029)
+// ---------------------------------------------------------------------------
+
+/// The extension of the file a backup is written to: a dump of a database, or
+/// the archive of a compose or of the web server.
+const BACKUP_FILE_EXTENSION: &str = "dump";
+
+/// The extension of the archive of a volume.
+const VOLUME_ARCHIVE_EXTENSION: &str = "tar";
+
+/// The folder of `app_name` under `prefix`, ending in a slash: everything the
+/// backups of an application write is under it. A backup with no prefix
+/// writes under `backups/`.
+#[must_use]
+pub fn app_folder(app_name: &str, prefix: &str) -> String {
+    let base = if prefix.is_empty() { "backups" } else { prefix };
+    format!("{base}/{app_name}/")
+}
+
 /// The key of the archive of the volume `volume_name` the job uploads now.
 ///
 /// It is under the backup's prefix, in the volume's own folder, named by the
@@ -824,15 +846,116 @@ pub fn volume_archive_key(
     volume_name: &str,
     timestamp: &str,
 ) -> String {
-    format!("{}/{}.tar", volume_archive_folder(app_name, prefix, volume_name), timestamp)
+    format!(
+        "{}{timestamp}.{VOLUME_ARCHIVE_EXTENSION}",
+        volume_archive_folder(app_name, prefix, volume_name)
+    )
 }
 
 /// Where the archives of the volume `volume_name` of `app_name` live under
 /// `prefix`, ending in a slash, as S3 is listed by.
 #[must_use]
 pub fn volume_archive_folder(app_name: &str, prefix: &str, volume_name: &str) -> String {
-    let base = if prefix.is_empty() { "backups" } else { prefix };
-    format!("{base}/{app_name}/{VOLUME_BACKUP_TYPE}/{volume_name}/")
+    format!("{}{VOLUME_BACKUP_TYPE}/{volume_name}/", app_folder(app_name, prefix))
+}
+
+/// Where the backups of the kind `database_type` of `app_name` live under
+/// `prefix`, ending in a slash, as S3 is listed by.
+///
+/// `database_type` is what the job is named by ([`manual_route`]): `web-server`,
+/// `compose`, or an engine. The job writes here ([`backup_key`]), the rotation
+/// counts what is here, and a restore that names no file reads the newest one
+/// here ([`newest_backup_file`]).
+#[must_use]
+pub fn backup_folder(app_name: &str, prefix: &str, database_type: &str) -> String {
+    format!("{}{database_type}/", app_folder(app_name, prefix))
+}
+
+/// The key the job writes a backup of the kind `database_type` to, named by
+/// the time of the run.
+#[must_use]
+pub fn backup_key(app_name: &str, prefix: &str, database_type: &str, timestamp: &str) -> String {
+    format!("{}{timestamp}.{BACKUP_FILE_EXTENSION}", backup_folder(app_name, prefix, database_type))
+}
+
+/// The folder the job writes the backup `record` into.
+///
+/// What tells a compose backup from a backup of the web server apart is the
+/// type of the backup: both rows carry the web server's database type, as a
+/// compose has none of its own. A database backup is written under its engine,
+/// whose name is the value of that type, as [`manual_route`] names the job by.
+#[must_use]
+pub fn backup_file_folder(record: &backup::Model) -> String {
+    use sea_orm::ActiveEnum;
+
+    let kind = match (record.backup_type, record.database_type) {
+        (BackupType::Compose, _) => "compose".to_owned(),
+        (BackupType::Database, DatabaseType::WebServer) => "web-server".to_owned(),
+        (BackupType::Database, engine) => engine.to_value(),
+    };
+    backup_folder(&record.app_name, &record.prefix, &kind)
+}
+
+/// The newest file of the backup `record` in its destination: what a restore,
+/// a plan of one and a download link read when the request names no file
+/// (P08.S10, BAK-029).
+///
+/// Only the files the job writes are looked at, so the encryption key a
+/// web-server backup may store beside its archive is never the answer.
+///
+/// # Errors
+///
+/// Returns what [`newest_file_under`] does.
+#[instrument(skip_all, fields(backup_id = %record.backup_id))]
+pub async fn newest_backup_file(s3: &S3Service, record: &backup::Model) -> JobResult<String> {
+    let folder = backup_file_folder(record);
+    newest_file_under(s3, &folder, BACKUP_FILE_EXTENSION).await
+}
+
+/// The newest archive of the volume `volume_name` of `app_name` in its
+/// destination, as the restore of a volume backup reads when the request
+/// names no file.
+///
+/// # Errors
+///
+/// Returns what [`newest_file_under`] does.
+#[instrument(skip(s3), fields(app_name, prefix, volume_name))]
+pub async fn newest_volume_archive(
+    s3: &S3Service,
+    app_name: &str,
+    prefix: &str,
+    volume_name: &str,
+) -> JobResult<String> {
+    let folder = volume_archive_folder(app_name, prefix, volume_name);
+    newest_file_under(s3, &folder, VOLUME_ARCHIVE_EXTENSION).await
+}
+
+/// The newest file with the extension `extension` under `folder`, by its key:
+/// the keys hold the time of the run, so the last one is the newest.
+///
+/// Every page of the listing is read, so a folder of more than a thousand
+/// files answers with its newest one and not with the newest of its first
+/// page.
+///
+/// # Errors
+///
+/// Returns [`JobError::S3`] when the destination cannot be listed, and
+/// [`JobError::NotFound`] naming the folder when it holds no such file.
+#[instrument(skip(s3), fields(folder, extension))]
+async fn newest_file_under(s3: &S3Service, folder: &str, extension: &str) -> JobResult<String> {
+    let objects = s3.list_every_object_with_sizes(folder).await?;
+    let suffix = format!(".{extension}");
+    let newest = objects
+        .into_iter()
+        .map(|object| object.key)
+        .filter(|key| key.ends_with(&suffix))
+        .max()
+        .ok_or_else(|| JobError::NotFound {
+            resource_type: "backup file under".to_owned(),
+            id: folder.to_owned(),
+        })?;
+    info!(%newest, "resolved the newest file under a backup's folder");
+    Ok(newest)
 }
 
 // ---------------------------------------------------------------------------
@@ -1409,12 +1532,7 @@ async fn rotate_backups(
     keep: usize,
     log: &Log<'_>,
 ) -> JobResult<()> {
-    let list_prefix = if prefix.is_empty() {
-        format!("backups/{app_name}/{db_type}/")
-    } else {
-        format!("{prefix}/{app_name}/{db_type}/")
-    };
-    rotate_under(s3, &list_prefix, keep, log).await
+    rotate_under(s3, &backup_folder(app_name, prefix, db_type), keep, log).await
 }
 
 /// Keep the newest `keep` archives of the volume `volume_name`, and delete

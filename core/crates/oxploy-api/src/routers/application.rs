@@ -4861,7 +4861,7 @@ async fn spool_upload(
 
 /// An error of the multipart reader: the route's body limit was hit, which is
 /// a 413, or the body is not a multipart form it can read, a 400.
-fn multipart_error(error: axum::extract::multipart::MultipartError) -> ApiError {
+pub(crate) fn multipart_error(error: axum::extract::multipart::MultipartError) -> ApiError {
     let mut cause = std::error::Error::source(&error);
     while let Some(current) = cause {
         if current.to_string().contains("limit") {

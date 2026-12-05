@@ -6,7 +6,8 @@
 //! their answers, and four more got the same without another router.
 //!
 //! Every engine also takes what its row holds of the config file, the init scripts and the
-//! command, and the Redis family a flush (P07.S04).
+//! command, and the Redis family a flush (P07.S04). A dump is imported into a database of an
+//! engine that has a dump tool (P07.S05).
 
 #![allow(missing_docs)]
 
@@ -17,18 +18,19 @@ use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Multipart, Path, Query, State},
     routing::{get, post},
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_domain::service_dependency::{ServiceKind, ServiceRef};
 use oxploy_infra::databases::{
-    DatabaseRecord, Engine, EngineActive, EngineStore, FILE_MAX_BYTES, InitScript, NewDatabase,
-    check_init_scripts, parse_init_scripts,
+    DatabaseRecord, Engine, EngineActive, EngineStore, FILE_MAX_BYTES, IMPORT_MAX_BYTES,
+    InitScript, NewDatabase, check_init_scripts, parse_init_scripts,
 };
 use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
 use oxploy_infra::server::ServerContext;
+use oxploy_jobs::job::ImportSource;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -740,6 +742,323 @@ pub async fn save_connection<S: EngineStore>(
         let _ = enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await?;
     }
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
+}
+
+/// The JSON body of `POST /{engine}/{id}/import`, when the dump is an object of an S3
+/// destination. A `multipart/form-data` body carries the dump itself instead.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ImportRequest {
+    /// The S3 destination whose bucket holds the dump.
+    #[garde(length(min = 1, max = 255))]
+    pub destination_id: String,
+    /// The key of the object in that bucket.
+    #[garde(length(min = 1, max = 1024))]
+    pub s3_key: String,
+    /// Says the import may replace what the database holds. Without it a database that holds
+    /// anything is left as it is, and the job ends.
+    #[garde(skip)]
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+/// Where the staged dump of an import waits for its job, under the data directory.
+fn imports_dir(state: &AppState) -> Result<std::path::PathBuf, ApiError> {
+    oxploy_domain::path::OxployPath::new(&state.config.data_dir)
+        .and_then(|base| base.resolve("imports"))
+        .map_err(|e| {
+            ApiError::Internal(format!(
+                "the imports directory is not a path under the data directory: {e}"
+            ))
+        })
+}
+
+/// What an import request says besides the dump.
+struct StagedImport {
+    source: ImportSource,
+    overwrite: bool,
+}
+
+/// The value of the `overwrite` field of a multipart import body.
+fn overwrite_field(text: &str) -> Result<bool, ApiError> {
+    match text.trim() {
+        "true" | "1" => Ok(true),
+        "false" | "0" | "" => Ok(false),
+        other => Err(ApiError::BadRequest(format!("overwrite is {other:?}: send true or false"))),
+    }
+}
+
+/// Stream the dump of a multipart import body to a staged file, and read its other fields.
+///
+/// The dump is in a file field named `file`, and more than [`IMPORT_MAX_BYTES`] of it is refused
+/// as it arrives, not after it was stored. Nothing is kept when the body is refused or holds no
+/// dump at all.
+#[instrument(skip_all)]
+async fn stage_import(
+    state: &AppState,
+    multipart: &mut Multipart,
+) -> Result<StagedImport, ApiError> {
+    use tokio::io::AsyncWriteExt;
+
+    let dir = imports_dir(state)?;
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to create the imports dir: {e}")))?;
+    // Spooled under a name of its own, with the dump readable by the Oxploy user alone.
+    let staged = dir.join(format!("{}.dump", ulid::Ulid::new()));
+    let mut overwrite = false;
+    let mut written: u64 = 0;
+
+    let outcome = async {
+        while let Some(field) =
+            multipart.next_field().await.map_err(crate::routers::application::multipart_error)?
+        {
+            match field.name().unwrap_or_default() {
+                "file" => {
+                    if written > 0 {
+                        return Err(ApiError::BadRequest(
+                            "the multipart body carries two file fields: one dump".to_owned(),
+                        ));
+                    }
+                    let mut spool = tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&staged)
+                        .await
+                        .map_err(|e| {
+                            ApiError::Internal(format!("failed to spool the dump: {e}"))
+                        })?;
+                    let mut field = field;
+                    while let Some(chunk) = match field.chunk().await {
+                        Ok(chunk) => chunk,
+                        Err(error) => {
+                            return Err(crate::routers::application::multipart_error(error));
+                        }
+                    } {
+                        written += chunk.len() as u64;
+                        if written > IMPORT_MAX_BYTES {
+                            return Err(ApiError::PayloadTooLarge(format!(
+                                "the dump is larger than the {IMPORT_MAX_BYTES} bytes an import \
+                                 takes"
+                            )));
+                        }
+                        spool.write_all(&chunk).await.map_err(|e| {
+                            ApiError::Internal(format!("failed to spool the dump: {e}"))
+                        })?;
+                    }
+                    spool.flush().await.map_err(|e| {
+                        ApiError::Internal(format!("failed to spool the dump: {e}"))
+                    })?;
+                    drop(spool);
+                }
+                "overwrite" => {
+                    overwrite = overwrite_field(
+                        &field
+                            .text()
+                            .await
+                            .map_err(crate::routers::application::multipart_error)?,
+                    )?;
+                }
+                other => {
+                    return Err(ApiError::BadRequest(format!(
+                        "unknown multipart field {other:?}: send the dump as `file`, and \
+                         `overwrite` to replace what the database holds"
+                    )));
+                }
+            }
+        }
+        Ok::<_, ApiError>(())
+    }
+    .await;
+
+    if outcome.is_err() || written == 0 {
+        let _ = tokio::fs::remove_file(&staged).await;
+    }
+    outcome?;
+    if written == 0 {
+        return Err(ApiError::BadRequest(
+            "the multipart body carries no dump: send the file in a field named `file`".to_owned(),
+        ));
+    }
+    Ok(StagedImport {
+        source: ImportSource::Upload { path: staged.display().to_string(), size_bytes: written },
+        overwrite,
+    })
+}
+
+/// Refuse an S3 source the import could not read: a destination that is gone, an object that is
+/// not there, or one larger than [`IMPORT_MAX_BYTES`].
+async fn check_s3_object(
+    state: &AppState,
+    destination_id: &str,
+    s3_key: &str,
+) -> Result<(), ApiError> {
+    let destination =
+        oxploy_infra::db::services::infra::find_destination_by_id(&state.db, destination_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("destination {destination_id} not found")))?;
+    let decrypt = |stored: &str| {
+        crypto::decrypt_value(state.encryption_key.as_deref(), stored).map_err(|e| {
+            ApiError::Internal(format!("failed to decrypt the destination's keys: {e}"))
+        })
+    };
+    let endpoint = (!destination.endpoint.is_empty()).then_some(destination.endpoint.as_str());
+    let s3 = oxploy_infra::s3::S3Service::new(
+        endpoint,
+        &destination.region,
+        &destination.bucket,
+        &decrypt(&destination.access_key)?,
+        &decrypt(&destination.secret_access_key)?,
+    )
+    .await
+    .map_err(|e| ApiError::Upstream(format!("the S3 destination could not be reached: {e}")))?;
+    let size = s3
+        .object_size(s3_key)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("the S3 object could not be read: {e}")))?
+        .ok_or_else(|| {
+            ApiError::NotFound(format!(
+                "the object {s3_key} is not in bucket {}",
+                destination.bucket
+            ))
+        })?;
+    if size > IMPORT_MAX_BYTES {
+        return Err(ApiError::PayloadTooLarge(format!(
+            "the dump is larger than the {IMPORT_MAX_BYTES} bytes an import takes"
+        )));
+    }
+    Ok(())
+}
+
+/// Put the import of a dump into the database `item` on the durable `job` queue (P07.S05), and
+/// return the id of the job and of the deployment whose log the job writes.
+///
+/// The deployment record and the job are one transaction, as for a deploy (JOB-022).
+async fn enqueue_import(
+    state: &AppState,
+    engine: Engine,
+    item: &DatabaseRecord,
+    source: ImportSource,
+    overwrite: bool,
+    actor: oxploy_jobs::queue::Actor,
+) -> Result<(String, String), ApiError> {
+    use sea_orm::TransactionTrait;
+
+    let slug = engine.slug();
+    let log_path = format!(
+        "{}/deployments/{slug}-import-{}/log",
+        state.config.data_dir.trim_end_matches('/'),
+        item.id
+    );
+    let tx = state.db.begin().await?;
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &tx,
+        format!("{slug}-import-{}", item.app_name),
+        log_path.clone(),
+        None,
+        None,
+    )
+    .await?;
+    let payload = oxploy_jobs::job::DatabaseImportJob {
+        deployment_id: deployment.deployment_id.clone(),
+        database_type: engine,
+        database_id: item.id.clone(),
+        server_id: item.server_id.clone(),
+        source,
+        overwrite,
+        log_path,
+    };
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::DatabaseImport,
+        &payload,
+        item.server_id.as_deref(),
+        actor,
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+    tx.commit().await?;
+    Ok((queued.id, deployment.deployment_id))
+}
+
+/// `POST /{engine}/{id}/import`: import a dump into the database (P07.S05).
+///
+/// The body is `multipart/form-data`, with the dump in a file field named `file` and an optional
+/// `overwrite` field, or JSON naming an object of an S3 destination ([`ImportRequest`]). An
+/// upload is streamed to a staged file under the data directory and refused past
+/// [`IMPORT_MAX_BYTES`]; an S3 object is never staged. The import itself is a queued job, whose
+/// log the deployment routes serve while it runs, and which ends before it writes anything when
+/// the database holds something and the request did not say `overwrite`.
+///
+/// It takes the right a restore takes: an import with `overwrite` replaces what the database
+/// holds, as a restore does.
+#[instrument(skip_all)]
+pub async fn import<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: axum::extract::Request,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    use axum::extract::FromRequest;
+
+    auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
+    let engine = S::ENGINE;
+    if engine.dump().is_none() {
+        return Err(ApiError::BadRequest(format!(
+            "{} has no dump tool, so there is no dump of it to import",
+            engine.label()
+        )));
+    }
+    let item = load::<S>(&state.db, &id).await?;
+    let is_multipart = request
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("multipart/form-data"));
+    let (source, overwrite) = if is_multipart {
+        let mut multipart =
+            Multipart::from_request(request, &state).await.map_err(|rejection| {
+                ApiError::BadRequest(format!("invalid multipart body: {rejection}"))
+            })?;
+        let staged = stage_import(&state, &mut multipart).await?;
+        (staged.source, staged.overwrite)
+    } else {
+        let Json(body) = Json::<ImportRequest>::from_request(request, &state)
+            .await
+            .map_err(|rejection| ApiError::BadRequest(format!("invalid JSON body: {rejection}")))?;
+        body.validate()?;
+        check_s3_object(&state, &body.destination_id, &body.s3_key).await?;
+        (
+            ImportSource::S3 { destination_id: body.destination_id, s3_key: body.s3_key },
+            body.overwrite,
+        )
+    };
+    let staged = match &source {
+        ImportSource::Upload { path, .. } => Some(path.clone()),
+        ImportSource::S3 { .. } => None,
+    };
+    let queued =
+        enqueue_import(&state, engine, &item, source, overwrite, crate::routers::actor_of(&auth))
+            .await;
+    let (job_id, deployment_id) = match queued {
+        Ok(queued) => queued,
+        Err(error) => {
+            // Nothing reads the staged dump any more.
+            if let Some(path) = staged {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+            return Err(error);
+        }
+    };
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "job_id": job_id,
+            "deploymentId": deployment_id,
+            "status": "queued",
+            "overwrite": overwrite
+        })),
+    ))
 }
 
 /// The body of `POST /{engine}/{id}/flush`.

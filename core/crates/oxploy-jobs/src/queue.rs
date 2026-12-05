@@ -199,7 +199,7 @@ fn target_of(kind: JobKind, payload: &serde_json::Value) -> Option<String> {
             named(head, app_name)
         }
         JobKind::ComposeDeploy => named("compose", app_name),
-        JobKind::DatabaseDeploy => {
+        JobKind::DatabaseDeploy | JobKind::DatabaseImport => {
             let engine = text(payload, "database_type").unwrap_or("database");
             named(engine, text(payload, "database_id"))
         }

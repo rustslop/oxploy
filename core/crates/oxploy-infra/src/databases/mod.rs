@@ -15,6 +15,6 @@ pub use store::{
 };
 pub use types::{
     ConnectionInfo, DatabaseConfig, Dump, Engine, EngineConfig, EngineSecrets, FILE_MAX_BYTES,
-    HealthCheck, InitDirectory, InitScript, SqldSecrets, check_init_scripts, engine_internal_port,
-    engine_volume_path, parse_init_scripts,
+    HealthCheck, IMPORT_MAX_BYTES, InitDirectory, InitScript, SqldSecrets, check_init_scripts,
+    engine_internal_port, engine_volume_path, parse_init_scripts,
 };

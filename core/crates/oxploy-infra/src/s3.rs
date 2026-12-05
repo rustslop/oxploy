@@ -410,6 +410,20 @@ impl S3Service {
         }
     }
 
+    /// The size of the object at `key`, or `None` when there is none.
+    #[instrument(skip(self), fields(key, bucket = %self.bucket))]
+    pub async fn object_size(&self, key: &str) -> Result<Option<u64>, S3Error> {
+        match self.client.head_object().bucket(&self.bucket).key(key).send().await {
+            Ok(head) => Ok(head.content_length.and_then(|length| u64::try_from(length).ok())),
+            Err(SdkError::ServiceError(err))
+                if matches!(err.err(), HeadObjectError::NotFound(_)) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
     // -- Extended operations ------------------------------------------------
 
     /// List objects under the given prefix.

@@ -411,6 +411,9 @@ pub enum JobKind {
     /// A run of a `build` resource: `oxploy_jobs::job::BuildJob`.
     #[sea_orm(string_value = "build")]
     Build,
+    /// A dump imported into a database: `oxploy_jobs::job::DatabaseImportJob`.
+    #[sea_orm(string_value = "database_import")]
+    DatabaseImport,
 }
 
 impl JobKind {
@@ -428,6 +431,7 @@ impl JobKind {
             Self::Cleanup => "cleanup",
             Self::ResourceTransfer => "resource_transfer",
             Self::Build => "build",
+            Self::DatabaseImport => "database_import",
         }
     }
 }

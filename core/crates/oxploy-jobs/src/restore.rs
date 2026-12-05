@@ -188,7 +188,7 @@ async fn append_restore_log(log_path: &Option<String>, line: &str) {
 ///    their app name and carry only `com.oxploy.*` labels, so match by
 ///    container name (without the `oxploy-` prefix).
 #[instrument(skip(docker, service_name), fields(service_name = %service_name))]
-async fn find_container_for_service(
+pub(crate) async fn find_container_for_service(
     docker: &DockerClient,
     service_name: &str,
 ) -> JobResult<String> {
@@ -264,7 +264,7 @@ async fn restore_postgres<R: AsyncRead + Unpin + Send>(
 ///
 /// `MYSQL_PWD` is read by `mysql` and `mariadb` in place of `-p`. A password
 /// that is empty sets nothing, so the client connects without one.
-fn password_env(password: &str) -> Vec<(&'static str, &str)> {
+pub(crate) fn password_env(password: &str) -> Vec<(&'static str, &str)> {
     if password.is_empty() { Vec::new() } else { vec![("MYSQL_PWD", password)] }
 }
 

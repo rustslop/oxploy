@@ -36,6 +36,8 @@ use oxploy_jobs::job::ImportSource;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use super::database_admin::{Family, literal};
+
 /// The permission an engine's databases are under: the Redis family has its own.
 pub(crate) fn resource_type(engine: Engine) -> ResourceType {
     if matches!(engine, Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey) {
@@ -1348,12 +1350,13 @@ fn password_command(
             ))
         }
         Engine::Mysql | Engine::Mariadb => {
-            // The application user's password, changed as root over the Unix socket.
+            // The application user's password, changed as root over the Unix socket. The password
+            // is the administration statements' literal, which doubles a backslash (DBS-038).
             let client = if engine == Engine::Mysql { "mysql" } else { "mariadb" };
             let sql = format!(
-                "ALTER USER '{}'@'%' IDENTIFIED BY '{}'; FLUSH PRIVILEGES;",
+                "ALTER USER '{}'@'%' IDENTIFIED BY {}; FLUSH PRIVILEGES;",
                 super::sql_quote(&user()),
-                super::sql_quote(new_password)
+                literal(Family::Sql, new_password)
             );
             shell(format!(
                 "{client} -u root -p{} -e {}",

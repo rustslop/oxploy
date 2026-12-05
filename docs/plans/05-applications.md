@@ -52,6 +52,7 @@
 | PRV-010 | Manual preview deploy from the API | C | 🟡 | `POST /applications/{id}/preview-deploy` exists; no PR-number input | P05.S06 |
 | PRV-011 | A new push to a pull request rebuilds its preview | O | ❌ | Found in P04.S10: every preview deploy inserts a new `preview_deployment` row (`core/crates/oxploy-api/src/routers/git_provider.rs`, `core/crates/oxploy-api/src/routers/preview_deployment.rs`) with the subdomain the PR number always gives, and `app_name` is unique (`m20250511_000005_create_service_tables.rs`), so a `synchronize` webhook and a second manual deploy of the same PR fail on that key and queue nothing | P05.S17 |
 | PRV-012 | A preview's deployment row names its preview | O | ❌ | Found in P04.S10: `new_deployment` (`core/crates/oxploy-infra/src/db/services/core.rs`) leaves `isPreviewDeployment` and `previewDeploymentId` empty and no caller sets them, so `GET /deployments/type/preview` is always empty, and the status poller counts the parent application as deploying while a preview deploys | P05.S17 |
+| PRV-013 | The log of a webhook preview deploy is written in the data dir | O | ❌ | `spawn_matching_previews` (`core/crates/oxploy-api/src/routers/git_provider.rs:378`) builds the log path of the deployment of each preview a pull-request webhook deploys as `<preview id>/deployments/<data dir>/log`, the preview id where `preview_deploy` (`core/crates/oxploy-api/src/routers/preview_deployment.rs:249`) puts the data dir, so the worker writes that log under its working directory, and writes none where it cannot (found in P06.S24) | P05.S21 |
 
 ### Sources
 
@@ -295,3 +296,12 @@
 - **Verify:** `cd core && cargo test -p oxploy-infra submodule_credentials`
 - **Size:** S
 - **Implemented:** 2026-12-04. Every Do sentence has its code; the `submodule_credentials` tests the Verify line names are not written, so nothing has run. Verification is deferred to the final pass (D-21). Check first that `submodule_credentials` tests exist in `core/crates/oxploy-infra` against two local git servers on different ports of one address, the two hosts that keep it on localhost: a repository whose `.gitmodules` names the second server, cloned with a username and a password, fails with the message naming the submodule and both hosts, over git2 and with Git LFS, and the password reaches the first server alone.
+
+### P05.S21 — The log of a webhook preview deploy is written in the data dir
+- **Features:** PRV-013
+- **Depends on:** P02.S11
+- **Files:** `core/crates/oxploy-api/src/routers/git_provider.rs`
+- **Do:** Have `spawn_matching_previews` build the log path of the deployment of each preview it deploys as `preview_deploy` does, `<data dir>/deployments/<preview id>/log`, so that the worker writes the log in the data dir.
+- **Acceptance:** A preview deployed by a pull-request webhook has the log of its deployment at `<data dir>/deployments/<preview id>/log`, where a manual preview deploy writes it.
+- **Verify:** `just e2e preview_deploy_log_path`
+- **Size:** S

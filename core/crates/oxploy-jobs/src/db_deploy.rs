@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use bollard::models::{HealthConfig, HealthStatusEnum};
 use oxploy_infra::databases::{
-    Engine, EngineSecrets, SqldSecrets, check_init_scripts, find_database, parse_init_scripts,
-    probe_password_line, set_database_status, sql_account, sql_literal,
+    Engine, EngineSecrets, SqldSecrets, check_init_scripts, extra_env_pairs, find_database,
+    parse_init_scripts, probe_password_line, set_database_status, sql_account, sql_literal,
 };
 use oxploy_infra::db::entities::enums::{ApplicationStatus, MountType, ServiceType, SqldNode};
 use oxploy_infra::db::services::infra::find_mounts_by_service;
@@ -111,11 +111,7 @@ async fn ensure_db_network(
 
 fn append_extra_env(env: &mut HashMap<String, String>, extra_env: Option<&str>) {
     if let Some(extra) = extra_env {
-        for line in extra.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                env.insert(k.trim().to_owned(), v.trim().to_owned());
-            }
-        }
+        env.extend(extra_env_pairs(extra));
     }
 }
 
@@ -838,6 +834,7 @@ async fn start_container(
     if let Some(stand_in) = &root_stand_in {
         env.insert("MYSQL_ROOT_PASSWORD".into(), stand_in.clone());
     }
+    // The API refuses a new extra environment that names one of those variables (DBS-045).
     append_extra_env(&mut env, item.env.as_deref());
 
     let mut labels = HashMap::new();

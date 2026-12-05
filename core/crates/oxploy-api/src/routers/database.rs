@@ -28,7 +28,8 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_domain::service_dependency::{ServiceKind, ServiceRef};
 use oxploy_infra::databases::{
     DatabaseRecord, Engine, EngineActive, EngineStore, FILE_MAX_BYTES, IMPORT_MAX_BYTES,
-    InitScript, NewDatabase, check_init_scripts, parse_init_scripts, probe_password_line,
+    InitScript, NewDatabase, check_init_scripts, extra_env_pairs, parse_init_scripts,
+    probe_password_line,
 };
 use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
 use oxploy_infra::server::ServerContext;
@@ -711,8 +712,38 @@ pub async fn start<S: EngineStore>(
 /// The body of `POST /{engine}/{id}/save-environment`.
 #[derive(Debug, Deserialize)]
 pub struct SaveEnvironmentRequest {
-    /// Extra environment lines, `KEY=VALUE` each.
+    /// Extra environment lines, `KEY=VALUE` each. A line cannot name a variable of the engine's
+    /// own, which [`Engine::env`] gives the container from the database's row.
     pub env: Option<String>,
+}
+
+/// Refuse an extra environment that names a variable the deploy gives the container from the
+/// database's row (DBS-045): a deploy applies the extra lines after [`Engine::env`], so one
+/// would put another password or user in place of the row's. The lines are read as the deploy
+/// reads them, in the order they come, and each name is refused once.
+fn checked_extra_env(engine: Engine, env: Option<&str>) -> Result<(), ApiError> {
+    let Some(env) = env else {
+        return Ok(());
+    };
+    let own = engine.own_env_names();
+    let mut named = Vec::new();
+    for (name, _) in extra_env_pairs(env) {
+        if own.contains(&name) && !named.contains(&name) {
+            named.push(name);
+        }
+    }
+    if named.is_empty() {
+        return Ok(());
+    }
+    let names = named.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+    Err(super::field_validation_error(
+        "env",
+        format!(
+            "{names}: each is a variable a deploy gives a {} container from its row, so an extra \
+             environment line cannot name it",
+            engine.label()
+        ),
+    ))
 }
 
 /// `POST /{engine}/{id}/save-environment`.
@@ -724,6 +755,7 @@ pub async fn save_environment<S: EngineStore>(
     Json(body): Json<SaveEnvironmentRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    checked_extra_env(S::ENGINE, body.env.as_deref())?;
     S::edit(&state.db, &id, |row| row.set_env(body.env)).await?.ok_or_else(|| missing::<S>(&id))?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Environment variables saved"})))
 }

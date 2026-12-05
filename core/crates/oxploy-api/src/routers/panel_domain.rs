@@ -8,6 +8,10 @@
 //! that is given a domain gets its DNS record where a zone of a configured
 //! DNS provider covers it, as a saved domain does.
 //!
+//! The certificate type the settings name says with which certificate an
+//! address is served over HTTPS (DOM-020). `none` names none, so the panel is
+//! then served over plain HTTP.
+//!
 //! On-demand TLS is Caddy's: a proxy that gets a certificate at the handshake
 //! asks `GET /tls/ask?domain=<host>` first, and gets a certificate only for a
 //! host this panel knows. Traefik asks for nothing on demand.
@@ -18,6 +22,7 @@ use std::collections::HashMap;
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::domain::{certificate_name, parse_certificate_type};
 use crate::routers::proxy_sync::validate_host;
 use crate::state::AppState;
 use axum::{
@@ -29,8 +34,10 @@ use oxploy_domain::managed_dns::{ManagedDns, normalize_host};
 use oxploy_domain::panel_domain::{
     nip_io_host, on_demand_allowed, panel_addresses, parse_stored_addresses,
 };
+use oxploy_infra::db::entities::enums::CertificateType;
 use oxploy_jobs::proxy_routes::{
-    attach_panel_container, proxy_type_for_server, write_panel_routes,
+    attach_panel_container, panel_serving, panel_serving_of, proxy_type_for_server,
+    write_panel_routes,
 };
 use oxploy_proxy::ProxyType;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
@@ -42,7 +49,8 @@ use tracing::{instrument, warn};
 pub struct PanelDomain {
     /// The panel's own domain, when it has one.
     pub host: Option<String>,
-    /// Whether the panel is served over HTTPS.
+    /// Whether the panel is served over HTTPS: the settings ask for it, and
+    /// name a certificate type other than `none` (DOM-020).
     pub https: bool,
     /// Every address the proxy routes to the panel, its own domain first and
     /// the ones it was reached at before after it.
@@ -53,6 +61,9 @@ pub struct PanelDomain {
     /// The proxy of the local host, which routes the panel. Nothing is
     /// written for `none`.
     pub proxy_type: ProxyType,
+    /// The certificate type the panel is served with: `letsencrypt`, `none`
+    /// or `custom` (DOM-020).
+    pub certificate_type: String,
     /// Why the proxy does not route the panel, when it could not be made to.
     pub error: Option<String>,
     /// What became of the DNS record of the host at the DNS provider whose
@@ -90,16 +101,16 @@ async fn after(
     error: Option<String>,
 ) -> Result<PanelDomain, ApiError> {
     let settings = stored(state).await?;
-    let (host, server_ip, https) = settings
-        .0
-        .as_ref()
-        .map_or((None, None, false), |s| (s.host.as_deref(), s.server_ip.as_deref(), s.https));
+    let serving = panel_serving_of(settings.0.as_ref());
+    let (host, server_ip) =
+        settings.0.as_ref().map_or((None, None), |s| (s.host.as_deref(), s.server_ip.as_deref()));
     Ok(PanelDomain {
         host: host.map(normalize_host).filter(|host| !host.is_empty()),
-        https,
+        https: serving.certificate().is_some(),
         addresses: addresses_of(&settings),
         nip_io: server_ip.and_then(nip_io_host),
         proxy_type: proxy_type_for_server(&state.db, None).await,
+        certificate_type: certificate_name(serving.certificate_type),
         error,
         managed_dns,
     })
@@ -144,6 +155,10 @@ pub struct MovePanelDomainRequest {
     /// Whether the panel is served over HTTPS from now on. Unchanged when
     /// left out.
     pub https: Option<bool>,
+    /// The certificate an address is served with over HTTPS (DOM-020):
+    /// `letsencrypt`, `none` or `custom`. `none` names none, so the panel is
+    /// served over plain HTTP. Unchanged when left out.
+    pub certificate_type: Option<String>,
     /// Whether to make the DNS record of the host at a DNS provider whose
     /// zone covers it (DOM-017). On unless `false`.
     #[serde(default = "default_true")]
@@ -159,7 +174,9 @@ const fn default_true() -> bool {
 /// The addresses the panel answered at before stay, so it keeps working
 /// while the new domain does not resolve yet; each goes when an admin removes
 /// it. A zone of a configured DNS provider that covers the new host gets the
-/// record that points it at the server.
+/// record that points it at the server. The certificate type sent is stored
+/// with the domain (DOM-020), and the panel's routes are written again from
+/// both.
 pub(crate) async fn move_panel_domain(
     state: &AppState,
     body: MovePanelDomainRequest,
@@ -181,6 +198,25 @@ pub(crate) async fn move_panel_domain(
             body.host.trim()
         )));
     }
+    let certificate_type = match &body.certificate_type {
+        Some(raw) => Some(parse_certificate_type(raw)?),
+        None => None,
+    };
+    // Caddy serves an uploaded certificate only to a domain that names it,
+    // and the settings of the panel cannot name one (DOM-021).
+    if certificate_type == Some(CertificateType::Custom)
+        && proxy_type_for_server(&state.db, None).await == ProxyType::Caddy
+    {
+        return Err(ApiError::Validation {
+            fields: HashMap::from([(
+                "certificate_type".to_owned(),
+                vec![
+                    "the panel cannot name an uploaded certificate, and caddy serves one only to a domain that does: use letsencrypt or none"
+                        .to_owned(),
+                ],
+            )]),
+        });
+    }
 
     let settings = stored(state).await?;
     let previous = addresses_of(&settings);
@@ -198,6 +234,9 @@ pub(crate) async fn move_panel_domain(
     active.host = Set(Some(host.clone()));
     if let Some(https) = body.https {
         active.https = Set(https);
+    }
+    if let Some(certificate_type) = certificate_type {
+        active.certificate_type = Set(certificate_type);
     }
     active.panel_domains = Set(Some(serde_json::json!(addresses)));
     if creating {
@@ -316,9 +355,9 @@ async fn known_hosts(db: &sea_orm::DatabaseConnection) -> Result<Vec<String>, Ap
         .all(db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to read the auth services: {e}")))?;
-    let panel = oxploy_jobs::proxy_routes::panel_addresses(db)
+    let panel = panel_serving(db)
         .await
-        .map(|(addresses, _)| addresses)
+        .map(|serving| serving.addresses)
         .map_err(|e| ApiError::Internal(format!("failed to read the panel's addresses: {e}")))?;
     let hosts = domains
         .into_iter()

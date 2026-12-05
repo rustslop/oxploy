@@ -172,7 +172,9 @@ impl ListDomainsQuery {
     }
 }
 
-fn parse_certificate_type(
+/// The certificate type a request names, by its wire name: `letsencrypt`,
+/// `custom` or `none`.
+pub(crate) fn parse_certificate_type(
     raw: &str,
 ) -> Result<oxploy_infra::db::entities::enums::CertificateType, ApiError> {
     match raw {
@@ -291,7 +293,7 @@ pub async fn delete_domain(
 }
 
 /// The wire name of a certificate type.
-fn certificate_name(
+pub(crate) fn certificate_name(
     certificate_type: oxploy_infra::db::entities::enums::CertificateType,
 ) -> String {
     format!("{certificate_type:?}").to_lowercase()

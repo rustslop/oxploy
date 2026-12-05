@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use oxploy_caddy::CaddyProxy;
 use oxploy_domain::RuntimeTarget;
 use oxploy_domain::constants::DEFAULT_WILDCARD_DOMAIN;
+use oxploy_infra::db::entities::enums::CertificateType;
 use oxploy_infra::db::entities::{
     application, domain, forward_auth_settings, network, redirect, security, server,
+    web_server_settings,
 };
 use oxploy_infra::db::services::core::find_application_by_id;
 use oxploy_infra::db::services::core::find_web_server_settings;
@@ -503,14 +505,45 @@ pub fn preview_routes(
 }
 
 // ---------------------------------------------------------------------------
-// The panel's own routes (DOM-015, DOM-017)
+// The panel's own routes (DOM-015, DOM-017, DOM-020)
 // ---------------------------------------------------------------------------
 
-/// The routes of the panel: one per address it answers at, over HTTPS or
-/// none of them (DOM-015, DOM-017). An HTTPS address is served a Let's
-/// Encrypt certificate.
+/// Where the settings of the local host have the panel answer, and how its
+/// addresses are served (DOM-015, DOM-017, DOM-020).
+#[derive(Debug, Clone)]
+pub struct PanelServing {
+    /// Every address the proxy routes to the panel, its own domain first and
+    /// the ones it was reached at before after it.
+    pub addresses: Vec<String>,
+    /// Whether the settings ask for HTTPS.
+    pub https: bool,
+    /// The certificate type the settings name.
+    pub certificate_type: CertificateType,
+}
+
+impl PanelServing {
+    /// The certificate each address of the panel is served with over HTTPS,
+    /// or `None` when they are served over plain HTTP (DOM-020): the settings
+    /// do not ask for HTTPS, or the certificate type is `none`, which names
+    /// no certificate to serve them with.
+    #[must_use]
+    pub fn certificate(&self) -> Option<ProxyCertificate> {
+        if !self.https {
+            return None;
+        }
+        match self.certificate_type {
+            CertificateType::Letsencrypt => Some(ProxyCertificate::LetsEncrypt),
+            CertificateType::Custom => Some(ProxyCertificate::Custom),
+            CertificateType::None => None,
+        }
+    }
+}
+
+/// The routes of the panel: one per address it answers at (DOM-015,
+/// DOM-017), each served over HTTPS with `certificate`, or over plain HTTP
+/// without one (DOM-020).
 #[must_use]
-pub fn panel_routes(addresses: &[String], https: bool) -> ProxyAppRoutes {
+pub fn panel_routes(addresses: &[String], certificate: Option<ProxyCertificate>) -> ProxyAppRoutes {
     ProxyAppRoutes {
         app_name: PANEL_UPSTREAM.to_owned(),
         upstream: PANEL_UPSTREAM.to_owned(),
@@ -519,18 +552,14 @@ pub fn panel_routes(addresses: &[String], https: bool) -> ProxyAppRoutes {
             .iter()
             .map(|host| ProxyRoute {
                 host: host.clone(),
-                https,
+                https: certificate.is_some(),
                 path: None,
                 strip_path: false,
                 internal_path: None,
                 service: None,
                 port: PANEL_PORT,
                 custom_entrypoint: None,
-                certificate: if https {
-                    ProxyCertificate::LetsEncrypt
-                } else {
-                    ProxyCertificate::None
-                },
+                certificate: certificate.unwrap_or(ProxyCertificate::None),
                 certificate_id: None,
                 custom_cert_resolver: None,
                 extra_middlewares: Vec::new(),
@@ -546,37 +575,148 @@ pub fn panel_routes(addresses: &[String], https: bool) -> ProxyAppRoutes {
     }
 }
 
-/// The addresses the proxy routes the panel of this host to, and whether
-/// they are served over HTTPS: the addresses its settings keep, else its
-/// domain, else the nip.io name of the server's address.
+/// Where the settings of the local host have the panel answer: the addresses
+/// they keep for it, else its domain, else the nip.io name of the server's
+/// address (DOM-015), and how they are served.
+#[must_use]
+pub fn panel_serving_of(settings: Option<&web_server_settings::Model>) -> PanelServing {
+    let stored = settings
+        .and_then(|s| s.panel_domains.as_ref())
+        .map(|value| oxploy_domain::panel_domain::parse_stored_addresses(Some(value)));
+    PanelServing {
+        addresses: oxploy_domain::panel_domain::panel_addresses(
+            stored.as_deref(),
+            settings.and_then(|s| s.host.as_deref()),
+            settings.and_then(|s| s.server_ip.as_deref()),
+        ),
+        https: settings.is_some_and(|s| s.https),
+        certificate_type: settings.map_or(CertificateType::None, |s| s.certificate_type),
+    }
+}
+
+/// [`panel_serving_of`] of the settings row of the local host.
 ///
 /// # Errors
 ///
 /// [`ProxyError::InvalidConfig`] when the settings cannot be read.
-pub async fn panel_addresses(db: &DatabaseConnection) -> Result<(Vec<String>, bool), ProxyError> {
-    let settings = find_web_server_settings(db, "default")
+pub async fn panel_serving(db: &DatabaseConnection) -> Result<PanelServing, ProxyError> {
+    find_web_server_settings(db, "default")
         .await
-        .map_err(|e| ProxyError::InvalidConfig(format!("web server settings: {e}")))?;
-    let (host, server_ip, https) = settings
-        .as_ref()
-        .map_or((None, None, false), |s| (s.host.as_deref(), s.server_ip.as_deref(), s.https));
-    let stored = settings
-        .as_ref()
-        .and_then(|s| s.panel_domains.as_ref())
-        .map(|value| oxploy_domain::panel_domain::parse_stored_addresses(Some(value)));
-    Ok((oxploy_domain::panel_domain::panel_addresses(stored.as_deref(), host, server_ip), https))
+        .map(|settings| panel_serving_of(settings.as_ref()))
+        .map_err(|e| ProxyError::InvalidConfig(format!("web server settings: {e}")))
 }
 
-/// Write the routes of the panel through the proxy of the local host.
+/// Remove the files of the panel's routes as `proxy` writes them, so nothing
+/// routes to the container of the panel.
+///
+/// # Errors
+///
+/// [`ProxyRouteError::Write`] for a file the server refuses to remove.
+async fn remove_panel_route_files(
+    ctx: &ServerContext,
+    proxy: &dyn ReverseProxy,
+    data_dir: &str,
+) -> Result<(), ProxyRouteError> {
+    for relative in proxy.app_route_files(PANEL_UPSTREAM) {
+        let path = Path::new(data_dir).join(relative);
+        ctx.remove_file_if_exists(&path)
+            .await
+            .map_err(|source| ProxyRouteError::Write { path, source: Box::new(source) })?;
+    }
+    Ok(())
+}
+
+/// Write the files of the panel's routes as `proxy_type` renders them, and
+/// nothing else: the proxy is not asked to read them again.
+///
+/// A proxy container that starts after reads them then, which is why the
+/// routes are written this way before a proxy container is replaced: asking
+/// one that is not there yet would fail.
 ///
 /// With no address to serve it at, the file an earlier one left is removed,
 /// so nothing routes to the container of the panel.
 ///
+/// The answer is whether files were written: none are when the proxy is
+/// `none`, or the panel has no address.
+///
 /// # Errors
 ///
-/// [`ProxyRouteError::Proxy`] when the settings cannot be read,
-/// [`ProxyRouteError::Write`] and [`ProxyRouteError::Reload`] as for
-/// [`write_routes`].
+/// [`ProxyRouteError::Proxy`] when the settings cannot be read or the proxy
+/// cannot serve the panel as they ask, and [`ProxyRouteError::Write`] for a
+/// file it cannot write or remove.
+async fn write_panel_route_files_as(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    proxy_type: ProxyType,
+    data_dir: &str,
+) -> Result<bool, ProxyRouteError> {
+    if proxy_type == ProxyType::None {
+        return Ok(false);
+    }
+    let proxy = proxy_of(proxy_type);
+    let serving = panel_serving(db).await?;
+    if serving.addresses.is_empty() {
+        remove_panel_route_files(ctx, proxy.as_ref(), data_dir).await?;
+        return Ok(false);
+    }
+    let routes = panel_routes(&serving.addresses, serving.certificate());
+    write_route_files(ctx, proxy.as_ref(), &routes, data_dir).await?;
+    Ok(true)
+}
+
+/// Write the files of the panel's routes for `proxy_type` (DOM-019).
+///
+/// That is the proxy the local host was just switched to, which reads them
+/// when its container starts. A switch passes the proxy it switches to, as it
+/// does for every application, rather than leaving it to be read again.
+///
+/// # Errors
+///
+/// [`ProxyRouteError::Proxy`] when the settings cannot be read or the proxy
+/// cannot serve the panel as they ask, and [`ProxyRouteError::Write`] for a
+/// file it cannot write or remove.
+pub async fn write_panel_route_files_for(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    proxy_type: ProxyType,
+    data_dir: &str,
+) -> Result<(), ProxyRouteError> {
+    write_panel_route_files_as(db, ctx, proxy_type, data_dir).await.map(|_| ())
+}
+
+/// Write the files of the panel's routes through the proxy of the local host
+/// and nothing else: the proxy is not asked to read them again.
+///
+/// With no address to serve it at, the file an earlier one left is removed,
+/// so nothing routes to the container of the panel.
+///
+/// The answer is the proxy the files were written for, or `None` when there
+/// was nothing to write: the proxy is `none`, or the panel has no address.
+///
+/// # Errors
+///
+/// [`ProxyRouteError::Proxy`] when the settings cannot be read or the proxy
+/// cannot serve the panel as they ask, and [`ProxyRouteError::Write`] for a
+/// file it cannot write or remove.
+pub async fn write_panel_route_files(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    data_dir: &str,
+) -> Result<Option<ProxyType>, ProxyRouteError> {
+    let proxy_type = proxy_type_for_server(db, ctx.server_id()).await;
+    let written = write_panel_route_files_as(db, ctx, proxy_type, data_dir).await?;
+    Ok(written.then_some(proxy_type))
+}
+
+/// Write the routes of the panel through the proxy of the local host, and
+/// make it read them again.
+///
+/// # Errors
+///
+/// [`ProxyRouteError::Proxy`] when the settings cannot be read or the proxy
+/// cannot serve the panel as they ask, [`ProxyRouteError::Write`] for a file
+/// it cannot write or remove, and [`ProxyRouteError::Reload`] when the proxy
+/// did not read them again.
 #[instrument(skip_all)]
 pub async fn write_panel_routes(
     db: &DatabaseConnection,
@@ -584,21 +724,12 @@ pub async fn write_panel_routes(
     data_dir: &str,
 ) -> Result<ProxyType, ProxyRouteError> {
     let proxy_type = proxy_type_for_server(db, ctx.server_id()).await;
-    if proxy_type == ProxyType::None {
-        return Ok(proxy_type);
-    }
-    let proxy = proxy_of(proxy_type);
-    let (addresses, https) = panel_addresses(db).await?;
-    if addresses.is_empty() {
-        for relative in proxy.app_route_files(PANEL_UPSTREAM) {
-            let path = Path::new(data_dir).join(relative);
-            ctx.remove_file_if_exists(&path)
-                .await
-                .map_err(|source| ProxyRouteError::Write { path, source: Box::new(source) })?;
+    if write_panel_route_files_as(db, ctx, proxy_type, data_dir).await? {
+        let proxy = proxy_of(proxy_type);
+        if let Some(command) = proxy.reload_command() {
+            reload(ctx, proxy.container_name(), &command).await?;
         }
-        return Ok(proxy_type);
     }
-    write_routes(ctx, proxy.as_ref(), &panel_routes(&addresses, https), data_dir).await?;
     Ok(proxy_type)
 }
 

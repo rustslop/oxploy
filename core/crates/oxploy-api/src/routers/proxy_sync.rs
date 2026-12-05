@@ -19,9 +19,10 @@ use oxploy_infra::db::entities::application;
 use oxploy_infra::db::services::core::find_application_by_id;
 use oxploy_infra::server::ServerContext;
 use oxploy_jobs::proxy_routes::{
-    proxy_of, proxy_type_for_server, reload as reload_proxy, write_application_routes,
+    application_routes, proxy_of, proxy_type_for_server, reload as reload_proxy,
+    write_application_routes, write_panel_route_files_for, write_route_files,
 };
-use oxploy_proxy::{ProxyFeature, ProxyType};
+use oxploy_proxy::{PANEL_UPSTREAM, ProxyFeature, ProxyType};
 use sea_orm::DatabaseConnection;
 use tracing::{instrument, warn};
 
@@ -348,6 +349,14 @@ pub struct SwitchedApplication {
     pub error: Option<String>,
 }
 
+/// The routes of the panel itself after a switch of the proxy of the local
+/// host (DOM-019).
+#[derive(Debug, serde::Serialize)]
+pub struct SwitchedPanel {
+    /// Set when the new proxy could not write the panel's routes.
+    pub error: Option<String>,
+}
+
 /// What a switch of proxy did on a server.
 #[derive(Debug, serde::Serialize)]
 pub struct ProxySwitch {
@@ -359,6 +368,10 @@ pub struct ProxySwitch {
     pub changed: bool,
     /// Every application of the server, and whether its routes were rewritten.
     pub applications: Vec<SwitchedApplication>,
+    /// The routes of the panel itself, which the proxy of the local host
+    /// routes (DOM-019). `None` on a remote server, where no panel runs, and
+    /// when nothing changed.
+    pub panel: Option<SwitchedPanel>,
     /// Whether the proxy container of the server was replaced.
     pub proxy_container_replaced: Option<bool>,
     /// What is left to do by hand, when something is.
@@ -473,11 +486,15 @@ pub fn parse_wildcard_domain(raw: &str) -> Result<Option<String>, ApiError> {
     Ok(Some(bare.to_ascii_lowercase()))
 }
 
-/// Rewrite the routing config of every application of a server through its
-/// new proxy, after the files of the old one are gone.
+/// Rewrite the routing config of every application of a server, and on the
+/// local host that of the panel itself (DOM-019), through its new proxy, once
+/// the files of the old one are gone.
 ///
-/// An application the new proxy cannot route keeps its rows and is listed
-/// with the reason: the switch does not undo itself over one application.
+/// Only the files are written. The container of the new proxy is replaced
+/// after this and reads them when it starts, so it is not asked to read them
+/// again here, which could only fail before it is there. An application the
+/// new proxy cannot route keeps its rows and is listed with the reason: the
+/// switch does not undo itself over one application.
 pub async fn regenerate_server_routes(
     db: &DatabaseConnection,
     data_dir: &str,
@@ -487,8 +504,9 @@ pub async fn regenerate_server_routes(
 ) -> Result<ProxySwitch, ApiError> {
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
+    let local = oxploy_infra::server::is_local_server_id(server_id);
     let mut query = application::Entity::find();
-    if oxploy_infra::server::is_local_server_id(server_id) {
+    if local {
         query = query.filter(application::Column::ServerId.is_null());
     } else {
         query = query.filter(application::Column::ServerId.eq(server_id.unwrap_or_default()));
@@ -499,37 +517,53 @@ pub async fn regenerate_server_routes(
         proxy_type,
         changed: true,
         applications: Vec::new(),
+        panel: None,
         proxy_container_replaced: None,
         note: None,
     };
-    if apps.is_empty() {
+    if apps.is_empty() && !local {
         return Ok(switched);
     }
     let ctx = ServerContext::resolve(db, server_id).await?;
     let old_proxy = proxy_of(previous);
+    let new_proxy = proxy_of(proxy_type);
     for app in &apps {
         for relative in old_proxy.app_route_files(&app.app_name) {
             let _ = ctx.remove_file_if_exists(&PathBuf::from(data_dir).join(relative)).await;
         }
         let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
-        let error = write_application_routes(
+        let written = match application_routes(
             db,
-            &ctx,
             server_id,
             &app.application_id,
             &app.app_name,
             &service_name,
             None,
-            data_dir,
         )
         .await
-        .err()
-        .map(|e| e.to_string());
+        {
+            Ok(routes) => write_route_files(&ctx, new_proxy.as_ref(), &routes, data_dir)
+                .await
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
         switched.applications.push(SwitchedApplication {
             application_id: app.application_id.clone(),
             app_name: app.app_name.clone(),
-            error,
+            error: written.err(),
         });
+    }
+    // The panel is routed through the proxy of the local host (DOM-015), so
+    // its file follows the switch as an application's does.
+    if local {
+        for relative in old_proxy.app_route_files(PANEL_UPSTREAM) {
+            let _ = ctx.remove_file_if_exists(&PathBuf::from(data_dir).join(relative)).await;
+        }
+        let error = write_panel_route_files_for(db, &ctx, proxy_type, data_dir)
+            .await
+            .err()
+            .map(|e| e.to_string());
+        switched.panel = Some(SwitchedPanel { error });
     }
     ctx.close().await;
     Ok(switched)

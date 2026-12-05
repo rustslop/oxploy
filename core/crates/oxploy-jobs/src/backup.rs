@@ -31,9 +31,14 @@
 //! Where the job writes is known here alone ([`backup_folder`] and
 //! [`volume_archive_folder`]), and a restore that names no file reads the
 //! newest one there ([`newest_backup_file`], BAK-029).
+//!
+//! The rotation keeps the newest `keep_latest_count` backups there, counting
+//! a dump and the encryption key exported beside it as one backup, and reads
+//! every page of the folder ([`rotate_under`], BAK-031).
 
 #![allow(clippy::cast_sign_loss)]
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -266,11 +271,7 @@ async fn run(
     // next to the dump.
     if job.backup_type == "web-server" && job.include_encryption_key {
         if let Ok(key_hex) = std::env::var("OXPLOY_DATA_KEY") {
-            // strip_suffix (not str::replace) so only the extension changes even if
-            // ".dump" appears in the prefix/app name.
-            let key_key = s3_key
-                .strip_suffix(".dump")
-                .map_or_else(|| format!("{s3_key}.key.txt"), |stem| format!("{stem}.key.txt"));
+            let key_key = encryption_key_key(&s3_key, BACKUP_FILE_EXTENSION);
             match s3.put_object(&key_key, key_hex.as_bytes()).await {
                 Ok(()) => {
                     info!(s3_key = %key_key, "exported encryption key alongside backup");
@@ -1519,10 +1520,8 @@ async fn dump_clickhouse_to_s3(
 // Backup rotation
 // ---------------------------------------------------------------------------
 
-/// Rotate old backups, keeping only the latest `keep` backups.
-///
-/// Lists all objects under the backup prefix, sorts by key (which includes a
-/// timestamp), and deletes any excess.
+/// Keep the newest `keep` backups of the kind `db_type`, each with the key
+/// exported beside it, and delete the older ones ([`rotate_under`]).
 #[instrument(skip(s3, log), fields(app_name = %app_name, prefix = %prefix, db_type = %db_type, keep))]
 async fn rotate_backups(
     s3: &S3Service,
@@ -1532,7 +1531,8 @@ async fn rotate_backups(
     keep: usize,
     log: &Log<'_>,
 ) -> JobResult<()> {
-    rotate_under(s3, &backup_folder(app_name, prefix, db_type), keep, log).await
+    rotate_under(s3, &backup_folder(app_name, prefix, db_type), BACKUP_FILE_EXTENSION, keep, log)
+        .await
 }
 
 /// Keep the newest `keep` archives of the volume `volume_name`, and delete
@@ -1548,53 +1548,143 @@ async fn rotate_volume_backups(
     log: &Log<'_>,
 ) -> JobResult<()> {
     let folder = volume_archive_folder(app_name, prefix, volume_name);
-    rotate_under(s3, &folder, keep, log).await
+    rotate_under(s3, &folder, VOLUME_ARCHIVE_EXTENSION, keep, log).await
 }
 
-/// Keep the newest `keep` objects under `list_prefix`, and delete the older
-/// ones. What cannot be deleted is said in the log, and does not fail the
-/// backup: its new file is already stored.
-#[instrument(skip(s3, log), fields(list_prefix, keep))]
+/// Keep the newest `keep` backups under `list_prefix`, the objects with the
+/// extension `extension`, and delete what is older with the key exported
+/// beside each, and every key left without its backup ([`rotation_plan`]).
+///
+/// Every page of the listing is read, as [`newest_file_under`] does, so a
+/// folder of more than a thousand objects is left with `keep` backups. What
+/// cannot be deleted is said in the log, and does not fail the backup: its
+/// new file is already stored.
+#[instrument(skip(s3, log), fields(list_prefix, extension, keep))]
 async fn rotate_under(
     s3: &S3Service,
     list_prefix: &str,
+    extension: &str,
     keep: usize,
     log: &Log<'_>,
 ) -> JobResult<()> {
-    let mut keys = s3.list_objects(list_prefix).await.map_err(JobError::S3)?;
+    let objects = s3.list_every_object_with_sizes(list_prefix).await.map_err(JobError::S3)?;
+    let keys: Vec<&str> = objects.iter().map(|object| object.key.as_str()).collect();
+    let plan = rotation_plan(&keys, extension, keep);
 
-    // Sort keys lexicographically (timestamps are ISO-formatted, so this is
-    // also chronological)
-    keys.sort();
-
-    if keys.len() <= keep {
-        info!(total_backups = keys.len(), keep, "no rotation needed");
+    if plan.retired.is_empty() {
+        info!(backups = plan.backups, keep, "no rotation needed");
         log.say(format!(
-            "Rotation keeps all {} files under {list_prefix}, as {keep} are kept",
-            keys.len()
+            "Rotation keeps all {} backups under {list_prefix}, as {keep} are kept",
+            plan.backups
         ))
         .await;
-        return Ok(());
+    } else {
+        info!(deleting = plan.retired.len(), "rotating old backups");
     }
 
-    // Delete oldest backups (first N - keep entries)
-    let to_delete = &keys[..keys.len() - keep];
-    info!(deleting = to_delete.len(), "rotating old backups");
-
-    for key in to_delete {
-        match s3.delete_object(key).await {
-            Ok(()) => {
-                info!(key = %key, "deleted old backup");
-                log.say(format!("Rotation deleted {key}")).await;
-            }
-            Err(e) => {
-                warn!(key = %key, error = %e, "failed to delete old backup");
-                log.say(format!("Rotation could not delete {key}: {e}")).await;
-            }
+    for Retired { backup, key } in plan.retired {
+        if delete_or_say(s3, backup, log).await
+            && let Some(key) = key
+        {
+            delete_or_say(s3, key, log).await;
         }
+    }
+    for key in plan.orphans {
+        delete_or_say(s3, key, log).await;
     }
 
     Ok(())
+}
+
+/// Delete one object of a rotation, say in the log whether that went, and
+/// tell whether it did.
+async fn delete_or_say(s3: &S3Service, key: &str, log: &Log<'_>) -> bool {
+    match s3.delete_object(key).await {
+        Ok(()) => {
+            info!(key = %key, "deleted old backup file");
+            log.say(format!("Rotation deleted {key}")).await;
+            true
+        }
+        Err(e) => {
+            warn!(key = %key, error = %e, "failed to delete old backup file");
+            log.say(format!("Rotation could not delete {key}: {e}")).await;
+            false
+        }
+    }
+}
+
+/// The suffix of the encryption key a web-server backup with
+/// `include_encryption_key` exports beside its dump.
+const ENCRYPTION_KEY_SUFFIX: &str = ".key.txt";
+
+/// The object the encryption key of the backup `backup` is exported to: beside
+/// it, with [`ENCRYPTION_KEY_SUFFIX`] in place of its extension `extension`.
+/// Only the extension changes, so a `.dump` in the prefix or in the
+/// application's name changes nothing.
+#[must_use]
+fn encryption_key_key(backup: &str, extension: &str) -> String {
+    let suffix = format!(".{extension}");
+    let stem = backup.strip_suffix(suffix.as_str()).unwrap_or(backup);
+    format!("{stem}{ENCRYPTION_KEY_SUFFIX}")
+}
+
+/// A backup the rotation deletes, with the key exported beside it when the
+/// folder holds one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Retired<'a> {
+    /// The file of the backup.
+    backup: &'a str,
+    /// The encryption key exported beside it, which goes once the backup has.
+    key: Option<&'a str>,
+}
+
+/// What the rotation does under one folder.
+#[derive(Debug, PartialEq, Eq)]
+struct Rotation<'a> {
+    /// How many backups the folder holds. A key beside one is not counted.
+    backups: usize,
+    /// The backups beyond the newest `keep`, oldest first.
+    retired: Vec<Retired<'a>>,
+    /// The keys left without their backup, oldest first.
+    orphans: Vec<&'a str>,
+}
+
+/// What the rotation does under a folder that holds the objects `keys`: the
+/// newest `keep` backups stay, and what is older goes, each with the key
+/// exported beside it, as does every key left without its backup (P08.S12,
+/// BAK-031). A backup is an object with the extension `extension`.
+///
+/// A dump and the key beside it are one backup: the key is not counted as one
+/// of its own, so a web-server backup that exports its encryption key keeps
+/// `keep` dumps, each with its key. The names hold the time of the run, so
+/// their order by name is their order in time.
+#[must_use]
+fn rotation_plan<'a>(keys: &[&'a str], extension: &str, keep: usize) -> Rotation<'a> {
+    let suffix = format!(".{extension}");
+    let listed: HashSet<&str> = keys.iter().copied().collect();
+    let beside: HashSet<String> =
+        keys.iter().map(|key| encryption_key_key(key, extension)).collect();
+
+    let mut backups: Vec<&str> =
+        listed.iter().copied().filter(|key| key.ends_with(suffix.as_str())).collect();
+    backups.sort_unstable();
+
+    let retired = backups[..backups.len().saturating_sub(keep)]
+        .iter()
+        .map(|&backup| Retired {
+            key: listed.get(encryption_key_key(backup, extension).as_str()).copied(),
+            backup,
+        })
+        .collect();
+
+    let mut orphans: Vec<&str> = listed
+        .iter()
+        .copied()
+        .filter(|key| key.ends_with(ENCRYPTION_KEY_SUFFIX) && !beside.contains(*key))
+        .collect();
+    orphans.sort_unstable();
+
+    Rotation { backups: backups.len(), retired, orphans }
 }
 
 // ---------------------------------------------------------------------------

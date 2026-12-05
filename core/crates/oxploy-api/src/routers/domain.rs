@@ -19,6 +19,7 @@ use axum::{
 };
 use oxploy_domain::cdn::{CdnProvider, detect_cdn};
 use oxploy_domain::dns_check::DnsCheck;
+use oxploy_domain::managed_dns::ManagedDns;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_jobs::dns_check::{CertificateDomain, check_domain, domain_server};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
@@ -52,6 +53,10 @@ pub struct DomainResponse {
     /// (DOM-008), on a create, an update and a toggle only. `None` when the
     /// proxy of the server asks for none.
     pub dns_check: Option<DnsCheck>,
+    /// What became of the DNS record of the host at the DNS provider whose
+    /// zone covers it (P09.S08), on a create, on an update that changes the
+    /// host and on a delete. `None` when no zone does.
+    pub managed_dns: Option<ManagedDns>,
 }
 
 impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
@@ -78,6 +83,7 @@ impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
             certificate_type: format!("{:?}", m.certificate_type).to_lowercase(),
             requires_redeploy: m.compose_id.is_some(),
             dns_check: None,
+            managed_dns: None,
         }
     }
 }
@@ -251,6 +257,10 @@ pub async fn delete_domain(
 
     oxploy_infra::db::services::infra::delete_domain(&state.db, &id).await?;
 
+    // The domain no longer uses its host: its reference to the record goes,
+    // and the record with it when nothing else did and Oxploy made it.
+    let managed_dns = super::managed_dns::release_domain_record(&state, None, &dom.host).await;
+
     // Rewrite the live config (uniqueConfigKey middleware cleanup is inherent:
     // the whole app config is regenerated from the surviving rows).
     if let Some(app_id) = dom.application_id {
@@ -262,6 +272,7 @@ pub async fn delete_domain(
     Ok(Json(serde_json::json!({
         "ok": true,
         "requiresRedeploy": requires_redeploy,
+        "managed_dns": managed_dns,
     })))
 }
 
@@ -402,12 +413,16 @@ pub async fn create_domain(
     // before they are written (DOM-008).
     let dns_check = domain_dns_check(&state.db, &domain).await;
 
+    // A zone of a DNS provider may cover the host: make its record there.
+    let managed_dns = super::managed_dns::ensure_domain_record(&state, &domain).await;
+
     if let Some(app_id) = &domain.application_id {
         proxy_sync::sync_application_proxy(&state.db, app_id, &state.config.data_dir).await;
     }
 
     let mut response = DomainResponse::from(domain);
     response.dns_check = dns_check;
+    response.managed_dns = managed_dns;
     tracing::info!(host = %response.host, "domain created");
     Ok(Json(response))
 }
@@ -581,12 +596,30 @@ pub async fn update_domain(
     // before they are written (DOM-008).
     let dns_check = domain_dns_check(&state.db, &domain).await;
 
+    // A changed host is made at the DNS provider of its zone, and the old one
+    // released.
+    let host_changed =
+        ManagedDns::skipped(&existing.host, "").host != ManagedDns::skipped(&domain.host, "").host;
+    let managed_dns = if host_changed {
+        super::managed_dns::ensure_domain_record(&state, &domain).await.or(
+            super::managed_dns::release_domain_record(
+                &state,
+                Some(&domain.domain_id),
+                &existing.host,
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+
     if let Some(app_id) = &domain.application_id {
         proxy_sync::sync_application_proxy(&state.db, app_id, &state.config.data_dir).await;
     }
 
     let mut response = DomainResponse::from(domain);
     response.dns_check = dns_check;
+    response.managed_dns = managed_dns;
     Ok(Json(response))
 }
 
@@ -801,6 +834,7 @@ mod tests {
             certificate_type: "letsencrypt".into(),
             requires_redeploy: false,
             dns_check: None,
+            managed_dns: None,
         }
     }
 

@@ -69,6 +69,21 @@ impl From<entity::Model> for DnsProviderResponse {
     }
 }
 
+/// The wire name of a provider type.
+pub(crate) fn provider_type_name(provider_type: DnsProviderType) -> String {
+    format!("{provider_type:?}").to_lowercase()
+}
+
+/// The key a provider's token is encrypted with. A token is never stored in
+/// the clear: without `OXPLOY_DATA_KEY` the write is refused.
+fn require_encryption(state: &AppState) -> Result<&Vec<u8>, ApiError> {
+    state.encryption_key.as_deref().ok_or_else(|| {
+        ApiError::Unavailable(
+            "OXPLOY_DATA_KEY is not set, so a DNS provider token cannot be stored encrypted".into(),
+        )
+    })
+}
+
 fn parse_provider_type(raw: &str) -> Result<DnsProviderType, ApiError> {
     match raw {
         "cloudflare" => Ok(DnsProviderType::Cloudflare),
@@ -155,7 +170,7 @@ pub async fn create_dns_provider(
         return Err(ApiError::BadRequest("name is required".into()));
     }
     let provider_type = parse_provider_type(&body.provider_type)?;
-    let encrypted = encrypt_config(state.encryption_key.as_deref(), &body.config)?;
+    let encrypted = encrypt_config(Some(require_encryption(&state)?), &body.config)?;
 
     let id = ulid::Ulid::new().to_string();
     let model = entity::ActiveModel {
@@ -165,6 +180,7 @@ pub async fn create_dns_provider(
         config: Set(encrypted),
         organization_id: Set(body.organization_id),
         created_at: Set(chrono::Utc::now().to_rfc3339()),
+        zones_synced_at: Set(None),
     };
     let created = model.insert(&state.db).await?;
     Ok(Json(DnsProviderResponse::from(created)))
@@ -232,7 +248,7 @@ pub async fn update_dns_provider(
         active.name = Set(name.trim().to_owned());
     }
     if let Some(config) = body.config {
-        active.config = Set(encrypt_config(state.encryption_key.as_deref(), &config)?);
+        active.config = Set(encrypt_config(Some(require_encryption(&state)?), &config)?);
     }
     let updated = active.update(&state.db).await?;
 
@@ -264,6 +280,15 @@ pub async fn delete_dns_provider(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+    // Deleting the provider would take the rows that track its records, and
+    // leave the records themselves at the provider with nothing minding them.
+    let tracked =
+        super::managed_dns::tracked_record_count(&state.db, &existing.dns_provider_id).await?;
+    if tracked > 0 {
+        return Err(ApiError::Conflict(format!(
+            "this DNS provider manages {tracked} record(s); remove the domains that use them first"
+        )));
+    }
     entity::Entity::delete_by_id(existing.dns_provider_id).exec(&state.db).await?;
     let _ = proxy_sync::clear_dns_challenge(&state).await;
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -299,7 +324,10 @@ async fn cloudflare_get(path: &str, token: &str) -> Result<serde_json::Value, Ap
     Ok(body)
 }
 
-fn require_cloudflare(provider: &entity::Model, key: Option<&Vec<u8>>) -> Result<String, ApiError> {
+pub(crate) fn require_cloudflare(
+    provider: &entity::Model,
+    key: Option<&Vec<u8>>,
+) -> Result<String, ApiError> {
     if !matches!(provider.provider_type, DnsProviderType::Cloudflare) {
         return Err(ApiError::BadRequest(format!(
             "provider type '{:?}' does not support the cloudflare API surface",

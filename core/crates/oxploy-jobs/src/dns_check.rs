@@ -120,8 +120,13 @@ async fn resolve_host(host: &str) -> Lookup {
 /// should point at (DOM-008).
 ///
 /// The local host reads its `web_server_settings` row; a remote server its own.
-/// An address that is a name is resolved like any other host.
-async fn server_addresses(db: &DatabaseConnection, server_id: Option<&str>) -> ServerAddresses {
+/// An address that is a name is resolved like any other host. A managed DNS
+/// record points at one of them (P09.S08).
+///
+/// # Errors
+///
+/// Never: a row that cannot be read leaves the server without addresses.
+pub async fn server_addresses(db: &DatabaseConnection, server_id: Option<&str>) -> ServerAddresses {
     let configured = if is_local_server_id(server_id) {
         find_web_server_settings(db, "default").await.ok().flatten().and_then(|s| s.server_ip)
     } else {

@@ -112,6 +112,9 @@ totp-rs = { version = "5", default-features = false, features = ["gen_secret", "
 aes-gcm = "0.10"
 rand = "0.9"
 ring = "0.17"
+# RSA signing for the Domain Connect apply URL (DNS-007); `sha2` turns on
+# the PKCS#1 v1.5 SHA-256 signer.
+rsa = { version = "0.9", features = ["sha2"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

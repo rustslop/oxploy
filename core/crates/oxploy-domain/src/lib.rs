@@ -38,6 +38,7 @@
 //! - [`entity`] - Domain entity structs (Application, Server, Deployment, etc.)
 //! - [`cloud_builder`] - Builders: a server, or a cloud instance that exists for one run
 //! - [`dns_check`] - The DNS pre-check of a domain before a certificate is asked for it
+//! - [`managed_dns`] - Managed DNS records: hosts, record types, zones and outcomes
 
 #![warn(missing_docs)]
 
@@ -60,6 +61,7 @@ pub mod git_branch;
 pub mod health_check;
 pub mod id;
 pub mod image_update;
+pub mod managed_dns;
 pub mod path;
 pub mod permission_resolver;
 pub mod permissions;

@@ -1,0 +1,1303 @@
+//! Managed DNS (P09.S08): the zones a provider's token reaches, the records
+//! Oxploy makes for saved domains, and Domain Connect for Cloudflare.
+//!
+//! A saved domain whose host falls in a zone of a Cloudflare provider gets an
+//! `A` or `AAAA` record pointing at the public address of its server. The
+//! record carries a comment naming the row that tracks it, and every domain
+//! using the host has a reference to that row. The record is deleted when its
+//! last reference goes, unless it was there before the first domain needed it
+//! or was changed by hand since: those are never touched.
+//!
+//! The create and the release of one host run under a per-host lock inside a
+//! transaction (`pg_advisory_xact_lock`), so a release cannot delete a record
+//! that a create has just started to use. The outcome is reported with the
+//! domain and logged; it never refuses the domain.
+
+#![allow(missing_docs)]
+
+use std::time::Duration;
+
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::routers::dns_provider::require_cloudflare;
+use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, State},
+};
+use base64::Engine as _;
+use oxploy_domain::managed_dns::{
+    ManagedDns, ManagedDnsStatus, RecordType, is_manageable, longest_covering, normalize_host,
+    ownership_comment, public_addresses, record_type, same_content, split_host,
+};
+use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::enums::DnsProviderType;
+use oxploy_infra::db::entities::{
+    dns_provider, dns_provider_zone, domain, managed_dns_record, managed_dns_record_reference,
+    server,
+};
+use oxploy_jobs::dns_check::{domain_server, server_addresses};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction, DbErr,
+    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set, Statement, TransactionTrait,
+};
+use serde::{Deserialize, Serialize};
+use tracing::instrument;
+
+/// How long one call to the DNS provider may take.
+const PROVIDER_TIMEOUT: Duration = Duration::from_secs(20);
+/// The most pages one zone sync reads.
+const MAX_ZONE_PAGES: u32 = 200;
+/// Where Cloudflare's Domain Connect page lives.
+const CLOUDFLARE_DOMAIN_CONNECT: &str = "https://dash.cloudflare.com/domainconnect";
+/// The default service of the Oxploy template at a Domain Connect provider.
+const DEFAULT_DOMAIN_CONNECT_SERVICE: &str = "hosting";
+/// The default id of the key pair Oxploy signs Domain Connect URLs with.
+const DEFAULT_DOMAIN_CONNECT_KEY_ID: &str = "_dcpubkeyv1";
+
+// ---------------------------------------------------------------------------
+// Cloudflare API
+// ---------------------------------------------------------------------------
+
+/// A zone as the provider lists it.
+#[derive(Debug, Clone)]
+struct RemoteZone {
+    id: String,
+    name: String,
+    account_id: Option<String>,
+    account_name: Option<String>,
+}
+
+/// A record as the provider writes it.
+#[derive(Debug, Clone)]
+struct RemoteRecord {
+    id: String,
+    record_type: String,
+    name: String,
+    content: String,
+    comment: Option<String>,
+}
+
+fn text(value: &serde_json::Value, field: &str) -> Option<String> {
+    value.get(field)?.as_str().map(str::to_owned)
+}
+
+fn remote_zone(value: &serde_json::Value) -> Option<RemoteZone> {
+    Some(RemoteZone {
+        id: text(value, "id")?,
+        name: normalize_host(&text(value, "name")?),
+        account_id: value
+            .pointer("/account/id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        account_name: value
+            .pointer("/account/name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
+fn remote_record(value: &serde_json::Value) -> Option<RemoteRecord> {
+    Some(RemoteRecord {
+        id: text(value, "id")?,
+        record_type: text(value, "type")?,
+        name: normalize_host(&text(value, "name")?),
+        content: text(value, "content")?,
+        comment: text(value, "comment"),
+    })
+}
+
+/// Calls to one Cloudflare account. The base is the Cloudflare API, or the
+/// stand-in [`AppState::dns_api_base`] names.
+struct Cloudflare {
+    base: String,
+    token: String,
+    http: reqwest::Client,
+}
+
+impl Cloudflare {
+    fn new(base: String, token: String) -> Result<Self, ApiError> {
+        let http = reqwest::Client::builder()
+            .use_rustls_tls()
+            .timeout(PROVIDER_TIMEOUT)
+            .build()
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        Ok(Self { base, token, http })
+    }
+
+    async fn call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<(u16, serde_json::Value), ApiError> {
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .query(query);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.map_err(|e| {
+            ApiError::Upstream(format!("the DNS provider could not be reached: {e}"))
+        })?;
+        let status = response.status().as_u16();
+        let text = response.text().await.map_err(|e| {
+            ApiError::Upstream(format!("the DNS provider's answer could not be read: {e}"))
+        })?;
+        let body = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+        Ok((status, body))
+    }
+
+    /// The `result` of an answer that succeeded.
+    fn result(
+        status: u16,
+        body: &serde_json::Value,
+        what: &str,
+    ) -> Result<serde_json::Value, ApiError> {
+        let success = body.pointer("/success").and_then(serde_json::Value::as_bool) == Some(true);
+        if !(200..300).contains(&status) || !success {
+            let message = body
+                .pointer("/errors/0/message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("the provider refused the request");
+            return Err(ApiError::Upstream(format!(
+                "the DNS provider could not {what}: {message}"
+            )));
+        }
+        Ok(body.pointer("/result").cloned().unwrap_or(serde_json::Value::Null))
+    }
+
+    /// Every zone the token can read, a page at a time.
+    async fn zones(&self) -> Result<Vec<RemoteZone>, ApiError> {
+        let mut zones = Vec::new();
+        let mut page: u32 = 1;
+        loop {
+            let number = page.to_string();
+            let (status, body) = self
+                .call(
+                    reqwest::Method::GET,
+                    "/zones",
+                    &[("per_page", "50"), ("page", number.as_str())],
+                    None,
+                )
+                .await?;
+            let result = Self::result(status, &body, "list its zones")?;
+            let returned = result.as_array().cloned().unwrap_or_default();
+            let empty = returned.is_empty();
+            zones.extend(returned.iter().filter_map(remote_zone));
+            let total_pages = body
+                .pointer("/result_info/total_pages")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1)
+                .max(1);
+            if empty || u64::from(page) >= total_pages || page >= MAX_ZONE_PAGES {
+                return Ok(zones);
+            }
+            page += 1;
+        }
+    }
+
+    /// The records of `name` in a zone, of one type or of every type.
+    async fn records(
+        &self,
+        zone: &str,
+        name: &str,
+        of_type: Option<&str>,
+    ) -> Result<Vec<RemoteRecord>, ApiError> {
+        let mut query = vec![("name", name), ("per_page", "100")];
+        if let Some(of_type) = of_type {
+            query.push(("type", of_type));
+        }
+        let (status, body) = self
+            .call(reqwest::Method::GET, &format!("/zones/{zone}/dns_records"), &query, None)
+            .await?;
+        let result = Self::result(status, &body, "list the records of a zone")?;
+        Ok(result
+            .as_array()
+            .map_or_else(Vec::new, |records| records.iter().filter_map(remote_record).collect()))
+    }
+
+    /// One record, `None` when it is no longer there.
+    async fn record(&self, zone: &str, id: &str) -> Result<Option<RemoteRecord>, ApiError> {
+        let (status, body) = self
+            .call(reqwest::Method::GET, &format!("/zones/{zone}/dns_records/{id}"), &[], None)
+            .await?;
+        if status == 404 {
+            return Ok(None);
+        }
+        let result = Self::result(status, &body, "read a record")?;
+        Ok(remote_record(&result))
+    }
+
+    async fn create(
+        &self,
+        zone: &str,
+        record_type: &str,
+        name: &str,
+        content: &str,
+        comment: &str,
+    ) -> Result<RemoteRecord, ApiError> {
+        let body = serde_json::json!({
+            "type": record_type,
+            "name": name,
+            "content": content,
+            "ttl": 1,
+            "proxied": false,
+            "comment": comment,
+        });
+        let (status, body) = self
+            .call(reqwest::Method::POST, &format!("/zones/{zone}/dns_records"), &[], Some(&body))
+            .await?;
+        let result = Self::result(status, &body, "create the record")?;
+        remote_record(&result)
+            .ok_or_else(|| ApiError::Upstream("the DNS provider created no record".into()))
+    }
+
+    /// Change the given fields of a record and answer the record as it is now.
+    async fn patch(
+        &self,
+        zone: &str,
+        id: &str,
+        fields: &serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
+        let (status, body) = self
+            .call(
+                reqwest::Method::PATCH,
+                &format!("/zones/{zone}/dns_records/{id}"),
+                &[],
+                Some(fields),
+            )
+            .await?;
+        Self::result(status, &body, "update the record")
+    }
+
+    /// Delete a record. `false` when it was already gone.
+    async fn delete(&self, zone: &str, id: &str) -> Result<bool, ApiError> {
+        let (status, body) = self
+            .call(reqwest::Method::DELETE, &format!("/zones/{zone}/dns_records/{id}"), &[], None)
+            .await?;
+        if status == 404 {
+            return Ok(false);
+        }
+        Self::result(status, &body, "delete the record")?;
+        Ok(true)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zone sync (DNS-006)
+// ---------------------------------------------------------------------------
+
+/// One stored zone.
+#[derive(Debug, Serialize)]
+pub struct StoredZone {
+    pub zone_id: String,
+    pub provider_zone_id: String,
+    pub name: String,
+    pub account_id: Option<String>,
+    pub account_name: Option<String>,
+}
+
+impl From<dns_provider_zone::Model> for StoredZone {
+    fn from(z: dns_provider_zone::Model) -> Self {
+        Self {
+            zone_id: z.zone_id,
+            provider_zone_id: z.provider_zone_id,
+            name: z.name,
+            account_id: z.account_id,
+            account_name: z.account_name,
+        }
+    }
+}
+
+/// One tracked record.
+#[derive(Debug, Serialize)]
+pub struct StoredRecord {
+    pub record_id: String,
+    pub zone_id: String,
+    pub provider_record_id: String,
+    pub record_type: String,
+    pub name: String,
+    pub content: String,
+    pub owned: bool,
+    pub created_at: String,
+    /// How many domains use the record.
+    pub references: u32,
+}
+
+/// The stored zones and tracked records of a provider.
+#[derive(Debug, Serialize)]
+pub struct ManagedDnsOverview {
+    pub zones_synced_at: Option<String>,
+    pub zones: Vec<StoredZone>,
+    pub records: Vec<StoredRecord>,
+}
+
+async fn tracked_records(
+    db: &sea_orm::DatabaseConnection,
+    provider_id: &str,
+) -> Result<Vec<StoredRecord>, DbErr> {
+    let rows = managed_dns_record::Entity::find()
+        .filter(managed_dns_record::Column::ProviderId.eq(provider_id))
+        .order_by_asc(managed_dns_record::Column::Name)
+        .all(db)
+        .await?;
+    let ids: Vec<String> = rows.iter().map(|r| r.record_id.clone()).collect();
+    let references = if ids.is_empty() {
+        Vec::new()
+    } else {
+        managed_dns_record_reference::Entity::find()
+            .filter(managed_dns_record_reference::Column::RecordId.is_in(ids))
+            .all(db)
+            .await?
+    };
+    Ok(rows
+        .into_iter()
+        .map(|row| StoredRecord {
+            references: references
+                .iter()
+                .filter(|reference| reference.record_id == row.record_id)
+                .count() as u32,
+            record_id: row.record_id,
+            zone_id: row.zone_id,
+            provider_record_id: row.provider_record_id,
+            record_type: row.record_type,
+            name: row.name,
+            content: row.content,
+            owned: row.owned,
+            created_at: row.created_at,
+        })
+        .collect())
+}
+
+/// How many records Oxploy tracks for a provider.
+pub(crate) async fn tracked_record_count(
+    db: &sea_orm::DatabaseConnection,
+    provider_id: &str,
+) -> Result<u64, DbErr> {
+    managed_dns_record::Entity::find()
+        .filter(managed_dns_record::Column::ProviderId.eq(provider_id))
+        .count(db)
+        .await
+}
+
+/// Read every zone the token can reach and store them (DNS-006): a zone is
+/// added or brought up to date, and one the token no longer reaches is
+/// dropped unless a tracked record is in it.
+#[instrument(skip_all, fields(provider_id = %id))]
+pub async fn sync_dns_zones(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Settings)?;
+    let provider = dns_provider::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+    let token = require_cloudflare_api(&provider, state.encryption_key.as_deref())?;
+    let zones = Cloudflare::new(state.dns_api_base(), token)?.zones().await?;
+    let synced_at = chrono::Utc::now().to_rfc3339();
+
+    let txn = state.db.begin().await?;
+    for zone in &zones {
+        let existing = dns_provider_zone::Entity::find()
+            .filter(dns_provider_zone::Column::ProviderId.eq(&id))
+            .filter(dns_provider_zone::Column::ProviderZoneId.eq(&zone.id))
+            .one(&txn)
+            .await?;
+        match existing {
+            Some(existing) => {
+                let mut active: dns_provider_zone::ActiveModel = existing.into();
+                active.name = Set(zone.name.clone());
+                active.account_id = Set(zone.account_id.clone());
+                active.account_name = Set(zone.account_name.clone());
+                active.update(&txn).await?;
+            }
+            None => {
+                dns_provider_zone::ActiveModel {
+                    zone_id: Set(ulid::Ulid::new().to_string()),
+                    provider_id: Set(id.clone()),
+                    provider_zone_id: Set(zone.id.clone()),
+                    name: Set(zone.name.clone()),
+                    account_id: Set(zone.account_id.clone()),
+                    account_name: Set(zone.account_name.clone()),
+                }
+                .insert(&txn)
+                .await?;
+            }
+        }
+    }
+    let reached: Vec<String> = zones.iter().map(|zone| zone.id.clone()).collect();
+    let stale = dns_provider_zone::Entity::find()
+        .filter(dns_provider_zone::Column::ProviderId.eq(&id))
+        .filter(dns_provider_zone::Column::ProviderZoneId.is_not_in(reached))
+        .all(&txn)
+        .await?;
+    for zone in stale {
+        let tracked = managed_dns_record::Entity::find()
+            .filter(managed_dns_record::Column::ZoneId.eq(&zone.zone_id))
+            .count(&txn)
+            .await?;
+        if tracked == 0 {
+            dns_provider_zone::Entity::delete_by_id(zone.zone_id).exec(&txn).await?;
+        }
+    }
+    let mut active: dns_provider::ActiveModel = provider.into();
+    active.zones_synced_at = Set(Some(synced_at.clone()));
+    active.update(&txn).await?;
+    txn.commit().await?;
+
+    tracing::info!(provider_id = %id, zones = zones.len(), "dns zones synced");
+    Ok(Json(serde_json::json!({
+        "synced": zones.len(),
+        "zones_synced_at": synced_at,
+        "zones": zones.iter().map(|zone| serde_json::json!({
+            "provider_zone_id": zone.id,
+            "name": zone.name,
+            "account_id": zone.account_id,
+            "account_name": zone.account_name,
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+/// The zones a zone sync stored and the records Oxploy tracks for a provider.
+#[instrument(skip_all, fields(provider_id = %id))]
+pub async fn get_managed_dns(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ManagedDnsOverview>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let provider = dns_provider::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+    let zones = dns_provider_zone::Entity::find()
+        .filter(dns_provider_zone::Column::ProviderId.eq(&id))
+        .order_by_asc(dns_provider_zone::Column::Name)
+        .all(&state.db)
+        .await?;
+    Ok(Json(ManagedDnsOverview {
+        zones_synced_at: provider.zones_synced_at,
+        zones: zones.into_iter().map(StoredZone::from).collect(),
+        records: tracked_records(&state.db, &id).await?,
+    }))
+}
+
+/// The provider's Cloudflare token, or `501` for a provider type whose API is
+/// not built yet.
+pub(crate) fn require_cloudflare_api(
+    provider: &dns_provider::Model,
+    key: Option<&Vec<u8>>,
+) -> Result<String, ApiError> {
+    if !matches!(provider.provider_type, DnsProviderType::Cloudflare) {
+        return Err(ApiError::NotImplemented(format!(
+            "zone sync and managed records are built for cloudflare only, not for {}",
+            crate::routers::dns_provider::provider_type_name(provider.provider_type)
+        )));
+    }
+    require_cloudflare(provider, key)
+}
+
+// ---------------------------------------------------------------------------
+// Update a record (DNS-003)
+// ---------------------------------------------------------------------------
+
+/// The fields of a record to change; every one is optional.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateRecordRequest {
+    /// The zone the record is in, as the provider names it.
+    pub zone_id: String,
+    pub name: Option<String>,
+    pub content: Option<String>,
+    pub ttl: Option<i64>,
+    pub proxied: Option<bool>,
+    pub comment: Option<String>,
+}
+
+/// `PATCH /dns-providers/{id}/records/{record_id}`: change a record at the
+/// provider.
+///
+/// Only the fields sent change. A record Oxploy tracks is brought up to date
+/// with the answer, and stops being its own when its comment no longer names
+/// the tracked row.
+#[instrument(skip_all, fields(provider_id = %id, record_id = %record_id))]
+pub async fn update_dns_record(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, record_id)): Path<(String, String)>,
+    Json(body): Json<UpdateRecordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Settings)?;
+    if body.zone_id.trim().is_empty() || record_id.trim().is_empty() {
+        return Err(ApiError::BadRequest("zoneId and the record id are required".into()));
+    }
+    let mut fields = serde_json::Map::new();
+    if let Some(name) = body.name {
+        fields.insert("name".into(), serde_json::Value::String(name));
+    }
+    if let Some(content) = body.content {
+        fields.insert("content".into(), serde_json::Value::String(content));
+    }
+    if let Some(ttl) = body.ttl {
+        fields.insert("ttl".into(), serde_json::Value::from(ttl));
+    }
+    if let Some(proxied) = body.proxied {
+        fields.insert("proxied".into(), serde_json::Value::from(proxied));
+    }
+    if let Some(comment) = body.comment {
+        fields.insert("comment".into(), serde_json::Value::String(comment));
+    }
+    if fields.is_empty() {
+        return Err(ApiError::BadRequest(
+            "nothing to update: send name, content, ttl, proxied or comment".into(),
+        ));
+    }
+    let provider = dns_provider::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+    let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
+    let api = Cloudflare::new(state.dns_api_base(), token)?;
+    let updated = api.patch(&body.zone_id, &record_id, &serde_json::Value::Object(fields)).await?;
+
+    // Keep a tracked row in step with the record it names.
+    if let Some(remote) = remote_record(&updated) {
+        let zone = dns_provider_zone::Entity::find()
+            .filter(dns_provider_zone::Column::ProviderId.eq(&id))
+            .filter(dns_provider_zone::Column::ProviderZoneId.eq(&body.zone_id))
+            .one(&state.db)
+            .await?;
+        let tracked = match zone {
+            Some(zone) => {
+                managed_dns_record::Entity::find()
+                    .filter(managed_dns_record::Column::ZoneId.eq(&zone.zone_id))
+                    .filter(managed_dns_record::Column::ProviderRecordId.eq(&record_id))
+                    .one(&state.db)
+                    .await?
+            }
+            None => None,
+        };
+        if let Some(tracked) = tracked {
+            let mut active: managed_dns_record::ActiveModel = tracked.clone().into();
+            active.record_type = Set(remote.record_type.clone());
+            active.name = Set(remote.name.clone());
+            active.content = Set(remote.content.clone());
+            active.owned = Set(tracked.owned
+                && remote.comment.as_deref()
+                    == Some(ownership_comment(&tracked.record_id).as_str()));
+            active.update(&state.db).await?;
+        }
+    }
+
+    Ok(Json(serde_json::json!({ "record": updated })))
+}
+
+// ---------------------------------------------------------------------------
+// Records of saved domains (DNS-004, DNS-005)
+// ---------------------------------------------------------------------------
+
+/// Serialize the creates and releases of one host.
+async fn lock_host(txn: &DatabaseTransaction, host: &str) -> Result<(), DbErr> {
+    txn.query_one(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':managed-dns:' || $1))",
+        [host.to_owned().into()],
+    ))
+    .await
+    .map(|_| ())
+}
+
+/// The server a domain is deployed on, and the organization its DNS
+/// providers belong to. The local host belongs to none, so every provider may
+/// serve a domain deployed on it.
+async fn domain_scope(
+    db: &sea_orm::DatabaseConnection,
+    domain: &domain::Model,
+) -> Result<(Option<String>, Option<String>), DbErr> {
+    let server_id =
+        domain_server(db, domain.application_id.as_deref(), domain.compose_id.as_deref()).await?;
+    let organization_id = match &server_id {
+        Some(id) => server::Entity::find_by_id(id).one(db).await?.map(|s| s.organization_id),
+        None => None,
+    };
+    Ok((server_id, organization_id))
+}
+
+/// The Cloudflare zones that cover `host` with the longest name, each with
+/// the name of its provider.
+async fn covering_zones(
+    db: &sea_orm::DatabaseConnection,
+    organization_id: Option<&str>,
+    host: &str,
+) -> Result<Vec<(dns_provider_zone::Model, String)>, DbErr> {
+    let mut providers = dns_provider::Entity::find();
+    if let Some(organization_id) = organization_id {
+        providers = providers.filter(dns_provider::Column::OrganizationId.eq(organization_id));
+    }
+    let providers: Vec<dns_provider::Model> = providers
+        .all(db)
+        .await?
+        .into_iter()
+        .filter(|provider| matches!(provider.provider_type, DnsProviderType::Cloudflare))
+        .collect();
+    let ids: Vec<String> =
+        providers.iter().map(|provider| provider.dns_provider_id.clone()).collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let zones = dns_provider_zone::Entity::find()
+        .filter(dns_provider_zone::Column::ProviderId.is_in(ids))
+        .all(db)
+        .await?;
+    let covering: Vec<String> = longest_covering(zones.iter().map(|zone| zone.name.as_str()), host)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    Ok(zones
+        .into_iter()
+        .filter(|zone| covering.contains(&zone.name))
+        .filter_map(|zone| {
+            providers
+                .iter()
+                .find(|provider| provider.dns_provider_id == zone.provider_id)
+                .map(|provider| (zone, provider.name.clone()))
+        })
+        .collect())
+}
+
+/// Link a domain to a tracked record, once.
+async fn reference(
+    txn: &DatabaseTransaction,
+    record_id: &str,
+    domain_id: &str,
+) -> Result<(), DbErr> {
+    let linked = managed_dns_record_reference::Entity::find()
+        .filter(managed_dns_record_reference::Column::RecordId.eq(record_id))
+        .filter(managed_dns_record_reference::Column::DomainId.eq(domain_id))
+        .count(txn)
+        .await?
+        > 0;
+    if !linked {
+        managed_dns_record_reference::ActiveModel {
+            reference_id: Set(ulid::Ulid::new().to_string()),
+            record_id: Set(record_id.to_owned()),
+            domain_id: Set(domain_id.to_owned()),
+        }
+        .insert(txn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// The provider and the zone a result is about.
+#[derive(Clone, Copy)]
+struct At<'a> {
+    provider_name: &'a str,
+    zone_name: &'a str,
+}
+
+impl At<'_> {
+    /// The result of one attempt on the record of `host`.
+    fn result(
+        self,
+        host: &str,
+        status: ManagedDnsStatus,
+        message: String,
+        record_type: RecordType,
+        content: &str,
+        owned: Option<bool>,
+    ) -> ManagedDns {
+        ManagedDns {
+            host: host.to_owned(),
+            status,
+            message,
+            provider: Some(self.provider_name.to_owned()),
+            zone: Some(self.zone_name.to_owned()),
+            record_type: Some(record_type),
+            content: Some(content.to_owned()),
+            owned,
+        }
+    }
+}
+
+/// Stop tracking a record: its row goes, and the record at the provider
+/// stays as it is.
+async fn forget(txn: &DatabaseTransaction, row: &managed_dns_record::Model) -> Result<(), DbErr> {
+    managed_dns_record::Entity::delete_by_id(&row.record_id).exec(txn).await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+async fn ensure_inner(
+    state: &AppState,
+    domain: &domain::Model,
+    host: &str,
+) -> Result<Option<ManagedDns>, ApiError> {
+    if !is_manageable(host) {
+        return Ok(None);
+    }
+    let (server_id, organization_id) = domain_scope(&state.db, domain).await?;
+    let zones = covering_zones(&state.db, organization_id.as_deref(), host).await?;
+    let (zone, provider_name) = match zones.as_slice() {
+        [] => return Ok(None),
+        [(zone, provider_name)] => (zone, provider_name),
+        _ => {
+            return Ok(Some(ManagedDns::skipped(
+                host,
+                format!(
+                    "several DNS providers manage the zone {} ({}); no record was made",
+                    zones[0].0.name,
+                    zones.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ")
+                ),
+            )));
+        }
+    };
+    let Some(content) =
+        public_addresses(&server_addresses(&state.db, server_id.as_deref()).await.addresses)
+            .into_iter()
+            .next()
+    else {
+        return Ok(Some(ManagedDns::skipped(
+            host,
+            "the server has no public address, so no record was made",
+        )));
+    };
+    let content = content.to_string();
+    let record_type = record_type(&content);
+    let at = At { provider_name, zone_name: &zone.name };
+    let provider = dns_provider::Entity::find_by_id(&zone.provider_id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::Internal("the DNS provider of a zone is missing".into()))?;
+    let api = Cloudflare::new(
+        state.dns_api_base(),
+        require_cloudflare_api(&provider, state.encryption_key.as_deref())?,
+    )?;
+
+    let txn = state.db.begin().await?;
+    lock_host(&txn, host).await?;
+    let remote = api.records(&zone.provider_zone_id, host, Some(record_type.as_str())).await?;
+    let mut matching: Option<RemoteRecord> = None;
+    let mut others: Vec<RemoteRecord> = Vec::new();
+    for record in remote {
+        if same_content(&record.content, &content) {
+            matching = Some(record);
+        } else {
+            others.push(record);
+        }
+    }
+
+    let result = match (matching, others.as_slice()) {
+        (Some(remote), []) => {
+            let existing = managed_dns_record::Entity::find()
+                .filter(managed_dns_record::Column::ZoneId.eq(&zone.zone_id))
+                .filter(managed_dns_record::Column::ProviderRecordId.eq(&remote.id))
+                .one(&txn)
+                .await?;
+            let known = existing.is_some();
+            let owned = existing.as_ref().is_some_and(|row| {
+                row.owned
+                    && remote.comment.as_deref() == Some(ownership_comment(&row.record_id).as_str())
+            });
+            let row = match existing {
+                Some(row) => {
+                    let mut active: managed_dns_record::ActiveModel = row.into();
+                    active.record_type = Set(remote.record_type.clone());
+                    active.name = Set(host.to_owned());
+                    active.content = Set(remote.content.clone());
+                    active.owned = Set(owned);
+                    active.update(&txn).await?
+                }
+                None => {
+                    managed_dns_record::ActiveModel {
+                        record_id: Set(ulid::Ulid::new().to_string()),
+                        provider_id: Set(zone.provider_id.clone()),
+                        zone_id: Set(zone.zone_id.clone()),
+                        provider_record_id: Set(remote.id.clone()),
+                        record_type: Set(remote.record_type.clone()),
+                        name: Set(host.to_owned()),
+                        content: Set(remote.content.clone()),
+                        owned: Set(false),
+                        created_at: Set(chrono::Utc::now().to_rfc3339()),
+                    }
+                    .insert(&txn)
+                    .await?
+                }
+            };
+            reference(&txn, &row.record_id, &domain.domain_id).await?;
+            let (status, message) = if known {
+                (
+                    ManagedDnsStatus::Referenced,
+                    format!("the domain was added to the record for {host}"),
+                )
+            } else {
+                (
+                    ManagedDnsStatus::Adopted,
+                    format!(
+                        "a record for {host} already pointed at {content}; it is used and was not changed"
+                    ),
+                )
+            };
+            at.result(host, status, message, record_type, &remote.content, Some(owned))
+        }
+        (None, []) => {
+            // The id is made first, so the provider's comment can name the row.
+            let record_id = ulid::Ulid::new().to_string();
+            let created = api
+                .create(
+                    &zone.provider_zone_id,
+                    record_type.as_str(),
+                    host,
+                    &content,
+                    &ownership_comment(&record_id),
+                )
+                .await?;
+            managed_dns_record::ActiveModel {
+                record_id: Set(record_id.clone()),
+                provider_id: Set(zone.provider_id.clone()),
+                zone_id: Set(zone.zone_id.clone()),
+                provider_record_id: Set(created.id),
+                record_type: Set(created.record_type),
+                name: Set(host.to_owned()),
+                content: Set(created.content.clone()),
+                owned: Set(true),
+                created_at: Set(chrono::Utc::now().to_rfc3339()),
+            }
+            .insert(&txn)
+            .await?;
+            reference(&txn, &record_id, &domain.domain_id).await?;
+            at.result(
+                host,
+                ManagedDnsStatus::Created,
+                format!("the record for {host} was made and points at {content}"),
+                record_type,
+                &created.content,
+                Some(true),
+            )
+        }
+        (_, [only]) => at.result(
+            host,
+            ManagedDnsStatus::Conflict,
+            format!("a record for {host} already points at {}; it was left alone", only.content),
+            record_type,
+            &only.content,
+            None,
+        ),
+        (_, several) => at.result(
+            host,
+            ManagedDnsStatus::Conflict,
+            format!("{} records for {host} already exist; they were left alone", several.len()),
+            record_type,
+            &content,
+            None,
+        ),
+    };
+    txn.commit().await?;
+    Ok(Some(result))
+}
+
+/// After a domain row is saved with its host: make the record for the host,
+/// use one that already points at the server, or report why neither happened.
+pub(crate) async fn ensure_domain_record(
+    state: &AppState,
+    domain: &domain::Model,
+) -> Option<ManagedDns> {
+    let host = normalize_host(&domain.host);
+    match ensure_inner(state, domain, &host).await {
+        Ok(Some(result)) => Some(result),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(
+                domain_id = %domain.domain_id,
+                host,
+                error = ?error,
+                "the DNS record of a saved domain could not be made"
+            );
+            let mut result = ManagedDns::skipped(
+                &host,
+                "the DNS provider could not be reached or refused; no record was made",
+            );
+            result.status = ManagedDnsStatus::Failed;
+            Some(result)
+        }
+    }
+}
+
+/// Whether the record at the provider is still the one the row was made for.
+fn changed_by_hand(remote: &RemoteRecord, row: &managed_dns_record::Model) -> bool {
+    remote.record_type != row.record_type
+        || remote.name != row.name
+        || !same_content(&remote.content, &row.content)
+        || remote.comment.as_deref() != Some(ownership_comment(&row.record_id).as_str())
+}
+
+/// The domains, other than `except`, whose host is `host`.
+async fn other_domains_with_host(
+    db: &sea_orm::DatabaseConnection,
+    host: &str,
+    except: Option<&str>,
+) -> Result<Vec<String>, DbErr> {
+    let domains = domain::Entity::find().all(db).await?;
+    Ok(domains
+        .into_iter()
+        .filter(|domain| {
+            Some(domain.domain_id.as_str()) != except && normalize_host(&domain.host) == host
+        })
+        .map(|domain| domain.domain_id)
+        .collect())
+}
+
+fn rank(status: ManagedDnsStatus) -> u8 {
+    match status {
+        ManagedDnsStatus::Failed => 5,
+        ManagedDnsStatus::ChangedExternally => 4,
+        ManagedDnsStatus::NotOwned => 3,
+        ManagedDnsStatus::Deleted => 2,
+        ManagedDnsStatus::AlreadyGone => 1,
+        _ => 0,
+    }
+}
+
+/// Release every reference of a domain to the records of a host, and delete a
+/// record at the provider when the domain held its last reference and Oxploy
+/// made it and nobody changed it.
+async fn release_one(
+    state: &AppState,
+    row: &managed_dns_record::Model,
+    domain_id: Option<&str>,
+    host: &str,
+) -> Result<Option<ManagedDns>, ApiError> {
+    let zone = dns_provider_zone::Entity::find_by_id(&row.zone_id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::Internal("the zone of a tracked DNS record is missing".into()))?;
+    let provider =
+        dns_provider::Entity::find_by_id(&row.provider_id).one(&state.db).await?.ok_or_else(
+            || ApiError::Internal("the DNS provider of a tracked record is missing".into()),
+        )?;
+    let api = Cloudflare::new(
+        state.dns_api_base(),
+        require_cloudflare_api(&provider, state.encryption_key.as_deref())?,
+    )?;
+    let at = At { provider_name: &provider.name, zone_name: &zone.name };
+
+    let txn = state.db.begin().await?;
+    lock_host(&txn, host).await?;
+    let Some(current) = managed_dns_record::Entity::find_by_id(&row.record_id).one(&txn).await?
+    else {
+        return Ok(None);
+    };
+    if let Some(domain_id) = domain_id {
+        managed_dns_record_reference::Entity::delete_many()
+            .filter(managed_dns_record_reference::Column::RecordId.eq(&row.record_id))
+            .filter(managed_dns_record_reference::Column::DomainId.eq(domain_id))
+            .exec(&txn)
+            .await?;
+    }
+    // Read after the reference went and under the lock, so a create that just
+    // added a reference is seen.
+    let remaining = managed_dns_record_reference::Entity::find()
+        .filter(managed_dns_record_reference::Column::RecordId.eq(&row.record_id))
+        .count(&txn)
+        .await?;
+    let still_used =
+        remaining > 0 || !other_domains_with_host(&state.db, host, domain_id).await?.is_empty();
+    let kept = record_type(&current.content);
+    if still_used {
+        txn.commit().await?;
+        return Ok(Some(at.result(
+            host,
+            ManagedDnsStatus::InUse,
+            format!("other domains still use {host}; the record stays"),
+            kept,
+            &current.content,
+            Some(current.owned),
+        )));
+    }
+
+    let gone = format!("the record for {host} was already gone at the provider");
+    let result = if current.owned {
+        match api.record(&zone.provider_zone_id, &current.provider_record_id).await? {
+            None => {
+                forget(&txn, &current).await?;
+                at.result(host, ManagedDnsStatus::AlreadyGone, gone, kept, &current.content, None)
+            }
+            Some(remote) if changed_by_hand(&remote, &current) => {
+                forget(&txn, &current).await?;
+                at.result(
+                    host,
+                    ManagedDnsStatus::ChangedExternally,
+                    format!(
+                        "the record for {host} was changed at the provider since Oxploy made it; it was left alone"
+                    ),
+                    kept,
+                    &current.content,
+                    None,
+                )
+            }
+            Some(_) => {
+                let deleted =
+                    api.delete(&zone.provider_zone_id, &current.provider_record_id).await?;
+                forget(&txn, &current).await?;
+                if deleted {
+                    at.result(
+                        host,
+                        ManagedDnsStatus::Deleted,
+                        format!("the record for {host} was deleted"),
+                        kept,
+                        &current.content,
+                        None,
+                    )
+                } else {
+                    at.result(
+                        host,
+                        ManagedDnsStatus::AlreadyGone,
+                        gone,
+                        kept,
+                        &current.content,
+                        None,
+                    )
+                }
+            }
+        }
+    } else {
+        forget(&txn, &current).await?;
+        at.result(
+            host,
+            ManagedDnsStatus::NotOwned,
+            format!("the record for {host} was made by hand; it was left alone"),
+            kept,
+            &current.content,
+            None,
+        )
+    };
+    txn.commit().await?;
+    Ok(Some(result))
+}
+
+/// After a domain was deleted (`domain_id` is `None`) or its host changed
+/// (`domain_id` is the domain): release its references to the records of the
+/// host it no longer uses, and delete a record nobody uses and Oxploy made.
+pub(crate) async fn release_domain_record(
+    state: &AppState,
+    domain_id: Option<&str>,
+    host: &str,
+) -> Option<ManagedDns> {
+    let host = normalize_host(host);
+    let outcome = async {
+        let rows = managed_dns_record::Entity::find()
+            .filter(managed_dns_record::Column::Name.eq(&host))
+            .all(&state.db)
+            .await?;
+        let mut referenced = Vec::new();
+        for row in rows {
+            let linked = managed_dns_record_reference::Entity::find()
+                .filter(managed_dns_record_reference::Column::RecordId.eq(&row.record_id))
+                .filter(
+                    managed_dns_record_reference::Column::DomainId
+                        .eq(domain_id.unwrap_or_default()),
+                )
+                .count(&state.db)
+                .await?
+                > 0;
+            if domain_id.is_none() || linked {
+                referenced.push(row);
+            }
+        }
+        let mut worst: Option<ManagedDns> = None;
+        for row in &referenced {
+            if let Some(result) = release_one(state, row, domain_id, &host).await?
+                && worst.as_ref().is_none_or(|kept| rank(result.status) >= rank(kept.status))
+            {
+                worst = Some(result);
+            }
+        }
+        Ok::<Option<ManagedDns>, ApiError>(worst)
+    }
+    .await;
+    match outcome {
+        Ok(Some(result)) => Some(result),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(domain_id, host, error = ?error, "the DNS record of a removed host could not be released");
+            let mut result = ManagedDns::skipped(
+                &host,
+                "the DNS provider could not be reached or refused; the record was kept",
+            );
+            result.status = ManagedDnsStatus::Failed;
+            Some(result)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Domain Connect (DNS-007)
+// ---------------------------------------------------------------------------
+
+/// Where a Domain Connect apply URL sends a domain's host.
+#[derive(Debug, Serialize)]
+pub struct DomainConnectResponse {
+    /// Whether an apply URL could be made.
+    pub available: bool,
+    /// The URL to open, which signs the user into their DNS provider and
+    /// shows the record to apply.
+    pub url: Option<String>,
+    /// The zone the record is in.
+    pub zone: Option<String>,
+    /// The part of the host before the zone, empty for the zone itself.
+    pub host: Option<String>,
+    /// The address the record points at.
+    pub address: Option<String>,
+    /// Why no URL could be made.
+    pub message: Option<String>,
+}
+
+/// The settings of Domain Connect, from the process environment.
+struct DomainConnectSettings {
+    provider_id: String,
+    service_id: String,
+    key_id: String,
+    private_key: String,
+}
+
+impl DomainConnectSettings {
+    /// `None` when Domain Connect is not configured, and the reason when it
+    /// is set up wrong.
+    fn from_env() -> Option<Result<Self, String>> {
+        let read = |name: &str| {
+            std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+        };
+        let provider_id = read("OXPLOY_DOMAIN_CONNECT_PROVIDER_ID")?;
+        let private_key = read("OXPLOY_DOMAIN_CONNECT_PRIVATE_KEY")?;
+        Some(Ok(Self {
+            provider_id,
+            service_id: read("OXPLOY_DOMAIN_CONNECT_SERVICE_ID")
+                .unwrap_or_else(|| DEFAULT_DOMAIN_CONNECT_SERVICE.to_owned()),
+            key_id: read("OXPLOY_DOMAIN_CONNECT_KEY_ID")
+                .unwrap_or_else(|| DEFAULT_DOMAIN_CONNECT_KEY_ID.to_owned()),
+            private_key,
+        }))
+    }
+}
+
+/// Percent-encode as RFC 3986 does, with `~` unreserved: the bytes that are
+/// signed are the bytes in the URL.
+fn percent_encode(value: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(char::from(byte));
+            }
+            _ => {
+                out.push('%');
+                let _ = write!(out, "{byte:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// The Domain Connect signature of a query string: PKCS#1 v1.5 with SHA-256
+/// over its bytes, in base64.
+fn sign_query(private_key: &str, query: &str) -> Result<String, String> {
+    use rsa::pkcs1::DecodeRsaPrivateKey;
+    use rsa::pkcs8::DecodePrivateKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+
+    let pem = private_key.replace("\\n", "\n");
+    let key = rsa::RsaPrivateKey::from_pkcs8_pem(&pem)
+        .or_else(|_| rsa::RsaPrivateKey::from_pkcs1_pem(&pem).map_err(|e| e.to_string()))
+        .map_err(|e| {
+            format!("OXPLOY_DOMAIN_CONNECT_PRIVATE_KEY is not an RSA private key in PEM: {e}")
+        })?;
+    let signer = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(key);
+    let signature = signer.sign(query.as_bytes());
+    Ok(base64::engine::general_purpose::STANDARD.encode(signature.to_bytes()))
+}
+
+/// `GET /domains/{id}/domain-connect`: the URL that makes the record of the
+/// domain's host at Cloudflare, where the user signs in and approves it.
+///
+/// The URL is signed with `OXPLOY_DOMAIN_CONNECT_PRIVATE_KEY`; the provider
+/// checks it against the public key published as a TXT record at
+/// `{key id}._domainconnect.{provider id}`, and applies the template
+/// `OXPLOY_DOMAIN_CONNECT_SERVICE_ID` registered for `OXPLOY_DOMAIN_CONNECT_PROVIDER_ID`.
+#[instrument(skip_all, fields(domain_id = %id))]
+pub async fn domain_connect_url(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<DomainConnectResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Domain)?;
+    let domain = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+    let host = normalize_host(&domain.host);
+    let unavailable = |message: String| DomainConnectResponse {
+        available: false,
+        url: None,
+        zone: None,
+        host: None,
+        address: None,
+        message: Some(message),
+    };
+    let settings = match DomainConnectSettings::from_env() {
+        None => {
+            return Ok(Json(unavailable(
+                "Domain Connect is not configured: set OXPLOY_DOMAIN_CONNECT_PROVIDER_ID and OXPLOY_DOMAIN_CONNECT_PRIVATE_KEY".to_owned(),
+            )));
+        }
+        Some(Err(reason)) => return Err(ApiError::Unavailable(reason)),
+        Some(Ok(settings)) => settings,
+    };
+    if !is_manageable(&host) {
+        return Ok(Json(unavailable(format!("{host} is not a host a DNS record can be made for"))));
+    }
+    let (server_id, organization_id) = domain_scope(&state.db, &domain).await?;
+    let zones = covering_zones(&state.db, organization_id.as_deref(), &host).await?;
+    let known_zone = zones.first().map(|(zone, _)| zone.name.as_str());
+    let Some((zone, prefix)) = split_host(&host, known_zone) else {
+        return Ok(Json(unavailable(format!("{host} has no zone in it"))));
+    };
+    let Some(address) =
+        public_addresses(&server_addresses(&state.db, server_id.as_deref()).await.addresses)
+            .into_iter()
+            .next()
+    else {
+        return Ok(Json(unavailable(
+            "the server has no public address a DNS record could point at".to_owned(),
+        )));
+    };
+    let address = address.to_string();
+    let signed = format!(
+        "domain={}&host={}&ip={}",
+        percent_encode(&zone),
+        percent_encode(&prefix),
+        percent_encode(&address)
+    );
+    let signature = sign_query(&settings.private_key, &signed).map_err(ApiError::Unavailable)?;
+    let url = format!(
+        "{CLOUDFLARE_DOMAIN_CONNECT}/v2/domainTemplates/providers/{}/services/{}/apply?{signed}&key={}&sig={}",
+        percent_encode(&settings.provider_id),
+        percent_encode(&settings.service_id),
+        percent_encode(&settings.key_id),
+        percent_encode(&signature)
+    );
+    Ok(Json(DomainConnectResponse {
+        available: true,
+        url: Some(url),
+        zone: Some(zone),
+        host: Some(prefix),
+        address: Some(address),
+        message: None,
+    }))
+}

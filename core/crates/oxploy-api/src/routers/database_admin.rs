@@ -30,7 +30,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::Action;
-use oxploy_infra::databases::{DatabaseRecord, Engine, EngineStore};
+use oxploy_infra::databases::{DatabaseRecord, Engine, EngineStore, sql_account, sql_literal};
 use oxploy_infra::docker::ExecOutput;
 use oxploy_infra::server::ServerContext;
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,7 @@ impl Family {
     /// The user `name` as MySQL and MariaDB name one, from any host, as the image makes the
     /// application user.
     fn account(name: &str) -> String {
-        format!("'{}'@'%'", name.replace('\'', "''"))
+        sql_account(name)
     }
 }
 
@@ -108,11 +108,10 @@ pub(crate) fn check_identifier(field: &str, name: &str) -> Result<(), ApiError> 
 /// `text` as a string literal of the server, quotes included. PostgreSQL reads a backslash as it
 /// is; MySQL and MariaDB read it as the start of an escape, so it is doubled for them.
 pub(super) fn literal(family: Family, text: &str) -> String {
-    let text = match family {
-        Family::Postgres => text.to_owned(),
-        Family::Sql => text.replace('\\', "\\\\"),
-    };
-    format!("'{}'", text.replace('\'', "''"))
+    match family {
+        Family::Postgres => format!("'{}'", text.replace('\'', "''")),
+        Family::Sql => sql_literal(text),
+    }
 }
 
 /// What a user may do in one database. Each level holds the ones below it.

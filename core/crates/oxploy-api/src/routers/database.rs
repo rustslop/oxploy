@@ -28,7 +28,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_domain::service_dependency::{ServiceKind, ServiceRef};
 use oxploy_infra::databases::{
     DatabaseRecord, Engine, EngineActive, EngineStore, FILE_MAX_BYTES, IMPORT_MAX_BYTES,
-    InitScript, NewDatabase, PROBE_PASSWORD_FILE, check_init_scripts, parse_init_scripts,
+    InitScript, NewDatabase, check_init_scripts, parse_init_scripts, probe_password_line,
 };
 use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
 use oxploy_infra::server::ServerContext;
@@ -1469,7 +1469,7 @@ async fn run_password_command(
 /// The line is shell builtins alone, so that it wants no program of the image, and the password
 /// comes in the environment of the exec: it is on no command line.
 async fn probe_password_written(ctx: &ServerContext, container: &str, password: &str) -> bool {
-    let line = format!("umask 077; printf '%s' \"$OXPLOY_PASSWORD\" > {PROBE_PASSWORD_FILE}");
+    let line = probe_password_line();
     match ctx
         .docker()
         .exec_output(container, &["sh", "-c", line.as_str()], &[("OXPLOY_PASSWORD", password)])
@@ -1502,9 +1502,10 @@ async fn probe_password_written(ctx: &ServerContext, container: &str, password: 
 /// server leaves the row as it was, so the row keeps describing the credentials the server has.
 ///
 /// Where the engine's health probe logs in, the new password is also written into the container,
-/// to [`PROBE_PASSWORD_FILE`], which the probe reads before the environment a change cannot
-/// reach: the container stays healthy with no deploy (P07.S08). When that write fails the answer
-/// says so in `warning`, and a deploy brings the probe back in line.
+/// to [`oxploy_infra::databases::PROBE_PASSWORD_FILE`], which the probe reads before the
+/// environment a change cannot reach: the container stays healthy with no deploy (P07.S08).
+/// When that write fails the answer says so in `warning`, and a deploy brings the probe back
+/// in line.
 #[instrument(skip_all)]
 pub async fn change_password<S: EngineStore>(
     auth: AuthUser,

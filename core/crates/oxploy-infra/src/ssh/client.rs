@@ -305,10 +305,27 @@ impl SshClient {
     pub async fn execute_command_with_stdin_stream<R>(
         &self,
         command: &str,
-        mut reader: R,
+        reader: R,
     ) -> Result<(CommandOutput, u64), InfraError>
     where
         R: tokio::io::AsyncRead + Unpin + Send,
+    {
+        self.execute_command_with_stdin_stream_tapping(command, reader, |_| {}).await
+    }
+
+    /// [`Self::execute_command_with_stdin_stream`], which also hands `tap` each chunk the command
+    /// writes as it arrives, so that a log can be read while the command still runs. What
+    /// comes back is the same.
+    #[instrument(skip(self, reader, tap))]
+    pub async fn execute_command_with_stdin_stream_tapping<R, F>(
+        &self,
+        command: &str,
+        mut reader: R,
+        mut tap: F,
+    ) -> Result<(CommandOutput, u64), InfraError>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send,
+        F: FnMut(SshChunk) + Send,
     {
         use tokio::io::AsyncReadExt;
 
@@ -330,11 +347,17 @@ impl SshClient {
                     break;
                 };
                 match msg {
-                    ChannelMsg::Data { data } if stdout.len() < 65_536 => {
-                        stdout.extend_from_slice(&data);
+                    ChannelMsg::Data { data } => {
+                        if stdout.len() < 65_536 {
+                            stdout.extend_from_slice(&data);
+                        }
+                        tap(SshChunk::Stdout(data.to_vec()));
                     }
-                    ChannelMsg::ExtendedData { data, ext: 1 } if stderr.len() < 65_536 => {
-                        stderr.extend_from_slice(&data);
+                    ChannelMsg::ExtendedData { data, ext: 1 } => {
+                        if stderr.len() < 65_536 {
+                            stderr.extend_from_slice(&data);
+                        }
+                        tap(SshChunk::Stderr(String::from_utf8_lossy(&data).into_owned()));
                     }
                     ChannelMsg::ExitStatus { exit_status } => {
                         exit_code = exit_status as i32;
@@ -367,11 +390,17 @@ impl SshClient {
                     // Waiting on SSH channel messages is cancel-safe in russh.
                     msg = channel.wait() => {
                         match msg {
-                            Some(ChannelMsg::Data { data }) if stdout.len() < 65_536 => {
-                                stdout.extend_from_slice(&data);
+                            Some(ChannelMsg::Data { data }) => {
+                                if stdout.len() < 65_536 {
+                                    stdout.extend_from_slice(&data);
+                                }
+                                tap(SshChunk::Stdout(data.to_vec()));
                             }
-                            Some(ChannelMsg::ExtendedData { data, ext: 1 }) if stderr.len() < 65_536 => {
-                                stderr.extend_from_slice(&data);
+                            Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
+                                if stderr.len() < 65_536 {
+                                    stderr.extend_from_slice(&data);
+                                }
+                                tap(SshChunk::Stderr(String::from_utf8_lossy(&data).into_owned()));
                             }
                             Some(ChannelMsg::ExitStatus { exit_status }) => {
                                 exit_code = exit_status as i32;

@@ -1513,19 +1513,28 @@ pub struct WebServerRestoreRequest {
     pub s3_key: Option<String>,
 }
 
-/// Trigger a web-server restore from S3.
+/// Trigger a web-server restore from S3, with a live log.
 ///
 /// POST /api/v1/backups/{id}/restore/webserver
 ///
-/// Downloads the tar archive from S3 and extracts it into the data directory.
-/// Restores Traefik configs, ACME certificates, and other web-server settings.
+/// Puts on the queue the job that downloads the tar archive and extracts it
+/// into the data directory, restoring Traefik configs, ACME certificates and
+/// other web-server settings. The job writes the log of its deployment while
+/// it runs, which `log_stream` sends as it is written, as a volume restore's
+/// does ([`super::volume_backups::restore_volume_backup_with_logs`]). The
+/// deployment and the job are written in one transaction, so a job the queue
+/// does not take leaves no record behind (JOB-022).
+///
+/// The log is kept in the directory the archive is extracted into, under a
+/// name made for this one run: an archive holds every file that directory had
+/// when it was taken, and would write over a log whose name it knows.
 #[instrument(skip_all)]
 pub async fn restore_webserver(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(backup_id): Path<String>,
     Json(body): Json<WebServerRestoreRequest>,
-) -> Result<(axum::http::StatusCode, Json<RestoreResponse>), ApiError> {
+) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
 
     // 1. Load backup record
@@ -1545,20 +1554,32 @@ pub async fn restore_webserver(
         _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
     };
 
-    // 4. Build and spawn the web-server restore job
-    let data_dir = state.config.data_dir.clone();
+    // 4. Write the deployment and the job together
+    let log_path = format!(
+        "{}/logs/restores/{}.log",
+        state.config.data_dir,
+        oxploy_infra::db::services::core::generate_id()
+    );
+    let tx = state.db.begin().await?;
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &tx,
+        format!("Restore: {}", backup.app_name),
+        log_path.clone(),
+        None,
+        None,
+    )
+    .await?;
     let job = oxploy_jobs::job::WebServerRestoreJob {
         backup_id: backup.backup_id.clone(),
         destination_id: backup.destination_id.clone(),
         app_name: backup.app_name.clone(),
         prefix: backup.prefix.clone(),
         s3_key: s3_key.clone(),
-        data_dir,
+        data_dir: state.config.data_dir.clone(),
         server_id: None,
-        deployment_id: None,
+        deployment_id: Some(deployment.deployment_id.clone()),
+        log_path: Some(log_path.clone()),
     };
-
-    let _ = &destination;
     let new_job = oxploy_jobs::queue::NewJob::new(
         oxploy_infra::db::entities::enums::JobKind::WebServerRestore,
         &job,
@@ -1566,16 +1587,22 @@ pub async fn restore_webserver(
         crate::routers::actor_of(&auth),
     )
     .map_err(ApiError::from)?;
-    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+    tx.commit().await?;
 
+    let log_stream = format!("/ws/listen-deployment/{}", deployment.deployment_id);
+    let message = "web-server restore job queued: its log is written while it runs, and log_stream sends each line as it is written".to_owned();
     Ok((
         axum::http::StatusCode::ACCEPTED,
-        Json(RestoreResponse {
+        Json(RestoreWithLogsResponse {
             job_id: queued.id,
+            deployment_id: deployment.deployment_id,
+            log_path,
+            log_stream,
             ok: true,
             backup_id: backup.backup_id,
             s3_key,
-            message: "web-server restore job queued".to_owned(),
+            message,
         }),
     ))
 }

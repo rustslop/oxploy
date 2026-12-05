@@ -99,6 +99,7 @@ deploys.
 | `crash_recovery` | Killing the server mid-deploy leaves no stuck state and the queue resumes | Waits for P02.S06 |
 | `rbac_denied` | A restricted member gets 403 on another project | Waits for P14.S01 |
 | `two_node_smoke` | The two-node topology: a remote node on the test network, registered over the API, and which node holds a service | Passes, with 4 known bugs. 25 checks in 138 to 151 seconds on the Docker test bed (software-emulated VM). |
+| `db_lifecycle` | Every engine the product manages today, one after the other: create, deploy, write, redeploy, confirm the data, change the password, delete; `done` only once the engine answers; Redis refuses a client with no password; a LibSQL primary publishes its gRPC and admin ports and a replica serves the primary's data | Not run yet: the scenario of P07.S01, whose verification is deferred to the final pass (D-21) |
 
 The twelve scenarios after `smoke` are the table of P01.S03, in its order,
 one file each. What each "Passes" rests on is in that plan's TST-006 row:

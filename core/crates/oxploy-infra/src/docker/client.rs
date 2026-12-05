@@ -98,6 +98,8 @@ pub struct ContainerRunConfig<'a> {
     pub cmd: Vec<String>,
     /// Optional CPU and memory limits/reservations.
     pub resources: ContainerResourceLimits,
+    /// Optional Docker health check, run inside the container.
+    pub health_check: Option<bollard::models::HealthConfig>,
 }
 
 /// Releases a local SSH tunnel listener and signals active forwarding tasks
@@ -569,6 +571,7 @@ impl DockerClient {
             entrypoint: Vec::new(),
             cmd,
             resources: ContainerResourceLimits::default(),
+            health_check: None,
         })
         .await
     }
@@ -639,6 +642,7 @@ impl DockerClient {
             host_config: Some(host_config),
             entrypoint: if cfg.entrypoint.is_empty() { None } else { Some(cfg.entrypoint) },
             cmd: if cfg.cmd.is_empty() { None } else { Some(cfg.cmd) },
+            healthcheck: cfg.health_check,
             ..Default::default()
         };
 

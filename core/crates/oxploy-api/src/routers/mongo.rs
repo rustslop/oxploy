@@ -434,27 +434,45 @@ pub async fn change_password(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("mongo {id} not found")))?;
 
-    // MongoDB uses db.changeUserPassword(). The user and password are
-    // JS-escaped and the whole --eval payload is single-quote shell-escaped.
-    let container = &existing.app_name;
-    let db_user = &existing.database_user;
+    // MongoDB changes a password with `db.changeUserPassword()`, which only a client that is
+    // authenticated may run: here the root user the image made, on the admin database. The user
+    // and the passwords are JS-escaped, and every argument is single-quote shell-escaped.
+    let container = existing.app_name.clone();
+    let db_user = existing.database_user.clone();
+    let current =
+        crypto::decrypt_value(state.encryption_key.as_deref(), &existing.database_password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     let js = format!(
         "db.changeUserPassword({}, {})",
-        super::js_quote(db_user),
+        super::js_quote(&db_user),
         super::js_quote(&body.new_password)
     );
-    let alter_cmd = format!("mongosh --eval {} admin", super::sh_quote(&js));
+    let alter_cmd = format!(
+        "mongosh --quiet -u {} -p {} --authenticationDatabase admin --eval {} admin",
+        super::sh_quote(&db_user),
+        super::sh_quote(&current),
+        super::sh_quote(&js)
+    );
     let ctx = ServerContext::resolve(&state.db, existing.server_id.as_deref()).await?;
-    let result = ctx.docker().exec_in_container(container, "sh", &alter_cmd).await;
+    let result = ctx.docker().exec_in_container(&container, "sh", &alter_cmd).await;
+    // A failed change is a failure, and the stored password stays the one the server has. What the
+    // shell printed is not repeated: it can hold the statement, password included.
     match result {
         Ok(exec_result) if exec_result.exit_code == 0 => {
-            tracing::info!(container, "mongo password changed in running container");
+            tracing::info!(container, database_user = %db_user, "mongo password changed in running container");
         }
         Ok(exec_result) => {
-            tracing::warn!(container, exit_code = exec_result.exit_code, stderr = %exec_result.stderr, "changeUserPassword failed, password will apply on next rebuild");
+            tracing::warn!(container, database_user = %db_user, exit_code = exec_result.exit_code, "changeUserPassword failed");
+            return Err(ApiError::Upstream(format!(
+                "changeUserPassword failed in container '{container}' (exit code {})",
+                exec_result.exit_code
+            )));
         }
         Err(e) => {
-            tracing::warn!(container, error = %e, "could not exec into container, password will apply on next rebuild");
+            tracing::warn!(container, database_user = %db_user, error = %e, "could not exec into container to change password");
+            return Err(ApiError::Upstream(format!(
+                "could not exec into container '{container}' to change the password: {e}"
+            )));
         }
     }
 

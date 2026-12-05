@@ -117,6 +117,33 @@ pub struct CreateLibsqlRequest {
     pub network_id: Option<String>,
 }
 
+/// Refuse a replica that could not run: it needs the gRPC address of its primary, and it has no
+/// gRPC listener of its own, so there is no gRPC port to publish for it.
+fn check_replica(
+    replica: bool,
+    primary_url: Option<&str>,
+    grpc_port: Option<i32>,
+) -> Result<(), ApiError> {
+    if !replica {
+        return Ok(());
+    }
+    if primary_url.map_or_default(str::trim).is_empty() {
+        return Err(ApiError::BadRequest(
+            "a replica needs sqld_primary_url: the gRPC address of its primary, such as \
+             http://primary:5001"
+                .to_owned(),
+        ));
+    }
+    if grpc_port.is_some() {
+        return Err(ApiError::BadRequest(
+            "a replica has no gRPC listener, so it takes no external_grpc_port: publish that port \
+             on its primary"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Create a new LibSQL service.
 #[instrument(skip_all)]
 pub async fn create_libsql(
@@ -126,6 +153,11 @@ pub async fn create_libsql(
 ) -> Result<Json<LibsqlResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Database)?;
     body.validate()?;
+    check_replica(
+        body.sqld_node.as_deref() == Some("replica"),
+        body.sqld_primary_url.as_deref(),
+        body.external_grpc_port,
+    )?;
     let (resolved_server_id, resolved_network_id) =
         super::network::resolve_and_validate_target_network(
             &state.db,
@@ -714,6 +746,16 @@ pub async fn update_libsql(
             requested_network_id,
         )
         .await?;
+
+    let replica = match body.sqld_node.as_deref() {
+        Some(node) => node == "replica",
+        None => matches!(existing.sqld_node, oxploy_infra::db::entities::enums::SqldNode::Replica),
+    };
+    check_replica(
+        replica,
+        body.sqld_primary_url.as_deref().or(existing.sqld_primary_url.as_deref()),
+        body.external_grpc_port.or(existing.external_grpc_port),
+    )?;
 
     let existing_server_id = existing.server_id.clone();
     let mut active: oxploy_infra::db::entities::libsql::ActiveModel = existing.into();

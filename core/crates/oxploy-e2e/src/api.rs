@@ -77,7 +77,7 @@ impl DeploymentKind {
 }
 
 /// A managed database.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatabaseKind {
     /// PostgreSQL.
     Postgres,
@@ -212,6 +212,18 @@ pub struct CreateDatabase {
     pub database_root_password: Option<String>,
     /// The environment it belongs to.
     pub environment_id: String,
+    /// LibSQL: `primary` (what an image starts by default) or `replica`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sqld_node: Option<String>,
+    /// LibSQL: the gRPC address of the primary a replica takes its data from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sqld_primary_url: Option<String>,
+    /// LibSQL: the host port of the gRPC API, which listens on 5001 in the container.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_grpc_port: Option<i32>,
+    /// LibSQL: the host port of the admin API, which listens on 5000 in the container.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_admin_port: Option<i32>,
 }
 
 /// `POST /destinations`.
@@ -921,6 +933,75 @@ impl ApiClient {
         timeout: Duration,
     ) -> Result<Response, E2eError> {
         self.change_slow(Method::POST, &format!("postgres/{id}/rebuild"), json!({}), timeout).await
+    }
+
+    /// `POST /{kind}/{id}/rebuild`. A database pulls an image, so this may take minutes.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn rebuild_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        timeout: Duration,
+    ) -> Result<Response, E2eError> {
+        self.change_slow(
+            Method::POST,
+            &format!("{}/{id}/rebuild", kind.as_str()),
+            json!({}),
+            timeout,
+        )
+        .await
+    }
+
+    /// `POST /{kind}/{id}/change-password`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn change_database_password(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        new_password: &str,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/change-password", kind.as_str()),
+            json!({ "new_password": new_password }),
+        )
+        .await
+    }
+
+    /// `DELETE /{kind}/{id}`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn delete_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+    ) -> Result<Response, E2eError> {
+        self.send(Method::DELETE, &format!("{}/{id}", kind.as_str()), None, DEFAULT_TIMEOUT).await
+    }
+
+    /// `GET /{kind}/{id}`: the database's `application_status`, in the server's words.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time, or its answer has no such field.
+    pub async fn database_status(&self, kind: DatabaseKind, id: &str) -> Result<String, E2eError> {
+        let answer = self.get(&format!("{}/{id}", kind.as_str())).await?;
+        answer
+            .decode::<Value>()?
+            .get("application_status")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                E2eError::Other(format!("the answer {} has no application_status", answer.status))
+            })
     }
 
     /// `POST /redis/{id}/change-password`.

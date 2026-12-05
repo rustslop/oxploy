@@ -245,10 +245,12 @@ pub async fn create_backup(
         "libsql" => (BackupType::Database, DatabaseType::Libsql),
         "clickhouse" => (BackupType::Database, DatabaseType::Clickhouse),
         "sqlite" => (BackupType::Database, DatabaseType::Sqlite),
+        "postgis" => (BackupType::Database, DatabaseType::Postgis),
+        "timescaledb" => (BackupType::Database, DatabaseType::Timescaledb),
         other => {
             return Err(ApiError::BadRequest(format!(
                 "unknown service_type '{other}' (expected postgres, mariadb, mysql, mongo, libsql, \
-                 clickhouse, sqlite, compose or web-server)"
+                 clickhouse, sqlite, postgis, timescaledb, compose or web-server)"
             )));
         }
     };
@@ -320,10 +322,11 @@ pub async fn create_backup(
     let mut app_name = service_type.to_owned();
     let mut service_name = None;
     let mut database = body.database.clone().unwrap_or_default();
-    // A ClickHouse or SQLite database keeps its row in the shared table (P07.S02). KeyDB and
-    // Dragonfly have no dump tool, so there is nothing to back up.
+    // A ClickHouse, SQLite, PostGIS or TimescaleDB database keeps its row in the shared table
+    // (P07.S02, P07.S06). KeyDB, Dragonfly, Valkey and RustFS have no dump tool, so there is
+    // nothing to back up.
     let engine_database_id = match service_type {
-        "clickhouse" | "sqlite" => {
+        "clickhouse" | "sqlite" | "postgis" | "timescaledb" => {
             let id = body.service_id.trim();
             if id.is_empty() {
                 return Err(ApiError::BadRequest("service_id is required".to_owned()));
@@ -1134,6 +1137,30 @@ pub async fn manual_backup_clickhouse(
     manual_backup_shared(&auth, &state, &backup_id, Engine::Clickhouse).await
 }
 
+/// POST /api/v1/backups/{id}/manual/postgis
+///
+/// Trigger a manual PostGIS backup.
+#[instrument(skip(auth, state))]
+pub async fn manual_backup_postgis(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    manual_backup_shared(&auth, &state, &backup_id, Engine::Postgis).await
+}
+
+/// POST /api/v1/backups/{id}/manual/timescaledb
+///
+/// Trigger a manual TimescaleDB backup.
+#[instrument(skip(auth, state))]
+pub async fn manual_backup_timescaledb(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    manual_backup_shared(&auth, &state, &backup_id, Engine::Timescaledb).await
+}
+
 /// POST /api/v1/backups/{id}/manual/sqlite
 ///
 /// Trigger a manual SQLite backup.
@@ -1495,6 +1522,8 @@ fn database_type_to_str(database_type: DatabaseType) -> &'static str {
         DatabaseType::Libsql => "Libsql",
         DatabaseType::Clickhouse => "Clickhouse",
         DatabaseType::Sqlite => "Sqlite",
+        DatabaseType::Postgis => "Postgis",
+        DatabaseType::Timescaledb => "Timescaledb",
     }
 }
 

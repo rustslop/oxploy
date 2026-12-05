@@ -278,6 +278,14 @@ pub enum Engine {
     Clickhouse,
     /// SQLite as a managed resource: a file in a volume, with no port and no user.
     Sqlite,
+    /// Valkey, which speaks the Redis protocol (P07.S06).
+    Valkey,
+    /// PostgreSQL with the PostGIS extensions installed, which the image makes in its database.
+    Postgis,
+    /// PostgreSQL with the TimescaleDB extension, which its server preloads.
+    Timescaledb,
+    /// RustFS, S3-compatible object storage: an access key and a secret key, and no database.
+    Rustfs,
 }
 
 /// The decrypted credentials and settings of one database, as its engine's
@@ -363,7 +371,7 @@ pub enum Dump {
 
 impl Engine {
     /// Every engine, in the order the product lists them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 14] = [
         Self::Postgres,
         Self::Mysql,
         Self::Mariadb,
@@ -374,6 +382,10 @@ impl Engine {
         Self::Dragonfly,
         Self::Clickhouse,
         Self::Sqlite,
+        Self::Valkey,
+        Self::Postgis,
+        Self::Timescaledb,
+        Self::Rustfs,
     ];
 
     /// The name of the engine on the wire: its route, its label on its
@@ -390,6 +402,10 @@ impl Engine {
             Self::Dragonfly => "dragonfly",
             Self::Clickhouse => "clickhouse",
             Self::Sqlite => "sqlite",
+            Self::Valkey => "valkey",
+            Self::Postgis => "postgis",
+            Self::Timescaledb => "timescaledb",
+            Self::Rustfs => "rustfs",
         }
     }
 
@@ -412,6 +428,10 @@ impl Engine {
             Self::Dragonfly => "Dragonfly",
             Self::Clickhouse => "ClickHouse",
             Self::Sqlite => "SQLite",
+            Self::Valkey => "Valkey",
+            Self::Postgis => "PostGIS",
+            Self::Timescaledb => "TimescaleDB",
+            Self::Rustfs => "RustFS",
         }
     }
 
@@ -428,6 +448,10 @@ impl Engine {
             Self::Dragonfly => "docker.dragonflydb.io/dragonflydb/dragonfly:latest",
             Self::Clickhouse => "clickhouse/clickhouse-server:latest",
             Self::Sqlite => "peakimages/sqlite:3.54.1-v0.2.0",
+            Self::Valkey => "valkey/valkey:8-alpine",
+            Self::Postgis => "postgis/postgis:16-3.4",
+            Self::Timescaledb => "timescale/timescaledb:latest-pg16",
+            Self::Rustfs => "rustfs/rustfs:1.0.0",
         }
     }
 
@@ -435,13 +459,14 @@ impl Engine {
     /// external port is forwarded to. SQLite is a file, so it has none.
     pub const fn internal_port(self) -> Option<u16> {
         match self {
-            Self::Postgres => Some(5432),
+            Self::Postgres | Self::Postgis | Self::Timescaledb => Some(5432),
             Self::Mysql | Self::Mariadb => Some(3306),
             Self::Mongo => Some(27017),
-            Self::Redis | Self::Keydb | Self::Dragonfly => Some(6379),
+            Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey => Some(6379),
             Self::Libsql => Some(8080),
-            // The native protocol, which `clickhouse-client` speaks; HTTP is on 8123.
-            Self::Clickhouse => Some(9000),
+            // The native protocol, which `clickhouse-client` speaks; HTTP is on 8123. RustFS
+            // speaks S3 on the same port, and its console listens on 9001.
+            Self::Clickhouse | Self::Rustfs => Some(9000),
             Self::Sqlite => None,
         }
     }
@@ -450,10 +475,10 @@ impl Engine {
     /// which the database's volume is bound to.
     pub const fn volume_path(self) -> &'static str {
         match self {
-            Self::Postgres => "/var/lib/postgresql/data",
+            Self::Postgres | Self::Postgis | Self::Timescaledb => "/var/lib/postgresql/data",
             Self::Mysql | Self::Mariadb => "/var/lib/mysql",
             Self::Mongo => "/data/db",
-            Self::Redis | Self::Keydb | Self::Dragonfly => "/data",
+            Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey | Self::Rustfs => "/data",
             Self::Libsql => "/var/lib/sqld",
             Self::Clickhouse => "/var/lib/clickhouse",
             Self::Sqlite => "/var/lib/sqlite",
@@ -462,15 +487,23 @@ impl Engine {
 
     /// Whether a database of this engine has a database of its own. MongoDB
     /// authenticates its user on `admin`, Redis keeps no databases, and
-    /// LibSQL's database is its own row.
+    /// LibSQL's database is its own row. An object store holds buckets, which
+    /// nothing here makes.
     pub const fn has_database_name(self) -> bool {
         matches!(
             self,
-            Self::Postgres | Self::Mysql | Self::Mariadb | Self::Clickhouse | Self::Sqlite
+            Self::Postgres
+                | Self::Mysql
+                | Self::Mariadb
+                | Self::Clickhouse
+                | Self::Sqlite
+                | Self::Postgis
+                | Self::Timescaledb
         )
     }
 
-    /// Whether a database of this engine has an application user.
+    /// Whether a database of this engine has an application user. For RustFS
+    /// it is the access key.
     pub const fn has_database_user(self) -> bool {
         !matches!(self, Self::Redis | Self::Keydb | Self::Dragonfly | Self::Sqlite)
     }
@@ -488,14 +521,22 @@ impl Engine {
     /// Whether the image takes its password on the command line: the official
     /// Redis image and the images like it ignore `REDIS_PASSWORD`.
     pub const fn requires_pass_on_command_line(self) -> bool {
-        matches!(self, Self::Redis | Self::Keydb | Self::Dragonfly)
+        matches!(self, Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey)
+    }
+
+    /// Whether the engine is PostgreSQL, which its three images carry: the one of PostgreSQL itself,
+    /// PostGIS and TimescaleDB.
+    pub const fn is_postgres(self) -> bool {
+        matches!(self, Self::Postgres | Self::Postgis | Self::Timescaledb)
     }
 
     /// The custom config a database of this engine takes, or `None` where the engine has no
     /// configuration file to mount.
     pub const fn config(self) -> Option<EngineConfig> {
         Some(match self {
-            Self::Postgres => EngineConfig {
+            // PostGIS and TimescaleDB are the image of PostgreSQL with an extension added, so they
+            // read the same file in the same way.
+            Self::Postgres | Self::Postgis | Self::Timescaledb => EngineConfig {
                 path: "/etc/postgresql/postgresql.conf",
                 // The file stands in for the one in the data directory, so the server has to be
                 // told where it is.
@@ -547,9 +588,15 @@ impl Engine {
                 check: None,
                 check_user: "clickhouse",
             },
-            // Dragonfly, `sqld` and SQLite read their settings from the environment and the
-            // command line alone.
-            Self::Dragonfly | Self::Libsql | Self::Sqlite => return None,
+            Self::Valkey => EngineConfig {
+                path: "/usr/local/etc/valkey/valkey.conf",
+                args: &["$config"],
+                check: None,
+                check_user: "valkey",
+            },
+            // Dragonfly, `sqld`, SQLite and RustFS read their settings from the environment and
+            // the command line alone.
+            Self::Dragonfly | Self::Libsql | Self::Sqlite | Self::Rustfs => return None,
         })
     }
 
@@ -557,7 +604,9 @@ impl Engine {
     /// none. An image runs them on the first start alone, while its data directory is empty.
     pub const fn init_directory(self) -> Option<InitDirectory> {
         Some(match self {
-            Self::Postgres => InitDirectory {
+            // PostGIS and TimescaleDB run their scripts from the directory of PostgreSQL, and the
+            // image of PostGIS makes its extensions from there first.
+            Self::Postgres | Self::Postgis | Self::Timescaledb => InitDirectory {
                 path: "/docker-entrypoint-initdb.d",
                 extensions: &["sh", "sql", "sql.gz", "sql.zst"],
             },
@@ -568,9 +617,13 @@ impl Engine {
             Self::Mongo => {
                 InitDirectory { path: "/docker-entrypoint-initdb.d", extensions: &["sh", "js"] }
             }
-            Self::Redis | Self::Keydb | Self::Dragonfly | Self::Libsql | Self::Sqlite => {
-                return None;
-            }
+            Self::Redis
+            | Self::Keydb
+            | Self::Dragonfly
+            | Self::Valkey
+            | Self::Libsql
+            | Self::Sqlite
+            | Self::Rustfs => return None,
         })
     }
 
@@ -580,15 +633,26 @@ impl Engine {
     /// The file stands in for the one PostgreSQL would read from its data directory, which says
     /// to listen on every interface. Without that line a server would listen on loopback alone,
     /// which its health check passes and no application can reach.
+    ///
+    /// The file also stands in for the one TimescaleDB's image would read, which preloads its
+    /// extension. Without that line the server starts and refuses `CREATE EXTENSION timescaledb`.
     pub fn config_file(self, config: &str) -> String {
-        if self == Self::Postgres
-            && !config.lines().any(|line| sets_setting(line, "listen_addresses"))
-        {
-            let mut file = config.trim_end().to_owned();
-            file.push_str("\nlisten_addresses = '*'\n");
-            return file;
+        let adds_listen = self.is_postgres()
+            && !config.lines().any(|line| sets_setting(line, "listen_addresses"));
+        let adds_preload = self == Self::Timescaledb
+            && !config.lines().any(|line| sets_setting(line, "shared_preload_libraries"));
+        if !adds_listen && !adds_preload {
+            return config.to_owned();
         }
-        config.to_owned()
+        let mut file = config.trim_end().to_owned();
+        if adds_listen {
+            file.push_str("\nlisten_addresses = '*'");
+        }
+        if adds_preload {
+            file.push_str("\nshared_preload_libraries = 'timescaledb'");
+        }
+        file.push('\n');
+        file
     }
 
     /// The environment of the engine's container: what the image reads when
@@ -597,7 +661,9 @@ impl Engine {
         let mut vars = Vec::new();
         let pair = |key: &str, value: &str| (key.to_owned(), value.to_owned());
         match self {
-            Self::Postgres => {
+            // PostGIS and TimescaleDB are the image of PostgreSQL with an extension added, so
+            // they make the same database and the same user from the same variables.
+            Self::Postgres | Self::Postgis | Self::Timescaledb => {
                 if let Some(name) = secrets.database_name {
                     vars.push(pair("POSTGRES_DB", name));
                 }
@@ -668,6 +734,17 @@ impl Engine {
                     vars.push(pair("SQLITE_DATABASES", name));
                 }
             }
+            Self::Valkey => {
+                vars.push(pair("VALKEY_PASSWORD", secrets.password));
+            }
+            Self::Rustfs => {
+                // The image refuses to start without both, so the store answers no one who has
+                // not the stored credentials.
+                if let Some(user) = secrets.database_user {
+                    vars.push(pair("RUSTFS_ACCESS_KEY", user));
+                }
+                vars.push(pair("RUSTFS_SECRET_KEY", secrets.password));
+            }
         }
         vars
     }
@@ -692,6 +769,7 @@ impl Engine {
                 Self::Redis => "redis-server",
                 Self::Keydb => "keydb-server",
                 Self::Dragonfly => "dragonfly",
+                Self::Valkey => "valkey-server",
                 _ => return extra_args,
             }
             .to_owned(),
@@ -722,7 +800,7 @@ impl Engine {
     pub const fn health_check(self) -> HealthCheck {
         HealthCheck {
             test: match self {
-                Self::Postgres => &[
+                Self::Postgres | Self::Postgis | Self::Timescaledb => &[
                     "CMD-SHELL",
                     r#"PGPASSWORD="$POSTGRES_PASSWORD" psql -X -h 127.0.0.1 -U "$POSTGRES_USER" -d postgres -Atc 'select 1' >/dev/null 2>&1"#,
                 ],
@@ -747,6 +825,15 @@ impl Engine {
                     "CMD-SHELL",
                     r#"REDISCLI_AUTH="$REDIS_PASSWORD" keydb-cli ping 2>/dev/null | grep -q PONG"#,
                 ],
+                Self::Valkey => &[
+                    "CMD-SHELL",
+                    r#"REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli ping 2>/dev/null | grep -q PONG"#,
+                ],
+                // The image ships `curl`, and its health route answers without credentials: it
+                // says the server is up, and the stored keys say who may use it.
+                Self::Rustfs => {
+                    &["CMD-SHELL", r#"curl -sf http://127.0.0.1:9000/health >/dev/null 2>&1"#]
+                }
                 // The image has no HTTP client: bash asks the one route that needs no credentials.
                 Self::Libsql => &[
                     "CMD-SHELL",
@@ -765,7 +852,7 @@ impl Engine {
     /// How the engine dumps a database, or `None` where it has no dump tool.
     pub const fn dump(self) -> Option<Dump> {
         Some(match self {
-            Self::Postgres => Dump::ToStdout {
+            Self::Postgres | Self::Postgis | Self::Timescaledb => Dump::ToStdout {
                 program: "pg_dump",
                 arguments: &["-U", "$user", "-d", "$database", "--format=custom"],
                 password_variable: Some("PGPASSWORD"),
@@ -798,7 +885,9 @@ impl Engine {
                 arguments: &["/var/lib/sqlite/$database", ".dump"],
                 password_variable: None,
             },
-            Self::Redis | Self::Keydb | Self::Dragonfly => return None,
+            Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey | Self::Rustfs => {
+                return None;
+            }
         })
     }
 }

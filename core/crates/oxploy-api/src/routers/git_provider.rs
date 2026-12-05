@@ -377,8 +377,8 @@ pub(crate) async fn spawn_matching_previews(
             format!("preview-deploy-{subdomain}"),
             format!(
                 "{}/deployments/{}/log",
-                preview.preview_deployment_id,
-                state.config.data_dir.trim_end_matches('/')
+                state.config.data_dir.trim_end_matches('/'),
+                preview.preview_deployment_id
             ),
             Some(app.application_id.clone()),
             None,

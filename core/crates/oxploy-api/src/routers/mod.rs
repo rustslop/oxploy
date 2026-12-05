@@ -1077,7 +1077,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route(
             "/volume-backups/{id}",
-            get(volume_backups::get_volume_backup).delete(volume_backups::delete_volume_backup),
+            get(volume_backups::get_volume_backup)
+                .patch(volume_backups::update_volume_backup)
+                .delete(volume_backups::delete_volume_backup),
+        )
+        .route("/volume-backups/{id}/run", post(volume_backups::run_volume_backup_manually))
+        .route(
+            "/volume-backups/{id}/restore-with-logs",
+            post(volume_backups::restore_volume_backup_with_logs),
         )
         // Custom Roles
         .route("/custom-roles", get(custom_role::list_roles).post(custom_role::create_role))

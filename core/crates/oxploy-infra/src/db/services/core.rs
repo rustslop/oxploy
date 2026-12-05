@@ -1009,6 +1009,23 @@ pub async fn create_deployment<C: ConnectionTrait>(
     new_deployment(title, log_path, app_id, compose_id).insert(db).await
 }
 
+/// Create the deployment of a run of a volume backup (P08.S02, BAK-009).
+///
+/// The row is like one of [`create_deployment`] and names the volume backup
+/// it runs, so the runs of a volume backup are its deployments. It is written
+/// in the caller's transaction with the job that writes its log.
+#[instrument(skip(db), fields(deployment_title = %title, volume_backup_id))]
+pub async fn create_volume_backup_deployment<C: ConnectionTrait>(
+    db: &C,
+    title: String,
+    log_path: String,
+    volume_backup_id: String,
+) -> Result<deployment::Model, DbErr> {
+    let mut model = new_deployment(title, log_path, None, None);
+    model.volume_backup_id = Set(Some(volume_backup_id));
+    model.insert(db).await
+}
+
 /// The row of a new deployment, not saved yet.
 fn new_deployment(
     title: String,

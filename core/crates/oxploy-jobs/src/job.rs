@@ -230,6 +230,12 @@ pub struct BackupJob {
     /// saved before this field existed has it missing, which reads as `None`.
     #[serde(default)]
     pub log_path: Option<String>,
+    /// Of a backup of one volume (`backup_type` `volume`, P08.S02): whether
+    /// what uses the volume is stopped while it is copied, and started again
+    /// after, however the copy went. A job saved before this field existed has
+    /// it missing, which reads as `false`.
+    #[serde(default)]
+    pub turn_off: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -693,6 +699,7 @@ mod tests {
             server_id: None,
             deployment_id: None,
             log_path: Some("/tmp/backup.log".to_string()),
+            turn_off: false,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: BackupJob = serde_json::from_str(&json).unwrap();

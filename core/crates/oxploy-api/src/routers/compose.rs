@@ -340,8 +340,6 @@ pub async fn create_compose(
     State(state): State<AppState>,
     Json(body): Json<CreateComposeRequest>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
-    use oxploy_infra::db::entities::enums::SourceTypeCompose;
-
     auth.require_permission(Action::Create, ResourceType::Compose)?;
     body.validate()?;
     // J-22 (run 6): the name doubles as `app_name` and later becomes a
@@ -396,11 +394,8 @@ pub async fn create_compose(
             })?
     };
 
-    let source_type = match body.compose_source_type.as_deref().and_then(parse_source_type) {
-        Some(named) => named,
-        None if body.compose_content.is_some() => SourceTypeCompose::Raw,
-        None => SourceTypeCompose::Github,
-    };
+    let source_type =
+        created_source_type(body.compose_source_type.as_deref(), body.compose_content.is_some())?;
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),
@@ -580,6 +575,25 @@ fn parse_source_type(value: &str) -> Option<oxploy_infra::db::entities::enums::S
     }
 }
 
+fn unknown_source_type(value: &str) -> ApiError {
+    ApiError::BadRequest(format!(
+        "unknown compose source type {value:?}: compose_source_type must be one of github, \
+         gitlab, bitbucket, gitea, git, raw"
+    ))
+}
+
+fn created_source_type(
+    named: Option<&str>,
+    has_content: bool,
+) -> Result<oxploy_infra::db::entities::enums::SourceTypeCompose, ApiError> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+    match named {
+        Some(value) => parse_source_type(value).ok_or_else(|| unknown_source_type(value)),
+        None if has_content => Ok(SourceTypeCompose::Raw),
+        None => Ok(SourceTypeCompose::Github),
+    }
+}
+
 /// Parse a `triggerType` string into the enum.
 fn parse_trigger_type(value: &str) -> Option<oxploy_infra::db::entities::enums::TriggerType> {
     use oxploy_infra::db::entities::enums::TriggerType;
@@ -645,9 +659,7 @@ pub async fn update_compose(
         active.compose_file = Set(compose_content);
     }
     if let Some(ref source) = body.compose_source_type {
-        let parsed = parse_source_type(source).ok_or_else(|| {
-            ApiError::BadRequest(format!("unknown compose source type: {source}"))
-        })?;
+        let parsed = parse_source_type(source).ok_or_else(|| unknown_source_type(source))?;
         active.source_type = Set(parsed);
     }
     if let Some(repository) = body.repository {

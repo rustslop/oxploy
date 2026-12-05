@@ -311,6 +311,10 @@ pub enum DatabaseType {
     WebServer,
     #[sea_orm(string_value = "libsql")]
     Libsql,
+    #[sea_orm(string_value = "clickhouse")]
+    Clickhouse,
+    #[sea_orm(string_value = "sqlite")]
+    Sqlite,
 }
 
 /// Backup type enum.

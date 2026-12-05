@@ -67,10 +67,12 @@ pub async fn overview(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to count servers: {e}")))?;
 
-    // All six database-engine families — the same set the services table
-    // lists (postgres/mysql/mariadb/mongo/redis/libsql).
+    // Every engine: the six that keep a table each, and the shared table of the four added
+    // on the engine path (P07.S02).
     let databases = {
-        use oxploy_infra::db::entities::{libsql, mariadb, mongo, mysql, postgres, redis};
+        use oxploy_infra::db::entities::{
+            engine_database, libsql, mariadb, mongo, mysql, postgres, redis,
+        };
         let mut total = 0_u64;
         for count in [
             postgres::Entity::find().count(db).await,
@@ -79,6 +81,7 @@ pub async fn overview(
             mongo::Entity::find().count(db).await,
             redis::Entity::find().count(db).await,
             libsql::Entity::find().count(db).await,
+            engine_database::Entity::find().count(db).await,
         ] {
             total +=
                 count.map_err(|e| ApiError::Internal(format!("failed to count databases: {e}")))?;

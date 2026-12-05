@@ -160,23 +160,8 @@ pub struct ComposeDeployJob {
     pub data_dir: String,
 }
 
-/// Database engine kind for [`DatabaseDeployJob`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DatabaseDeployType {
-    /// PostgreSQL database container.
-    Postgres,
-    /// MySQL database container.
-    Mysql,
-    /// MariaDB database container.
-    Mariadb,
-    /// MongoDB database container.
-    Mongo,
-    /// Redis database container.
-    Redis,
-    /// LibSQL database container.
-    Libsql,
-}
+/// Database engine kind for [`DatabaseDeployJob`]: the engine, whose wire name is its slug.
+pub type DatabaseDeployType = oxploy_infra::databases::Engine;
 
 /// Job payload for deploying a managed database container.
 ///

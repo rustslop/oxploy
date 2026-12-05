@@ -1,26 +1,24 @@
 //! Managed database container deployment worker (P02.S03).
 //!
-//! Runs PostgreSQL, MySQL, MariaDB, MongoDB, Redis, and LibSQL container
-//! deployments from the durable `job` queue so image pulls and container
-//! creation survive client disconnects and server restarts.
+//! Runs the container of every engine [`Engine`] names, from the durable `job` queue, so image
+//! pulls and container creation survive client disconnects and server restarts. The engine says
+//! which image variables, which command and which health check the container gets (P07.S02).
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use bollard::models::{HealthConfig, HealthStatusEnum};
-use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
-use oxploy_infra::db::services::infra::{
-    find_libsql_by_id, find_mariadb_by_id, find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
-    find_redis_by_id, update_libsql_status, update_mariadb_status, update_mongo_status,
-    update_mysql_status, update_postgres_status, update_redis_status,
+use oxploy_infra::databases::{
+    Engine, EngineSecrets, SqldSecrets, find_database, set_database_status,
 };
+use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
 use oxploy_infra::docker::{ContainerResourceLimits, ContainerRunConfig, DockerClient};
 use oxploy_infra::server::ServerContext;
 use sea_orm::DatabaseConnection;
 use tokio::time::sleep;
 use tracing::{debug, info, instrument};
 
-use crate::job::{DatabaseDeployJob, DatabaseDeployType};
+use crate::job::DatabaseDeployJob;
 use crate::{JobError, JobResult, secrets};
 
 /// Execute a queued database container deployment.
@@ -38,15 +36,32 @@ use crate::{JobError, JobResult, secrets};
 #[instrument(skip_all, fields(deployment_id = %job.deployment_id, database_type = ?job.database_type, database_id = %job.database_id, server_id = ?job.server_id))]
 pub async fn run_database_deploy(db: &DatabaseConnection, job: DatabaseDeployJob) -> JobResult<()> {
     info!("starting queued database deployment");
-    let server_id = job.server_id.as_deref();
-    match job.database_type {
-        DatabaseDeployType::Postgres => deploy_postgres(db, &job.database_id, server_id).await,
-        DatabaseDeployType::Mysql => deploy_mysql(db, &job.database_id, server_id).await,
-        DatabaseDeployType::Mariadb => deploy_mariadb(db, &job.database_id, server_id).await,
-        DatabaseDeployType::Mongo => deploy_mongo(db, &job.database_id, server_id).await,
-        DatabaseDeployType::Redis => deploy_redis(db, &job.database_id, server_id).await,
-        DatabaseDeployType::Libsql => deploy_libsql(db, &job.database_id, server_id).await,
-    }
+    deploy_database(db, job.database_type, &job.database_id, job.server_id.as_deref()).await
+}
+
+/// Deploy the database `id` of `engine`: its status reads `running` while its container starts,
+/// then `done` once the engine answers its health check, and `error` when anything failed.
+///
+/// Every failure after the status first left `idle` sets it to `error`. A deploy that could not
+/// decrypt the row's password used to leave it `running` for good.
+async fn deploy_database(
+    db: &DatabaseConnection,
+    engine: Engine,
+    id: &str,
+    job_server_id: Option<&str>,
+) -> JobResult<()> {
+    let item = find_database(db, engine, id).await?.ok_or_else(|| JobError::NotFound {
+        resource_type: engine.slug().to_owned(),
+        id: id.to_owned(),
+    })?;
+
+    set_database_status(db, engine, id, ApplicationStatus::Running).await?;
+
+    let result = start_container(db, engine, &item, job_server_id).await;
+    let final_status =
+        if result.is_ok() { ApplicationStatus::Done } else { ApplicationStatus::Error };
+    let _ = set_database_status(db, engine, id, final_status).await;
+    result
 }
 
 async fn ensure_db_network(
@@ -91,22 +106,6 @@ fn append_extra_env(env: &mut HashMap<String, String>, extra_env: Option<&str>) 
 
 fn decrypt_secret(value: &str) -> JobResult<String> {
     secrets::decrypt_stored(value).map_err(|e| JobError::DeployFailed(e.to_string()))
-}
-
-fn encode_base64_standard(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
-        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(char::from(TABLE[((n >> 18) & 0x3f) as usize]));
-        out.push(char::from(TABLE[((n >> 12) & 0x3f) as usize]));
-        out.push(if chunk.len() > 1 { char::from(TABLE[((n >> 6) & 0x3f) as usize]) } else { '=' });
-        out.push(if chunk.len() > 2 { char::from(TABLE[(n & 0x3f) as usize]) } else { '=' });
-    }
-    out
 }
 
 fn build_db_resources(
@@ -175,44 +174,15 @@ const HEALTH_POLL: Duration = Duration::from_secs(2);
 const FAILED_START_LOG_LINES: u64 = 3;
 const FAILED_START_LOG_CHARS: usize = 160;
 
-/// The ports `sqld` listens on inside its container: HTTP, the inter-node gRPC and the admin API.
-const LIBSQL_HTTP_PORT: u16 = 8080;
+/// The ports `sqld` listens on for the inter-node gRPC and the admin API; its HTTP port is the
+/// engine's own.
 const LIBSQL_GRPC_PORT: u16 = 5001;
 const LIBSQL_ADMIN_PORT: u16 = 5000;
 
-/// The health check of each engine's container. Docker runs it inside the container, and the
-/// deploy waits for it ([`wait_healthy`]).
-///
-/// The official images of PostgreSQL, MySQL and MariaDB first start a temporary server for their
-/// setup that listens on the Unix socket alone, and MongoDB a temporary `mongod` on loopback
-/// without authentication. So every probe goes over TCP, to an address only the server that stays
-/// answers on, as a client with the engine's own credentials. Those it reads from the container's
-/// environment, which it inherits: nothing of the database's row is put on a command line.
-fn health_check(kind: DatabaseDeployType) -> HealthConfig {
-    let probe = match kind {
-        DatabaseDeployType::Postgres => {
-            r#"PGPASSWORD="$POSTGRES_PASSWORD" psql -X -h 127.0.0.1 -U "$POSTGRES_USER" -d postgres -Atc 'select 1' >/dev/null 2>&1"#
-        }
-        DatabaseDeployType::Mysql => {
-            r#"mysql -h 127.0.0.1 -u "$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -N -B -e 'select 1' >/dev/null 2>&1"#
-        }
-        DatabaseDeployType::Mariadb => {
-            r#"mariadb -h 127.0.0.1 -u "$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE" -N -B -e 'select 1' >/dev/null 2>&1"#
-        }
-        // The `mongod` that stays listens on every interface; the temporary one on loopback alone.
-        DatabaseDeployType::Mongo => {
-            r#"mongosh --quiet --host "$(hostname)" -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval 'db.adminCommand({ ping: 1 }).ok || quit(1)' >/dev/null 2>&1"#
-        }
-        DatabaseDeployType::Redis => {
-            r#"REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping 2>/dev/null | grep -q PONG"#
-        }
-        // The image has no HTTP client: bash asks the one route that needs no credentials.
-        DatabaseDeployType::Libsql => {
-            r#"bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n" >&3 && head -n 1 <&3 | grep -q " 200 "'"#
-        }
-    };
+/// The health check of an engine's container, as Docker takes it.
+fn health_check(engine: Engine) -> HealthConfig {
     HealthConfig {
-        test: Some(vec!["CMD-SHELL".to_owned(), probe.to_owned()]),
+        test: Some(engine.health_check().test.iter().map(|part| (*part).to_owned()).collect()),
         interval: Some(5_000),
         timeout: Some(5_000),
         retries: Some(3),
@@ -343,531 +313,97 @@ async fn pull_start_and_wait_healthy(
     wait_healthy(docker, spec.app_name).await
 }
 
-async fn deploy_postgres(
+/// Build what the container of `item` runs with, start it, and wait until it is healthy.
+async fn start_container(
     db: &DatabaseConnection,
-    id: &str,
+    engine: Engine,
+    item: &oxploy_infra::databases::DatabaseRecord,
     job_server_id: Option<&str>,
 ) -> JobResult<()> {
-    let item = find_postgres_by_id(db, id).await?.ok_or_else(|| JobError::NotFound {
-        resource_type: "postgres".into(),
-        id: id.to_owned(),
-    })?;
-
-    update_postgres_status(db, id, ApplicationStatus::Running).await?;
-
+    let id = item.id.as_str();
     let target_server_id = job_server_id.or(item.server_id.as_deref());
-    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let _ = update_postgres_status(db, id, ApplicationStatus::Error).await;
-            return Err(JobError::Infra(e));
-        }
+    let server_ctx = ServerContext::resolve(db, target_server_id).await?;
+    let password = decrypt_secret(&item.database_password)?;
+    let root_password = match item.database_root_password.as_deref() {
+        Some(stored) => Some(decrypt_secret(stored)?),
+        None => None,
     };
-
-    let mut env = HashMap::new();
-    env.insert("POSTGRES_DB".into(), item.database_name.clone());
-    env.insert("POSTGRES_USER".into(), item.database_user.clone());
-    env.insert("POSTGRES_PASSWORD".into(), decrypt_secret(&item.database_password)?);
-    append_extra_env(&mut env, item.env.as_deref());
-
-    let mut labels = HashMap::new();
-    labels.insert("com.oxploy.type".into(), "postgres".into());
-    labels.insert("com.oxploy.serviceId".into(), id.to_owned());
-
-    let port_bindings: Vec<(u16, u16, &str)> = item
-        .external_port
-        .and_then(|p| u16::try_from(p).ok())
-        .map_or_default(|p| vec![(p, 5432, "tcp")]);
-    let binds = vec![format!("{}-data:/var/lib/postgresql/data", item.app_name)];
-    let (entrypoint, cmd) =
-        match parse_db_command_and_args(item.command.as_deref(), item.args.as_ref()) {
-            Ok(parsed) => parsed,
-            Err(e) => {
-                let _ = update_postgres_status(db, id, ApplicationStatus::Error).await;
-                return Err(e);
-            }
-        };
-
-    let target_network = match crate::deploy::resolve_target_network_for_server(
-        db,
-        item.network_id.as_deref(),
-        server_ctx.server_id(),
-    )
-    .await
-    {
-        Ok(net) => net,
-        Err(e) => {
-            let _ = update_postgres_status(db, id, ApplicationStatus::Error).await;
-            return Err(e);
-        }
-    };
-
-    let res = pull_start_and_wait_healthy(
-        server_ctx.docker(),
-        ContainerSpec {
-            app_name: &item.app_name,
-            docker_image: &item.docker_image,
-            env,
-            labels,
-            binds,
-            port_bindings,
-            entrypoint,
-            cmd,
-            resources: build_db_resources(
-                item.cpu_limit.as_deref(),
-                item.memory_limit.as_deref(),
-                item.memory_reservation.as_deref(),
-            ),
-            target_network: &target_network,
-            health_check: health_check(DatabaseDeployType::Postgres),
-        },
-    )
-    .await;
-
-    let final_status = if res.is_ok() { ApplicationStatus::Done } else { ApplicationStatus::Error };
-    let _ = update_postgres_status(db, id, final_status).await;
-    res
-}
-
-async fn deploy_mysql(
-    db: &DatabaseConnection,
-    id: &str,
-    job_server_id: Option<&str>,
-) -> JobResult<()> {
-    let item = find_mysql_by_id(db, id)
-        .await?
-        .ok_or_else(|| JobError::NotFound { resource_type: "mysql".into(), id: id.to_owned() })?;
-
-    update_mysql_status(db, id, ApplicationStatus::Running).await?;
-
-    let target_server_id = job_server_id.or(item.server_id.as_deref());
-    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let _ = update_mysql_status(db, id, ApplicationStatus::Error).await;
-            return Err(JobError::Infra(e));
-        }
-    };
-
-    let mut env = HashMap::new();
-    env.insert("MYSQL_DATABASE".into(), item.database_name.clone());
-    env.insert("MYSQL_USER".into(), item.database_user.clone());
-    env.insert("MYSQL_PASSWORD".into(), decrypt_secret(&item.database_password)?);
-    env.insert("MYSQL_ROOT_PASSWORD".into(), decrypt_secret(&item.database_root_password)?);
-    append_extra_env(&mut env, item.env.as_deref());
-
-    let mut labels = HashMap::new();
-    labels.insert("com.oxploy.type".into(), "mysql".into());
-    labels.insert("com.oxploy.serviceId".into(), id.to_owned());
-
-    let port_bindings: Vec<(u16, u16, &str)> = item
-        .external_port
-        .and_then(|p| u16::try_from(p).ok())
-        .map_or_default(|p| vec![(p, 3306, "tcp")]);
-    let binds = vec![format!("{}-data:/var/lib/mysql", item.app_name)];
-    let (entrypoint, cmd) =
-        match parse_db_command_and_args(item.command.as_deref(), item.args.as_ref()) {
-            Ok(parsed) => parsed,
-            Err(e) => {
-                let _ = update_mysql_status(db, id, ApplicationStatus::Error).await;
-                return Err(e);
-            }
-        };
-
-    let target_network = match crate::deploy::resolve_target_network_for_server(
-        db,
-        item.network_id.as_deref(),
-        server_ctx.server_id(),
-    )
-    .await
-    {
-        Ok(net) => net,
-        Err(e) => {
-            let _ = update_mysql_status(db, id, ApplicationStatus::Error).await;
-            return Err(e);
-        }
-    };
-
-    let res = pull_start_and_wait_healthy(
-        server_ctx.docker(),
-        ContainerSpec {
-            app_name: &item.app_name,
-            docker_image: &item.docker_image,
-            env,
-            labels,
-            binds,
-            port_bindings,
-            entrypoint,
-            cmd,
-            resources: build_db_resources(
-                item.cpu_limit.as_deref(),
-                item.memory_limit.as_deref(),
-                item.memory_reservation.as_deref(),
-            ),
-            target_network: &target_network,
-            health_check: health_check(DatabaseDeployType::Mysql),
-        },
-    )
-    .await;
-
-    let final_status = if res.is_ok() { ApplicationStatus::Done } else { ApplicationStatus::Error };
-    let _ = update_mysql_status(db, id, final_status).await;
-    res
-}
-
-async fn deploy_mariadb(
-    db: &DatabaseConnection,
-    id: &str,
-    job_server_id: Option<&str>,
-) -> JobResult<()> {
-    let item = find_mariadb_by_id(db, id)
-        .await?
-        .ok_or_else(|| JobError::NotFound { resource_type: "mariadb".into(), id: id.to_owned() })?;
-
-    update_mariadb_status(db, id, ApplicationStatus::Running).await?;
-
-    let target_server_id = job_server_id.or(item.server_id.as_deref());
-    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let _ = update_mariadb_status(db, id, ApplicationStatus::Error).await;
-            return Err(JobError::Infra(e));
-        }
-    };
-
-    let mut env = HashMap::new();
-    env.insert("MARIADB_DATABASE".into(), item.database_name.clone());
-    env.insert("MARIADB_USER".into(), item.database_user.clone());
-    env.insert("MARIADB_PASSWORD".into(), decrypt_secret(&item.database_password)?);
-    env.insert("MARIADB_ROOT_PASSWORD".into(), decrypt_secret(&item.database_root_password)?);
-    append_extra_env(&mut env, item.env.as_deref());
-
-    let mut labels = HashMap::new();
-    labels.insert("com.oxploy.type".into(), "mariadb".into());
-    labels.insert("com.oxploy.serviceId".into(), id.to_owned());
-
-    let port_bindings: Vec<(u16, u16, &str)> = item
-        .external_port
-        .and_then(|p| u16::try_from(p).ok())
-        .map_or_default(|p| vec![(p, 3306, "tcp")]);
-    let binds = vec![format!("{}-data:/var/lib/mysql", item.app_name)];
-    let (entrypoint, cmd) =
-        match parse_db_command_and_args(item.command.as_deref(), item.args.as_ref()) {
-            Ok(parsed) => parsed,
-            Err(e) => {
-                let _ = update_mariadb_status(db, id, ApplicationStatus::Error).await;
-                return Err(e);
-            }
-        };
-
-    let target_network = match crate::deploy::resolve_target_network_for_server(
-        db,
-        item.network_id.as_deref(),
-        server_ctx.server_id(),
-    )
-    .await
-    {
-        Ok(net) => net,
-        Err(e) => {
-            let _ = update_mariadb_status(db, id, ApplicationStatus::Error).await;
-            return Err(e);
-        }
-    };
-
-    let res = pull_start_and_wait_healthy(
-        server_ctx.docker(),
-        ContainerSpec {
-            app_name: &item.app_name,
-            docker_image: &item.docker_image,
-            env,
-            labels,
-            binds,
-            port_bindings,
-            entrypoint,
-            cmd,
-            resources: build_db_resources(
-                item.cpu_limit.as_deref(),
-                item.memory_limit.as_deref(),
-                item.memory_reservation.as_deref(),
-            ),
-            target_network: &target_network,
-            health_check: health_check(DatabaseDeployType::Mariadb),
-        },
-    )
-    .await;
-
-    let final_status = if res.is_ok() { ApplicationStatus::Done } else { ApplicationStatus::Error };
-    let _ = update_mariadb_status(db, id, final_status).await;
-    res
-}
-
-async fn deploy_mongo(
-    db: &DatabaseConnection,
-    id: &str,
-    job_server_id: Option<&str>,
-) -> JobResult<()> {
-    let item = find_mongo_by_id(db, id)
-        .await?
-        .ok_or_else(|| JobError::NotFound { resource_type: "mongo".into(), id: id.to_owned() })?;
-
-    update_mongo_status(db, id, ApplicationStatus::Running).await?;
-
-    let target_server_id = job_server_id.or(item.server_id.as_deref());
-    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let _ = update_mongo_status(db, id, ApplicationStatus::Error).await;
-            return Err(JobError::Infra(e));
-        }
-    };
-
-    let mut env = HashMap::new();
-    env.insert("MONGO_INITDB_ROOT_USERNAME".into(), item.database_user.clone());
-    env.insert("MONGO_INITDB_ROOT_PASSWORD".into(), decrypt_secret(&item.database_password)?);
-    append_extra_env(&mut env, item.env.as_deref());
-
-    let mut labels = HashMap::new();
-    labels.insert("com.oxploy.type".into(), "mongo".into());
-    labels.insert("com.oxploy.serviceId".into(), id.to_owned());
-
-    let port_bindings: Vec<(u16, u16, &str)> = item
-        .external_port
-        .and_then(|p| u16::try_from(p).ok())
-        .map_or_default(|p| vec![(p, 27017, "tcp")]);
-    let binds = vec![format!("{}-data:/data/db", item.app_name)];
-    let (entrypoint, cmd) =
-        match parse_db_command_and_args(item.command.as_deref(), item.args.as_ref()) {
-            Ok(parsed) => parsed,
-            Err(e) => {
-                let _ = update_mongo_status(db, id, ApplicationStatus::Error).await;
-                return Err(e);
-            }
-        };
-
-    let target_network = match crate::deploy::resolve_target_network_for_server(
-        db,
-        item.network_id.as_deref(),
-        server_ctx.server_id(),
-    )
-    .await
-    {
-        Ok(net) => net,
-        Err(e) => {
-            let _ = update_mongo_status(db, id, ApplicationStatus::Error).await;
-            return Err(e);
-        }
-    };
-
-    let res = pull_start_and_wait_healthy(
-        server_ctx.docker(),
-        ContainerSpec {
-            app_name: &item.app_name,
-            docker_image: &item.docker_image,
-            env,
-            labels,
-            binds,
-            port_bindings,
-            entrypoint,
-            cmd,
-            resources: build_db_resources(
-                item.cpu_limit.as_deref(),
-                item.memory_limit.as_deref(),
-                item.memory_reservation.as_deref(),
-            ),
-            target_network: &target_network,
-            health_check: health_check(DatabaseDeployType::Mongo),
-        },
-    )
-    .await;
-
-    let final_status = if res.is_ok() { ApplicationStatus::Done } else { ApplicationStatus::Error };
-    let _ = update_mongo_status(db, id, final_status).await;
-    res
-}
-
-async fn deploy_redis(
-    db: &DatabaseConnection,
-    id: &str,
-    job_server_id: Option<&str>,
-) -> JobResult<()> {
-    let item = find_redis_by_id(db, id)
-        .await?
-        .ok_or_else(|| JobError::NotFound { resource_type: "redis".into(), id: id.to_owned() })?;
-
-    update_redis_status(db, id, ApplicationStatus::Running).await?;
-
-    let target_server_id = job_server_id.or(item.server_id.as_deref());
-    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let _ = update_redis_status(db, id, ApplicationStatus::Error).await;
-            return Err(JobError::Infra(e));
-        }
-    };
-
-    let db_password = decrypt_secret(&item.database_password)?;
-    let (entrypoint, extra_args) =
-        match parse_db_command_and_args(item.command.as_deref(), item.args.as_ref()) {
-            Ok(parsed) => parsed,
-            Err(e) => {
-                let _ = update_redis_status(db, id, ApplicationStatus::Error).await;
-                return Err(e);
-            }
-        };
-    let cmd = if entrypoint.is_empty() {
-        let mut cmd = vec!["redis-server".to_owned()];
-        if !db_password.is_empty() {
-            cmd.push("--requirepass".to_owned());
-            cmd.push(db_password.clone());
-        }
-        cmd.extend(extra_args);
-        cmd
-    } else {
-        extra_args
-    };
-
-    let mut env = HashMap::new();
-    env.insert("REDIS_PASSWORD".into(), db_password);
-    append_extra_env(&mut env, item.env.as_deref());
-
-    let mut labels = HashMap::new();
-    labels.insert("com.oxploy.type".into(), "redis".into());
-    labels.insert("com.oxploy.serviceId".into(), id.to_owned());
-
-    let port_bindings: Vec<(u16, u16, &str)> = item
-        .external_port
-        .and_then(|p| u16::try_from(p).ok())
-        .map_or_default(|p| vec![(p, 6379, "tcp")]);
-    let binds = vec![format!("{}-data:/data", item.app_name)];
-
-    let target_network = match crate::deploy::resolve_target_network_for_server(
-        db,
-        item.network_id.as_deref(),
-        server_ctx.server_id(),
-    )
-    .await
-    {
-        Ok(net) => net,
-        Err(e) => {
-            let _ = update_redis_status(db, id, ApplicationStatus::Error).await;
-            return Err(e);
-        }
-    };
-
-    let res = pull_start_and_wait_healthy(
-        server_ctx.docker(),
-        ContainerSpec {
-            app_name: &item.app_name,
-            docker_image: &item.docker_image,
-            env,
-            labels,
-            binds,
-            port_bindings,
-            entrypoint,
-            cmd,
-            resources: build_db_resources(
-                item.cpu_limit.as_deref(),
-                item.memory_limit.as_deref(),
-                item.memory_reservation.as_deref(),
-            ),
-            target_network: &target_network,
-            health_check: health_check(DatabaseDeployType::Redis),
-        },
-    )
-    .await;
-
-    let final_status = if res.is_ok() { ApplicationStatus::Done } else { ApplicationStatus::Error };
-    let _ = update_redis_status(db, id, final_status).await;
-    res
-}
-
-async fn deploy_libsql(
-    db: &DatabaseConnection,
-    id: &str,
-    job_server_id: Option<&str>,
-) -> JobResult<()> {
-    let item = find_libsql_by_id(db, id)
-        .await?
-        .ok_or_else(|| JobError::NotFound { resource_type: "libsql".into(), id: id.to_owned() })?;
-
-    update_libsql_status(db, id, ApplicationStatus::Running).await?;
-
-    let target_server_id = job_server_id.or(item.server_id.as_deref());
-    let server_ctx = match ServerContext::resolve(db, target_server_id).await {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let _ = update_libsql_status(db, id, ApplicationStatus::Error).await;
-            return Err(JobError::Infra(e));
-        }
-    };
-
     let replica = matches!(item.sqld_node, SqldNode::Replica);
-    let mut env = HashMap::new();
-    env.insert("SQLD_NODE".into(), if replica { "replica" } else { "primary" }.into());
     // Only a replica reads the primary's address, and the image's entrypoint stops at once
     // without it.
-    if replica {
-        let Some(url) =
-            item.sqld_primary_url.as_deref().map(str::trim).filter(|url| !url.is_empty())
-        else {
-            let _ = update_libsql_status(db, id, ApplicationStatus::Error).await;
+    let sqld = if engine == Engine::Libsql {
+        let primary_url =
+            item.sqld_primary_url.as_deref().map(str::trim).filter(|url| !url.is_empty());
+        if replica && primary_url.is_none() {
             return Err(JobError::DeployFailed(format!(
                 "libsql {id} is a replica and has no sqld_primary_url: the gRPC address of its \
                  primary, such as http://primary:5001"
             )));
-        };
-        env.insert("SQLD_PRIMARY_URL".into(), url.to_owned());
-    }
-    // The image starts no admin API unless it is told where to listen. That API takes no password
-    // of its own, so it is started only for a database that publishes the admin port.
-    if item.external_admin_port.is_some() {
-        env.insert("SQLD_ADMIN_LISTEN_ADDR".into(), "0.0.0.0:5000".into());
-    }
-    let db_password = decrypt_secret(&item.database_password)?;
-    let creds = format!("{}:{db_password}", item.database_user);
-    let encoded = encode_base64_standard(creds.as_bytes());
-    env.insert("SQLD_HTTP_AUTH".into(), format!("basic:{encoded}"));
+        }
+        Some(SqldSecrets {
+            replica,
+            primary_url,
+            // The image starts no admin API unless it is told where to listen. That API takes no
+            // password of its own, so it is started only for a database that publishes the port.
+            admin_api: item.external_admin_port.is_some(),
+        })
+    } else {
+        None
+    };
+
+    let mut env: HashMap<String, String> = engine
+        .env(&EngineSecrets {
+            database_name: item.database_name.as_deref(),
+            database_user: item.database_user.as_deref(),
+            password: &password,
+            root_password: root_password.as_deref(),
+            sqld,
+        })
+        .into_iter()
+        .collect();
     append_extra_env(&mut env, item.env.as_deref());
 
     let mut labels = HashMap::new();
-    labels.insert("com.oxploy.type".into(), "libsql".into());
+    labels.insert("com.oxploy.type".into(), engine.slug().to_owned());
     labels.insert("com.oxploy.serviceId".into(), id.to_owned());
 
-    let mut port_bindings: Vec<(u16, u16, &str)> = Vec::new();
-    if let Some(port) = published_port(item.external_port) {
-        port_bindings.push((port, LIBSQL_HTTP_PORT, "tcp"));
+    let mut port_bindings: Vec<(u16, u16, &'static str)> = Vec::new();
+    if let (Some(host), Some(internal)) =
+        (published_port(item.external_port), engine.internal_port())
+    {
+        port_bindings.push((host, internal, "tcp"));
     }
     // A replica has no gRPC listener: what is written to it goes to its primary's.
-    if !replica && let Some(port) = published_port(item.external_grpc_port) {
-        port_bindings.push((port, LIBSQL_GRPC_PORT, "tcp"));
-    }
-    if let Some(port) = published_port(item.external_admin_port) {
-        port_bindings.push((port, LIBSQL_ADMIN_PORT, "tcp"));
-    }
-    let binds = vec![format!("{}-data:/var/lib/sqld", item.app_name)];
-    let (entrypoint, cmd) = match parse_db_command_and_args(item.command.as_deref(), None) {
-        Ok(parsed) => parsed,
-        Err(e) => {
-            let _ = update_libsql_status(db, id, ApplicationStatus::Error).await;
-            return Err(e);
+    if engine == Engine::Libsql {
+        if !replica && let Some(port) = published_port(item.external_grpc_port) {
+            port_bindings.push((port, LIBSQL_GRPC_PORT, "tcp"));
         }
+        if let Some(port) = published_port(item.external_admin_port) {
+            port_bindings.push((port, LIBSQL_ADMIN_PORT, "tcp"));
+        }
+    }
+    let binds = vec![format!("{}-data:{}", item.app_name, engine.volume_path())];
+
+    let stored_args = item.args.as_ref().filter(|_| engine.has_args());
+    let (entrypoint, cmd) = match parse_db_command_and_args(item.command.as_deref(), stored_args) {
+        Ok(parsed) => parsed,
+        Err(e) => return Err(e),
+    };
+    // The Redis family takes its password on the command line, unless the database set one.
+    let cmd = if entrypoint.is_empty() && engine.requires_pass_on_command_line() {
+        engine.server_command(&password, cmd)
+    } else {
+        cmd
     };
 
-    let target_network = match crate::deploy::resolve_target_network_for_server(
+    let target_network = crate::deploy::resolve_target_network_for_server(
         db,
         item.network_id.as_deref(),
         server_ctx.server_id(),
     )
-    .await
-    {
-        Ok(net) => net,
-        Err(e) => {
-            let _ = update_libsql_status(db, id, ApplicationStatus::Error).await;
-            return Err(e);
-        }
-    };
+    .await?;
 
-    let res = pull_start_and_wait_healthy(
+    pull_start_and_wait_healthy(
         server_ctx.docker(),
         ContainerSpec {
             app_name: &item.app_name,
@@ -884,12 +420,8 @@ async fn deploy_libsql(
                 item.memory_reservation.as_deref(),
             ),
             target_network: &target_network,
-            health_check: health_check(DatabaseDeployType::Libsql),
+            health_check: health_check(engine),
         },
     )
-    .await;
-
-    let final_status = if res.is_ok() { ApplicationStatus::Done } else { ApplicationStatus::Error };
-    let _ = update_libsql_status(db, id, final_status).await;
-    res
+    .await
 }

@@ -1,0 +1,1309 @@
+//! The one router every engine's databases are served through (P07.S02).
+//!
+//! Each handler is written once and mounted once per engine, bound to that engine's
+//! [`EngineStore`]. The engine says which fields a database of its kind has, and the store where
+//! its row is. So the six engines the product started with keep their paths, their bodies and
+//! their answers, and four more got the same without another router.
+
+#![allow(missing_docs)]
+
+use crate::crypto;
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::state::AppState;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    routing::{get, post},
+};
+use garde::Validate;
+use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_domain::service_dependency::{ServiceKind, ServiceRef};
+use oxploy_infra::databases::{DatabaseRecord, Engine, EngineActive, EngineStore, NewDatabase};
+use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
+use oxploy_infra::server::ServerContext;
+use serde::{Deserialize, Serialize};
+use tracing::instrument;
+
+/// The permission an engine's databases are under: the Redis family has its own.
+fn resource_type(engine: Engine) -> ResourceType {
+    if matches!(engine, Engine::Redis | Engine::Keydb | Engine::Dragonfly) {
+        ResourceType::Redis
+    } else {
+        ResourceType::Database
+    }
+}
+
+/// The kind a dependency edge names the engine by. The four engines on the shared path take no
+/// edges yet, so nothing is redeployed after them.
+fn service_kind(engine: Engine) -> Option<ServiceKind> {
+    match engine {
+        Engine::Postgres => Some(ServiceKind::Postgres),
+        Engine::Mysql => Some(ServiceKind::Mysql),
+        Engine::Mariadb => Some(ServiceKind::Mariadb),
+        Engine::Mongo => Some(ServiceKind::Mongo),
+        Engine::Redis => Some(ServiceKind::Redis),
+        Engine::Libsql => Some(ServiceKind::Libsql),
+        Engine::Keydb | Engine::Dragonfly | Engine::Clickhouse | Engine::Sqlite => None,
+    }
+}
+
+/// A database as the API returns it. A field is left out when the engine's row has no room for
+/// it, and present, `null` or not, when it has.
+#[derive(Debug, Serialize)]
+pub struct DatabaseResponse {
+    pub id: String,
+    pub name: String,
+    pub app_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database_user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<Option<String>>,
+    pub docker_image: String,
+    pub application_status: String,
+    pub environment_id: String,
+    pub server_id: Option<String>,
+    pub network_id: Option<String>,
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Option<serde_json::Value>>,
+    pub cpu_limit: Option<String>,
+    pub cpu_reservation: Option<String>,
+    pub memory_limit: Option<String>,
+    pub memory_reservation: Option<String>,
+    pub created_at: String,
+}
+
+/// `row` of `engine` as the API returns it.
+fn response(engine: Engine, row: DatabaseRecord) -> DatabaseResponse {
+    DatabaseResponse {
+        id: row.id,
+        name: row.name,
+        app_name: row.app_name,
+        database_name: row.database_name.filter(|_| engine.has_database_name()),
+        database_user: row.database_user.filter(|_| engine.has_database_user()),
+        description: (engine != Engine::Libsql).then_some(row.description),
+        docker_image: row.docker_image,
+        application_status: format!("{:?}", row.application_status).to_lowercase(),
+        environment_id: row.environment_id,
+        server_id: row.server_id,
+        network_id: row.network_id,
+        command: row.command,
+        args: engine.has_args().then_some(row.args),
+        cpu_limit: row.cpu_limit,
+        cpu_reservation: row.cpu_reservation,
+        memory_limit: row.memory_limit,
+        memory_reservation: row.memory_reservation,
+        created_at: row.created_at,
+    }
+}
+
+/// The answer of `GET /{engine}` and `GET /{engine}/search`.
+fn missing<S: EngineStore>(id: &str) -> ApiError {
+    ApiError::NotFound(format!("{} {id} not found", S::ENGINE.slug()))
+}
+
+/// The row `id`, or the 404 of an engine's `GET /{engine}/{id}`.
+async fn load<S: EngineStore>(
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+) -> Result<DatabaseRecord, ApiError> {
+    S::find(db, id).await?.ok_or_else(|| missing::<S>(id))
+}
+
+/// The routes every engine has. The router that mounts them is at `/`, under the engine's slug.
+pub fn routes<S: EngineStore>() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/", get(list::<S>).post(create::<S>))
+        .route("/search", get(search::<S>))
+        .route("/{id}", get(get_database::<S>).delete(delete::<S>))
+        .route("/{id}/deploy", post(deploy::<S>))
+        .route("/{id}/deploy-with-logs", post(deploy::<S>))
+        .route("/{id}/stop", post(stop::<S>))
+        .route("/{id}/start", post(start::<S>))
+        .route("/{id}/rebuild", post(rebuild::<S>))
+        .route("/{id}/reload", post(reload::<S>))
+        .route("/{id}/change-password", post(change_password::<S>))
+        .route("/{id}/change-status", post(change_status::<S>))
+        .route("/{id}/save-environment", post(save_environment::<S>))
+        .route("/{id}/save-connection", post(save_connection::<S>))
+        .route("/{id}/stats", get(stats::<S>))
+        .route("/{id}/logs", get(read_logs::<S>))
+        .route("/{id}/move", post(move_database::<S>))
+        .route("/{id}/update", post(update::<S>))
+}
+
+/// `GET /{engine}`: the databases of one engine, a page at a time.
+#[instrument(skip_all)]
+pub async fn list<S: EngineStore>(
+    auth: AuthUser,
+    Query(params): Query<PaginationParams>,
+    State(state): State<AppState>,
+) -> Result<Json<PaginatedResponse<DatabaseResponse>>, ApiError> {
+    auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
+    let (rows, total) = S::load_page(&state.db, params.page as u64, params.limit()).await?;
+    let items = rows.iter().map(|row| response(S::ENGINE, S::to_record(row))).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, total as usize)))
+}
+
+/// The body of `POST /{engine}`. Each engine takes the fields its row has room for, and the
+/// request is refused when one is missing or one it has no room for is sent.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct CreateDatabaseRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub name: String,
+    #[garde(length(min = 1, max = 255))]
+    pub app_name: String,
+    #[garde(length(min = 1, max = 255))]
+    pub database_password: String,
+    #[garde(length(max = 1000))]
+    pub description: Option<String>,
+    #[garde(skip)]
+    pub docker_image: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub environment_id: String,
+    #[garde(skip)]
+    #[serde(default)]
+    pub server_id: Option<String>,
+    #[garde(skip)]
+    #[serde(default)]
+    pub network_id: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub database_name: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub database_user: Option<String>,
+    #[garde(length(min = 1, max = 255))]
+    pub database_root_password: Option<String>,
+    /// The node `sqld` runs as: `primary` (the start) or `replica`.
+    #[garde(skip)]
+    pub sqld_node: Option<String>,
+    /// The gRPC address of the primary a replica follows.
+    #[garde(skip)]
+    pub sqld_primary_url: Option<String>,
+    #[garde(skip)]
+    pub external_grpc_port: Option<i32>,
+    #[garde(skip)]
+    pub external_admin_port: Option<i32>,
+}
+
+/// Refuse a replica that could not run: it needs the gRPC address of its primary, and it has no
+/// gRPC listener of its own, so there is no gRPC port to publish for it.
+fn check_replica(
+    replica: bool,
+    primary_url: Option<&str>,
+    grpc_port: Option<i32>,
+) -> Result<(), ApiError> {
+    if !replica {
+        return Ok(());
+    }
+    if primary_url.map_or_default(str::trim).is_empty() {
+        return Err(ApiError::BadRequest(
+            "a replica needs sqld_primary_url: the gRPC address of its primary, such as \
+             http://primary:5001"
+                .to_owned(),
+        ));
+    }
+    if grpc_port.is_some() {
+        return Err(ApiError::BadRequest(
+            "a replica has no gRPC listener, so it takes no external_grpc_port: publish that port \
+             on its primary"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// The node a request names `sqld` by.
+fn sqld_node(raw: &str) -> Result<SqldNode, ApiError> {
+    match raw {
+        "primary" => Ok(SqldNode::Primary),
+        "replica" => Ok(SqldNode::Replica),
+        other => Err(ApiError::BadRequest(format!(
+            "unknown sqld_node '{other}' (expected primary or replica)"
+        ))),
+    }
+}
+
+/// Whether a name is a plain file or identifier: a letter or a digit, then letters, digits, a
+/// dot, an underscore or a dash. It goes into a path or a statement unquoted, so nothing else
+/// may be in it.
+fn is_plain_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_alphanumeric())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+/// Whether the four `sqld` fields are in a request.
+fn names_sqld(body: &CreateDatabaseRequest) -> bool {
+    body.sqld_node.is_some()
+        || body.sqld_primary_url.is_some()
+        || body.external_grpc_port.is_some()
+        || body.external_admin_port.is_some()
+}
+
+/// Refuse the fields of a create request that the engine's row has no room for, and ask for the
+/// ones it needs.
+fn check_create_fields(engine: Engine, body: &CreateDatabaseRequest) -> Result<(), ApiError> {
+    for (field, has, sent) in [
+        ("database_name", engine.has_database_name(), body.database_name.is_some()),
+        ("database_user", engine.has_database_user(), body.database_user.is_some()),
+        (
+            "database_root_password",
+            engine.has_root_password(),
+            body.database_root_password.is_some(),
+        ),
+    ] {
+        if has && !sent {
+            return Err(super::field_validation_error(
+                field,
+                format!("a {} database needs {field}", engine.label()),
+            ));
+        }
+        if !has && sent {
+            return Err(super::field_validation_error(
+                field,
+                format!("unknown field `{field}`: a {} database has none", engine.label()),
+            ));
+        }
+    }
+    if engine != Engine::Libsql && names_sqld(body) {
+        return Err(super::field_validation_error(
+            "sqld_node",
+            "unknown field: only a LibSQL database has sqld_node, sqld_primary_url, \
+             external_grpc_port or external_admin_port"
+                .to_owned(),
+        ));
+    }
+    if matches!(engine, Engine::Clickhouse | Engine::Sqlite)
+        && let Some(name) = body.database_name.as_deref()
+        && !is_plain_name(name)
+    {
+        return Err(super::field_validation_error(
+            "database_name",
+            "a ClickHouse or SQLite database is named by a letter or a digit, then letters, \
+             digits, '.', '_' or '-'"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// `POST /{engine}`: make a database.
+#[instrument(skip_all)]
+pub async fn create<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateDatabaseRequest>,
+) -> Result<Json<DatabaseResponse>, ApiError> {
+    auth.require_permission(Action::Create, resource_type(S::ENGINE))?;
+    body.validate()?;
+    let engine = S::ENGINE;
+    check_create_fields(engine, &body)?;
+    let (resolved_server_id, resolved_network_id) =
+        super::network::resolve_and_validate_target_network(
+            &state.db,
+            body.server_id.as_deref(),
+            None,
+            body.network_id.as_deref(),
+        )
+        .await?;
+    let encrypt = |secret: &str| crypto::encrypt_value(state.encryption_key.as_deref(), secret);
+    let (node, replica) = match body.sqld_node.as_deref() {
+        Some(raw) => {
+            let node = sqld_node(raw)?;
+            (Some(node), node == SqldNode::Replica)
+        }
+        None => (None, false),
+    };
+    check_replica(replica, body.sqld_primary_url.as_deref(), body.external_grpc_port)?;
+
+    let password =
+        encrypt(&body.database_password).map_err(|e| ApiError::Internal(e.to_string()))?;
+    let root_password = match body.database_root_password.as_deref() {
+        Some(secret) => Some(encrypt(secret).map_err(|e| ApiError::Internal(e.to_string()))?),
+        None => None,
+    };
+    let created = S::insert(
+        &state.db,
+        NewDatabase {
+            name: body.name.clone(),
+            app_name: body.app_name.clone(),
+            database_name: body.database_name.clone(),
+            database_user: body.database_user.clone(),
+            password,
+            root_password,
+            docker_image: body
+                .docker_image
+                .clone()
+                .unwrap_or_else(|| engine.default_image().to_owned()),
+            environment_id: body.environment_id.clone(),
+        },
+    )
+    .await?;
+    let id = S::to_record(&created).id;
+
+    // The columns the engine's table has besides the ones every new row starts with.
+    let extras = body.description.is_some()
+        || resolved_server_id.is_some()
+        || resolved_network_id.is_some()
+        || node.is_some()
+        || body.sqld_primary_url.is_some()
+        || body.external_grpc_port.is_some()
+        || body.external_admin_port.is_some();
+    let item = if extras {
+        S::edit(&state.db, &id, |row| {
+            if let Some(description) = body.description {
+                row.set_description(Some(description));
+            }
+            if let Some(node) = node {
+                row.set_sqld_node(node);
+            }
+            if let Some(url) = body.sqld_primary_url {
+                row.set_sqld_primary_url(Some(url));
+            }
+            if let Some(port) = body.external_grpc_port {
+                row.set_external_grpc_port(Some(port));
+            }
+            if let Some(port) = body.external_admin_port {
+                row.set_external_admin_port(Some(port));
+            }
+            if resolved_server_id.is_some() {
+                row.set_server_id(resolved_server_id.clone());
+            }
+            if resolved_network_id.is_some() {
+                row.set_network_id(resolved_network_id.clone());
+            }
+        })
+        .await?
+        .ok_or_else(|| missing::<S>(&id))?
+    } else {
+        S::to_record(&created)
+    };
+    Ok(Json(response(engine, item)))
+}
+
+/// `GET /{engine}/search`: the databases whose name or container name has `q` in it.
+#[derive(Debug, Deserialize)]
+pub struct SearchParams {
+    pub q: Option<String>,
+}
+
+/// `GET /{engine}/search`.
+#[instrument(skip_all)]
+pub async fn search<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<SearchParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
+    let all = S::load_all(&state.db).await?;
+    let records = all.iter().map(S::to_record);
+    let items: Vec<DatabaseResponse> = records
+        .filter(|row| {
+            params.q.as_deref().is_none_or(|q| row.name.contains(q) || row.app_name.contains(q))
+        })
+        .map(|row| response(S::ENGINE, row))
+        .collect();
+    let total = items.len();
+    Ok(Json(serde_json::json!({ "items": items, "total": total })))
+}
+
+/// `GET /{engine}/{id}`: one database.
+#[instrument(skip_all)]
+pub async fn get_database<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<DatabaseResponse>, ApiError> {
+    auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
+    let item = load::<S>(&state.db, &id).await?;
+    Ok(Json(response(S::ENGINE, item)))
+}
+
+/// `DELETE /{engine}/{id}`: remove the container, then the row.
+///
+/// The deployed engine container is named `{app_name}` and kept running after the row was gone
+/// (J-4 fix, run 6). It is torn down first, as well as it can be.
+#[instrument(skip_all)]
+pub async fn delete<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, resource_type(S::ENGINE))?;
+    // A missing row is a 404, as every delete of a row is.
+    let item = load::<S>(&state.db, &id).await?;
+    crate::routers::remove_engine_container(&state.db, item.server_id.as_deref(), &item.app_name)
+        .await;
+    S::delete(&state.db, &id).await?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Put a managed database container deployment on the durable `job` queue (P02.S03).
+///
+/// The deployment record and the job are one transaction: a job the queue does not take leaves no
+/// record behind (JOB-022).
+pub(crate) async fn enqueue_deploy(
+    state: &AppState,
+    engine: Engine,
+    item: &DatabaseRecord,
+    actor: oxploy_jobs::queue::Actor,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    use sea_orm::TransactionTrait;
+
+    let slug = engine.slug();
+    let log_path = format!(
+        "{}/deployments/{slug}-{}/log",
+        state.config.data_dir.trim_end_matches('/'),
+        item.id
+    );
+    let tx = state.db.begin().await?;
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &tx,
+        format!("{slug}-deploy-{}", item.app_name),
+        log_path.clone(),
+        None,
+        None,
+    )
+    .await?;
+
+    let payload = oxploy_jobs::job::DatabaseDeployJob {
+        deployment_id: deployment.deployment_id.clone(),
+        database_type: engine,
+        database_id: item.id.clone(),
+        server_id: item.server_id.clone(),
+        data_dir: state.config.data_dir.clone(),
+        log_path,
+    };
+    // What depends on this database is redeployed once it is healthy.
+    let cascade = match service_kind(engine) {
+        Some(kind) => oxploy_jobs::dependencies::dependents_of(
+            &state.db,
+            &ServiceRef::new(kind, item.id.clone()),
+        )
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to resolve service dependencies: {e}")))?,
+        None => Vec::new(),
+    };
+
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::DatabaseDeploy,
+        &payload,
+        item.server_id.as_deref(),
+        actor,
+    )
+    .map_err(ApiError::from)?
+    .with_cascade(&cascade);
+    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+    tx.commit().await?;
+
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "job_id": queued.id,
+            "deploymentId": deployment.deployment_id,
+            "status": "queued"
+        })),
+    ))
+}
+
+/// Queue the deploy of the database `id` of one engine, which has to exist.
+pub(crate) async fn enqueue_for<S: EngineStore>(
+    state: &AppState,
+    id: &str,
+    actor: oxploy_jobs::queue::Actor,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    let item = load::<S>(&state.db, id).await?;
+    enqueue_deploy(state, S::ENGINE, &item, actor).await
+}
+
+/// `POST /{engine}/{id}/deploy`: queue a deploy.
+#[instrument(skip_all)]
+pub async fn deploy<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
+    enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await
+}
+
+/// `POST /{engine}/{id}/stop`: stop the container and mark the database idle.
+#[instrument(skip_all)]
+pub async fn stop<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
+    let item = load::<S>(&state.db, &id).await?;
+    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+    ctx.docker().stop_container(&item.app_name, Some(30)).await?;
+    S::edit(&state.db, &id, |row| row.set_status(ApplicationStatus::Idle))
+        .await?
+        .ok_or_else(|| missing::<S>(&id))?;
+    Ok(Json(
+        serde_json::json!({"status": "ok", "message": format!("{} stopped", S::ENGINE.label())}),
+    ))
+}
+
+/// `POST /{engine}/{id}/start`: start the container again.
+#[instrument(skip_all)]
+pub async fn start<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
+    let item = load::<S>(&state.db, &id).await?;
+    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+    ctx.docker().start_container_by_name(&item.app_name).await?;
+    S::edit(&state.db, &id, |row| row.set_status(ApplicationStatus::Done))
+        .await?
+        .ok_or_else(|| missing::<S>(&id))?;
+    Ok(Json(
+        serde_json::json!({"status": "ok", "message": format!("{} started", S::ENGINE.label())}),
+    ))
+}
+
+/// The body of `POST /{engine}/{id}/save-environment`.
+#[derive(Debug, Deserialize)]
+pub struct SaveEnvironmentRequest {
+    /// Extra environment lines, `KEY=VALUE` each.
+    pub env: Option<String>,
+}
+
+/// `POST /{engine}/{id}/save-environment`.
+#[instrument(skip_all)]
+pub async fn save_environment<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveEnvironmentRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    S::edit(&state.db, &id, |row| row.set_env(body.env)).await?.ok_or_else(|| missing::<S>(&id))?;
+    Ok(Json(serde_json::json!({"status": "ok", "message": "Environment variables saved"})))
+}
+
+/// The body of `POST /{engine}/{id}/save-connection`.
+#[derive(Debug, Deserialize)]
+pub struct SaveConnectionRequest {
+    /// The host port the engine's port is published on; absent means none.
+    pub external_port: Option<i32>,
+}
+
+/// `POST /{engine}/{id}/save-connection`: publish the engine's port on a host port, then deploy
+/// so that it takes effect.
+#[instrument(skip_all)]
+pub async fn save_connection<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveConnectionRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    // The port has to be in range and free of every application's published ports (upstream
+    // postgres.ts:195-227).
+    if let Some(port) = body.external_port
+        && !(1..=65535).contains(&port)
+    {
+        return Err(ApiError::BadRequest(format!(
+            "external port {port} must be between 1 and 65535"
+        )));
+    }
+    if body.external_port.is_some() && S::ENGINE.internal_port().is_none() {
+        return Err(ApiError::BadRequest(format!(
+            "{} is a file: there is no port to publish",
+            S::ENGINE.label()
+        )));
+    }
+    if let Some(port) = body.external_port {
+        use oxploy_infra::db::entities::port;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        let in_use = port::Entity::find()
+            .filter(port::Column::PublishedPort.eq(port))
+            .one(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("port conflict check failed: {e}")))?;
+        if in_use.is_some() {
+            return Err(ApiError::BadRequest(format!("port {port} is already in use")));
+        }
+    }
+    S::edit(&state.db, &id, |row| row.set_external_port(body.external_port))
+        .await?
+        .ok_or_else(|| missing::<S>(&id))?;
+    if body.external_port.is_some() {
+        let _ = enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await?;
+    }
+    Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
+}
+
+/// The body of `POST /{engine}/{id}/change-status`.
+#[derive(Debug, Deserialize)]
+pub struct ChangeStatusRequest {
+    /// `idle`, `running`, `done` or `error`.
+    pub application_status: String,
+}
+
+/// `POST /{engine}/{id}/change-status`.
+#[instrument(skip_all)]
+pub async fn change_status<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ChangeStatusRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    let status = match body.application_status.as_str() {
+        "idle" => ApplicationStatus::Idle,
+        "running" => ApplicationStatus::Running,
+        "done" => ApplicationStatus::Done,
+        "error" => ApplicationStatus::Error,
+        other => {
+            return Err(ApiError::BadRequest(format!(
+                "Invalid status '{other}'. Must be one of: idle, running, done, error"
+            )));
+        }
+    };
+    S::edit(&state.db, &id, |row| row.set_status(status))
+        .await?
+        .ok_or_else(|| missing::<S>(&id))?;
+    Ok(Json(serde_json::json!({"status": "ok", "message": "Status updated"})))
+}
+
+/// `GET /{engine}/{id}/stats`: one snapshot of the container's resource usage.
+#[instrument(skip_all)]
+pub async fn stats<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
+    let item = load::<S>(&state.db, &id).await?;
+    use futures::StreamExt;
+    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+    let mut stream = ctx.docker().stats(&item.app_name);
+    if let Some(result) = stream.next().await {
+        let stats = result.map_err(|e| ApiError::Upstream(format!("Failed to get stats: {e}")))?;
+        let json = serde_json::to_value(&stats)
+            .map_err(|e| ApiError::Internal(format!("Failed to serialize stats: {e}")))?;
+        Ok(Json(json))
+    } else {
+        Ok(Json(serde_json::json!({"status": "ok", "message": "No stats available"})))
+    }
+}
+
+/// The body of `POST /{engine}/{id}/change-password`.
+#[derive(Debug, Deserialize)]
+pub struct ChangePasswordRequest {
+    /// The application user's new password.
+    pub new_password: String,
+}
+
+/// What a password change does in the running container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasswordChange {
+    /// Change it in the server first. A failure is the request's, and the stored password stays.
+    InServer,
+    /// Change it in the server, and store the new one whether or not that took: a restart reads
+    /// the stored one.
+    InServerBestEffort,
+    /// Store it alone: the engine reads its password where it starts, and nothing can be changed
+    /// while it runs.
+    OnNextStart,
+    /// The engine has no password.
+    None,
+}
+
+fn password_change(engine: Engine) -> PasswordChange {
+    match engine {
+        Engine::Postgres | Engine::Mysql | Engine::Mariadb | Engine::Mongo | Engine::Clickhouse => {
+            PasswordChange::InServer
+        }
+        Engine::Redis | Engine::Keydb | Engine::Dragonfly => PasswordChange::InServerBestEffort,
+        Engine::Libsql => PasswordChange::OnNextStart,
+        Engine::Sqlite => PasswordChange::None,
+    }
+}
+
+/// Build the `ALTER USER` statement that changes a database superuser's
+/// password (J-19, run 6).
+///
+/// Targets the container's actual configured user (never a hardcoded
+/// `postgres`) and SQL-escapes both values: the role is a `"`-quoted
+/// identifier with `""` doubling, the password a `'`-quoted literal with `''`
+/// doubling. Pure so the escaping stays unit-testable without a container.
+fn build_alter_password_sql(database_user: &str, new_password: &str) -> String {
+    let quoted_role = format!("\"{}\"", database_user.replace('"', "\"\""));
+    format!("ALTER USER {quoted_role} WITH PASSWORD '{}';", super::sql_quote(new_password))
+}
+
+/// A command run in the container to change a password. Every value that comes from a request
+/// or a row is quoted for what reads it, so no password can end the argument it is in.
+#[derive(Debug)]
+enum PasswordCommand {
+    /// `sh -c` with the line.
+    Shell(String),
+    /// A program and its arguments, with the current password in its environment and so on no
+    /// command line.
+    Program { argv: Vec<String>, environment: Vec<(String, String)> },
+}
+
+/// The command that changes the password in the running container of `existing`, which has to be
+/// of an engine whose change runs in the server.
+fn password_command(
+    engine: Engine,
+    existing: &DatabaseRecord,
+    current: &str,
+    root: Option<&str>,
+    new_password: &str,
+) -> Result<PasswordCommand, ApiError> {
+    let user = || existing.database_user.clone().unwrap_or_default();
+    let shell = |line: String| Ok(PasswordCommand::Shell(line));
+    match engine {
+        Engine::Postgres => {
+            // `-U` is quoted because the user name is client-controlled, and `-d postgres` pins
+            // the maintenance database that is always there: without it psql would look for a
+            // database named after the user.
+            let sql = build_alter_password_sql(&user(), new_password);
+            shell(format!(
+                "psql -U {} -d postgres -c {}",
+                super::sh_quote(&user()),
+                super::sh_quote(&sql)
+            ))
+        }
+        Engine::Mysql | Engine::Mariadb => {
+            // The application user's password, changed as root over the Unix socket.
+            let client = if engine == Engine::Mysql { "mysql" } else { "mariadb" };
+            let sql = format!(
+                "ALTER USER '{}'@'%' IDENTIFIED BY '{}'; FLUSH PRIVILEGES;",
+                super::sql_quote(&user()),
+                super::sql_quote(new_password)
+            );
+            shell(format!(
+                "{client} -u root -p{} -e {}",
+                super::sh_quote(root.unwrap_or_default()),
+                super::sh_quote(&sql)
+            ))
+        }
+        Engine::Mongo => {
+            // `db.changeUserPassword()` only an authenticated client may run: here the root user
+            // the image made, on the admin database.
+            let js = format!(
+                "db.changeUserPassword({}, {})",
+                super::js_quote(&user()),
+                super::js_quote(new_password)
+            );
+            shell(format!(
+                "mongosh --quiet -u {} -p {} --authenticationDatabase admin --eval {} admin",
+                super::sh_quote(&user()),
+                super::sh_quote(current),
+                super::sh_quote(&js)
+            ))
+        }
+        // The server enforces its password, so the change authenticates with the current one.
+        Engine::Redis | Engine::Dragonfly => shell(format!(
+            "REDISCLI_AUTH={} redis-cli CONFIG SET requirepass {}",
+            super::sh_quote(current),
+            super::sh_quote(new_password)
+        )),
+        Engine::Keydb => shell(format!(
+            "REDISCLI_AUTH={} keydb-cli CONFIG SET requirepass {}",
+            super::sh_quote(current),
+            super::sh_quote(new_password)
+        )),
+        // The image makes the user once, from its environment, so the change has to reach the
+        // server itself; a later start keeps whatever the server then has.
+        Engine::Clickhouse => {
+            let statement = format!(
+                "ALTER USER '{}' IDENTIFIED WITH sha256_password BY '{}'",
+                super::sql_quote(&user()),
+                super::sql_quote(new_password)
+            );
+            Ok(PasswordCommand::Program {
+                argv: vec![
+                    "clickhouse-client".to_owned(),
+                    "--user".to_owned(),
+                    user(),
+                    "--query".to_owned(),
+                    statement,
+                ],
+                environment: vec![("CLICKHOUSE_PASSWORD".to_owned(), current.to_owned())],
+            })
+        }
+        Engine::Libsql | Engine::Sqlite => Err(ApiError::BadRequest(format!(
+            "{} reads its password where it starts: there is nothing to change while it runs",
+            engine.label()
+        ))),
+    }
+}
+
+/// Run a password change in the container, and return how it ended.
+async fn run_password_command(
+    ctx: &ServerContext,
+    container: &str,
+    command: &PasswordCommand,
+) -> Result<oxploy_infra::docker::ExecResult, ApiError> {
+    let run = match command {
+        PasswordCommand::Shell(line) => ctx.docker().exec_in_container(container, "sh", line).await,
+        PasswordCommand::Program { argv, environment } => {
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let environment: Vec<(&str, &str)> =
+                environment.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
+            ctx.docker().exec_output(container, &argv, &environment).await.map(|output| {
+                oxploy_infra::docker::ExecResult {
+                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                    stderr: output.stderr,
+                    exit_code: output.exit_code,
+                }
+            })
+        }
+    };
+    run.map_err(|e| {
+        ApiError::Upstream(format!(
+            "could not exec into container '{container}' to change the password: {e}"
+        ))
+    })
+}
+
+/// `POST /{engine}/{id}/change-password`: change the application user's password.
+///
+/// The change reaches the running server first and then the row. A change that fails in the
+/// server leaves the row as it was, so the row keeps describing the credentials the server has.
+#[instrument(skip_all)]
+pub async fn change_password<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ChangePasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    let engine = S::ENGINE;
+    let existing = load::<S>(&state.db, &id).await?;
+    let container = existing.app_name.clone();
+    let decrypt = |secret: &str| {
+        crypto::decrypt_value(state.encryption_key.as_deref(), secret)
+            .map_err(|e| ApiError::Internal(e.to_string()))
+    };
+
+    match password_change(engine) {
+        PasswordChange::None => {
+            return Err(ApiError::BadRequest(format!(
+                "{} has no users or passwords: there is nothing to change",
+                engine.label()
+            )));
+        }
+        PasswordChange::OnNextStart => {
+            tracing::info!(
+                container,
+                engine = engine.slug(),
+                "password updated in the row; it applies on the next rebuild"
+            );
+        }
+        PasswordChange::InServer | PasswordChange::InServerBestEffort => {
+            let current = decrypt(&existing.database_password)?;
+            let root = existing.database_root_password.as_deref().map(decrypt).transpose()?;
+            let command =
+                password_command(engine, &existing, &current, root.as_deref(), &body.new_password)?;
+            let ctx = ServerContext::resolve(&state.db, existing.server_id.as_deref()).await?;
+            let outcome = run_password_command(&ctx, &container, &command).await;
+            let best_effort = password_change(engine) == PasswordChange::InServerBestEffort;
+            match outcome {
+                // What the client printed is not logged: it can hold the statement, password
+                // included.
+                Ok(result) if result.exit_code == 0 => {
+                    tracing::info!(
+                        container,
+                        engine = engine.slug(),
+                        "password changed in the running container"
+                    );
+                }
+                Ok(result) if best_effort => {
+                    tracing::warn!(
+                        container,
+                        engine = engine.slug(),
+                        exit_code = result.exit_code,
+                        "the password change failed in the server; the stored one applies on the next rebuild"
+                    );
+                }
+                Ok(result) => {
+                    tracing::warn!(
+                        container,
+                        engine = engine.slug(),
+                        exit_code = result.exit_code,
+                        "the password change failed in the server"
+                    );
+                    return Err(ApiError::Upstream(format!(
+                        "the password change failed in container '{container}' (exit code {})",
+                        result.exit_code
+                    )));
+                }
+                Err(e) if best_effort => {
+                    tracing::warn!(container, engine = engine.slug(), error = ?e, "the password could not be changed in the server; the stored one applies on the next rebuild");
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    // The row gets the new password, so that a rebuild starts the server with it.
+    let encrypted = crypto::encrypt_value(state.encryption_key.as_deref(), &body.new_password)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    S::edit(&state.db, &id, |row| row.set_password(encrypted))
+        .await?
+        .ok_or_else(|| missing::<S>(&id))?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// `POST /{engine}/{id}/rebuild`: remove the container and queue a deploy that makes it again.
+#[instrument(skip_all)]
+pub async fn rebuild<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
+    let item = load::<S>(&state.db, &id).await?;
+    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+    let _ = ctx.docker().stop_container(&item.app_name, Some(5)).await;
+    let _ = ctx.docker().remove_container(&item.app_name, true).await;
+    deploy::<S>(auth, State(state), Path(id)).await
+}
+
+/// `POST /{engine}/{id}/reload`: stop the container and start it again.
+#[instrument(skip_all)]
+pub async fn reload<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
+    let item = load::<S>(&state.db, &id).await?;
+    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+    ctx.docker()
+        .stop_container(&item.app_name, Some(10))
+        .await
+        .map_err(|e| ApiError::Internal(format!("Failed to stop database: {e}")))?;
+    ctx.docker()
+        .start_container_by_name(&item.app_name)
+        .await
+        .map_err(|e| ApiError::Internal(format!("Failed to start database: {e}")))?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// The query of `GET /{engine}/{id}/logs`.
+#[derive(Debug, Deserialize)]
+pub struct ReadLogsParams {
+    /// How many lines at most.
+    #[serde(default = "default_tail")]
+    pub tail: u64,
+    /// Only lines emitted after this UNIX timestamp.
+    pub since: Option<i64>,
+    /// A case-insensitive substring only matching lines have.
+    pub search: Option<String>,
+}
+
+fn default_tail() -> u64 {
+    100
+}
+
+/// `GET /{engine}/{id}/logs`.
+#[instrument(skip_all)]
+pub async fn read_logs<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<ReadLogsParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
+    let item = load::<S>(&state.db, &id).await?;
+    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+    let log_stream = ctx.docker().container_logs_once(&item.app_name, params.tail, params.since);
+    use futures::StreamExt;
+    let logs: Vec<String> = log_stream
+        .filter_map(|item| async move {
+            match item {
+                Ok(lo) => Some(lo.to_string()),
+                Err(_) => None,
+            }
+        })
+        .take(500)
+        .collect()
+        .await;
+    let mut logs = logs.join("");
+    if let Some(term) = params.search.as_deref().filter(|t| !t.is_empty()) {
+        let lower = term.to_lowercase();
+        logs = logs
+            .lines()
+            .filter(|l| l.to_lowercase().contains(&lower))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    Ok(Json(serde_json::json!({ "logs": logs })))
+}
+
+/// The body of `POST /{engine}/{id}/move`.
+#[derive(Debug, Deserialize)]
+pub struct MoveDatabaseRequest {
+    /// The environment the database moves to.
+    pub target_environment_id: String,
+}
+
+/// `POST /{engine}/{id}/move`: move the database to another environment.
+#[instrument(skip_all)]
+pub async fn move_database<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MoveDatabaseRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    S::edit(&state.db, &id, |row| row.set_environment_id(body.target_environment_id))
+        .await?
+        .ok_or_else(|| missing::<S>(&id))?;
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// The body of `POST /{engine}/{id}/update`. Each engine takes the fields its row has room for.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateDatabaseRequest {
+    /// The service's own name, for the engines that have no database of their own.
+    pub name: Option<String>,
+    /// The database of its own, for the engines that have one.
+    pub database_name: Option<String>,
+    /// The application user, for the engines that have one.
+    pub database_user: Option<String>,
+    /// Docker image to run.
+    pub docker_image: Option<String>,
+    /// Free-form description.
+    pub description: Option<String>,
+    /// Container entrypoint override.
+    pub command: Option<String>,
+    /// Extra container arguments, where the engine keeps them.
+    pub args: Option<serde_json::Value>,
+    /// Soft memory reservation (Docker format, e.g. "256m").
+    pub memory_reservation: Option<String>,
+    /// Hard memory limit (Docker format, e.g. "512m").
+    pub memory_limit: Option<String>,
+    /// Soft CPU reservation (e.g. "0.25").
+    pub cpu_reservation: Option<String>,
+    /// Hard CPU limit (e.g. "0.50").
+    pub cpu_limit: Option<String>,
+    /// The node `sqld` runs as.
+    pub sqld_node: Option<String>,
+    /// The gRPC address of the primary a replica follows.
+    pub sqld_primary_url: Option<String>,
+    pub external_grpc_port: Option<i32>,
+    pub external_admin_port: Option<i32>,
+    /// Target server ID.
+    pub server_id: Option<String>,
+    /// Target managed Docker network ID (null resets it to the default).
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    pub network_id: Option<Option<String>>,
+    /// Redeploy after persisting the changes.
+    #[serde(default)]
+    pub redeploy: bool,
+}
+
+/// Refuse the fields of an update request that the engine's row has no room for.
+fn check_update_fields(engine: Engine, body: &UpdateDatabaseRequest) -> Result<(), ApiError> {
+    let unknown = |field: &str| {
+        super::field_validation_error(
+            field,
+            format!("unknown field `{field}`: a {} database has none", engine.label()),
+        )
+    };
+    for (field, has, sent) in [
+        ("name", !engine.has_database_name(), body.name.is_some()),
+        ("database_name", engine.has_database_name(), body.database_name.is_some()),
+        ("database_user", engine.has_database_user(), body.database_user.is_some()),
+        ("args", engine.has_args(), body.args.is_some()),
+    ] {
+        if !has && sent {
+            return Err(unknown(field));
+        }
+    }
+    if engine != Engine::Libsql
+        && (body.sqld_node.is_some()
+            || body.sqld_primary_url.is_some()
+            || body.external_grpc_port.is_some()
+            || body.external_admin_port.is_some())
+    {
+        return Err(unknown("sqld_node"));
+    }
+    if matches!(engine, Engine::Clickhouse | Engine::Sqlite)
+        && let Some(name) = body.database_name.as_deref()
+        && !is_plain_name(name)
+    {
+        return Err(super::field_validation_error(
+            "database_name",
+            "a ClickHouse or SQLite database is named by a letter or a digit, then letters, \
+             digits, '.', '_' or '-'"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// `POST /{engine}/{id}/update`: change the image, the names, the resources or the target, and
+/// redeploy when asked so that the changes take effect.
+#[instrument(skip_all)]
+pub async fn update<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateDatabaseRequest>,
+) -> Result<Json<DatabaseResponse>, ApiError> {
+    auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    let engine = S::ENGINE;
+    check_update_fields(engine, &body)?;
+    let existing = load::<S>(&state.db, &id).await?;
+
+    let requested_network_id = match body.network_id.as_ref() {
+        Some(opt) => opt.as_deref(),
+        None => existing.network_id.as_deref(),
+    };
+    let (resolved_server_id, resolved_network_id) =
+        super::network::resolve_and_validate_target_network(
+            &state.db,
+            body.server_id.as_deref(),
+            existing.server_id.as_deref(),
+            requested_network_id,
+        )
+        .await?;
+
+    let node = body.sqld_node.as_deref().map(sqld_node).transpose()?;
+    if engine == Engine::Libsql {
+        let replica = match body.sqld_node.as_deref() {
+            Some(raw) => raw == "replica",
+            None => matches!(existing.sqld_node, SqldNode::Replica),
+        };
+        check_replica(
+            replica,
+            body.sqld_primary_url.as_deref().or(existing.sqld_primary_url.as_deref()),
+            body.external_grpc_port.or(existing.external_grpc_port),
+        )?;
+    }
+
+    // The values that have to be valid before anything is written.
+    let command =
+        body.command.clone().map(|raw| super::validate_command("command", raw)).transpose()?;
+    let args = body.args.clone().map(|raw| super::validate_args("args", raw)).transpose()?;
+    let memory_reservation = body
+        .memory_reservation
+        .clone()
+        .map(|raw| super::validate_memory_limit("memory_reservation", raw))
+        .transpose()?;
+    let memory_limit = body
+        .memory_limit
+        .clone()
+        .map(|raw| super::validate_memory_limit("memory_limit", raw))
+        .transpose()?;
+    let cpu_reservation = body
+        .cpu_reservation
+        .clone()
+        .map(|raw| super::validate_cpu_limit("cpu_reservation", raw))
+        .transpose()?;
+    let cpu_limit = body
+        .cpu_limit
+        .clone()
+        .map(|raw| super::validate_cpu_limit("cpu_limit", raw))
+        .transpose()?;
+
+    let existing_server_id = existing.server_id.clone();
+    let redeploy = body.redeploy;
+    let updated = S::edit(&state.db, &id, |row| {
+        if body.server_id.is_some() || resolved_server_id != existing_server_id {
+            row.set_server_id(resolved_server_id.clone());
+        }
+        if body.network_id.is_some() {
+            row.set_network_id(resolved_network_id.clone());
+        }
+        if let Some(value) = body.name {
+            row.set_name(value);
+        }
+        if let Some(value) = body.database_name {
+            row.set_database_name(value);
+        }
+        if let Some(value) = body.database_user {
+            row.set_database_user(value);
+        }
+        if let Some(value) = body.docker_image {
+            row.set_docker_image(value);
+        }
+        if let Some(value) = body.description {
+            row.set_description(Some(value));
+        }
+        if let Some(value) = command {
+            row.set_command(value);
+        }
+        if let Some(value) = args {
+            row.set_args(value);
+        }
+        if let Some(value) = memory_reservation {
+            row.set_memory_reservation(value);
+        }
+        if let Some(value) = memory_limit {
+            row.set_memory_limit(value);
+        }
+        if let Some(value) = cpu_reservation {
+            row.set_cpu_reservation(value);
+        }
+        if let Some(value) = cpu_limit {
+            row.set_cpu_limit(value);
+        }
+        if let Some(value) = node {
+            row.set_sqld_node(value);
+        }
+        if let Some(value) = body.sqld_primary_url {
+            row.set_sqld_primary_url(Some(value));
+        }
+        if let Some(value) = body.external_grpc_port {
+            row.set_external_grpc_port(Some(value));
+        }
+        if let Some(value) = body.external_admin_port {
+            row.set_external_admin_port(Some(value));
+        }
+    })
+    .await?
+    .ok_or_else(|| missing::<S>(&id))?;
+
+    if redeploy {
+        let _ = enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await?;
+    }
+    Ok(Json(response(engine, updated)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---------- J-19: change_password ALTER SQL (user resolution + escaping) ----------
+
+    #[test]
+    fn alter_password_sql_targets_the_configured_database_user() {
+        let sql = build_alter_password_sql("a2user", "F2c2NewPass123!");
+        assert!(
+            sql.starts_with(r#"ALTER USER "a2user" WITH PASSWORD '"#),
+            "must ALTER the container's real configured user, got: {sql}"
+        );
+        assert!(!sql.contains(r#""postgres""#));
+        assert!(sql.ends_with("';"));
+    }
+
+    #[test]
+    fn alter_password_sql_escapes_adversarial_password_and_role() {
+        // Password metacharacters must stay inside the SQL string literal.
+        let sql = build_alter_password_sql("a2user", "p'w\"; touch /tmp/x; #");
+        assert!(sql.contains(r#"WITH PASSWORD 'p''w"; touch /tmp/x; #';"#), "got: {sql}");
+        // Embedded double quotes in the role must be `""`-doubled.
+        let sql2 = build_alter_password_sql("us\"er", "pw");
+        assert!(sql2.contains(r#"ALTER USER "us""er" WITH PASSWORD 'pw';"#), "got: {sql2}");
+    }
+}

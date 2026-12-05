@@ -18,12 +18,13 @@
 #![allow(clippy::cast_sign_loss)]
 
 use chrono::Utc;
+use oxploy_infra::databases::{Dump, Engine};
 use oxploy_infra::db::entities::backup;
 use oxploy_infra::db::entities::enums::{BackupType, DatabaseType, JobKind};
 use oxploy_infra::db::services::core::{create_deployment, find_compose_by_id};
 use oxploy_infra::db::services::infra::{
-    find_destination_by_id, find_libsql_by_id, find_mariadb_by_id, find_mongo_by_id,
-    find_mysql_by_id, find_postgres_by_id,
+    find_destination_by_id, find_engine_database_by_id, find_libsql_by_id, find_mariadb_by_id,
+    find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
 };
 use oxploy_infra::docker::{AttachedContainer, AttachedExec, DockerClient, ExecChunk};
 use oxploy_infra::s3::S3Service;
@@ -325,6 +326,22 @@ async fn manual_route(
             let libsql = find_libsql_by_id(db, id).await?.ok_or_else(|| gone("libsql", id))?;
             ("libsql", libsql.app_name, libsql.name, libsql.server_id)
         }
+        (BackupType::Database, DatabaseType::Clickhouse | DatabaseType::Sqlite) => {
+            let id = record
+                .engine_database_id
+                .as_deref()
+                .ok_or_else(|| unlinked("clickhouse or sqlite"))?;
+            let row = find_engine_database_by_id(db, id)
+                .await?
+                .ok_or_else(|| gone("clickhouse or sqlite", id))?;
+            let engine = Engine::parse(&row.engine).ok_or_else(|| {
+                JobError::Other(format!(
+                    "the backup names a row of the unknown engine '{}'",
+                    row.engine
+                ))
+            })?;
+            (engine.slug(), row.app_name, row.database_name.unwrap_or_default(), row.server_id)
+        }
         (BackupType::Database, DatabaseType::WebServer) => (
             "web-server",
             record.service_name.clone().unwrap_or_default(),
@@ -514,6 +531,11 @@ async fn stream_database_to_s3(
             .await
         }
         "libsql" => dump_libsql_to_s3(docker, s3, s3_key, &container, &job.database).await,
+        "sqlite" => {
+            dump_described_to_s3(docker, s3, s3_key, &container, Engine::Sqlite, &job.database)
+                .await
+        }
+        "clickhouse" => dump_clickhouse_to_s3(docker, s3, s3_key, &container, &job.database).await,
         _ => Err(JobError::Other(format!(
             "unsupported database type for backup: {}",
             job.database_type
@@ -668,6 +690,94 @@ async fn dump_libsql_to_s3(
 
     let label = format!("sqlite3 dump for {service_name}/{database}");
     stream_exec_to_s3(exec, s3, s3_key, &label).await
+}
+
+/// Run the dump an engine describes, with the dump on the program's standard output, straight
+/// into S3.
+async fn dump_described_to_s3(
+    docker: &DockerClient,
+    s3: &S3Service,
+    s3_key: &str,
+    service_name: &str,
+    engine: Engine,
+    database: &str,
+) -> JobResult<u64> {
+    let Some(Dump::ToStdout { program, arguments, password_variable: _ }) = engine.dump() else {
+        return Err(JobError::Other(format!(
+            "{} is not dumped to standard output",
+            engine.label()
+        )));
+    };
+    let args: Vec<String> =
+        arguments.iter().map(|argument| argument.replace("$database", database)).collect();
+    let cmd: Vec<&str> = std::iter::once(program).chain(args.iter().map(String::as_str)).collect();
+    let exec = docker
+        .start_exec_output(service_name, &cmd, &[])
+        .await
+        .map_err(|e| JobError::Other(format!("failed to execute {program}: {e}")))?;
+
+    let label = format!("{program} dump for {service_name}/{database}");
+    stream_exec_to_s3(exec, s3, s3_key, &label).await
+}
+
+/// The directory ClickHouse's `BACKUP ... TO File(...)` writes into.
+const CLICKHOUSE_BACKUP_DIR: &str = "/var/lib/clickhouse/backups";
+
+/// Whether `name` can go into a ClickHouse statement unquoted: letters, digits, a dot, an
+/// underscore or a dash, nothing else.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+/// Dump a ClickHouse database: the server writes an archive of it, which is read out of the
+/// container into S3 and removed from the database's volume again.
+///
+/// `clickhouse-client` runs as the user of the container's own `CLICKHOUSE_USER` and
+/// `CLICKHOUSE_PASSWORD`: an exec inherits them, and the client reads them, so no command line
+/// carries a password.
+async fn dump_clickhouse_to_s3(
+    docker: &DockerClient,
+    s3: &S3Service,
+    s3_key: &str,
+    service_name: &str,
+    database: &str,
+) -> JobResult<u64> {
+    if !is_plain_name(database) {
+        return Err(JobError::Other(format!(
+            "'{database}' is not a name a ClickHouse backup can take: letters, digits, '.', '_' \
+             and '-' only"
+        )));
+    }
+    let archive = format!("oxploy-{}.backup", Utc::now().timestamp_millis());
+    let statement = format!("BACKUP DATABASE `{database}` TO File('{archive}')");
+    let made = docker
+        .exec_output(service_name, &["clickhouse-client", "--query", &statement], &[])
+        .await
+        .map_err(|e| JobError::Other(format!("failed to run the ClickHouse backup: {e}")))?;
+    if made.exit_code != 0 {
+        return Err(JobError::Other(format!(
+            "the ClickHouse backup of {database} failed (exit code {}): {}",
+            made.exit_code,
+            made.stderr.trim()
+        )));
+    }
+
+    let path = format!("{CLICKHOUSE_BACKUP_DIR}/{archive}");
+    let exec = docker
+        .start_exec_output(service_name, &["cat", &path], &[])
+        .await
+        .map_err(|e| JobError::Other(format!("failed to read the ClickHouse backup: {e}")))?;
+    let label = format!("ClickHouse backup for {service_name}/{database}");
+    let result = stream_exec_to_s3(exec, s3, s3_key, &label).await;
+
+    // The archive is in the database's own volume, so it is removed however the upload went.
+    if let Err(e) = docker.exec_output(service_name, &["rm", "-f", &path], &[]).await {
+        warn!(container = service_name, path, error = %e, "the ClickHouse backup archive was left in the database's volume");
+    }
+    result
 }
 
 // ---------------------------------------------------------------------------

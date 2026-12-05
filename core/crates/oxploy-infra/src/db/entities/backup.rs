@@ -36,6 +36,9 @@ pub struct Model {
     pub mongo_id: Option<String>,
     #[sea_orm(column_name = "libsqlId")]
     pub libsql_id: Option<String>,
+    /// A KeyDB, Dragonfly, ClickHouse or SQLite database (P07.S02).
+    #[sea_orm(column_name = "engineDatabaseId")]
+    pub engine_database_id: Option<String>,
     #[sea_orm(column_name = "userId")]
     pub user_id: Option<String>,
     pub metadata: Option<Json>,

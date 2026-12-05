@@ -16,10 +16,11 @@ use crate::db::entities::enums::{
 };
 use crate::db::entities::{
     ai, backup, certificate, custom_notification, deployment, destination, discord, domain,
-    email_notification, git_provider, gotify, lark, libsql, mariadb, mattermost, mongo, mount,
-    mysql, notification, ntfy, organization, patch, port, postgres, preview_deployment,
-    project_tag, pushover, redirect, redis, registry, resend, resource_transfer, rollback,
-    schedule, security, slack, ssh_key, tag, teams, telegram, volume_backup, web_server_settings,
+    email_notification, engine_database, git_provider, gotify, lark, libsql, mariadb, mattermost,
+    mongo, mount, mysql, notification, ntfy, organization, patch, port, postgres,
+    preview_deployment, project_tag, pushover, redirect, redis, registry, resend,
+    resource_transfer, rollback, schedule, security, slack, ssh_key, tag, teams, telegram,
+    volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {
@@ -275,6 +276,7 @@ pub async fn create_backup(
         mysql_id: Set(None),
         mongo_id: Set(None),
         libsql_id: Set(None),
+        engine_database_id: Set(None),
         user_id: Set(None),
         metadata: Set(None),
         include_encryption_key: Set(true),
@@ -2050,6 +2052,92 @@ pub async fn update_libsql_external_port(
     let mut active: libsql::ActiveModel = existing.into();
     active.external_port = Set(external_port);
     active.update(db).await
+}
+
+// ===========================================================================
+// Engine database: KeyDB, Dragonfly, ClickHouse and SQLite (P07.S02)
+// ===========================================================================
+
+#[instrument(skip(db), fields(engine = %engine, engine_database_name = %name))]
+pub async fn create_engine_database(
+    db: &DatabaseConnection,
+    engine: &str,
+    name: String,
+    app_name: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<engine_database::Model, DbErr> {
+    let model = engine_database::ActiveModel {
+        engine_database_id: Set(generate_id()),
+        engine: Set(engine.to_owned()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_name: Set(None),
+        database_user: Set(None),
+        database_password: Set(String::new()),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+        network_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(engine_database_id = %id))]
+pub async fn find_engine_database_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<engine_database::Model>, DbErr> {
+    engine_database::Entity::find_by_id(id).one(db).await
+}
+
+/// Every database of one engine, in no particular order.
+#[instrument(skip(db), fields(engine = %engine))]
+pub async fn find_engine_databases(
+    db: &DatabaseConnection,
+    engine: &str,
+) -> Result<Vec<engine_database::Model>, DbErr> {
+    engine_database::Entity::find().filter(engine_database::Column::Engine.eq(engine)).all(db).await
+}
+
+/// One page of the databases of one engine, and how many there are.
+#[instrument(skip(db), fields(engine = %engine))]
+pub async fn page_engine_databases(
+    db: &DatabaseConnection,
+    engine: &str,
+    page: u64,
+    per_page: u64,
+) -> Result<PaginatedResult<engine_database::Model>, DbErr> {
+    use sea_orm::{ColumnTrait, PaginatorTrait, QueryFilter, QueryOrder};
+    let query =
+        || engine_database::Entity::find().filter(engine_database::Column::Engine.eq(engine));
+    let total = query().count(db).await?;
+    let data = query()
+        .order_by_asc(engine_database::Column::CreatedAt)
+        .offset(page.saturating_sub(1) * per_page)
+        .limit(per_page)
+        .all(db)
+        .await?;
+    Ok(PaginatedResult { data, total })
+}
+
+#[instrument(skip(db), fields(engine_database_id = %id))]
+pub async fn delete_engine_database(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    engine_database::Entity::delete_by_id(id).exec(db).await
 }
 
 // ===========================================================================

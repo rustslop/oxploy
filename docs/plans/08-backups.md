@@ -34,6 +34,7 @@
 | BAK-023 | Restore plan: capability check and dry run | T | ❌ | `ref/temps/crates/temps-backup` | P08.S05 |
 | BAK-024 | Emergency export: password-protected archive of env and dumps | P | ❌ | `ref/pier/crates/pier-core/src/export/mod.rs` | P08.S06 |
 | BAK-025 | Bunny Storage as a destination | P | ❌ | `ref/pier/crates/pier-core/src/s3/bunny.rs` | P08.S06 |
+| BAK-026 | Restore a ClickHouse or SQLite backup | O | ❌ | `POST /backups/{id}/manual/clickhouse` and `manual/sqlite` dump them (P07.S02), but the restore routes answer 501 for a backup linked through `engineDatabaseId` (`resolve_database_credentials` in `core/crates/oxploy-api/src/routers/backup.rs`) | P08.S07 |
 
 ## Steps
 
@@ -85,4 +86,12 @@
 - **Do:** Stream an AES-256 password-protected zip of env vars and local database dumps for a service, a project or a server, leaving nothing on disk. Mark what was skipped, and why, in a manifest. Add Bunny Storage as a destination type.
 - **Acceptance:** The archive opens only with the password and contains the env and dump. No temp file remains. A backup round-trips through a fake Bunny server.
 - **Verify:** `just e2e emergency_export`
+- **Size:** M
+
+### P08.S07 — Restore a ClickHouse or SQLite backup
+- **Features:** BAK-026
+- **Depends on:** P07.S02, P08.S01
+- **Do:** Restore a SQLite dump into the database's file with `sqlite3` and a ClickHouse archive with `RESTORE DATABASE ... FROM File(...)`, as queued jobs with a live log, through `POST /backups/{id}/restore/clickhouse` and `restore/sqlite`. Refuse to overwrite a database that is not empty without an explicit overwrite.
+- **Acceptance:** A dump of one ClickHouse database restores into an empty one, and a SQLite dump into a new file, and the row counts match.
+- **Verify:** `just e2e backup_restore_engines`
 - **Size:** M

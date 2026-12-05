@@ -1,12 +1,19 @@
-//! Database adapter layer.
+//! Database adapter layer: the engines the product manages, and the shape their rows share.
 //!
-//! Provides types for managing PostgreSQL, MySQL,
-//! MariaDB, MongoDB, Redis, and LibSQL containers via Docker Swarm.
+//! [`Engine`] says how each engine is run, and [`EngineStore`] where its rows are stored.
+//! [`DatabaseType`] is the older description, kept for what still reads it.
 //!
 //! Maps to: dokploy/packages/common/src/database.ts
 
+pub mod store;
 pub mod types;
 
+pub use store::{
+    ClickhouseStore, DatabaseRecord, DragonflyStore, EngineActive, EngineStore, KeydbStore,
+    LibsqlStore, MariadbStore, MongoStore, MysqlStore, NewDatabase, PostgresStore, RedisStore,
+    SqliteStore, find_database, set_database_status,
+};
 pub use types::{
-    ConnectionInfo, DatabaseConfig, DatabaseType, engine_internal_port, engine_volume_path,
+    ConnectionInfo, DatabaseConfig, Dump, Engine, EngineSecrets, HealthCheck, SqldSecrets,
+    engine_internal_port, engine_volume_path,
 };

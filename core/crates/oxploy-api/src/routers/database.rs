@@ -7,7 +7,9 @@
 //!
 //! Every engine also takes what its row holds of the config file, the init scripts and the
 //! command, and the Redis family a flush (P07.S04). A dump is imported into a database of an
-//! engine that has a dump tool (P07.S05).
+//! engine that has a dump tool (P07.S05). The logical databases and users of a PostgreSQL,
+//! MySQL or MariaDB server are in [`super::database_admin`], and a dump goes into one of them
+//! through [`import_logical`] (P07.S07).
 
 #![allow(missing_docs)]
 
@@ -35,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// The permission an engine's databases are under: the Redis family has its own.
-fn resource_type(engine: Engine) -> ResourceType {
+pub(crate) fn resource_type(engine: Engine) -> ResourceType {
     if matches!(engine, Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey) {
         ResourceType::Redis
     } else {
@@ -125,12 +127,12 @@ fn response(engine: Engine, row: DatabaseRecord) -> DatabaseResponse {
 }
 
 /// The answer of `GET /{engine}` and `GET /{engine}/search`.
-fn missing<S: EngineStore>(id: &str) -> ApiError {
+pub(crate) fn missing<S: EngineStore>(id: &str) -> ApiError {
     ApiError::NotFound(format!("{} {id} not found", S::ENGINE.slug()))
 }
 
 /// The row `id`, or the 404 of an engine's `GET /{engine}/{id}`.
-async fn load<S: EngineStore>(
+pub(crate) async fn load<S: EngineStore>(
     db: &sea_orm::DatabaseConnection,
     id: &str,
 ) -> Result<DatabaseRecord, ApiError> {
@@ -158,6 +160,7 @@ pub fn routes<S: EngineStore>() -> axum::Router<AppState> {
         .route("/{id}/move", post(move_database::<S>))
         .route("/{id}/update", post(update::<S>))
         .route("/{id}/flush", post(flush::<S>))
+        .merge(super::database_admin::routes::<S>())
 }
 
 /// `GET /{engine}`: the databases of one engine, a page at a time.
@@ -948,6 +951,7 @@ async fn enqueue_import(
     item: &DatabaseRecord,
     source: ImportSource,
     overwrite: bool,
+    database: Option<String>,
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<(String, String), ApiError> {
     use sea_orm::TransactionTrait;
@@ -974,6 +978,7 @@ async fn enqueue_import(
         server_id: item.server_id.clone(),
         source,
         overwrite,
+        database,
         log_path,
     };
     let new_job = oxploy_jobs::queue::NewJob::new(
@@ -1006,47 +1011,105 @@ pub async fn import<S: EngineStore>(
     Path(id): Path<String>,
     request: axum::extract::Request,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
-    use axum::extract::FromRequest;
-
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
     let engine = S::ENGINE;
+    refuse_without_dump_tool(engine)?;
+    let item = load::<S>(&state.db, &id).await?;
+    let (source, overwrite) = import_body(&state, request).await?;
+    import_into(&state, engine, item, source, overwrite, None, crate::routers::actor_of(&auth))
+        .await
+}
+
+/// `POST /{engine}/{id}/databases/{database}/import`: import a dump into one logical database
+/// of the server (P07.S07), as [`import`] does into the database of the row.
+///
+/// The body is the same, and the job the same: the dump goes into the database the path names,
+/// which holds nothing unless the request said `overwrite`.
+#[instrument(skip_all)]
+pub async fn import_logical<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, database)): Path<(String, String)>,
+    request: axum::extract::Request,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
+    let engine = S::ENGINE;
+    refuse_without_dump_tool(engine)?;
+    super::database_admin::Family::of(engine)?;
+    super::database_admin::check_identifier("database", &database)?;
+    let item = load::<S>(&state.db, &id).await?;
+    let (source, overwrite) = import_body(&state, request).await?;
+    import_into(
+        &state,
+        engine,
+        item,
+        source,
+        overwrite,
+        Some(database),
+        crate::routers::actor_of(&auth),
+    )
+    .await
+}
+
+/// An engine without a dump tool takes no dump back.
+fn refuse_without_dump_tool(engine: Engine) -> Result<(), ApiError> {
     if engine.dump().is_none() {
         return Err(ApiError::BadRequest(format!(
             "{} has no dump tool, so there is no dump of it to import",
             engine.label()
         )));
     }
-    let item = load::<S>(&state.db, &id).await?;
+    Ok(())
+}
+
+/// Read the body of an import: the multipart upload, staged under the data directory, or the
+/// JSON that names an S3 object, which is checked to be there.
+async fn import_body(
+    state: &AppState,
+    request: axum::extract::Request,
+) -> Result<(ImportSource, bool), ApiError> {
+    use axum::extract::FromRequest;
+
     let is_multipart = request
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("multipart/form-data"));
-    let (source, overwrite) = if is_multipart {
-        let mut multipart =
-            Multipart::from_request(request, &state).await.map_err(|rejection| {
-                ApiError::BadRequest(format!("invalid multipart body: {rejection}"))
-            })?;
-        let staged = stage_import(&state, &mut multipart).await?;
-        (staged.source, staged.overwrite)
-    } else {
-        let Json(body) = Json::<ImportRequest>::from_request(request, &state)
-            .await
-            .map_err(|rejection| ApiError::BadRequest(format!("invalid JSON body: {rejection}")))?;
-        body.validate()?;
-        check_s3_object(&state, &body.destination_id, &body.s3_key).await?;
-        (
-            ImportSource::S3 { destination_id: body.destination_id, s3_key: body.s3_key },
-            body.overwrite,
-        )
-    };
+    if is_multipart {
+        let mut multipart = Multipart::from_request(request, state).await.map_err(|rejection| {
+            ApiError::BadRequest(format!("invalid multipart body: {rejection}"))
+        })?;
+        let staged = stage_import(state, &mut multipart).await?;
+        return Ok((staged.source, staged.overwrite));
+    }
+    let Json(body) = Json::<ImportRequest>::from_request(request, state)
+        .await
+        .map_err(|rejection| ApiError::BadRequest(format!("invalid JSON body: {rejection}")))?;
+    body.validate()?;
+    check_s3_object(state, &body.destination_id, &body.s3_key).await?;
+    Ok((
+        ImportSource::S3 { destination_id: body.destination_id, s3_key: body.s3_key },
+        body.overwrite,
+    ))
+}
+
+/// Put the import of a dump on the queue ([`enqueue_import`]), into the database of the row or
+/// into the logical database `database`, and remove a staged upload nothing will read.
+#[allow(clippy::too_many_arguments)]
+async fn import_into(
+    state: &AppState,
+    engine: Engine,
+    item: DatabaseRecord,
+    source: ImportSource,
+    overwrite: bool,
+    database: Option<String>,
+    actor: oxploy_jobs::queue::Actor,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     let staged = match &source {
         ImportSource::Upload { path, .. } => Some(path.clone()),
         ImportSource::S3 { .. } => None,
     };
-    let queued =
-        enqueue_import(&state, engine, &item, source, overwrite, crate::routers::actor_of(&auth))
-            .await;
+    let queued = enqueue_import(state, engine, &item, source, overwrite, database, actor).await;
     let (job_id, deployment_id) = match queued {
         Ok(queued) => queued,
         Err(error) => {

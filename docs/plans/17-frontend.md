@@ -28,7 +28,7 @@
 | UI-007 | Runtime and Swarm settings | DC | ❌ | No form writes these reliably; P04 makes them real | P17.S03 |
 | UI-008 | Preview deployments | DC | 🟡 | Tab exists; no limit, template, or redeploy | P17.S03 |
 | UI-009 | Compose and service catalog browser | DC | 🟡 | `admin/src/lib/pages/project/ComposeDetail.svelte`; no catalog browser | P17.S04 |
-| UI-010 | Databases: all engines, TLS, import | DC | 🟡 | `admin/src/lib/pages/project/DatabaseDetail.svelte`; six engines only | P17.S05 |
+| UI-010 | Databases: all engines, TLS, import, logical databases, users and query statistics | DC | 🟡 | `admin/src/lib/pages/project/DatabaseDetail.svelte`; six engines only, and nothing calls the administration and `query-stats` routes of P07.S07 yet | P17.S05 |
 | UI-011 | Backups: history, replicas, download | DC | 🟡 | Tab in database detail; no history or replica fields | P17.S05 |
 | UI-012 | Domains, proxy, DNS | DC | 🟡 | `admin/src/lib/pages/Traefik.svelte`, `admin/src/lib/pages/settings/Dns.svelte` | P17.S06 |
 | UI-013 | Git providers | DC | 🟡 | `admin/src/lib/pages/settings/GitProviders.svelte`; no manifest flow or test button | P17.S06 |
@@ -81,8 +81,8 @@
 
 ### P17.S05 — Database and backup pages
 - **Features:** UI-010, UI-011
-- **Depends on:** P17.S01, P07.S05, P08.S04
-- **Do:** Generate one detail page from the engine description so new engines add no page code. Add TLS, config, init scripts and import. Add backup history, replica destination, download and restore with live logs.
+- **Depends on:** P17.S01, P07.S05, P07.S07, P08.S04
+- **Do:** Generate one detail page from the engine description so new engines add no page code. Add TLS, config, init scripts and import. Add the logical databases and users with their privileges, a dump restored into one of them, and the top queries, from the routes of P07.S07. Add backup history, replica destination, download and restore with live logs.
 - **Acceptance:** All ten engines use one page. A restore from the UI shows live logs.
 - **Verify:** `cd admin && bunx playwright test databases`
 - **Size:** M

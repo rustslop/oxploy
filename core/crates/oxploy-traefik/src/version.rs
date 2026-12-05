@@ -100,6 +100,13 @@ pub const IMAGE_KEY: &str = "OXPLOY_TRAEFIK_IMAGE";
 #[must_use]
 pub fn recorded_image(traefik_dir: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(traefik_dir.join(IMAGE_FILE)).ok()?;
+    recorded_image_in(&raw)
+}
+
+/// The image an upgrade recorded, as the lines of [`IMAGE_FILE`] hold it: for
+/// a caller that read the file on a server it is not on (PRX-025).
+#[must_use]
+pub fn recorded_image_in(raw: &str) -> Option<String> {
     raw.lines()
         .filter_map(|line| line.split_once('='))
         .find(|(key, _)| key.trim() == IMAGE_KEY)

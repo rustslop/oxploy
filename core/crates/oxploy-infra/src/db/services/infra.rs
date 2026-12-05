@@ -402,6 +402,7 @@ pub async fn create_domain(
         enabled: Set(true),
         forward_auth_enabled: Set(false),
         is_primary: Set(false),
+        certificate_id: Set(None),
     };
     model.insert(db).await
 }

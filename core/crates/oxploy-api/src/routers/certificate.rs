@@ -106,6 +106,23 @@ pub async fn delete_certificate(
     let cert = oxploy_infra::db::services::infra::find_certificate_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("certificate {id} not found")))?;
+    // A domain that names the certificate is served with its files (PRX-023):
+    // gone, they would leave the proxy pointing at nothing.
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let named_by = oxploy_infra::db::entities::domain::Entity::find()
+        .filter(oxploy_infra::db::entities::domain::Column::CertificateId.eq(&id))
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|domain| domain.host)
+        .collect::<Vec<_>>();
+    if !named_by.is_empty() {
+        return Err(ApiError::Conflict(format!(
+            "certificate {} is named by the domain(s) {}: point them at another certificate first",
+            cert.name,
+            named_by.join(", ")
+        )));
+    }
     let res = oxploy_infra::db::services::infra::delete_certificate(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("certificate {id} not found")));

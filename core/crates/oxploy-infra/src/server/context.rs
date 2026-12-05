@@ -503,6 +503,26 @@ impl ServerContext {
         Ok(())
     }
 
+    /// Create `path` and every directory above it on this server, as the
+    /// first config of a proxy needs its directories before any file is
+    /// written into one (PRX-025).
+    #[instrument(skip(self), fields(path = %path.display(), local = self.is_local()))]
+    pub async fn create_dir_all(&self, path: &Path) -> Result<(), InfraError> {
+        if self.is_local() {
+            return tokio::fs::create_dir_all(path).await.map_err(InfraError::Io);
+        }
+        let target = path_str(path)?;
+        let out = self.executor().exec(&format!("mkdir -p {}", shell_quote(target))).await?;
+        if out.exit_code != 0 {
+            return Err(InfraError::OperationFailed(format!(
+                "mkdir -p {target} failed (exit {}): {}",
+                out.exit_code,
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
     /// Set POSIX permissions on `path` on this server.
     #[instrument(skip(self), fields(path = %path.display(), mode = format!("{mode:o}")))]
     pub async fn set_file_mode(&self, path: &Path, mode: u32) -> Result<(), InfraError> {

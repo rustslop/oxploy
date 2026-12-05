@@ -286,6 +286,18 @@ pub async fn deploy_forward_auth(
             )]),
         });
     }
+    // Caddy serves an uploaded certificate only to a domain that names it,
+    // and the settings of the auth service cannot name one (PRX-027).
+    if certificate_type == CertificateType::Custom && proxy_type == ProxyType::Caddy {
+        return Err(ApiError::Validation {
+            fields: HashMap::from([(
+                "certificate_type".to_owned(),
+                vec![
+                    "the auth service cannot name an uploaded certificate, and caddy serves one only to a domain that does: use letsencrypt or none".to_owned(),
+                ],
+            )]),
+        });
+    }
     let options = proxy_sync::DomainOptions {
         host: &auth_domain,
         https: body.https,
@@ -293,6 +305,7 @@ pub async fn deploy_forward_auth(
         strip_path: false,
         internal_path: false,
         certificate_type: body.certificate_type.as_deref().unwrap_or("letsencrypt"),
+        certificate_id: None,
         custom_cert_resolver: custom_cert_resolver.as_deref(),
         custom_entrypoint: false,
         middlewares: 0,

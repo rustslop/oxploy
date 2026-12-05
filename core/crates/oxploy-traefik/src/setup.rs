@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use oxploy_proxy::{ProxyInitialConfig, ProxyInitialFile};
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument, warn};
 
@@ -387,6 +388,33 @@ pub async fn setup_traefik(base_path: &Path) -> Result<(), TraefikError> {
 
     info!("Traefik setup complete");
     Ok(())
+}
+
+/// The first config of Traefik as files under the data dir of a server
+/// (PRX-025).
+///
+/// It is what [`setup_traefik_sync`] writes under a Traefik config dir, for
+/// a caller that is not on that server. A file that is there already is left
+/// alone: `traefik.yml` holds an admin's edits and the DNS-01 challenge, and
+/// `acme.json` the certificates Traefik was given.
+#[must_use]
+pub fn initial_config() -> ProxyInitialConfig {
+    fn file(path: &str, content: String, mode: Option<u32>) -> ProxyInitialFile {
+        ProxyInitialFile {
+            path: PathBuf::from("traefik").join(path),
+            content: content.into_bytes(),
+            mode,
+            replace_existing: None,
+        }
+    }
+    ProxyInitialConfig {
+        directories: DIR_NAMES.iter().map(|name| PathBuf::from("traefik").join(name)).collect(),
+        files: vec![
+            file("traefik.yml", default_main_config_yaml(), None),
+            file("dynamic/middlewares.yml", default_middlewares_yaml(), None),
+            file("dynamic/acme.json", "{}".to_owned(), Some(0o600)),
+        ],
+    }
 }
 
 /// Synchronous version of [`setup_traefik`].

@@ -77,6 +77,7 @@ mod m20261205_000013_add_wildcard_domain;
 mod m20261205_000014_create_managed_dns;
 mod m20261205_000015_add_proxy_reconcile_job_kind;
 mod m20261205_000016_add_domain_options;
+mod m20261205_000017_add_domain_certificate;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -155,6 +156,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261205_000014_create_managed_dns::Migration),
             Box::new(m20261205_000015_add_proxy_reconcile_job_kind::Migration),
             Box::new(m20261205_000016_add_domain_options::Migration),
+            Box::new(m20261205_000017_add_domain_certificate::Migration),
         ]
     }
 }

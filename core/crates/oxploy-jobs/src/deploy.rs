@@ -43,9 +43,8 @@ use oxploy_domain::compose::{
 };
 use oxploy_domain::deploy_hooks::{DeployHook, HookKind};
 use oxploy_domain::env::EnvResolver;
-use oxploy_domain::traefik::{host_path_rule, host_rule};
 use oxploy_domain::types::{BuildType, RuntimeTarget};
-use oxploy_infra::db::entities::enums::{CertificateType, DeploymentStatus};
+use oxploy_infra::db::entities::enums::DeploymentStatus;
 use oxploy_infra::db::entities::environment::Entity as EnvironmentEntity;
 use oxploy_infra::db::entities::project::Entity as ProjectEntity;
 use oxploy_infra::db::entities::registry::Entity as RegistryEntity;
@@ -950,9 +949,6 @@ async fn run_application_deploy_with_contexts(
         app.detach_default_network && !target_network.is_custom,
         &job.app_name,
     );
-    let dynamic_dir = std::path::Path::new(&job.data_dir).join("traefik").join("dynamic");
-    let dynamic_dir = dynamic_dir.to_string_lossy().into_owned();
-
     match server_ctx.runtime_target() {
         RuntimeTarget::Swarm => {
             if let Err(e) = docker
@@ -1060,7 +1056,6 @@ async fn run_application_deploy_with_contexts(
                 network_attachments,
                 mounts,
                 published_ports,
-                &dynamic_dir,
             ))
             .await?;
         }
@@ -4844,119 +4839,6 @@ const STANDALONE_NO_HEALTHCHECK_WAIT_SECS: u64 = 5;
 /// Poll interval while waiting for a standalone container to become ready.
 const STANDALONE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Sanitize a string for use in a Traefik router/middleware name.
-fn sanitize_traefik_key(raw: &str) -> String {
-    raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect()
-}
-
-/// Build Traefik Docker-provider labels for a standalone application container.
-///
-/// Mirrors `generate_traefik_config` / `generate_preview_traefik_config` so
-/// proxy routing behaves identically on Standalone Docker and Swarm.
-fn build_standalone_traefik_labels(
-    app_name: &str,
-    primary_network: &str,
-    internal_port: Option<i32>,
-    domains: &[oxploy_infra::db::entities::domain::Model],
-    is_preview: bool,
-    wildcard: &str,
-) -> HashMap<String, String> {
-    let mut labels = HashMap::new();
-    let port = internal_port.unwrap_or(80);
-    let base_service = format!("oxploy-{app_name}-service");
-
-    labels.insert("traefik.enable".to_owned(), "true".to_owned());
-    labels.insert("traefik.docker.network".to_owned(), primary_network.to_owned());
-
-    if is_preview {
-        let host = format!("{app_name}.{wildcard}");
-        let router = format!("oxploy-{app_name}-preview");
-        labels.insert(format!("traefik.http.routers.{router}.rule"), host_rule(&host));
-        labels.insert(format!("traefik.http.routers.{router}.entrypoints"), "web".to_owned());
-        labels.insert(format!("traefik.http.routers.{router}.service"), base_service.clone());
-        labels.insert(
-            format!("traefik.http.services.{base_service}.loadbalancer.server.port"),
-            port.to_string(),
-        );
-        return labels;
-    }
-
-    if domains.is_empty() {
-        let router = format!("oxploy-{app_name}-router");
-        labels.insert(format!("traefik.http.routers.{router}.rule"), host_rule(app_name));
-        labels.insert(format!("traefik.http.routers.{router}.entrypoints"), "web".to_owned());
-        labels.insert(format!("traefik.http.routers.{router}.service"), base_service.clone());
-        labels.insert(
-            format!("traefik.http.services.{base_service}.loadbalancer.server.port"),
-            port.to_string(),
-        );
-        return labels;
-    }
-
-    for (i, domain) in domains.iter().enumerate() {
-        let router = format!("oxploy-{app_name}-router-{i}-{}", sanitize_traefik_key(&domain.host));
-        let effective_port = domain.port.unwrap_or(port);
-        let router_service = if effective_port == port {
-            base_service.clone()
-        } else {
-            format!("oxploy-{app_name}-service-{effective_port}")
-        };
-
-        let rule = match &domain.path {
-            Some(path) if !path.is_empty() => host_path_rule(&domain.host, path),
-            _ => host_rule(&domain.host),
-        };
-        let entrypoint = domain
-            .custom_entrypoint
-            .clone()
-            .unwrap_or_else(|| oxploy_domain::traefik::entrypoint(domain.https).to_owned());
-
-        labels.insert(format!("traefik.http.routers.{router}.rule"), rule);
-        labels.insert(format!("traefik.http.routers.{router}.entrypoints"), entrypoint);
-        labels.insert(format!("traefik.http.routers.{router}.service"), router_service.clone());
-        labels.insert(
-            format!("traefik.http.services.{router_service}.loadbalancer.server.port"),
-            effective_port.to_string(),
-        );
-
-        if domain.https {
-            labels.insert(format!("traefik.http.routers.{router}.tls"), "true".to_owned());
-            match domain.certificate_type {
-                CertificateType::Letsencrypt => {
-                    labels.insert(
-                        format!("traefik.http.routers.{router}.tls.certresolver"),
-                        "letsencrypt".to_owned(),
-                    );
-                }
-                CertificateType::Custom => {
-                    if let Some(resolver) =
-                        domain.custom_cert_resolver.as_deref().filter(|r| !r.is_empty())
-                    {
-                        labels.insert(
-                            format!("traefik.http.routers.{router}.tls.certresolver"),
-                            resolver.to_owned(),
-                        );
-                    }
-                }
-                CertificateType::None => {}
-            }
-        }
-
-        if domain.strip_path
-            && let Some(path) = domain.path.as_deref().filter(|p| !p.is_empty())
-        {
-            let mw_name = format!("{router}-stripprefix");
-            labels.insert(
-                format!("traefik.http.middlewares.{mw_name}.stripprefix.prefixes"),
-                path.to_owned(),
-            );
-            labels.insert(format!("traefik.http.routers.{router}.middlewares"), mw_name);
-        }
-    }
-
-    labels
-}
-
 /// Ensure `oxploy-network` exists as a local bridge network on a standalone Docker host.
 async fn ensure_standalone_network(docker: &DockerClient, network: &str) {
     if docker.inspect_network(network).await.is_ok() {
@@ -4979,7 +4861,6 @@ fn build_standalone_container_body(
     job: &DeployJob,
     mounts: Vec<Mount>,
     ports: &[EndpointPortConfig],
-    traefik_labels: HashMap<String, String>,
     validated: &oxploy_domain::container_options::ValidatedContainerOptions,
 ) -> bollard::models::ContainerCreateBody {
     let mut env_pairs: Vec<(&String, &String)> = env_vars.iter().collect();
@@ -4999,7 +4880,6 @@ fn build_standalone_container_body(
     for (k, v) in &validated.run_options.labels {
         labels.insert(k.clone(), v.clone());
     }
-    labels.extend(traefik_labels);
     labels.insert("com.oxploy.managed".to_owned(), "true".to_owned());
     labels.insert("com.oxploy.app-name".to_owned(), job.app_name.clone());
     labels.insert("com.oxploy.application-id".to_owned(), job.application_id.clone());
@@ -5371,10 +5251,13 @@ async fn remove_old_standalone_containers(
 /// rolling cutover (D-07, RUN-022, RUN-023, RUN-024):
 ///
 /// 1. Ensure the target network exists and join the server's reverse proxy to it.
-/// 2. Start the new container with Traefik Docker-provider labels on that network.
+/// 2. Start the new container on that network, under the service name the
+///    routes reach it by.
 /// 3. Wait for healthy (or fixed start period + warning when no health check is configured).
 /// 4. On failure, stop and remove the new container, leaving the old container serving.
 /// 5. On success, stop and remove old standalone containers for the app.
+/// 6. Write the routing config through the proxy of the server (D-08), as on
+///    Swarm (PRX-024): previews get one router on their subdomain.
 #[allow(clippy::too_many_arguments)]
 async fn deploy_standalone_container(
     db: &DatabaseConnection,
@@ -5389,7 +5272,6 @@ async fn deploy_standalone_container(
     networks: Vec<NetworkAttachmentConfig>,
     mounts: Vec<Mount>,
     published_ports: Vec<EndpointPortConfig>,
-    dynamic_dir: &str,
 ) -> JobResult<()> {
     let docker = server_ctx.docker();
     let primary_network = target_network.name.as_str();
@@ -5407,40 +5289,24 @@ async fn deploy_standalone_container(
     }
     docker.connect_proxy_containers_to_network(primary_network).await;
 
-    // A disabled domain gets no label either (P09.S05, DOM-007).
+    // A disabled domain asks for no certificate (P09.S05, DOM-008).
     let domains = if job.is_preview {
         Vec::new()
     } else {
         match find_domains_by_application(db, &job.application_id).await {
             Ok(d) => d.into_iter().filter(|d| d.enabled).collect(),
             Err(e) => {
-                warn!(error = %e, "failed to load domains for standalone app, using fallback router");
+                warn!(error = %e, "failed to load domains for standalone app; their DNS was not checked");
                 Vec::new()
             }
         }
     };
 
-    // The labels make the proxy ask for certificates: say first whether their
+    // The routes make the proxy ask for certificates: say first whether their
     // hosts point at this server (DOM-008).
     let checked: Vec<crate::dns_check::CertificateDomain<'_>> =
         domains.iter().map(crate::dns_check::CertificateDomain::from).collect();
     crate::dns_check::log_to_deploy(db, server_ctx.server_id(), &job.log_path, &checked).await;
-
-    // The application's own wildcard, else the server's, else `traefik.me`
-    // (DOM-013).
-    let wildcard = match app.preview_wildcard.as_deref().filter(|w| !w.is_empty()) {
-        Some(own) => own.to_owned(),
-        None => proxy_routes::default_wildcard_for_server(db, server_ctx.server_id()).await,
-    };
-
-    let traefik_labels = build_standalone_traefik_labels(
-        &job.app_name,
-        primary_network,
-        internal_port,
-        &domains,
-        job.is_preview,
-        &wildcard,
-    );
 
     let allow_privileged = load_allow_privileged_container_options(db).await;
     let validated_options =
@@ -5464,7 +5330,6 @@ async fn deploy_standalone_container(
         job,
         mounts,
         &published_ports,
-        traefik_labels,
         &validated_options,
     );
     let has_healthcheck = body.healthcheck.is_some();
@@ -5567,9 +5432,37 @@ async fn deploy_standalone_container(
     // Cutover: stop and remove previous standalone containers for this app.
     remove_old_standalone_containers(docker, &job.app_name, &new_container_id, &log_path).await;
 
-    // Remove any stale file-provider dynamic config so Traefik routes via Docker labels only.
-    let stale_file = std::path::PathBuf::from(dynamic_dir).join(format!("{}.yml", job.app_name));
-    let _ = server_ctx.files().remove(&stale_file).await;
+    // The routes reach the container at the service name, which it answers
+    // to on its network, as the proxy of the server routes it (PRX-024).
+    if job.is_preview {
+        // The application's own wildcard, else the server's, else
+        // `traefik.me` (DOM-013).
+        let wildcard = match app.preview_wildcard.as_deref().filter(|w| !w.is_empty()) {
+            Some(own) => own.to_owned(),
+            None => proxy_routes::default_wildcard_for_server(db, server_ctx.server_id()).await,
+        };
+        let routes =
+            proxy_routes::preview_routes(&job.app_name, service_name, internal_port, &wildcard);
+        let proxy = proxy_routes::proxy_of(
+            proxy_routes::proxy_type_for_server(db, server_ctx.server_id()).await,
+        );
+        if let Err(e) =
+            proxy_routes::write_routes(server_ctx, proxy.as_ref(), &routes, &job.data_dir).await
+        {
+            warn!(error = %e, "failed to write preview proxy config");
+        }
+    } else {
+        write_application_proxy_config(
+            db,
+            server_ctx,
+            &job.application_id,
+            &job.app_name,
+            service_name,
+            internal_port,
+            &job.data_dir,
+        )
+        .await;
+    }
 
     Ok(())
 }

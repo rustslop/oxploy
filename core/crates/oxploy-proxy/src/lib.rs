@@ -10,7 +10,7 @@
 pub mod error;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use error::ProxyError;
 
@@ -158,9 +158,6 @@ impl ProxyFeature {
     /// Why a proxy that lacks the feature lacks it.
     pub const fn unsupported_reason(&self) -> &'static str {
         match self {
-            Self::CustomCertificate => {
-                "a domain on Caddy has to name the certificate it uses, and a domain does not"
-            }
             Self::CustomCertResolver => "Caddy has one ACME configuration and no named resolvers",
             Self::CustomEntrypoint => "Caddy has no Traefik entrypoints",
             Self::ExtraMiddlewares => "Traefik middleware files mean nothing to Caddy",
@@ -280,9 +277,9 @@ impl ProxyCapabilities {
     /// Caddy. It has no Traefik entrypoints, no Traefik middleware files and
     /// no named ACME resolvers. Forward auth is its `forward_auth` directive
     /// (P09.S04).
-    /// An uploaded certificate is chosen by SNI from the files Traefik loads,
-    /// and a site block names its own files, so a domain of a Caddy server
-    /// cannot say which upload it uses until a domain names its certificate.
+    /// An uploaded certificate is served only when the domain names it: a
+    /// site block names its own files (PRX-023), where Traefik picks the
+    /// certificate of each request by the name it asks for.
     pub const CADDY: Self = Self {
         redirects: true,
         basic_auth: true,
@@ -292,7 +289,7 @@ impl ProxyCapabilities {
         plain_http: true,
         wildcard_host: true,
         lets_encrypt: true,
-        custom_certificate: false,
+        custom_certificate: true,
         custom_cert_resolver: false,
         custom_entrypoint: false,
         extra_middlewares: false,
@@ -397,6 +394,36 @@ pub enum ProxyCertificate {
     None,
 }
 
+/// Where the files of an uploaded certificate are on its server.
+///
+/// They are under the data dir (PRX-023). Traefik loads every certificate
+/// there and serves the one whose names match the host a request asks for; a
+/// Caddy site block names the two files of the one its domain uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyCertificateFiles {
+    /// The PEM chain.
+    pub certificate: PathBuf,
+    /// The PEM private key.
+    pub key: PathBuf,
+}
+
+/// The files of the uploaded certificate `certificate_id`, under the data dir
+/// of its server (PRX-023).
+#[must_use]
+pub fn certificate_files(certificate_id: &str) -> ProxyCertificateFiles {
+    let dir = Path::new("traefik").join("certificates").join(certificate_id);
+    ProxyCertificateFiles {
+        certificate: dir.join(CERTIFICATE_CHAIN_FILE),
+        key: dir.join(CERTIFICATE_KEY_FILE),
+    }
+}
+
+/// The name of the chain file of an uploaded certificate.
+pub const CERTIFICATE_CHAIN_FILE: &str = "chain.crt";
+
+/// The name of the private key file of an uploaded certificate.
+pub const CERTIFICATE_KEY_FILE: &str = "privkey.key";
+
 /// One domain row, as every proxy renders it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyRoute {
@@ -418,6 +445,10 @@ pub struct ProxyRoute {
     pub custom_entrypoint: Option<String>,
     /// The certificate the route is served with.
     pub certificate: ProxyCertificate,
+    /// The uploaded certificate the domain names, by the id of its row, when
+    /// `certificate` is [`ProxyCertificate::Custom`] and it names one
+    /// (PRX-023).
+    pub certificate_id: Option<String>,
     /// Name of the ACME resolver, when `certificate` is [`ProxyCertificate::Custom`].
     pub custom_cert_resolver: Option<String>,
     /// Middleware names defined in another config file.
@@ -427,6 +458,19 @@ pub struct ProxyRoute {
     /// Whether the domain is the primary one of its application, to which
     /// every other domain of it sends its requests (DOM-018).
     pub primary: bool,
+}
+
+impl ProxyRoute {
+    /// The uploaded certificate the domain names, when it is served with one
+    /// (PRX-023): [`Self::certificate_id`] of a route whose certificate is
+    /// [`ProxyCertificate::Custom`]. Another route names none, whatever its
+    /// row holds.
+    #[must_use]
+    pub fn uploaded_certificate(&self) -> Option<&str> {
+        (self.certificate == ProxyCertificate::Custom)
+            .then_some(self.certificate_id.as_deref())
+            .flatten()
+    }
 }
 
 /// One redirect rule, as every proxy renders it: `regex` is matched against
@@ -597,6 +641,9 @@ pub struct ProxyDisabledHost {
     pub host: String,
     /// Whether the domain is served over HTTPS.
     pub https: bool,
+    /// The uploaded certificate the domain names, by the id of its row, when
+    /// it names one (PRX-023): its `404` site is served with it.
+    pub certificate_id: Option<String>,
 }
 
 /// Every route of one application, as every proxy renders it.
@@ -659,6 +706,35 @@ pub struct ProxyConfigFile {
     pub content: Vec<u8>,
 }
 
+/// What becomes of a file of the first config that is there already: the
+/// bytes it is replaced with, or `None` to leave it as it is.
+pub type ReplaceExisting = fn(&[u8]) -> Option<Vec<u8>>;
+
+/// One file of the first config of a proxy (PRX-025): what a server needs
+/// before the proxy's container first starts.
+#[derive(Debug, Clone)]
+pub struct ProxyInitialFile {
+    /// Path under the data dir, such as `caddy/Caddyfile`.
+    pub path: std::path::PathBuf,
+    /// What the file holds where none is yet.
+    pub content: Vec<u8>,
+    /// POSIX mode the file is given where it is written, when one is asked.
+    pub mode: Option<u32>,
+    /// [`ReplaceExisting`] of a file that is there already. `None` on the
+    /// file leaves one that exists alone.
+    pub replace_existing: Option<ReplaceExisting>,
+}
+
+/// The first config of a proxy (PRX-025): the directories it reads and the
+/// files it needs, under the data dir of the server.
+#[derive(Debug, Clone, Default)]
+pub struct ProxyInitialConfig {
+    /// Directories to create, such as `caddy/sites`.
+    pub directories: Vec<std::path::PathBuf>,
+    /// Files to write.
+    pub files: Vec<ProxyInitialFile>,
+}
+
 /// Trait that all reverse proxy implementations must satisfy.
 ///
 /// No Docker dependency — `container_spec()` returns a data struct that
@@ -677,6 +753,13 @@ pub trait ReverseProxy: Send + Sync {
     ///
     /// Called during `oxploy setup` and on first boot.
     fn write_initial_config(&self, base_path: &Path) -> Result<(), ProxyError>;
+
+    /// The first config of the proxy as
+    /// [`write_initial_config`](Self::write_initial_config) leaves a server
+    /// that had none, as directories and files under the data dir. A caller
+    /// that is not on that server writes them through its `ServerContext`
+    /// (PRX-025); `none` has none.
+    fn initial_config(&self) -> ProxyInitialConfig;
 
     /// Build the container specification for this proxy.
     ///
@@ -760,6 +843,10 @@ impl ReverseProxy for NoProxy {
 
     fn write_initial_config(&self, _base_path: &Path) -> Result<(), ProxyError> {
         Ok(())
+    }
+
+    fn initial_config(&self) -> ProxyInitialConfig {
+        ProxyInitialConfig::default()
     }
 
     fn container_spec(&self, _base_path: &Path, _network_name: &str) -> ProxyContainerSpec {
@@ -1184,6 +1271,9 @@ mod tests {
         }
         fn write_initial_config(&self, _base_path: &Path) -> Result<(), ProxyError> {
             Ok(())
+        }
+        fn initial_config(&self) -> ProxyInitialConfig {
+            ProxyInitialConfig::default()
         }
         fn container_spec(&self, _base_path: &Path, _network_name: &str) -> ProxyContainerSpec {
             ProxyContainerSpec {

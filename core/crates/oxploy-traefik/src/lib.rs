@@ -153,6 +153,10 @@ impl ReverseProxy for TraefikProxy {
         Ok(())
     }
 
+    fn initial_config(&self) -> oxploy_proxy::ProxyInitialConfig {
+        setup::initial_config()
+    }
+
     fn container_spec(&self, base_path: &Path, network_name: &str) -> ProxyContainerSpec {
         self.container_spec_with_env(base_path, network_name, HashMap::new())
     }

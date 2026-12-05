@@ -11,11 +11,11 @@ pub mod error;
 pub mod routes;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oxploy_proxy::{
-    ProxyAppConfig, ProxyAppRoutes, ProxyContainerSpec, ProxyError, ProxyLabelInput, ProxyType,
-    ReverseProxy,
+    ProxyAppConfig, ProxyAppRoutes, ProxyContainerSpec, ProxyError, ProxyInitialConfig,
+    ProxyInitialFile, ProxyLabelInput, ProxyType, ReverseProxy,
 };
 use std::fmt::Write as _;
 use tracing::{debug, info};
@@ -26,6 +26,16 @@ pub struct CaddyProxy {
     /// Caddy container image.
     pub image: String,
 }
+
+/// The site files, under the data dir of the server, which the main Caddyfile
+/// imports.
+const SITES_DIRECTORY: &str = "caddy/sites";
+
+/// Where Caddy keeps the certificates it manages, under the data dir.
+const DATA_DIRECTORY: &str = "caddy/data";
+
+/// The main Caddyfile, under the data dir.
+const MAIN_CADDYFILE: &str = "caddy/Caddyfile";
 
 impl Default for CaddyProxy {
     fn default() -> Self {
@@ -51,46 +61,46 @@ impl ReverseProxy for CaddyProxy {
     }
 
     fn write_initial_config(&self, base_path: &Path) -> Result<(), ProxyError> {
-        let caddy_dir = base_path.join("caddy");
-        let sites_dir = caddy_dir.join("sites");
-        let data_dir = caddy_dir.join("data");
-
-        std::fs::create_dir_all(&sites_dir).map_err(ProxyError::Io)?;
-        std::fs::create_dir_all(&data_dir).map_err(ProxyError::Io)?;
+        for directory in [SITES_DIRECTORY, DATA_DIRECTORY] {
+            std::fs::create_dir_all(base_path.join(directory)).map_err(ProxyError::Io)?;
+        }
 
         // The admin API stays on the container's own loopback: `caddy reload`
         // goes through it after a site file is written, and the port is
         // never published. On-demand TLS asks the panel first (DOM-016).
-        let path = caddy_dir.join("Caddyfile");
-        let ask_url = oxploy_proxy::on_demand_ask_url();
-        let content = main_caddyfile(&ask_url);
-        match std::fs::read_to_string(&path) {
-            Ok(existing) if existing.contains("admin off") => {
-                atomic_write(&path, content.as_bytes())?;
-                info!("rewrote main Caddyfile so the admin API is reachable");
-            }
-            Ok(existing) if existing.contains("on_demand_tls") => {
-                debug!("Caddyfile already exists");
-            }
-            Ok(existing) => {
-                // A Caddyfile written before on-demand TLS: it keeps what it
-                // has and gains the ask endpoint, without which Caddy would
-                // get a certificate for any name pointed at the server.
-                atomic_write(&path, with_on_demand(&existing, &ask_url).as_bytes())?;
-                info!("rewrote main Caddyfile so on-demand TLS asks before it gets a certificate");
-            }
-            Err(_) => {
-                atomic_write(&path, content.as_bytes())?;
-                info!("wrote main Caddyfile");
-            }
+        let path = base_path.join(MAIN_CADDYFILE);
+        let existing = std::fs::read(&path).ok();
+        let content = first_caddyfile(existing.as_deref(), &oxploy_proxy::on_demand_ask_url());
+        if existing.as_deref() == Some(content.as_slice()) {
+            debug!("Caddyfile already exists");
+            return Ok(());
         }
+        atomic_write(&path, &content)?;
+        info!(rewritten = existing.is_some(), "wrote main Caddyfile");
 
         Ok(())
     }
 
+    fn initial_config(&self) -> ProxyInitialConfig {
+        ProxyInitialConfig {
+            directories: [SITES_DIRECTORY, DATA_DIRECTORY].into_iter().map(PathBuf::from).collect(),
+            files: vec![ProxyInitialFile {
+                path: PathBuf::from(MAIN_CADDYFILE),
+                content: first_caddyfile(None, &oxploy_proxy::on_demand_ask_url()),
+                mode: None,
+                replace_existing: Some(|existing| {
+                    Some(first_caddyfile(Some(existing), &oxploy_proxy::on_demand_ask_url()))
+                }),
+            }],
+        }
+    }
+
     fn container_spec(&self, base_path: &Path, network_name: &str) -> ProxyContainerSpec {
         let caddy_dir = base_path.join("caddy").to_string_lossy().to_string();
-        let data_dir = base_path.join("caddy/data").to_string_lossy().to_string();
+        let data_dir = base_path.join(DATA_DIRECTORY).to_string_lossy().to_string();
+        // The uploaded certificates a domain names (PRX-023), read-only.
+        let certificates =
+            base_path.join("traefik").join("certificates").to_string_lossy().to_string();
 
         ProxyContainerSpec {
             name: self.container_name().to_owned(),
@@ -100,7 +110,11 @@ impl ReverseProxy for CaddyProxy {
                 ("com.oxploy.managed".to_owned(), "true".to_owned()),
                 ("com.oxploy.proxy".to_owned(), "caddy".to_owned()),
             ]),
-            binds: vec![format!("{caddy_dir}:/etc/caddy:rw"), format!("{data_dir}:/data:rw")],
+            binds: vec![
+                format!("{caddy_dir}:/etc/caddy:rw"),
+                format!("{data_dir}:/data:rw"),
+                format!("{certificates}:{}:ro", routes::CONTAINER_CERTIFICATES_DIR),
+            ],
             port_bindings: vec![
                 (80, 80, "tcp".to_owned()),
                 (443, 443, "tcp".to_owned()),
@@ -188,6 +202,27 @@ pub fn main_caddyfile(ask_url: &str) -> String {
     format!(
         "{{\n    admin 127.0.0.1:2019\n    on_demand_tls {{\n        ask {ask_url}\n    }}\n}}\n\nimport sites/*.caddy\n"
     )
+}
+
+/// The main Caddyfile as the first config leaves it (PRX-025).
+///
+/// Where none is there, it is the one Oxploy writes. One that keeps the admin
+/// API off is replaced, since `caddy reload` goes through it. One written
+/// before on-demand TLS keeps what it has, an admin's edits included, and
+/// gains the ask endpoint, without which Caddy would get a certificate for
+/// any name pointed at the server. One that already asks is left as it is.
+#[must_use]
+pub fn first_caddyfile(existing: Option<&[u8]>, ask_url: &str) -> Vec<u8> {
+    let Some(existing) = existing.and_then(|bytes| std::str::from_utf8(bytes).ok()) else {
+        return main_caddyfile(ask_url).into_bytes();
+    };
+    if existing.contains("admin off") {
+        return main_caddyfile(ask_url).into_bytes();
+    }
+    if existing.contains("on_demand_tls") {
+        return existing.as_bytes().to_vec();
+    }
+    with_on_demand(existing, ask_url).into_bytes()
 }
 
 /// A Caddyfile that predates on-demand TLS, with the ask endpoint added to

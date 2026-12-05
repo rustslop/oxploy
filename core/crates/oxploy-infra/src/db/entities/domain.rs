@@ -39,8 +39,11 @@ pub struct Model {
     pub forward_auth_enabled: bool,
     /// Whether the domain is the primary one of its application, to which
     /// every other domain of it sends its requests (DOM-018).
-    #[sea_orm(column_name = "isPrimary")]
     pub is_primary: bool,
+    /// The uploaded certificate the domain is served with, by the id of its
+    /// row, when `certificate_type` is `custom` and it names one (PRX-023).
+    /// Caddy serves an uploaded certificate only to a domain that names it.
+    pub certificate_id: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

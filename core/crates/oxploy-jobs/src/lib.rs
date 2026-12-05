@@ -24,12 +24,14 @@ pub mod queue;
 pub mod reconcile;
 pub mod recovery;
 pub mod restore;
+pub mod restore_plan;
 pub mod rollback;
 pub mod scheduler;
 pub mod secrets;
 pub mod tasks;
 pub mod timezone;
 pub mod transfer;
+pub mod wal_archive;
 pub mod worker;
 
 /// Fire-and-forget notification fan-out for job completion events

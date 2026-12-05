@@ -1257,11 +1257,25 @@ impl DockerClient {
         cmd: &[&str],
         env: &[(&str, &str)],
     ) -> Result<AttachedExec, InfraError> {
+        self.start_exec_output_as(container_id, None, cmd, env).await
+    }
+
+    /// [`Self::start_exec_output`], run as the user `user` of the container names, which can be
+    /// a number: the owner of a file the command must write as, for one.
+    #[instrument(skip_all)]
+    pub async fn start_exec_output_as(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+        cmd: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<AttachedExec, InfraError> {
         let config = CreateExecOptions {
             attach_stdin: Some(false),
             attach_stdout: Some(true),
             attach_stderr: Some(true),
             tty: Some(false),
+            user: user.map(str::to_owned),
             env: (!env.is_empty())
                 .then(|| env.iter().map(|(name, value)| format!("{name}={value}")).collect()),
             cmd: Some(cmd.iter().map(|part| (*part).to_string()).collect()),

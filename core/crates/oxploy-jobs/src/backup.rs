@@ -271,6 +271,15 @@ async fn run(
         }
     }
 
+    // The continuous archive of a PostgreSQL backup that keeps one (P08.S05):
+    // its server is told to archive its WAL, a base backup is taken besides the
+    // dump, and what the server archived is shipped to the destination.
+    let keeps_an_archive =
+        job.wal_archiving && job.backup_type == "database" && is_postgres(&job.database_type);
+    if keeps_an_archive {
+        archive_wal(db, server_ctx.docker(), s3, job, log).await?;
+    }
+
     // 5. Rotate old backups
     if let Some(keep) = job.keep_latest_count
         && keep > 0
@@ -289,6 +298,12 @@ async fn run(
             rotate_backups(s3, &job.app_name, &job.prefix, &job.database_type, keep as usize, log)
                 .await?;
         }
+    }
+    if let Some(keep) = job.keep_latest_count
+        && keep > 0
+        && keeps_an_archive
+    {
+        crate::wal_archive::rotate(s3, &job.app_name, &job.prefix, keep as usize, log).await?;
     }
 
     info!(backup_id = %job.backup_id, "backup completed successfully");
@@ -405,6 +420,7 @@ pub async fn enqueue_backup(
         deployment_id: Some(deployment.deployment_id.clone()),
         log_path: Some(log_path.clone()),
         turn_off: false,
+        wal_archiving: record.wal_archiving,
     };
     let new_job = NewJob::new(JobKind::Backup, &job, server_id.as_deref(), actor)?;
     let queued = enqueue_in(&tx, new_job).await?;
@@ -577,6 +593,66 @@ pub async fn manual_route(
     })
 }
 
+/// Whether a database type is PostgreSQL: the engine itself, or its image with
+/// an extension added.
+fn is_postgres(database_type: &str) -> bool {
+    matches!(database_type, "postgres" | "postgis" | "timescaledb")
+}
+
+/// Keep the continuous archive of a PostgreSQL backup (P08.S05): turn WAL
+/// archiving on in its server, which restarts it when `archive_mode` was off,
+/// take a base backup besides the dump, and ship what the server archived.
+async fn archive_wal(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    s3: &S3Service,
+    job: &BackupJob,
+    log: &Log<'_>,
+) -> JobResult<()> {
+    let service = recorded_service(db, &job.backup_id).await?;
+    let container = match service {
+        Some(target) => find_compose_service_container(docker, &target).await?,
+        None => resolve_db_container(docker, &job.service_name).await,
+    };
+    let user = job.database_user.as_deref().unwrap_or("postgres");
+    let password = job.database_password.as_deref().unwrap_or("");
+    let data = crate::wal_archive::data_dir(docker, &container).await?;
+    crate::wal_archive::enable_archiving(
+        docker,
+        &container,
+        &data,
+        user,
+        password,
+        &job.database,
+        log,
+    )
+    .await?;
+    let timestamp = Utc::now().format("%Y%m%d_%H%M%S%3f").to_string();
+    let key = crate::wal_archive::base_backup_key(&job.app_name, &job.prefix, &timestamp);
+    crate::wal_archive::take_base_backup(
+        docker,
+        s3,
+        &container,
+        &data,
+        user,
+        password,
+        &job.database,
+        &key,
+        log,
+    )
+    .await?;
+    let shipped = crate::wal_archive::ship_spool(
+        docker,
+        &container,
+        s3,
+        &data,
+        &crate::wal_archive::wal_prefix(&job.app_name, &job.prefix),
+    )
+    .await?;
+    log.say(format!("{shipped} WAL segment(s) shipped to the destination")).await;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // The queue: a backup of one volume (P08.S02, BAK-009)
 // ---------------------------------------------------------------------------
@@ -634,6 +710,7 @@ pub async fn enqueue_volume_backup(
         deployment_id: Some(deployment.deployment_id.clone()),
         log_path: Some(log_path.clone()),
         turn_off: record.turn_off,
+        wal_archiving: false,
     };
     let new_job = NewJob::new(JobKind::Backup, &job, server_id.as_deref(), actor)?;
     let queued = enqueue_in(&tx, new_job).await?;
@@ -675,7 +752,7 @@ fn shell_quote(s: &str) -> String {
 ///
 /// Aborts any in-progress multipart upload if the stream fails or the process
 /// exits non-zero, so no partial backup object is ever finalized in S3.
-async fn stream_exec_to_s3(
+pub(crate) async fn stream_exec_to_s3(
     mut exec: AttachedExec,
     s3: &S3Service,
     s3_key: &str,
@@ -1823,6 +1900,7 @@ mod tests {
             deployment_id: None,
             log_path: None,
             turn_off: false,
+            wal_archiving: false,
         }
     }
 

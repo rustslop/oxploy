@@ -16,6 +16,12 @@
 //! deployments streams as it does for a deploy (P08.S01). The route that
 //! queues the restore names that log; a job that names none writes nothing.
 //! The restore of a volume writes its log the same way (P08.S02).
+//!
+//! A restore of a database is planned first ([`crate::restore_plan`]): what
+//! it would do is written to the log, and what the plan refuses stops it
+//! before anything changes. A Postgres restore that names a moment replaces
+//! the data directory with a base backup and replays the archived WAL up to
+//! the moment ([`crate::wal_archive`], P08.S05).
 
 use std::io;
 use std::pin::Pin;
@@ -32,6 +38,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use tracing::{info, instrument, warn};
 
 use crate::backup::{Log, PROGRESS_INTERVAL, size};
+use crate::restore_plan::{RestoreRequest, RestoreTarget};
 
 use crate::job::{
     DatabaseRestoreType, RestoreJob, RestoreResult, VolumeRestoreJob, VolumeRestoreResult,
@@ -68,9 +75,61 @@ pub async fn run_restore(
     let path = job.log_path.clone().unwrap_or_default();
     let log = Log::new(path.as_str());
     log.say(format!("Restore of {} started", job.app_name)).await;
-    log.say(format!("Restoring the file {}", job.s3_key)).await;
+    let to_a_moment = job.restore_to.as_deref().filter(|moment| !moment.is_empty());
+    log.say(match to_a_moment {
+        Some(moment) => format!("Restoring the archive up to {moment}"),
+        None => format!("Restoring the file {}", job.s3_key),
+    })
+    .await;
 
-    // 1. Resolve owning server context
+    // 1. What the restore would do is found out before anything changes
+    // (P08.S05): a version the target cannot take, no room, a file that is
+    // not there or a container without its tools stop the restore here.
+    let Some(record) =
+        oxploy_infra::db::services::infra::find_backup_by_id(db, &job.backup_id).await?
+    else {
+        let err =
+            JobError::NotFound { resource_type: "backup".to_owned(), id: job.backup_id.clone() };
+        log.say(format!("Restore failed: {err}")).await;
+        return Err(err);
+    };
+    let target = RestoreTarget {
+        database_type: job.database_type.clone(),
+        service_name: job.service_name.clone(),
+        database: job.database.clone(),
+        database_user: job.database_user.clone(),
+        database_password: job.database_password.clone(),
+        server_id: job.server_id.clone(),
+    };
+    let request = RestoreRequest {
+        s3_key: Some(job.s3_key.clone()),
+        restore_to: to_a_moment.map(str::to_owned),
+    };
+    let plan = match crate::restore_plan::plan_restore(db, s3, &record, &target, &request).await {
+        Ok(plan) => plan,
+        Err(e) => {
+            log.say(format!("Restore failed: {e}")).await;
+            return Err(e);
+        }
+    };
+    for line in plan.log_lines() {
+        log.say(line).await;
+    }
+    if !plan.can_restore {
+        let err = JobError::RestoreFailed(
+            "the restore was refused before anything changed, as the lines above say".to_owned(),
+        );
+        log.say(format!("Restore failed: {err}")).await;
+        return Err(err);
+    }
+    let Some(container_id) = plan.target.container_id.clone() else {
+        let err = JobError::RestoreFailed("the plan named no container to restore into".to_owned());
+        log.say(format!("Restore failed: {err}")).await;
+        return Err(err);
+    };
+    log.say(format!("Restoring into the container {container_id} of {}", job.service_name)).await;
+
+    // 2. Resolve owning server context
     let server_ctx = match ServerContext::resolve(db, job.server_id.as_deref()).await {
         Ok(ctx) => ctx,
         Err(e) => {
@@ -81,25 +140,41 @@ pub async fn run_restore(
     };
     let docker = server_ctx.docker();
 
-    // 2. Find the running container for the service on the target server. A
-    // database that is a service of a compose is found by its compose labels.
-    let lookup = match crate::backup::recorded_service(db, &job.backup_id).await {
-        Ok(Some(target)) => crate::backup::find_compose_service_container(docker, &target).await,
-        Ok(None) => find_container_for_service(docker, &job.service_name).await,
-        Err(e) => Err(e),
-    };
-    let container_id = match lookup {
-        Ok(id) => {
-            log.say(format!("Restoring into the container {id} of {}", job.service_name)).await;
-            id
-        }
-        Err(e) => {
-            log.say(format!("Restore failed: {e}")).await;
-            return Err(e);
-        }
-    };
+    // 3. A restore to a moment replaces the data directory with a base backup
+    // and replays the archived WAL up to it (P08.S05).
+    if let Some(moment) = plan.moment.as_ref() {
+        let outcome = crate::wal_archive::restore_to_moment(
+            docker,
+            s3,
+            &container_id,
+            &job.database_user,
+            &job.database_password,
+            &job.database,
+            moment,
+            &crate::wal_archive::wal_prefix(&record.app_name, &record.prefix),
+            &log,
+        )
+        .await;
+        return match outcome {
+            Ok(bytes) => {
+                log.say(format!(
+                    "Restore completed successfully ({bytes} bytes written into the data directory)"
+                ))
+                .await;
+                Ok(RestoreResult {
+                    backup_id: job.backup_id,
+                    s3_key: moment.base.tar_key.clone(),
+                    bytes_restored: bytes,
+                })
+            }
+            Err(e) => {
+                log.say(format!("Restore failed: {e}")).await;
+                Err(e)
+            }
+        };
+    }
 
-    // 3. Open streaming download from S3 (no full-file buffer on Oxploy host)
+    // 4. Open streaming download from S3 (no full-file buffer on Oxploy host)
     let stream = match s3.get_object_stream(&job.s3_key).await {
         Ok(s) => s,
         Err(e) => {
@@ -110,7 +185,7 @@ pub async fn run_restore(
     };
     let reader = stream.into_async_read();
 
-    // 4. Dispatch to engine-specific streaming restore
+    // 5. Dispatch to engine-specific streaming restore
     let dispatch = match &job.database_type {
         DatabaseRestoreType::Postgres => {
             restore_postgres(
@@ -335,6 +410,27 @@ where
 // ---------------------------------------------------------------------------
 // Container discovery
 // ---------------------------------------------------------------------------
+
+/// The running container of the database of `backup`, on the daemon of
+/// `docker`: a database that is a service of a compose is found by its compose
+/// labels, any other by the name of its service.
+///
+/// # Errors
+///
+/// Returns [`JobError::Database`] when a row cannot be read, [`JobError::NotFound`]
+/// when a recorded database service is gone, and [`JobError::RestoreFailed`] when
+/// no running container is found.
+pub(crate) async fn lookup_container(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    backup: &oxploy_infra::db::entities::backup::Model,
+    service_name: &str,
+) -> JobResult<String> {
+    match crate::backup::recorded_service(db, &backup.backup_id).await? {
+        Some(target) => crate::backup::find_compose_service_container(docker, &target).await,
+        None => find_container_for_service(docker, service_name).await,
+    }
+}
 
 /// Find the running container ID for a service by name on `docker`.
 ///

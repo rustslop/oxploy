@@ -750,10 +750,13 @@ async fn queue_restore(
         ));
     }
     // A restore to a moment reads the continuous archive, which only a PostgreSQL
-    // backup keeps (P08.S05); for any other engine it is not built.
+    // backup keeps (P08.S05); for any other engine it is not built. A PostGIS or a
+    // TimescaleDB database is restored from its dump as a PostgreSQL one is
+    // (P08.S11), but no archive is kept of it, so a restore of it to a moment is
+    // not built either.
     let to_a_moment = body.restore_to.as_deref().filter(|moment| !moment.is_empty());
     if let Some(moment) = to_a_moment {
-        if !matches!(database_type, oxploy_jobs::job::DatabaseRestoreType::Postgres) {
+        if backup.database_type != DatabaseType::Postgres {
             return Err(ApiError::NotImplemented(
                 "restoring a database to a moment is built for PostgreSQL only".to_owned(),
             ));
@@ -1062,28 +1065,33 @@ async fn resolve_database_credentials(
 
     if let Some(id) = backup.engine_database_id.as_deref() {
         // A ClickHouse or a SQLite database keeps its row in the shared table, and its backup
-        // is restored through `restore/clickhouse` or `restore/sqlite` (P08.S07). A dump of
-        // PostGIS or TimescaleDB goes back through an import, as a restore of it is not built.
+        // is restored through `restore/clickhouse` or `restore/sqlite` (P08.S07).
         let row = oxploy_infra::db::services::infra::find_engine_database_by_id(db, id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("database {id} not found")))?;
         let restore_type = match row.engine.as_str() {
             "clickhouse" => DatabaseRestoreType::Clickhouse,
             "sqlite" => DatabaseRestoreType::Sqlite,
+            // PostGIS and TimescaleDB are the image of PostgreSQL with an extension added, so
+            // the `pg_dump` archive of their backup goes back through `pg_restore`, as the
+            // dump of a PostgreSQL database does (P08.S11).
+            "postgis" | "timescaledb" => DatabaseRestoreType::Postgres,
             other => {
                 return Err(ApiError::NotImplemented(format!(
-                    "restoring a backup of a database of the engine '{other}' is not built yet: \
-                     the dump of PostGIS and TimescaleDB goes back through \
-                     POST /{{engine}}/{{id}}/import with the key of its file"
+                    "restoring a backup of a database of the engine '{other}' is not built yet"
                 )));
             }
         };
         let db_password = crypto::decrypt_value(encryption_key, &row.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        let user = if matches!(restore_type, DatabaseRestoreType::Sqlite) {
-            String::new()
-        } else {
-            row.database_user.unwrap_or_default()
+        let user = match restore_type {
+            DatabaseRestoreType::Sqlite => String::new(),
+            // The dump ran as the user of the row, or as `postgres` where the row names none,
+            // which is the superuser the image makes then: the restore connects as the same one.
+            DatabaseRestoreType::Postgres => {
+                row.database_user.clone().unwrap_or_else(|| "postgres".to_owned())
+            }
+            _ => row.database_user.unwrap_or_default(),
         };
         return Ok((restore_type, user, db_password, row.server_id));
     }

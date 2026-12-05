@@ -1646,8 +1646,8 @@ pub async fn deploy_by_token(
         format!("compose-deploy-{}", compose.app_name),
         format!(
             "{}/deployments/compose-{}/log",
-            compose.compose_id,
-            state.config.data_dir.trim_end_matches('/')
+            state.config.data_dir.trim_end_matches('/'),
+            compose.compose_id
         ),
         None,
         Some(compose.compose_id.clone()),
@@ -4039,8 +4039,8 @@ pub async fn deploy_template(
             format!("template-deploy-{}", compose.app_name),
             format!(
                 "{}/deployments/compose-{}/log",
-                compose.compose_id,
-                state.config.data_dir.trim_end_matches('/')
+                state.config.data_dir.trim_end_matches('/'),
+                compose.compose_id
             ),
             None,
             Some(compose.compose_id.clone()),
@@ -4200,8 +4200,8 @@ pub async fn import_compose(
             format!("import-deploy-{}", compose.app_name),
             format!(
                 "{}/deployments/compose-{}/log",
-                compose.compose_id,
-                state.config.data_dir.trim_end_matches('/')
+                state.config.data_dir.trim_end_matches('/'),
+                compose.compose_id
             ),
             None,
             Some(compose.compose_id.clone()),

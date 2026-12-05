@@ -6,7 +6,7 @@ use sea_orm::entity::prelude::*;
 
 use super::enums::{
     ApplicationStatus, BuildType, CancelSuperseded, CertificateType, HealthCheckType, SourceType,
-    TriggerType,
+    TriggerType, WwwRedirect,
 };
 
 /// Application (service) model.
@@ -195,6 +195,16 @@ pub struct Model {
     /// build's newest version and build nothing.
     #[sea_orm(column_name = "buildId")]
     pub build_id: Option<String>,
+    /// Routing options of the application (P09.S03): answer plain HTTP with a
+    /// 301 to HTTPS.
+    pub force_https: bool,
+    /// Where the `www.` variant of its hosts goes (PRX-015).
+    pub www_redirect: WwwRedirect,
+    /// Compress the responses of the proxy.
+    pub gzip: bool,
+    /// A prefix added to the path of every request before it reaches the
+    /// application (PRX-022).
+    pub add_path_prefix: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

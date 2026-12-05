@@ -13,11 +13,12 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::{
-    ApplicationStatus, BuildType, HealthCheckType, SourceType,
+    ApplicationStatus, BuildType, HealthCheckType, SourceType, WwwRedirect,
 };
 use oxploy_infra::docker::DockerClient;
 use oxploy_infra::error::InfraError;
 use oxploy_infra::upload;
+use oxploy_proxy::ProxyFeature;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -137,6 +138,14 @@ pub struct ApplicationResponse {
     /// The build this application follows (BLD-021): its deploys take the
     /// build's newest version and build nothing.
     pub build_id: Option<String>,
+    /// Routing options (P09.S03): plain HTTP answers with a `301` to HTTPS.
+    pub force_https: bool,
+    /// `none`, `www` or `non_www`: where the `www.` variant of a host goes.
+    pub www_redirect: String,
+    /// Whether the proxy compresses the responses.
+    pub gzip: bool,
+    /// A prefix put on the path of every request before it reaches the app.
+    pub add_path_prefix: Option<String>,
     pub cancel_superseded: String,
     pub created_at: String,
     pub updated_at: String,
@@ -243,6 +252,10 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             image_update_mode: m.image_update_mode,
             image_digest: m.image_digest,
             build_id: m.build_id,
+            force_https: m.force_https,
+            www_redirect: m.www_redirect.as_str().to_owned(),
+            gzip: m.gzip,
+            add_path_prefix: m.add_path_prefix,
             cancel_superseded: m.cancel_superseded.to_string(),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
@@ -587,6 +600,16 @@ pub struct CreateApplicationRequest {
     /// points at a new digest. Unknown values are rejected with 422.
     #[garde(skip)]
     pub image_update_mode: Option<String>,
+    /// Routing options (P09.S03). `www_redirect` is `none`, `www` or
+    /// `non_www`; an unknown value is rejected with 422.
+    #[garde(skip)]
+    pub force_https: Option<bool>,
+    #[garde(skip)]
+    pub www_redirect: Option<String>,
+    #[garde(skip)]
+    pub gzip: Option<bool>,
+    #[garde(skip)]
+    pub add_path_prefix: Option<String>,
 }
 
 /// The update mode a create request names, `off` for none, or the 422 of an
@@ -1576,6 +1599,124 @@ fn apply_container_options_patch(
     }
 }
 
+/// The `www.` redirect a request names (P09.S03), or the 422 of an unknown
+/// value.
+fn parse_www_redirect(raw: &str) -> Result<WwwRedirect, ApiError> {
+    match raw.trim() {
+        "none" => Ok(WwwRedirect::None),
+        "www" => Ok(WwwRedirect::Www),
+        "non_www" => Ok(WwwRedirect::NonWww),
+        other => Err(super::field_validation_error(
+            "www_redirect",
+            format!("unknown www_redirect '{other}' (expected one of none, www, non_www)"),
+        )),
+    }
+}
+
+/// The added path prefix as it is stored (P09.S03): trimmed and without a
+/// trailing slash, `None` for none. It is a path like a domain's, and it
+/// cannot hold a brace, which Caddy would read as a placeholder.
+fn validated_add_path_prefix(raw: &str) -> Result<Option<String>, ApiError> {
+    let prefix = raw.trim().trim_end_matches('/').to_owned();
+    if prefix.is_empty() {
+        return Ok(None);
+    }
+    if let Err(e) = crate::routers::proxy_sync::validate_domain_path(&prefix) {
+        return Err(match e {
+            ApiError::BadRequest(message) => {
+                super::field_validation_error("add_path_prefix", message)
+            }
+            other => other,
+        });
+    }
+    if prefix.contains(['{', '}']) {
+        return Err(super::field_validation_error(
+            "add_path_prefix",
+            "path contains forbidden characters".to_owned(),
+        ));
+    }
+    Ok(Some(prefix))
+}
+
+/// The routing options of a create or update request (P09.S03). A field the
+/// request leaves out is `None` or [`NullablePatch::Unchanged`], and keeps
+/// what is stored.
+struct RoutingOptionsPatch {
+    force_https: Option<bool>,
+    www_redirect: Option<WwwRedirect>,
+    gzip: Option<bool>,
+    add_path_prefix: NullablePatch<String>,
+}
+
+impl RoutingOptionsPatch {
+    /// Whether the request names any option.
+    const fn is_empty(&self) -> bool {
+        self.force_https.is_none()
+            && self.www_redirect.is_none()
+            && self.gzip.is_none()
+            && matches!(self.add_path_prefix, NullablePatch::Unchanged)
+    }
+
+    /// The features the options ask of the proxy, for its feature-support
+    /// table. One switched off asks for nothing.
+    fn features(&self) -> Vec<ProxyFeature> {
+        let mut used = Vec::new();
+        if self.force_https == Some(true) {
+            used.push(ProxyFeature::ForceHttps);
+        }
+        if matches!(self.www_redirect, Some(WwwRedirect::Www | WwwRedirect::NonWww)) {
+            used.push(ProxyFeature::WwwRedirect);
+        }
+        if self.gzip == Some(true) {
+            used.push(ProxyFeature::Gzip);
+        }
+        if matches!(self.add_path_prefix, NullablePatch::Set(Some(_))) {
+            used.push(ProxyFeature::AddPathPrefix);
+        }
+        used
+    }
+}
+
+/// Read and validate the routing options a request carries.
+fn parse_routing_options(
+    force_https: Option<bool>,
+    www_redirect: Option<&str>,
+    gzip: Option<bool>,
+    add_path_prefix: NullablePatch<String>,
+) -> Result<RoutingOptionsPatch, ApiError> {
+    let add_path_prefix = match add_path_prefix {
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
+        NullablePatch::Set(None) => NullablePatch::Set(None),
+        NullablePatch::Set(Some(raw)) => NullablePatch::Set(validated_add_path_prefix(&raw)?),
+    };
+    Ok(RoutingOptionsPatch {
+        force_https,
+        www_redirect: www_redirect.map(parse_www_redirect).transpose()?,
+        gzip,
+        add_path_prefix,
+    })
+}
+
+/// Write the routing options a request carries into `active`. What the
+/// request leaves out stays as it is.
+fn apply_routing_options(
+    active: &mut oxploy_infra::db::entities::application::ActiveModel,
+    routing: RoutingOptionsPatch,
+) {
+    if let Some(v) = routing.force_https {
+        active.force_https = Set(v);
+    }
+    if let Some(v) = routing.www_redirect {
+        active.www_redirect = Set(v);
+    }
+    if let Some(v) = routing.gzip {
+        active.gzip = Set(v);
+    }
+    if let NullablePatch::Set(v) = routing.add_path_prefix {
+        active.add_path_prefix = Set(v);
+    }
+}
+
 /// Create a new application.
 #[instrument(skip_all)]
 pub async fn create_application(
@@ -1726,6 +1867,19 @@ pub async fn create_application(
                 .map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
         },
     )?;
+    let routing = parse_routing_options(
+        body.force_https,
+        body.www_redirect.as_deref(),
+        body.gzip,
+        NullablePatch::Set(body.add_path_prefix),
+    )?;
+    // Refused before the row is written, as on an update (D-08).
+    crate::routers::proxy_sync::require_supported(
+        &state.db,
+        resolved_server_id.as_deref(),
+        &routing.features(),
+    )
+    .await?;
     let has_inline_dockerfile =
         matches!(&validated_build_options.dockerfile_content, NullablePatch::Set(Some(_)));
     // Find the default environment for the project.
@@ -1855,6 +2009,7 @@ pub async fn create_application(
         body.git_shallow_clone_enabled,
         body.git_commit_sha.as_deref(),
     )?;
+    apply_routing_options(&mut active, routing);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(application_with_servers(&state.db, updated).await?))
@@ -2099,6 +2254,18 @@ pub struct UpdateApplicationRequest {
     /// `queued_and_running` (JOB-008). Unknown values are rejected with 422.
     #[garde(skip)]
     pub cancel_superseded: Option<String>,
+    /// Routing options (P09.S03). `www_redirect` is `none`, `www` or
+    /// `non_www`; an unknown value is rejected with 422. `add_path_prefix` of
+    /// `null` or `""` clears the prefix.
+    #[garde(skip)]
+    pub force_https: Option<bool>,
+    #[garde(skip)]
+    pub www_redirect: Option<String>,
+    #[garde(skip)]
+    pub gzip: Option<bool>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub add_path_prefix: Option<Option<String>>,
 }
 
 /// Map a request `cancel_superseded` string to the entity enum. Unknown
@@ -2359,6 +2526,24 @@ pub async fn update_application(
         },
     )?;
 
+    let routing = parse_routing_options(
+        body.force_https,
+        body.www_redirect.as_deref(),
+        body.gzip,
+        body.add_path_prefix.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+    )?;
+    let routing_changed = !routing.is_empty();
+    // An option the proxy of the application's server cannot honour is
+    // refused before the row is written (D-08).
+    if routing_changed {
+        crate::routers::proxy_sync::require_application_supported(
+            &state.db,
+            &existing.application_id,
+            &routing.features(),
+        )
+        .await?;
+    }
+
     // The primary server cannot be one the application already deploys to as
     // an additional server (RUN-025): that would deploy to it twice.
     if resolved_server_id != existing.server_id
@@ -2571,8 +2756,19 @@ pub async fn update_application(
         body.git_shallow_clone_enabled,
         nullable_commit_sha(body.git_commit_sha.as_ref()),
     )?;
+    apply_routing_options(&mut active, routing);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    // The routes are written from the rows, so a changed option applies to
+    // the live proxy without a redeploy, as a changed domain does.
+    if routing_changed {
+        crate::routers::proxy_sync::sync_application_proxy(
+            &state.db,
+            &updated.application_id,
+            &state.config.data_dir,
+        )
+        .await;
+    }
     Ok(Json(application_with_servers(&state.db, updated).await?))
 }
 
@@ -5455,6 +5651,10 @@ mod tests {
             image_update_mode: "off".to_string(),
             image_digest: None,
             build_id: None,
+            force_https: false,
+            www_redirect: "none".to_owned(),
+            gzip: false,
+            add_path_prefix: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -5564,6 +5764,10 @@ mod tests {
             image_update_mode: "off".to_string(),
             image_digest: None,
             build_id: None,
+            force_https: false,
+            www_redirect: "none".to_owned(),
+            gzip: false,
+            add_path_prefix: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
@@ -5664,6 +5868,10 @@ mod tests {
             image_update_mode: "off".to_string(),
             image_digest: None,
             build_id: None,
+            force_https: false,
+            www_redirect: "none".to_owned(),
+            gzip: false,
+            add_path_prefix: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -5772,6 +5980,10 @@ mod tests {
             image_update_mode: "off".to_string(),
             image_digest: None,
             build_id: None,
+            force_https: false,
+            www_redirect: "none".to_owned(),
+            gzip: false,
+            add_path_prefix: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
@@ -6507,6 +6719,10 @@ mod tests {
             image_update_mode: "off".to_string(),
             image_digest: None,
             build_id: None,
+            force_https: false,
+            www_redirect: "none".to_owned(),
+            gzip: false,
+            add_path_prefix: None,
             cancel_superseded: "never".to_string(),
             updated_at: String::new(),
         };
@@ -6612,6 +6828,10 @@ mod tests {
             image_update_mode: "off".to_string(),
             image_digest: None,
             build_id: None,
+            force_https: false,
+            www_redirect: "none".to_owned(),
+            gzip: false,
+            add_path_prefix: None,
             cancel_superseded: "never".to_string(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };

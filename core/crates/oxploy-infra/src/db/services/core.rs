@@ -506,6 +506,12 @@ pub async fn create_application(
         image_update_mode: Set("off".to_owned()),
         image_digest: Set(None),
         build_id: Set(None),
+        // Routing options (P09.S03): the booleans and the redirect take the
+        // column defaults, which route as before the option existed.
+        force_https: NotSet,
+        www_redirect: NotSet,
+        gzip: NotSet,
+        add_path_prefix: Set(None),
     };
 
     model.insert(db).await

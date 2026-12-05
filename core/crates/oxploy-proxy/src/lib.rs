@@ -101,11 +101,19 @@ pub enum ProxyFeature {
     ExtraMiddlewares,
     /// The forward-auth hook (P09.S04).
     ForwardAuth,
+    /// Answering plain HTTP with a `301` to HTTPS (P09.S03).
+    ForceHttps,
+    /// Sending one of a host and its `www.` variant to the other (P09.S03).
+    WwwRedirect,
+    /// Compressing responses (P09.S03).
+    Gzip,
+    /// Putting a prefix on the path of every request before the app (P09.S03).
+    AddPathPrefix,
 }
 
 impl ProxyFeature {
     /// Every feature, in the order the API lists them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 17] = [
         Self::Redirects,
         Self::BasicAuth,
         Self::PathPrefix,
@@ -119,6 +127,10 @@ impl ProxyFeature {
         Self::CustomEntrypoint,
         Self::ExtraMiddlewares,
         Self::ForwardAuth,
+        Self::ForceHttps,
+        Self::WwwRedirect,
+        Self::Gzip,
+        Self::AddPathPrefix,
     ];
 
     /// The request field that carries the option, for the `422` it gets.
@@ -136,6 +148,10 @@ impl ProxyFeature {
             Self::CustomEntrypoint => "custom_entrypoint",
             Self::ExtraMiddlewares => "middlewares",
             Self::ForwardAuth => "forward_auth_enabled",
+            Self::ForceHttps => "force_https",
+            Self::WwwRedirect => "www_redirect",
+            Self::Gzip => "gzip",
+            Self::AddPathPrefix => "add_path_prefix",
         }
     }
 
@@ -169,6 +185,10 @@ impl ProxyFeature {
             Self::CustomEntrypoint => "custom_entrypoint",
             Self::ExtraMiddlewares => "extra_middlewares",
             Self::ForwardAuth => "forward_auth",
+            Self::ForceHttps => "force_https",
+            Self::WwwRedirect => "www_redirect",
+            Self::Gzip => "gzip",
+            Self::AddPathPrefix => "add_path_prefix",
         }
     }
 }
@@ -203,6 +223,14 @@ pub struct ProxyCapabilities {
     pub extra_middlewares: bool,
     /// The forward-auth hook (P09.S04).
     pub forward_auth: bool,
+    /// Answering plain HTTP with a `301` to HTTPS (P09.S03).
+    pub force_https: bool,
+    /// Sending one of a host and its `www.` variant to the other (P09.S03).
+    pub www_redirect: bool,
+    /// Compressing responses (P09.S03).
+    pub gzip: bool,
+    /// Putting a prefix on the path of every request before the app (P09.S03).
+    pub add_path_prefix: bool,
 }
 
 impl ProxyCapabilities {
@@ -222,6 +250,10 @@ impl ProxyCapabilities {
         custom_entrypoint: false,
         extra_middlewares: false,
         forward_auth: false,
+        force_https: false,
+        www_redirect: false,
+        gzip: false,
+        add_path_prefix: false,
     };
 
     /// Traefik: every option.
@@ -239,6 +271,10 @@ impl ProxyCapabilities {
         custom_entrypoint: true,
         extra_middlewares: true,
         forward_auth: true,
+        force_https: true,
+        www_redirect: true,
+        gzip: true,
+        add_path_prefix: true,
     };
 
     /// Caddy. It has no Traefik entrypoints, no Traefik middleware files and
@@ -260,6 +296,10 @@ impl ProxyCapabilities {
         custom_entrypoint: false,
         extra_middlewares: false,
         forward_auth: false,
+        force_https: false,
+        www_redirect: false,
+        gzip: false,
+        add_path_prefix: false,
     };
 
     /// Whether the proxy can honour `feature`.
@@ -278,6 +318,10 @@ impl ProxyCapabilities {
             ProxyFeature::CustomEntrypoint => self.custom_entrypoint,
             ProxyFeature::ExtraMiddlewares => self.extra_middlewares,
             ProxyFeature::ForwardAuth => self.forward_auth,
+            ProxyFeature::ForceHttps => self.force_https,
+            ProxyFeature::WwwRedirect => self.www_redirect,
+            ProxyFeature::Gzip => self.gzip,
+            ProxyFeature::AddPathPrefix => self.add_path_prefix,
         }
     }
 
@@ -406,6 +450,59 @@ pub struct ProxyAuthUser {
     pub password: String,
 }
 
+/// Where the `www.` variant of an application's hosts goes (P09.S03).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyWwwRedirect {
+    /// Both the bare host and its `www.` variant are served.
+    #[default]
+    None,
+    /// A bare host is redirected to `www.` before it.
+    Www,
+    /// A `www.` host is redirected to the bare host.
+    NonWww,
+}
+
+/// The routing options of an application, as every proxy renders them
+/// (P09.S03).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProxyAppOptions {
+    /// Answer a request over plain HTTP to a host served over HTTPS with a
+    /// `301` to the same address over HTTPS.
+    pub force_https: bool,
+    /// Where the `www.` variant of each host goes. A `*.example.com` host is
+    /// never redirected, since it has no single variant to go to.
+    pub www_redirect: ProxyWwwRedirect,
+    /// Compress the responses.
+    pub gzip: bool,
+    /// A prefix put on the path of every request before it reaches the
+    /// application. A route with an internal path of its own keeps that one.
+    pub add_path_prefix: Option<String>,
+}
+
+impl ProxyAppOptions {
+    /// The host a request to `host` is sent to by the `www.` option, when it
+    /// is sent away: the bare host goes to `www.` before it, or `www.` goes.
+    #[must_use]
+    pub fn www_target(&self, host: &str) -> Option<String> {
+        match self.www_redirect {
+            ProxyWwwRedirect::None => None,
+            ProxyWwwRedirect::Www => (!host.starts_with("www.") && !host.starts_with("*."))
+                .then(|| format!("www.{host}")),
+            ProxyWwwRedirect::NonWww => host.strip_prefix("www.").map(str::to_owned),
+        }
+    }
+
+    /// The prefix to add to a request path, as the proxies write it: starting
+    /// with a slash and without the trailing one. `None` for no prefix or for
+    /// `/`, which adds nothing.
+    #[must_use]
+    pub fn path_prefix(&self) -> Option<&str> {
+        let prefix = self.add_path_prefix.as_deref()?.trim().trim_end_matches('/');
+        (!prefix.is_empty()).then_some(prefix)
+    }
+}
+
 /// Every route of one application, as every proxy renders it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyAppRoutes {
@@ -421,6 +518,8 @@ pub struct ProxyAppRoutes {
     pub redirects: Vec<ProxyRedirect>,
     /// Basic-auth users. Empty means no basic auth.
     pub basic_auth: Vec<ProxyAuthUser>,
+    /// The routing options of the application itself (P09.S03).
+    pub options: ProxyAppOptions,
 }
 
 /// One rendered config file, its path relative to the data dir of the server.

@@ -72,6 +72,7 @@ mod m20261205_000008_add_backup_wal_archiving;
 mod m20261205_000009_create_volume_backup_hold;
 mod m20261205_000010_add_proxy_type;
 mod m20261205_000011_add_proxy_upgrade_job_kind;
+mod m20261205_000012_add_application_routing_options;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -145,6 +146,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261205_000009_create_volume_backup_hold::Migration),
             Box::new(m20261205_000010_add_proxy_type::Migration),
             Box::new(m20261205_000011_add_proxy_upgrade_job_kind::Migration),
+            Box::new(m20261205_000012_add_application_routing_options::Migration),
         ]
     }
 }

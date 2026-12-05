@@ -8,6 +8,13 @@
 //! written, in the same order Traefik chains its middlewares. An option the
 //! feature-support table does not list for Caddy is refused with
 //! [`ProxyError::Unsupported`] instead of being left out.
+//!
+//! The application's own options (P09.S03) sit at the site level, where
+//! Caddy's directive order runs them before any `handle`: the `www.` redirect
+//! as a `redir`, gzip as `encode`. Force HTTPS writes the plain-HTTP site of
+//! each host also served over HTTPS as one `redir` with a `301`, which takes
+//! the place of the `308` Caddy would send by itself, and the added prefix is
+//! a `rewrite` after the route's own strip and internal path.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -41,6 +48,8 @@ const HASH_COST: u32 = 10;
 /// Caddyfile token.
 pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>, ProxyError> {
     let mut out = String::new();
+    // The hosts whose plain-HTTP site is already the force-HTTPS redirect.
+    let mut redirected: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < routes.routes.len() {
         // One site block per host and scheme: every route of it follows.
@@ -53,8 +62,30 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
             .position(|r| site_address(r).ok().as_deref() != Some(address.as_str()))
             .map_or(routes.routes.len(), |n| i + n);
 
+        // Force HTTPS: a host served over HTTPS has its plain-HTTP site
+        // answer with the redirect, and gets one when it has no such site.
+        if routes.options.force_https
+            && routes.routes.iter().any(|r| r.https && r.host == site.host)
+        {
+            if !redirected.contains(&site.host.as_str()) {
+                write_force_https_site(&mut out, &site.host);
+                redirected.push(site.host.as_str());
+            }
+            if !site.https {
+                i = end;
+                continue;
+            }
+        }
+
         out.push_str(&address);
         out.push_str(" {\n");
+        if let Some(target) = routes.options.www_target(&site.host) {
+            let scheme = if site.https { "https" } else { "http" };
+            let _ = writeln!(out, "\tredir {scheme}://{target}{{uri}} 301");
+        }
+        if routes.options.gzip {
+            out.push_str("\tencode gzip\n");
+        }
         redirect_matchers(routes, &mut out)?;
         for route in &routes.routes[i..end] {
             out.push_str(&render_route(route, routes)?);
@@ -68,6 +99,13 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
         out.push_str("# no enabled domain\n");
     }
     Ok(vec![ProxyConfigFile { path: app_route_file(&routes.app_name), content: out.into_bytes() }])
+}
+
+/// The plain-HTTP site of a host under the force-HTTPS option: a `301` to
+/// the same address over HTTPS, written with its code, since Caddy's
+/// `permanent` would send a `308`.
+fn write_force_https_site(out: &mut String, host: &str) {
+    let _ = writeln!(out, "http://{host} {{\n\tredir https://{{host}}{{uri}} 301\n}}\n");
 }
 
 /// The Caddyfile token for one argument value.
@@ -155,6 +193,12 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
             format!("/{internal_path}")
         };
         let _ = writeln!(out, "\t\t\trewrite * {}", token(&format!("{path}{{uri}}"))?);
+    }
+    // The application's prefix, on a route with no internal path of its own.
+    if route.internal_path.as_deref().is_none_or(str::is_empty)
+        && let Some(prefix) = routes.options.path_prefix()
+    {
+        let _ = writeln!(out, "\t\t\trewrite * {}", token(&format!("{prefix}{{uri}}"))?);
     }
     if !routes.basic_auth.is_empty() {
         out.push_str("\t\t\tbasic_auth {\n");

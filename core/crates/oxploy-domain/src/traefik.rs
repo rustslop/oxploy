@@ -356,6 +356,11 @@ pub enum TraefikMiddleware {
         /// The prefix to strip.
         prefixes: Vec<String>,
     },
+    /// Put a prefix in front of the request path (PRX-022).
+    AddPrefix {
+        /// The prefix to add.
+        prefix: String,
+    },
     /// Add response header middleware.
     Headers {
         /// Custom response headers to add.

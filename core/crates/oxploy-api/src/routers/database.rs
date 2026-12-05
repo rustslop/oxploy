@@ -529,7 +529,9 @@ pub async fn get_database<S: EngineStore>(
 /// `DELETE /{engine}/{id}`: remove the container, then the row.
 ///
 /// The deployed engine container is named `{app_name}` and kept running after the row was gone
-/// (J-4 fix, run 6). It is torn down first, as well as it can be.
+/// (J-4 fix, run 6). It is torn down first, as well as it can. The imports still queued for the
+/// database are cancelled once the row is gone, and the dumps staged for them go with them
+/// (DBS-037).
 #[instrument(skip_all)]
 pub async fn delete<S: EngineStore>(
     auth: AuthUser,
@@ -547,6 +549,13 @@ pub async fn delete<S: EngineStore>(
     )
     .await;
     S::delete(&state.db, &id).await?;
+    if let Err(e) = oxploy_jobs::db_import::cancel_waiting_for(&state.db, &id).await {
+        tracing::warn!(
+            database_id = %id,
+            error = %e,
+            "the imports still queued for the deleted database could not be cancelled"
+        );
+    }
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -798,7 +807,8 @@ fn overwrite_field(text: &str) -> Result<bool, ApiError> {
 ///
 /// The dump is in a file field named `file`, and more than [`IMPORT_MAX_BYTES`] of it is refused
 /// as it arrives, not after it was stored. Nothing is kept when the body is refused or holds no
-/// dump at all.
+/// dump at all. What is staged goes once the job has read it, and when the job ends without
+/// reading it ([`oxploy_jobs::db_import`] and [`oxploy_jobs::recovery`], DBS-037).
 #[instrument(skip_all)]
 async fn stage_import(
     state: &AppState,

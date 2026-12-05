@@ -35,6 +35,11 @@
 //! the deployment is held, its clone goes (JOB-026), and so go the file its
 //! private git key was written to, the directory of its registry login
 //! (JOB-029), and the directory of its Railpack plan.
+//!
+//! [`remove_staged_imports`] runs in the same sweep, for the same reason: the
+//! dump an import staged under the data directory goes once the jobs that
+//! name it have all ended, so a dump of up to 10 GiB does not stay because its
+//! import was cancelled from the queue or lost its worker (DBS-037).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -226,21 +231,27 @@ pub async fn recover_stale(db: &DatabaseConnection) -> Result<Recovered, QueueEr
 }
 
 /// Look for the jobs of dead workers once, remove what the deploys no worker
-/// runs left under the temp dir, and tell of the backups and the restores
-/// that failed.
+/// runs left under the temp dir and the dumps of the imports that ended, and
+/// tell of the backups and the restores that failed.
+///
+/// `data_dir` is the data directory of this server, under which an import
+/// stages its upload.
 ///
 /// # Errors
 ///
 /// Returns the error of [`recover_stale`]. The notifications are best-effort,
-/// and a look at what the deploys left that fails is logged and made again at
-/// the next sweep.
+/// and a look at what the deploys left or at the staged dumps that fails is
+/// logged and made again at the next sweep.
 #[instrument(skip_all)]
-pub async fn sweep(db: &DatabaseConnection) -> Result<Recovered, QueueError> {
+pub async fn sweep(db: &DatabaseConnection, data_dir: &str) -> Result<Recovered, QueueError> {
     let recovered = recover_stale(db).await?;
     // After recovery, so that the job of a worker that has just gone stale is
     // read in the state recovery left it.
     if let Err(e) = remove_unheld_clones(db).await {
         error!(error = %e, "what the deploys no worker runs left under the temp dir could not be looked for; it is looked for again");
+    }
+    if let Err(e) = remove_staged_imports(db, data_dir).await {
+        error!(error = %e, "the staged dumps of the imports that ended could not be looked for; they are looked for again");
     }
     crate::transfer::recover_interrupted_transfers(db, &recovered.failed).await;
     // After recovery, so that the job of a worker that has just gone stale
@@ -314,6 +325,132 @@ pub async fn remove_unheld_clones(db: &DatabaseConnection) -> Result<(), QueueEr
         tx.commit().await?;
     }
     Ok(())
+}
+
+/// Remove the staged dumps of the imports that will never read them (DBS-037).
+///
+/// A route stages the upload of an import as a file under `imports/` of the
+/// data directory, and the job removes it once it has run, however the import
+/// went ([`db_import::run_database_import`](crate::db_import::run_database_import)).
+/// A job that ends without running to its end removes nothing: one cancelled
+/// while it was queued, one whose worker died and whose job failed here, or
+/// one let go as cancelled when the server stopped. So, in each sweep, the
+/// files under `imports/` are matched with the import jobs whose payload
+/// names them, and a file goes when a job names it and every job that does
+/// has ended: `done`, `failed` or `cancelled`, which
+/// [`queue::is_legal_transition`] never leaves.
+///
+/// A file whose job is queued, held or interrupted is left for that job. So
+/// is a file that no job names: that is an upload on its way in, whose job is
+/// not on the queue yet. Nothing is read from the database while the
+/// directory holds no file.
+///
+/// No lock is taken on the rows. A job that ended is never reopened, and a
+/// worker that still reads its file holds it open, which a removal does not
+/// close.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if the read fails. A directory that
+/// cannot be read is logged, and nothing is removed.
+#[instrument(skip_all)]
+pub async fn remove_staged_imports(
+    db: &DatabaseConnection,
+    data_dir: &str,
+) -> Result<(), QueueError> {
+    // Here alone, as in `queue::filtered`: next to `ActiveEnum`, the trait
+    // would make that `as_enum` ambiguous elsewhere in this file.
+    use sea_orm::sea_query::ExprTrait;
+
+    let dir = match oxploy_domain::path::OxployPath::new(data_dir)
+        .and_then(|base| base.resolve("imports"))
+    {
+        Ok(dir) => dir,
+        Err(e) => {
+            warn!(error = %e, "the imports directory could not be named, so the dumps of the imports that ended were not looked for");
+            return Ok(());
+        }
+    };
+    let staged = staged_files(&dir).await;
+    if staged.is_empty() {
+        return Ok(());
+    }
+    let paths: Vec<String> = staged.iter().map(|path| path.display().to_string()).collect();
+    let naming = job::Entity::find()
+        .filter(job::Column::Kind.eq(JobKind::DatabaseImport))
+        .filter(
+            Expr::col(job::Column::Payload)
+                .get_json_field("source")
+                .cast_json_field("path")
+                .is_in(paths),
+        )
+        .all(db)
+        .await?;
+    let mut readers: BTreeMap<String, Vec<JobStatus>> = BTreeMap::new();
+    for naming in naming {
+        let path = naming
+            .payload
+            .get("source")
+            .and_then(|source| source.get("path"))
+            .and_then(serde_json::Value::as_str);
+        if let Some(path) = path {
+            readers.entry(path.to_owned()).or_default().push(naming.status);
+        }
+    }
+    for path in staged {
+        let named = path.display().to_string();
+        let unread_again = readers
+            .get(&named)
+            .is_some_and(|statuses| statuses.iter().all(|status| queue::is_final(*status)));
+        if !unread_again {
+            continue;
+        }
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {
+                info!(path = %named, "the staged dump of an import that will not read it was removed");
+            }
+            // Gone since the directory was read: its job removed it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                warn!(path = %named, error = %e, "the staged dump of an import that ended could not be removed; it is removed at the next look");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The files under the imports directory `dir`. Only plain files count: a
+/// directory or a symlink of such a name was not staged by an import. One
+/// that is not there yet is not an error, and one that cannot be read is
+/// logged, and nothing is returned.
+async fn staged_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return files,
+        Err(e) => {
+            warn!(dir = %dir.display(), error = %e, "the imports directory could not be read for the dumps of the imports that ended");
+            return files;
+        }
+    };
+    loop {
+        let entry = match entries.next_entry().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(e) => {
+                warn!(dir = %dir.display(), error = %e, "the imports directory could not be read to its end for the dumps of the imports that ended");
+                break;
+            }
+        };
+        match entry.file_type().await {
+            Ok(file_type) if file_type.is_file() => files.push(dir.join(entry.file_name())),
+            Ok(_) => {}
+            Err(e) => {
+                warn!(path = %entry.path().display(), error = %e, "a staged dump could not be looked at");
+            }
+        }
+    }
+    files
 }
 
 /// What a deploy leaves under the temp dir while it runs. Each is named after

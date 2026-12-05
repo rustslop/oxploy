@@ -196,11 +196,13 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let mut state = AppState::new(db.clone(), config.clone());
 
     // Start the durable job queue worker pool (P02.S03), with the sweeper of
-    // the jobs of dead workers (P02.S06).
+    // the jobs of dead workers (P02.S06) and of the dumps the ended imports
+    // left under the data directory (P07.S09).
     let workers = oxploy_jobs::worker::WorkerPool::spawn(
         &db,
         docker.clone(),
         oxploy_jobs::worker::DEFAULT_WORKER_COUNT,
+        &args.data_dir,
     );
 
     // Start the cron scheduler (loads enabled schedules from DB)

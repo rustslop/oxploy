@@ -215,6 +215,10 @@ pub async fn cancel(
         return Ok(None);
     };
     let Cancelled { cancelled, stopping } = queue::cancel_jobs(db, vec![job]).await?;
+    // The dump an import staged goes with it: nothing reads it once the job is cancelled.
+    for row in &cancelled {
+        crate::db_import::discard_staged(row).await;
+    }
     let moved = cancelled.into_iter().chain(stopping).next();
     Ok(Some(match moved {
         Some(row) if row.status == JobStatus::Cancelled => {

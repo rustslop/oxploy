@@ -105,9 +105,9 @@ pub(crate) fn check_identifier(field: &str, name: &str) -> Result<(), ApiError> 
     ))
 }
 
-/// `text` as a string literal of the server. PostgreSQL reads a backslash as it is; MySQL and
-/// MariaDB read it as the start of an escape, so it is doubled for them.
-fn literal(family: Family, text: &str) -> String {
+/// `text` as a string literal of the server, quotes included. PostgreSQL reads a backslash as it
+/// is; MySQL and MariaDB read it as the start of an escape, so it is doubled for them.
+pub(super) fn literal(family: Family, text: &str) -> String {
     let text = match family {
         Family::Postgres => text.to_owned(),
         Family::Sql => text.replace('\\', "\\\\"),

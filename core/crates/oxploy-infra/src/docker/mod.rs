@@ -1,6 +1,7 @@
 //! Docker module.
 
 pub mod client;
+pub mod recreate;
 pub mod registry_auth;
 
 pub use client::{

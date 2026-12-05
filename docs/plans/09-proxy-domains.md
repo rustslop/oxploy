@@ -22,9 +22,9 @@
 | PRX-008 | IP allow-list and rate-limit middleware | D | ✅ | `core/crates/oxploy-api/src/routers/proxy_sync.rs:457` | — |
 | PRX-009 | Caddy on the deploy path | C | 🟡 | Implemented in the commit of P09.S01 on 2026-12-05: `ReverseProxy::render_app_routes` (`core/crates/oxploy-proxy/src/lib.rs`) turns the proxy-neutral `ProxyAppRoutes` into files, which `core/crates/oxploy-jobs/src/proxy_routes.rs` writes through the `ServerContext` of the application's server on the deploy, on every domain, redirect and basic-auth change and on a change of proxy, so Traefik (`oxploy-traefik/src/routes.rs`) and Caddy (`oxploy-caddy/src/routes.rs`, one label-free Caddyfile per application with a site block per host and scheme, `handle` per path, `uri strip_prefix`, `rewrite` for the internal path, `basic_auth` with bcrypt hashes and `redir` per redirect, then `caddy reload` over the admin API on the container's loopback) take one path. A proxy is chosen per server (`proxy_type` on `server`, on the local host's settings row or `OXPLOY_PROXY`), `POST /servers/{id}/proxy` needs `confirm`, stores the choice and rewrites the routes of every application there, and the feature-support table (`ProxyCapabilities`) makes `require_supported` answer 422 before a row with an option the proxy cannot honour is written. Not yet verified: that is the final pass (D-21): no Caddy container has read a rendered file. | P09.S01 |
 | PRX-010 | No proxy: bring your own | C | 🟡 | Implemented in the commit of P09.S01 on 2026-12-05: `ProxyType::None` and `NoProxy` (`core/crates/oxploy-proxy/src/lib.rs`) render no file, name none to remove and reload nothing, `oxploy setup --proxy none` starts no proxy container and stops one of ours that runs, and the rows of a domain, redirect or basic auth are stored as they are on any server. `GET /servers/{id}/proxy` answers the proxy, its feature-support table and, for `none`, the `warning` the admin's proxy page shows (`Traefik.svelte`, the local host only). Not yet verified: that is the final pass (D-21). | P09.S01 |
-| PRX-011 | Traefik version check and upgrade | DC | ❌ | Dokploy `updateTraefik`, Coolify `CheckTraefikVersionJob` | P09.S02 |
-| PRX-012 | Traefik overview | D | ❌ | Dokploy `getTraefikOverview` | P09.S02 |
-| PRX-013 | Panel port toggle | D | ❌ | Dokploy `togglePanelPort`, added 2026-11 | P09.S02 |
+| PRX-011 | Traefik version check and upgrade | DC | 🟡 | Implemented in the commit of P09.S02 on 2026-12-05: `GET /servers/{id}/proxy/version` reports the image, the version `traefik version` prints and where it stands against the recommended one (`TRAEFIK_VERSION`, else the latest GitHub release, read once a day), and `POST /servers/{id}/proxy/upgrade` queues a `proxy_upgrade` job that pulls the image and swaps the container for one made from it, keeping the old one aside until the new one has run 10 seconds without a restart and its API has answered, and starting the old one again otherwise (`oxploy-jobs/src/proxy_ops.rs`, `oxploy-infra/src/docker/recreate.rs`). A daily check (`spawn_version_check`) raises the `proxy_outdated` event once per running and recommended version pair. Not yet verified: that is the final pass (D-21). | P09.S02 |
+| PRX-012 | Traefik overview | D | 🟡 | Implemented in the commit of P09.S02 on 2026-12-05: `GET /servers/{id}/proxy/overview` reads `/api/overview`, `/api/http/routers` and `/api/http/services` inside the proxy container (`wget` on its loopback, port 8080) and returns the summary with every HTTP router and service, which the proxy page lists in one table. Not yet verified: that is the final pass (D-21). | P09.S02 |
+| PRX-013 | Panel port toggle | D | 🟡 | Implemented in the commit of P09.S02 on 2026-12-05: `GET` and `POST /settings/panel-port` publish or close the panel's host port through a one-off container of the panel's own image running `oxploy panel-port`, which makes the panel's container again with the new ports and puts the previous one back when the new one does not come up. Closing is refused with `422` unless the request's `Host` is the saved panel domain on a port other than the published one. Not yet verified: that is the final pass (D-21). | P09.S02 |
 | PRX-014 | Force HTTPS per app | C | 🟡 | Global redirect only; Coolify `is_force_https_enabled` | P09.S03 |
 | PRX-015 | www and non-www redirect | C | ❌ | Coolify `RedirectTypes` | P09.S03 |
 | PRX-016 | Gzip toggle | C | ❌ | Coolify `is_gzip_enabled` | P09.S03 |
@@ -37,6 +37,7 @@
 | PRX-023 | Name the certificate of a domain, for Caddy | C | ❌ | A domain on Traefik takes the uploaded certificate whose names match its host by SNI; Caddy's `tls` names files per site, and `domain` has no column for a certificate, so `certificate_type=custom` answers 422 on a Caddy server (`ProxyCapabilities::CADDY`) | P09.S13 |
 | PRX-024 | Standalone runtime through the chosen proxy | O | ❌ | An application on the Standalone runtime is routed by Traefik Docker labels (`build_standalone_traefik_labels` in `core/crates/oxploy-jobs/src/deploy.rs`), so it gets no route on a Caddy or `none` server | P09.S13 |
 | PRX-025 | Replace the proxy container on a remote server | O | ❌ | `POST /servers/{id}/proxy` replaces the container on the local host only (`replace_local_proxy_container` in `core/crates/oxploy-api/src/routers/proxy_sync.rs`); on a remote server it rewrites the routes and says in `note` that the container is not replaced | P09.S13 |
+| PRX-026 | The Traefik settings routes name the container Oxploy creates | O | ❌ | `reload_traefik`, `toggle_dashboard`, `have_traefik_dashboard_port_enabled` and `get_traefik_ports` restart or inspect a container named `traefik` (`core/crates/oxploy-api/src/routers/settings.rs:351`, `:421`, `:737`, `:1174`), and `oxploy setup` creates `oxploy-traefik` (`oxploy_traefik::TRAEFIK_CONTAINER_NAME`), so the restart fails and both reads answer the default | P09.S14 |
 
 ### Domains and certificates
 
@@ -96,6 +97,7 @@
 - **Acceptance:** An upgrade to a bad tag reverts and traffic continues. The panel-port toggle refuses without a working domain.
 - **Verify:** `just e2e proxy_ops`
 - **Size:** M
+- **Implemented:** 2026-12-05. Verification is deferred to the final pass (D-21). The `proxy_ops` scenario the Verify line names is not in the E2E runner yet, and nothing has run against a real Traefik: check first that its image has `wget`, since the overview and the health check after an upgrade run it inside the container, then that an upgrade to a tag that starts and does not answer is reverted with traffic continuing, and that a request on the panel's own port cannot close it.
 
 ### P09.S03 — Per-app routing options
 - **Features:** PRX-014, PRX-015, PRX-016, PRX-022
@@ -189,3 +191,11 @@
 - **Acceptance:** A domain with an uploaded certificate answers with it on Caddy. A standalone application answers through Caddy after a deploy. A remote server switched to Caddy routes through a Caddy container.
 - **Verify:** `OXPLOY_E2E_PROXY=caddy just e2e domain_certificate`
 - **Size:** M
+
+### P09.S14 — The Traefik settings routes name the container Oxploy creates
+- **Features:** PRX-026
+- **Depends on:** P09.S01
+- **Do:** Make `reload-traefik`, `toggle-dashboard`, `traefik-dashboard-port` and `traefik-ports` act on `oxploy-traefik`, the container `oxploy setup` creates, as `read_traefik_env` and `write_traefik_env` already do.
+- **Acceptance:** `POST /settings/reload-traefik` restarts `oxploy-traefik`, and the ports and the dashboard port are read from it.
+- **Verify:** `just e2e proxy_container_name`
+- **Size:** S

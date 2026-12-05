@@ -258,6 +258,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     // The periodic image update check (APP-020, P05.S11): every five minutes,
     // the same check `POST /applications/image-update/run` starts now.
     oxploy_api::routers::image_update::spawn_poller(state.clone());
+    oxploy_api::routers::proxy_ops::spawn_version_check(state.clone());
 
     let app = oxploy_api::app(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
 

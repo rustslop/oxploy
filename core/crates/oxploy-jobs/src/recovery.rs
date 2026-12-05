@@ -115,6 +115,10 @@ enum Released {
 }
 
 /// Can a job of this kind run again after its worker died?
+///
+/// An upgrade of the proxy image can: it first brings back the container a
+/// run that did not finish left aside, so the proxy is never left without
+/// its container.
 #[must_use]
 pub const fn runs_again(kind: JobKind) -> bool {
     matches!(
@@ -124,6 +128,7 @@ pub const fn runs_again(kind: JobKind) -> bool {
             | JobKind::DatabaseDeploy
             | JobKind::Cleanup
             | JobKind::Build
+            | JobKind::ProxyUpgrade
     )
 }
 
@@ -895,7 +900,8 @@ fn failure_notice(failed: &job::Model) -> Option<(NotificationEvent, Notificatio
         | JobKind::Cleanup
         | JobKind::ResourceTransfer
         | JobKind::Build
-        | JobKind::DatabaseImport => {
+        | JobKind::DatabaseImport
+        | JobKind::ProxyUpgrade => {
             return None;
         }
     };

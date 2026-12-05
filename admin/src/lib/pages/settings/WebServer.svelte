@@ -116,6 +116,20 @@
 		},
 	);
 
+	// The host port the panel is published on (PRX-013). Closing it is refused
+	// unless this session came in through the panel's domain; the 422 says so.
+	const panelPort = useQuery(() => serverSettingsApi.getPanelPort());
+	const panelPortMut = useMutation(
+		(enabled: boolean) => serverSettingsApi.setPanelPort(enabled),
+		{
+			onSuccess: (res) => {
+				showToast(true, res.message);
+				panelPort.refetch();
+			},
+			onError: (err) => showToast(false, `Failed: ${err}`),
+		},
+	);
+
 	const manualBackupMut = useMutation(
 		(id: string) => backupApi.manualWebserver(id),
 		{
@@ -262,6 +276,32 @@
 							<span class="text-sm">Docker Cleanup Schedule</span>
 							<span class="text-sm text-muted-foreground">{settings.data.enable_docker_cleanup ? "Enabled" : "Disabled"}</span>
 						</div>
+						<div class="flex items-center justify-between py-2">
+							<span class="text-sm">Panel port</span>
+							<button
+								type="button"
+								role="switch"
+								aria-checked={panelPort.data?.enabled ?? false}
+								aria-label="Toggle the panel port"
+								class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors {(panelPort.data?.enabled ?? false) ? 'bg-primary' : 'bg-input'}"
+								disabled={panelPortMut.isPending || !panelPort.data}
+								onclick={() => panelPortMut.mutate(!(panelPort.data?.enabled ?? false))}
+							>
+								<span class="pointer-events-none block size-4 rounded-full bg-background shadow-lg ring-0 transition-transform {(panelPort.data?.enabled ?? false) ? 'translate-x-4' : 'translate-x-0'}"></span>
+							</button>
+						</div>
+						<p class="text-xs text-muted-foreground">
+							{#if panelPort.data?.enabled}
+								Published on port {panelPort.data.port}. Close it only from the panel's domain{panelPort.data.panel_host ? ` (${panelPort.data.panel_host})` : ""}: the panel restarts without it.
+							{:else if panelPort.data}
+								Closed. Opening it publishes the panel again on port {panelPort.data.reopen_port}.
+							{:else if panelPort.data === undefined}
+								Reading the panel's container…
+							{/if}
+						</p>
+						{#if panelPort.data?.error}
+							<p class="text-xs text-destructive">{panelPort.data.error}</p>
+						{/if}
 					</div>
 
 					<!-- Web-server backup/restore (plan task 9) -->

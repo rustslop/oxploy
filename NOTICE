@@ -61,3 +61,22 @@ and crates/temps-presets/src/compose_security.rs), Copyright Temps
 Contributors, licensed under the MIT or the Apache License, Version 2.0: the
 checks of a privileged container, of host networking and of a bind mount. No
 code was taken; the checks were written for Oxploy.
+
+The operations on the proxy container (core/crates/oxploy-traefik/src/version.rs,
+core/crates/oxploy-api/src/routers/proxy_ops.rs and
+core/crates/oxploy-cli/src/panel_port.rs) follow the behaviour of Dokploy
+(https://github.com/Dokploy/dokploy, apps/dokploy/server/api/routers/settings.ts
+and packages/server/src/services/settings.ts: the version statuses of
+`getTraefikOverview`, the update of Traefik, and the guard of `togglePanelPort`
+by the host a request came in through), Copyright Dokploy Technology, Inc.,
+licensed under the Apache License, Version 2.0. `split_image`, which splits an
+image reference into its repository and its tag, is a translation of
+`splitImageReference`; the rest was read and rebuilt.
+
+The daily check that tells the channels of an outdated Traefik, once for a
+pair of the running and the recommended version, follows the behaviour of
+Coolify (https://github.com/coollabsio/coolify,
+app/Jobs/CheckTraefikVersionJob.php and
+app/Jobs/CheckTraefikVersionForServerJob.php), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0. No code was taken; the
+behaviour was read and rebuilt.

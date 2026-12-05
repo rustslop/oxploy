@@ -29,6 +29,10 @@ pub struct Model {
     /// A newer image exists for an application that checks for one (APP-020,
     /// NTF-027). Off until a channel turns it on.
     pub image_update_available: bool,
+    /// The proxy of a server runs an older version than the recommended one
+    /// (PRX-011). Off until a channel turns it on.
+    #[sea_orm(column_name = "proxyOutdated")]
+    pub proxy_outdated: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

@@ -45,6 +45,7 @@ pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool 
         NotificationEvent::ContainerStatusChanged => n.container_status_changed,
         NotificationEvent::RestartLimitReached => n.restart_limit_reached,
         NotificationEvent::ImageUpdateAvailable => n.image_update_available,
+        NotificationEvent::ProxyOutdated => n.proxy_outdated,
     }
 }
 
@@ -378,6 +379,31 @@ pub fn image_update_message(
     .field("digest", digest.to_owned())
 }
 
+/// Proxy outdated message (PRX-011): the proxy of `server` runs `current`,
+/// and `recommended` is the version to upgrade to. `server` is the name of
+/// the local host when it is empty.
+#[must_use]
+pub fn proxy_outdated_message(
+    server: &str,
+    current: &str,
+    recommended: &str,
+) -> NotificationMessage {
+    NotificationMessage::new(
+        "Proxy Outdated",
+        format!(
+            "The proxy on {} runs Traefik {} and {} is recommended. Upgrade it from the server's proxy page.",
+            if server.is_empty() { "this server" } else { server },
+            current,
+            recommended
+        ),
+    )
+    .severity(Severity::Warn)
+    .field("server", server.to_owned())
+    .field("event", NotificationEvent::ProxyOutdated.as_str().to_owned())
+    .field("current", current.to_owned())
+    .field("recommended", recommended.to_owned())
+}
+
 /// Database backup completion message (`database-backup.ts`).
 #[must_use]
 pub fn database_backup_message(
@@ -473,6 +499,7 @@ mod tests {
             container_status_changed: false,
             restart_limit_reached: false,
             image_update_available: false,
+            proxy_outdated: false,
             notification_type: enums::NotificationType::Slack,
             created_at: String::new(),
             updated_at: String::new(),

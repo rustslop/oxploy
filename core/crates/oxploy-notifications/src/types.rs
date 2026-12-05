@@ -89,6 +89,9 @@ pub enum NotificationEvent {
     /// A newer image exists for an application that checks for one (NTF-027,
     /// emitted by the image update check, P05.S11).
     ImageUpdateAvailable,
+    /// The proxy of a server runs an older version than the recommended one
+    /// (PRX-011, emitted by the daily proxy version check).
+    ProxyOutdated,
 }
 
 impl NotificationEvent {
@@ -107,6 +110,7 @@ impl NotificationEvent {
             Self::ContainerStatusChanged => "Status Changed",
             Self::RestartLimitReached => "Restart Limit",
             Self::ImageUpdateAvailable => "Image Update",
+            Self::ProxyOutdated => "Proxy Outdated",
         }
     }
 
@@ -125,6 +129,7 @@ impl NotificationEvent {
             Self::ContainerStatusChanged => "container_status_changed",
             Self::RestartLimitReached => "restart_limit_reached",
             Self::ImageUpdateAvailable => "image_update_available",
+            Self::ProxyOutdated => "proxy_outdated",
         }
     }
 }

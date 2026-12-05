@@ -13,6 +13,7 @@ pub mod middleware;
 pub mod reader;
 pub mod routes;
 pub mod setup;
+pub mod version;
 pub mod writer;
 
 // Re-export core domain types for convenience

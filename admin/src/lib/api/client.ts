@@ -2107,6 +2107,55 @@ export const securityApi = {
 
 // ── Server Settings ───────────────────────────────────────────────────
 
+// ── Proxy operations (P09.S02) ────────────────────────────────────────
+
+/** What version the proxy of a server runs (`GET /servers/{id}/proxy/version`). */
+export interface ProxyVersion {
+	container: { name: string; state: string; started_at: string | null; restart_count: number } | null;
+	image: string | null;
+	current_version: string | null;
+	recommended_version: string | null;
+	// `not_found`, `custom`, `unknown`, `outdated`, `up_to_date` or `newer`.
+	version_status: string;
+	error: string | null;
+}
+
+/** The routers and services the proxy holds (`GET /servers/{id}/proxy/overview`). */
+export interface ProxyOverview {
+	container: { name: string; state: string; started_at: string | null; restart_count: number };
+	image: string | null;
+	version: string | null;
+	summary: Record<string, number>;
+	routers: {
+		name: string;
+		rule: string;
+		entry_points: string[];
+		service: string | null;
+		middlewares: string[];
+		provider: string | null;
+		status: string;
+	}[];
+	services: {
+		name: string;
+		kind: string | null;
+		status: string;
+		used_by: string[];
+		servers: number;
+	}[];
+}
+
+/** Whether the panel's port is published (`GET /settings/panel-port`). */
+export interface PanelPort {
+	enabled: boolean;
+	port: number | null;
+	container_port: number;
+	panel_host: string | null;
+	accessed_via_panel_host: boolean;
+	reopen_port: number;
+	recovery_command: string | null;
+	error: string | null;
+}
+
 /** Mirrors the backend SettingsResponse (GET/PATCH /settings). */
 export interface ServerSettings {
 	server_ip: string | null;
@@ -2145,6 +2194,42 @@ export const serverSettingsApi = {
 	// warning, since nothing on this page is read by a proxy of ours then.
 	getLocalProxy: () =>
 		apiFetch<{ proxy_type: string; warning: string | null }>("/servers/local/proxy"),
+
+	// Proxy operations (P09.S02). The upgrade is a queued job: the response
+	// names it, and the task history says how it ended.
+	getProxyVersion: (serverId = "local") =>
+		apiFetch<ProxyVersion>(`/servers/${encodeURIComponent(serverId)}/proxy/version`),
+
+	upgradeProxy: (serverId: string, body: { version?: string; confirm: boolean }) =>
+		apiFetch<{ job_id: string; status: string; version: string }>(
+			`/servers/${encodeURIComponent(serverId)}/proxy/upgrade`,
+			{
+				method: "POST",
+				body: JSON.stringify(body),
+			},
+		),
+
+	getProxyOverview: (serverId = "local") =>
+		apiFetch<ProxyOverview>(`/servers/${encodeURIComponent(serverId)}/proxy/overview`),
+
+	// Run the daily check of the proxy versions now.
+	checkProxyVersions: () =>
+		apiFetch<{ checked: number; outdated: number }>("/settings/proxy-version/check", {
+			method: "POST",
+		}),
+
+	getPanelPort: () => apiFetch<PanelPort>("/settings/panel-port"),
+
+	// Closing the port is refused unless the request came in through the
+	// panel's domain: the 422 says so, and the switch shows it.
+	setPanelPort: (enabled: boolean) =>
+		apiFetch<{ enabled: boolean; port: number | null; changed: boolean; message: string }>(
+			"/settings/panel-port",
+			{
+				method: "POST",
+				body: JSON.stringify({ enabled }),
+			},
+		),
 
 	// ── batch C (round 32) ────────────────────────────────────────────────
 	// Web-domain panel (task 9): PATCH /settings accepts host/https/

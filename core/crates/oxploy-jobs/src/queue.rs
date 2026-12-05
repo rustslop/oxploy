@@ -213,6 +213,9 @@ fn target_of(kind: JobKind, payload: &serde_json::Value) -> Option<String> {
             named(head, app_name.or_else(|| text(payload, "transfer_id")))
         }
         JobKind::Build => named("build", text(payload, "build_name")),
+        JobKind::ProxyUpgrade => {
+            Some(format!("proxy:v{}", text(payload, "version").unwrap_or_default()))
+        }
     }
 }
 

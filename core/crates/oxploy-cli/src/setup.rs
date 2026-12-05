@@ -312,7 +312,8 @@ fn container_spec_for(
 ) -> Option<oxploy_proxy::ProxyContainerSpec> {
     match proxy_type {
         ProxyType::Traefik => {
-            let traefik = TraefikProxy { image: traefik_image() };
+            // An upgrade of the proxy recorded its image there: the container is made from it again.
+            let traefik = TraefikProxy { image: oxploy_traefik::version::proxy_image(config_dir) };
             Some(traefik.container_spec_with_env(config_dir, "oxploy-network", dns_env.clone()))
         }
         ProxyType::Caddy => Some(proxy.container_spec(config_dir, "oxploy-network")),

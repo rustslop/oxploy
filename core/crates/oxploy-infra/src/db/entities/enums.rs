@@ -418,6 +418,10 @@ pub enum JobKind {
     /// A dump imported into a database: `oxploy_jobs::job::DatabaseImportJob`.
     #[sea_orm(string_value = "database_import")]
     DatabaseImport,
+    /// A controlled upgrade of the proxy image of a server:
+    /// `oxploy_jobs::proxy_ops::ProxyUpgradeJob` (PRX-011).
+    #[sea_orm(string_value = "proxy_upgrade")]
+    ProxyUpgrade,
 }
 
 impl JobKind {
@@ -436,6 +440,7 @@ impl JobKind {
             Self::ResourceTransfer => "resource_transfer",
             Self::Build => "build",
             Self::DatabaseImport => "database_import",
+            Self::ProxyUpgrade => "proxy_upgrade",
         }
     }
 }

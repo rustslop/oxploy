@@ -874,6 +874,14 @@ pub(crate) fn persisted_proxy_ports(data_dir: &str) -> Option<(u16, u16)> {
     Some((http?, https?))
 }
 
+/// The image the proxy container of this host is made from again: the one an
+/// upgrade recorded, else the one `TRAEFIK_VERSION` pins, as `oxploy setup`
+/// reads it, else the default
+/// (`oxploy_traefik::version::proxy_image`).
+pub(crate) fn persisted_proxy_image(data_dir: &str) -> String {
+    oxploy_traefik::version::proxy_image(&std::path::Path::new(data_dir).join("traefik"))
+}
+
 /// Recreate the `oxploy-traefik` container with the given process env.
 ///
 /// The config directory is bind-mounted, so recreation preserves all
@@ -884,7 +892,8 @@ pub(crate) async fn recreate_traefik_container(
     state: &AppState,
     extra_env: HashMap<String, String>,
 ) -> Result<(), ApiError> {
-    let proxy = oxploy_traefik::TraefikProxy::default();
+    let proxy =
+        oxploy_traefik::TraefikProxy { image: persisted_proxy_image(&state.config.data_dir) };
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     // Host-side entry ports from the persisted ports file (DIV-22) — the
     // container-internal entryPoints stay :80/:443, only bindings move.

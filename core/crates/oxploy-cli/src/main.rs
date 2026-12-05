@@ -8,6 +8,7 @@ use oxploy_api::state::AppConfig;
 
 mod config_reference;
 mod migrate_secret;
+mod panel_port;
 mod serve;
 mod setup;
 
@@ -139,6 +140,9 @@ enum Commands {
     },
     /// Generate and print the OpenAPI JSON spec to stdout.
     Openapi,
+    /// Make a container again as it is, with one host port published or no
+    /// longer published (the port of the panel, PRX-013).
+    PanelPort(panel_port::PanelPortArgs),
     /// Run health checks against the Oxploy infrastructure.
     Doctor {
         /// Data directory for Oxploy state.
@@ -167,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.command {
         Commands::Serve(args) => serve::run(args).await,
+        Commands::PanelPort(args) => Box::pin(panel_port::run(args)).await,
         Commands::Migrate { database_url } => {
             use oxploy_infra::db::migrations::MigratorTrait;
             use sea_orm::Database;

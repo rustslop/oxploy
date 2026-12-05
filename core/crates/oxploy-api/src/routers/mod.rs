@@ -51,6 +51,7 @@ pub mod port;
 pub mod preset;
 pub mod preview_deployment;
 pub mod project;
+pub mod proxy_ops;
 pub mod proxy_sync;
 pub mod redirects;
 pub mod registry;
@@ -345,6 +346,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route(
             "/servers/{id}/proxy",
             get(server::get_server_proxy).post(server::switch_server_proxy),
+        )
+        .route("/servers/{id}/proxy/version", get(proxy_ops::get_server_proxy_version))
+        .route("/servers/{id}/proxy/upgrade", post(proxy_ops::upgrade_server_proxy))
+        .route("/servers/{id}/proxy/overview", get(proxy_ops::get_server_proxy_overview))
+        .route(
+            "/settings/panel-port",
+            get(proxy_ops::get_panel_port).post(proxy_ops::set_panel_port),
         )
         .route("/servers/{id}/prerequisites", get(server::check_server_prerequisites))
         .route("/servers/{id}/sysbox/status", get(server::sysbox_status))
@@ -820,6 +828,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(settings::get_traefik_ports).post(settings::update_traefik_ports),
         )
         .route("/settings/version", get(settings::get_oxploy_version))
+        .route("/settings/proxy-version/check", post(proxy_ops::check_proxy_versions))
         .route("/settings/update-data", post(settings::get_update_data))
         .route("/settings/update-server", post(settings::update_server))
         // J-37 probe exemption (reasoned): GET-only, performs a single DB

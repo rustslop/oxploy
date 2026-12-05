@@ -615,11 +615,15 @@ async fn lock_host(txn: &DatabaseTransaction, host: &str) -> Result<(), DbErr> {
 
 /// The server a domain is deployed on, and the organization its DNS
 /// providers belong to. The local host belongs to none, so every provider may
-/// serve a domain deployed on it.
+/// serve a domain deployed on it. The panel's own domain (DOM-017) is the
+/// local host's own, and belongs to no organization either.
 async fn domain_scope(
     db: &sea_orm::DatabaseConnection,
-    domain: &domain::Model,
+    domain: Option<&domain::Model>,
 ) -> Result<(Option<String>, Option<String>), DbErr> {
+    let Some(domain) = domain else {
+        return Ok((None, None));
+    };
     let server_id =
         domain_server(db, domain.application_id.as_deref(), domain.compose_id.as_deref()).await?;
     let organization_id = match &server_id {
@@ -736,7 +740,7 @@ async fn forget(txn: &DatabaseTransaction, row: &managed_dns_record::Model) -> R
 #[allow(clippy::too_many_lines)]
 async fn ensure_inner(
     state: &AppState,
-    domain: &domain::Model,
+    domain: Option<&domain::Model>,
     host: &str,
 ) -> Result<Option<ManagedDns>, ApiError> {
     if !is_manageable(host) {
@@ -830,7 +834,10 @@ async fn ensure_inner(
                     .await?
                 }
             };
-            reference(&txn, &row.record_id, &domain.domain_id).await?;
+            // The panel has no domain row to link; a domain has one.
+            if let Some(domain) = domain {
+                reference(&txn, &row.record_id, &domain.domain_id).await?;
+            }
             let (status, message) = if known {
                 (
                     ManagedDnsStatus::Referenced,
@@ -871,7 +878,9 @@ async fn ensure_inner(
             }
             .insert(&txn)
             .await?;
-            reference(&txn, &record_id, &domain.domain_id).await?;
+            if let Some(domain) = domain {
+                reference(&txn, &record_id, &domain.domain_id).await?;
+            }
             at.result(
                 host,
                 ManagedDnsStatus::Created,
@@ -909,7 +918,7 @@ pub(crate) async fn ensure_domain_record(
     domain: &domain::Model,
 ) -> Option<ManagedDns> {
     let host = normalize_host(&domain.host);
-    match ensure_inner(state, domain, &host).await {
+    match ensure_inner(state, Some(domain), &host).await {
         Ok(Some(result)) => Some(result),
         Ok(None) => None,
         Err(error) => {
@@ -919,6 +928,28 @@ pub(crate) async fn ensure_domain_record(
                 error = ?error,
                 "the DNS record of a saved domain could not be made"
             );
+            let mut result = ManagedDns::skipped(
+                &host,
+                "the DNS provider could not be reached or refused; no record was made",
+            );
+            result.status = ManagedDnsStatus::Failed;
+            Some(result)
+        }
+    }
+}
+
+/// After the panel's domain was moved: make the record for its new host, use
+/// one that already points at the server, or report why neither happened
+/// (DOM-017). The record is tracked as one of a saved domain; it has no
+/// domain row to link, so it goes when the host is removed from the panel's
+/// addresses and no domain uses it (`release_domain_record` with no domain).
+pub(crate) async fn ensure_panel_record(state: &AppState, host: &str) -> Option<ManagedDns> {
+    let host = normalize_host(host);
+    match ensure_inner(state, None, &host).await {
+        Ok(Some(result)) => Some(result),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(host, error = ?error, "the DNS record of the panel's domain could not be made");
             let mut result = ManagedDns::skipped(
                 &host,
                 "the DNS provider could not be reached or refused; no record was made",
@@ -1262,7 +1293,7 @@ pub async fn domain_connect_url(
     if !is_manageable(&host) {
         return Ok(Json(unavailable(format!("{host} is not a host a DNS record can be made for"))));
     }
-    let (server_id, organization_id) = domain_scope(&state.db, &domain).await?;
+    let (server_id, organization_id) = domain_scope(&state.db, Some(&domain)).await?;
     let zones = covering_zones(&state.db, organization_id.as_deref(), &host).await?;
     let known_zone = zones.first().map(|(zone, _)| zone.name.as_str());
     let Some((zone, prefix)) = split_host(&host, known_zone) else {

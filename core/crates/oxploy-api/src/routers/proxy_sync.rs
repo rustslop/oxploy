@@ -1207,6 +1207,7 @@ mod tests {
             middlewares: None,
             enabled: true,
             forward_auth_enabled: false,
+            is_primary: false,
         }
     }
 

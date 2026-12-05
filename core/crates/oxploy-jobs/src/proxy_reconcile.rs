@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, instrument, warn};
 
 use crate::proxy_routes::{
-    application_routes, default_wildcard_for_server, forward_auth_routes, preview_routes, proxy_of,
-    proxy_type_for_server, reload, write_route_files,
+    application_routes, default_wildcard_for_server, forward_auth_routes, panel_addresses,
+    preview_routes, proxy_of, proxy_type_for_server, reload, write_panel_routes, write_route_files,
 };
 use crate::queue::{Actor, NewJob, QueueError};
 use crate::{JobError, JobResult};
@@ -71,8 +71,8 @@ pub struct ProxyReconcileResult {
     pub proxy_type: String,
     /// `swarm` or `standalone`.
     pub runtime_target: String,
-    /// Every application, every running preview and the auth service, and
-    /// what became of its routes.
+    /// Every application, every running preview, the auth service and, on the
+    /// local host, the panel, and what became of its routes.
     pub routes: Vec<ReconciledRoutes>,
     /// How many had their files written.
     pub written: usize,
@@ -313,6 +313,26 @@ async fn reconcile(
             .await
             .map_err(|e| e.to_string());
         record(&mut result, "forward-auth".to_owned(), outcome);
+    }
+
+    // The panel itself is routed through the proxy of the local host
+    // (DOM-015): a fresh one at its nip.io name.
+    if is_local_server_id(server_id) {
+        match panel_addresses(db).await.map(|(addresses, _)| addresses) {
+            Ok(addresses) if addresses.is_empty() => skip(
+                &mut result,
+                "panel".to_owned(),
+                "the panel has no domain and the server no IPv4 address to make its nip.io name of",
+            ),
+            Ok(_) => {
+                let outcome = write_panel_routes(db, ctx, &job.data_dir)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string());
+                record(&mut result, "panel".to_owned(), outcome);
+            }
+            Err(e) => record(&mut result, "panel".to_owned(), Err(e.to_string())),
+        }
     }
 
     if result.written > 0

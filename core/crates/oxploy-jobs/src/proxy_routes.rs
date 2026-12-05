@@ -18,9 +18,10 @@ use oxploy_infra::db::services::core::find_web_server_settings;
 use oxploy_infra::error::InfraError;
 use oxploy_infra::server::{ServerContext, is_local_server_id};
 use oxploy_proxy::{
-    FORWARD_AUTH_CONTAINER, FORWARD_AUTH_PORT, NoProxy, ProxyAppOptions, ProxyAppRoutes,
-    ProxyAuthUser, ProxyCertificate, ProxyDisabledHost, ProxyError, ProxyForwardAuth,
-    ProxyRedirect, ProxyRoute, ProxyType, ProxyWwwRedirect, ReverseProxy,
+    FORWARD_AUTH_CONTAINER, FORWARD_AUTH_PORT, NoProxy, PANEL_PORT, PANEL_UPSTREAM,
+    ProxyAppOptions, ProxyAppRoutes, ProxyAuthUser, ProxyCertificate, ProxyDisabledHost,
+    ProxyError, ProxyForwardAuth, ProxyRedirect, ProxyRoute, ProxyType, ProxyWwwRedirect,
+    ReverseProxy,
 };
 use oxploy_traefik::TraefikProxy;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
@@ -185,6 +186,7 @@ pub fn routes_from_rows(
                 custom_cert_resolver: d.custom_cert_resolver.clone(),
                 extra_middlewares: parse_middleware_names(d.middlewares.as_ref()),
                 forward_auth: d.forward_auth_enabled,
+                primary: d.is_primary,
             })
             .collect(),
         disabled_hosts: domains
@@ -273,6 +275,7 @@ pub fn forward_auth_routes(settings: &forward_auth_settings::Model) -> ProxyAppR
             custom_cert_resolver: settings.custom_cert_resolver.clone(),
             extra_middlewares: Vec::new(),
             forward_auth: false,
+            primary: false,
         }],
         disabled_hosts: Vec::new(),
         redirects: Vec::new(),
@@ -481,6 +484,7 @@ pub fn preview_routes(
             custom_cert_resolver: None,
             extra_middlewares: Vec::new(),
             forward_auth: false,
+            primary: false,
         }],
         disabled_hosts: Vec::new(),
         redirects: Vec::new(),
@@ -488,4 +492,149 @@ pub fn preview_routes(
         options: ProxyAppOptions::default(),
         forward_auth: None,
     }
+}
+
+// ---------------------------------------------------------------------------
+// The panel's own routes (DOM-015, DOM-017)
+// ---------------------------------------------------------------------------
+
+/// The routes of the panel: one per address it answers at, over HTTPS or
+/// none of them (DOM-015, DOM-017). An HTTPS address is served a Let's
+/// Encrypt certificate.
+#[must_use]
+pub fn panel_routes(addresses: &[String], https: bool) -> ProxyAppRoutes {
+    ProxyAppRoutes {
+        app_name: PANEL_UPSTREAM.to_owned(),
+        upstream: PANEL_UPSTREAM.to_owned(),
+        base_port: PANEL_PORT,
+        routes: addresses
+            .iter()
+            .map(|host| ProxyRoute {
+                host: host.clone(),
+                https,
+                path: None,
+                strip_path: false,
+                internal_path: None,
+                service: None,
+                port: PANEL_PORT,
+                custom_entrypoint: None,
+                certificate: if https {
+                    ProxyCertificate::LetsEncrypt
+                } else {
+                    ProxyCertificate::None
+                },
+                custom_cert_resolver: None,
+                extra_middlewares: Vec::new(),
+                forward_auth: false,
+                primary: false,
+            })
+            .collect(),
+        disabled_hosts: Vec::new(),
+        redirects: Vec::new(),
+        basic_auth: Vec::new(),
+        options: ProxyAppOptions::default(),
+        forward_auth: None,
+    }
+}
+
+/// The addresses the proxy routes the panel of this host to, and whether
+/// they are served over HTTPS: the addresses its settings keep, else its
+/// domain, else the nip.io name of the server's address.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] when the settings cannot be read.
+pub async fn panel_addresses(db: &DatabaseConnection) -> Result<(Vec<String>, bool), ProxyError> {
+    let settings = find_web_server_settings(db, "default")
+        .await
+        .map_err(|e| ProxyError::InvalidConfig(format!("web server settings: {e}")))?;
+    let (host, server_ip, https) = settings
+        .as_ref()
+        .map_or((None, None, false), |s| (s.host.as_deref(), s.server_ip.as_deref(), s.https));
+    let stored = settings
+        .as_ref()
+        .and_then(|s| s.panel_domains.as_ref())
+        .map(|value| oxploy_domain::panel_domain::parse_stored_addresses(Some(value)));
+    Ok((oxploy_domain::panel_domain::panel_addresses(stored.as_deref(), host, server_ip), https))
+}
+
+/// Write the routes of the panel through the proxy of the local host.
+///
+/// With no address to serve it at, the file an earlier one left is removed,
+/// so nothing routes to the container of the panel.
+///
+/// # Errors
+///
+/// [`ProxyRouteError::Proxy`] when the settings cannot be read,
+/// [`ProxyRouteError::Write`] and [`ProxyRouteError::Reload`] as for
+/// [`write_routes`].
+#[instrument(skip_all)]
+pub async fn write_panel_routes(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    data_dir: &str,
+) -> Result<ProxyType, ProxyRouteError> {
+    let proxy_type = proxy_type_for_server(db, ctx.server_id()).await;
+    if proxy_type == ProxyType::None {
+        return Ok(proxy_type);
+    }
+    let proxy = proxy_of(proxy_type);
+    let (addresses, https) = panel_addresses(db).await?;
+    if addresses.is_empty() {
+        for relative in proxy.app_route_files(PANEL_UPSTREAM) {
+            let path = Path::new(data_dir).join(relative);
+            ctx.remove_file_if_exists(&path)
+                .await
+                .map_err(|source| ProxyRouteError::Write { path, source: Box::new(source) })?;
+        }
+        return Ok(proxy_type);
+    }
+    write_routes(ctx, proxy.as_ref(), &panel_routes(&addresses, https), data_dir).await?;
+    Ok(proxy_type)
+}
+
+/// The id of the container this server runs in: the hostname Docker gives a
+/// container it was told none, which is the start of its id. `None` when the
+/// hostname is something else, as a custom one is.
+#[must_use]
+pub fn own_container_id() -> Option<String> {
+    let hostname = std::fs::read_to_string("/etc/hostname")
+        .map_or_else(|_| String::new(), |file| file.trim().to_owned());
+    (hostname.len() == 12 && hostname.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hostname)
+}
+
+/// Attach the container this server runs in to the shared network as
+/// [`PANEL_UPSTREAM`], so the proxy reaches the panel (DOM-015). A container
+/// already on the network is left as it is.
+///
+/// # Errors
+///
+/// When the container cannot be read or attached. `InfraError::Docker` for a
+/// daemon that refused.
+pub async fn attach_panel_container(
+    docker: &oxploy_infra::docker::DockerClient,
+) -> Result<(), InfraError> {
+    let Some(id) = own_container_id() else {
+        return Err(InfraError::OperationFailed(
+            "the panel could not tell its own container: its hostname is not the start of a container id"
+                .to_owned(),
+        ));
+    };
+    let inspect = docker.inspect_container(&id).await?;
+    let attached = inspect
+        .network_settings
+        .as_ref()
+        .and_then(|settings| settings.networks.as_ref())
+        .is_some_and(|networks| networks.contains_key(oxploy_domain::compose::OXPLOY_NETWORK));
+    if attached {
+        return Ok(());
+    }
+    let id = inspect.id.unwrap_or(id);
+    docker
+        .connect_container_to_network(
+            oxploy_domain::compose::OXPLOY_NETWORK,
+            &id,
+            vec![PANEL_UPSTREAM.to_owned()],
+        )
+        .await
 }

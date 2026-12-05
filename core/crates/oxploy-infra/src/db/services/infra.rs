@@ -401,6 +401,7 @@ pub async fn create_domain(
         middlewares: Set(None),
         enabled: Set(true),
         forward_auth_enabled: Set(false),
+        is_primary: Set(false),
     };
     model.insert(db).await
 }
@@ -1323,6 +1324,7 @@ pub async fn create_web_server_settings(
         rollback_retention_count: Set(oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT),
         proxy_type: Set(oxploy_domain::constants::DEFAULT_PROXY_TYPE.to_owned()),
         wildcard_domain: Set(None),
+        panel_domains: Set(None),
     };
     model.insert(db).await
 }

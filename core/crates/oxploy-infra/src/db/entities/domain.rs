@@ -37,6 +37,10 @@ pub struct Model {
     /// Whether the forward-auth hook applies (upstream 0170).
     #[sea_orm(column_name = "forwardAuthEnabled")]
     pub forward_auth_enabled: bool,
+    /// Whether the domain is the primary one of its application, to which
+    /// every other domain of it sends its requests (DOM-018).
+    #[sea_orm(column_name = "isPrimary")]
+    pub is_primary: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

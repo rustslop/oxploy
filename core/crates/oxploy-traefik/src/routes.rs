@@ -47,6 +47,10 @@ use crate::{
 ///
 /// A disabled domain gets no router: nothing matches its host, and Traefik
 /// answers `404` on an address no router takes (P09.S05).
+///
+/// The primary domain (DOM-018) is routed as any other, and every other
+/// domain of the application is a router carrying only a permanent redirect
+/// to it, path and query kept.
 pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
     let app_name = app_routes.app_name.as_str();
     let mut routers: HashMap<String, TraefikRouter> = HashMap::new();
@@ -193,6 +197,26 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
                     }
                     oxploy_proxy::ProxyCertificate::None => None,
                 };
+            }
+
+            // A secondary domain only sends its requests to the primary one.
+            // The redirect answers before any service, so the router names
+            // the application's own; Traefik drops a router without one.
+            if let Some(target) = app_routes.primary_redirect(route) {
+                let name = format!("oxploy-{app_name}-primary-{i}");
+                let scheme = if route.https { "https" } else { "http" };
+                middlewares.insert(
+                    name.clone(),
+                    build_redirect_regex_middleware(
+                        &format!("^{scheme}://[^/]+(/.*)?$"),
+                        &format!("{target}${{1}}"),
+                        true,
+                    ),
+                );
+                router.service.clone_from(&traefik_service_name);
+                router.middlewares = vec![name];
+                routers.insert(router_name, router);
+                continue;
             }
 
             if route.strip_path
@@ -359,7 +383,9 @@ fn compress_middleware() -> TraefikMiddleware {
 ///
 /// A router of that host on plain HTTP is turned into the redirect, so the
 /// host is no longer served over plain HTTP at all. A route with its own
-/// entrypoint is left alone: the redirect could not say where it goes.
+/// entrypoint is left alone: the redirect could not say where it goes. Nor is
+/// the plain-HTTP router of a secondary domain, which already sends its
+/// requests to the primary domain over HTTPS (DOM-018).
 fn force_https_routers(
     app_name: &str,
     app_routes: &ProxyAppRoutes,
@@ -386,7 +412,9 @@ fn force_https_routers(
                 continue;
             }
             if let Some(router) = routers.get_mut(&router_name(j, &other.host)) {
-                router.middlewares = vec![middleware.clone()];
+                if app_routes.primary_redirect(other).is_none() {
+                    router.middlewares = vec![middleware.clone()];
+                }
                 redirected = true;
             }
         }

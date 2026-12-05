@@ -48,6 +48,7 @@ pub mod network;
 pub mod notification;
 pub mod organization;
 pub mod overview;
+pub mod panel_domain;
 pub mod patch;
 pub mod port;
 pub mod preset;
@@ -167,7 +168,9 @@ pub fn build_api_v1_no_rate_limit(state: &AppState) -> Router<AppState> {
 /// unauthenticated flood CPU. GET-only, zero privileged surface; the burst
 /// headroom keeps probe storms during rolling restarts green.
 fn build_health_routes(rate_limit: bool) -> Router<AppState> {
-    let routes = health::router();
+    // The ask endpoint of on-demand TLS (DOM-016) is public too: the proxy
+    // asks it at a handshake, with no session to offer.
+    let routes = health::router().route("/tls/ask", get(panel_domain::tls_ask));
     if !rate_limit {
         return routes;
     }
@@ -624,6 +627,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/domains/traefik-me/generate", post(domain::generate_traefik_me_domain_route))
         // Switch a domain on and off; a disabled one answers 404 (DOM-007).
         .route("/domains/{id}/toggle", post(domain::toggle_domain))
+        // The domain the others of its application send their requests to
+        // (DOM-018).
+        .route(
+            "/domains/{id}/primary",
+            post(domain::set_primary_domain).delete(domain::unset_primary_domain),
+        )
         // The Cloudflare Domain Connect URL for the record of a host (DNS-007).
         .route("/domains/{id}/domain-connect", get(managed_dns::domain_connect_url))
         .route(
@@ -822,6 +831,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/settings/save-ssh-key", post(settings::save_ssh_private_key))
         .route("/settings/clean-ssh-key", post(settings::clean_ssh_private_key))
         .route("/settings/assign-domain", post(settings::assign_domain_server))
+        // Where the panel answers: its domain, the nip.io name it is offered
+        // at without one, and the addresses it was reached at before
+        // (DOM-015, DOM-017).
+        .route(
+            "/settings/panel-domain",
+            get(panel_domain::get_panel_domain).post(panel_domain::set_panel_domain),
+        )
+        .route("/settings/panel-domain/{host}", delete(panel_domain::remove_panel_address))
         .route("/settings/server-ip", get(settings::get_server_ip).post(settings::update_server_ip))
         .route("/settings/reload-traefik", post(settings::reload_traefik))
         .route("/settings/toggle-dashboard", post(settings::toggle_dashboard))

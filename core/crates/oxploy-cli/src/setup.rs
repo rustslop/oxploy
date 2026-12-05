@@ -78,6 +78,19 @@ pub async fn run(
     // 2. Create overlay network
     create_network(&docker).await?;
 
+    // The panel's own container joins it too, under the name the proxy
+    // reaches it by, so the panel answers at its addresses through the proxy
+    // (DOM-015). Best-effort: without it the panel still answers on the port
+    // it publishes.
+    if proxy_type != ProxyType::None
+        && let Err(e) = oxploy_jobs::proxy_routes::attach_panel_container(&docker).await
+    {
+        warn!(
+            error = %e,
+            "the panel's container could not be joined to the shared network; it will not answer through the proxy"
+        );
+    }
+
     // 3. Create data directories
     let base = Path::new(data_dir);
     create_data_dirs(base)?;

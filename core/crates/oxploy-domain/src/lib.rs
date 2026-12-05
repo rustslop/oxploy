@@ -62,6 +62,7 @@ pub mod health_check;
 pub mod id;
 pub mod image_update;
 pub mod managed_dns;
+pub mod panel_domain;
 pub mod path;
 pub mod permission_resolver;
 pub mod permissions;

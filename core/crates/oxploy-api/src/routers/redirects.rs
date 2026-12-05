@@ -83,6 +83,12 @@ pub async fn create_redirect(
 ) -> Result<Json<RedirectResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    proxy_sync::require_application_supported(
+        &state.db,
+        &body.application_id,
+        &[oxploy_proxy::ProxyFeature::Redirects],
+    )
+    .await?;
     let item = oxploy_infra::db::services::infra::create_redirect(
         &state.db,
         body.regex,
@@ -122,6 +128,13 @@ pub async fn update_redirect(
     let existing = oxploy_infra::db::services::infra::find_redirect_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("redirect {id} not found")))?;
+
+    proxy_sync::require_application_supported(
+        &state.db,
+        &existing.application_id,
+        &[oxploy_proxy::ProxyFeature::Redirects],
+    )
+    .await?;
 
     let mut active: oxploy_infra::db::entities::redirect::ActiveModel = existing.into();
     if let Some(regex) = body.regex {

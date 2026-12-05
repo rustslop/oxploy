@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::ProxyType;
+
 /// Errors produced by reverse proxy operations.
 #[derive(Debug, thiserror::Error)]
 pub enum ProxyError {
@@ -17,6 +19,9 @@ pub enum ProxyError {
     /// An invalid domain or path was provided.
     #[error("Invalid proxy config: {0}")]
     InvalidConfig(String),
+    /// The proxy cannot honour an option of the routes it was asked to render.
+    #[error("{1} does not support {0}")]
+    Unsupported(&'static str, ProxyType),
 }
 
 #[cfg(test)]

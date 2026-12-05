@@ -8,12 +8,14 @@
 #![warn(missing_docs)]
 
 pub mod error;
+pub mod routes;
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use oxploy_proxy::{
-    ProxyAppConfig, ProxyContainerSpec, ProxyError, ProxyLabelInput, ProxyType, ReverseProxy,
+    ProxyAppConfig, ProxyAppRoutes, ProxyContainerSpec, ProxyError, ProxyLabelInput, ProxyType,
+    ReverseProxy,
 };
 use std::fmt::Write as _;
 use tracing::{debug, info};
@@ -56,13 +58,23 @@ impl ReverseProxy for CaddyProxy {
         std::fs::create_dir_all(&sites_dir).map_err(ProxyError::Io)?;
         std::fs::create_dir_all(&data_dir).map_err(ProxyError::Io)?;
 
+        // The admin API stays on the container's own loopback: `caddy reload`
+        // goes through it after a site file is written, and the port is
+        // never published.
         let main_caddyfile = caddy_dir.join("Caddyfile");
-        if main_caddyfile.exists() {
-            debug!("Caddyfile already exists");
-        } else {
-            let content = "{\n    admin off\n}\n\nimport sites/*.caddy\n";
-            atomic_write(&main_caddyfile, content.as_bytes())?;
-            info!("wrote main Caddyfile");
+        let content = "{\n    admin 127.0.0.1:2019\n}\n\nimport sites/*.caddy\n";
+        match std::fs::read_to_string(&main_caddyfile) {
+            Ok(existing) if !existing.contains("admin off") => {
+                debug!("Caddyfile already exists");
+            }
+            Ok(_) => {
+                atomic_write(&main_caddyfile, content.as_bytes())?;
+                info!("rewrote main Caddyfile so the admin API is reachable");
+            }
+            Err(_) => {
+                atomic_write(&main_caddyfile, content.as_bytes())?;
+                info!("wrote main Caddyfile");
+            }
         }
 
         Ok(())
@@ -135,6 +147,25 @@ impl ReverseProxy for CaddyProxy {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(ProxyError::Io(e)),
         }
+    }
+
+    fn capabilities(&self) -> &'static oxploy_proxy::ProxyCapabilities {
+        &oxploy_proxy::ProxyCapabilities::CADDY
+    }
+
+    fn render_app_routes(
+        &self,
+        routes: &ProxyAppRoutes,
+    ) -> Result<Vec<oxploy_proxy::ProxyConfigFile>, ProxyError> {
+        routes::render_app_routes(routes)
+    }
+
+    fn app_route_files(&self, app_name: &str) -> Vec<std::path::PathBuf> {
+        vec![routes::app_route_file(app_name)]
+    }
+
+    fn reload_command(&self) -> Option<String> {
+        Some(routes::RELOAD_COMMAND.to_owned())
     }
 }
 

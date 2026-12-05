@@ -884,6 +884,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "bcrypt"
+version = "0.17.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "abaf6da45c74385272ddf00e1ac074c7d8a6c1a1dda376902bd6a427522a8b2c"
+dependencies = [
+ "base64 0.22.1",
+ "blowfish",
+ "getrandom 0.3.4",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
 name = "bcrypt-pbkdf"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4211,6 +4224,7 @@ dependencies = [
  "oxploy-monitoring",
  "oxploy-notifications",
  "oxploy-providers",
+ "oxploy-proxy",
  "oxploy-templates",
  "oxploy-test-support",
  "oxploy-traefik",
@@ -4263,6 +4277,7 @@ dependencies = [
 name = "oxploy-caddy"
 version = "0.1.0"
 dependencies = [
+ "bcrypt",
  "oxploy-proxy",
  "tempfile",
  "thiserror 2.0.21",
@@ -4382,13 +4397,16 @@ dependencies = [
  "futures",
  "nix",
  "oxploy-auth",
+ "oxploy-caddy",
  "oxploy-domain",
  "oxploy-infra",
  "oxploy-monitoring",
  "oxploy-notifications",
  "oxploy-providers",
+ "oxploy-proxy",
  "oxploy-templates",
  "oxploy-test-support",
+ "oxploy-traefik",
  "sea-orm",
  "serde",
  "serde_json",
@@ -4514,8 +4532,10 @@ dependencies = [
 name = "oxploy-traefik"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "oxploy-domain",
  "oxploy-proxy",
+ "ring",
  "serde",
  "serde_json",
  "serde_yaml",

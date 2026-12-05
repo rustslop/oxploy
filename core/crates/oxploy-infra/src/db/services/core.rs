@@ -1470,6 +1470,7 @@ pub async fn create_server(
         jump_server_id: Set(None),
         runtime_target: Set(oxploy_domain::RuntimeTarget::Swarm.as_str().to_owned()),
         sysbox_installed: Set(false),
+        proxy_type: Set(oxploy_domain::constants::DEFAULT_PROXY_TYPE.to_owned()),
     };
 
     model.insert(db).await

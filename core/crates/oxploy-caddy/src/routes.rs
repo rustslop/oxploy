@@ -1,0 +1,245 @@
+//! Caddy rendering of the proxy-neutral [`ProxyAppRoutes`] (D-08): one
+//! Caddyfile per application, imported by the main Caddyfile, with no Docker
+//! label involved.
+//!
+//! Everything a domain asks of a route becomes an ordinary Caddyfile
+//! directive: a site block per host and scheme, one `handle` per route, and
+//! inside it a `route` block, which runs its directives in the order they are
+//! written, in the same order Traefik chains its middlewares. An option the
+//! feature-support table does not list for Caddy is refused with
+//! [`ProxyError::Unsupported`] instead of being left out.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use oxploy_proxy::{
+    ProxyAppRoutes, ProxyCertificate, ProxyConfigFile, ProxyError, ProxyFeature, ProxyRoute,
+    ProxyType,
+};
+
+/// Where the Caddy container finds the directory the host mounts at
+/// `{data_dir}/caddy`.
+pub const CONTAINER_CONFIG_DIR: &str = "/etc/caddy";
+
+/// The file the Caddy container starts from.
+pub const CONTAINER_CADDYFILE: &str = "/etc/caddy/Caddyfile";
+
+/// The command that makes the running Caddy read its files again. It goes
+/// through the admin API, which the main Caddyfile keeps on the container's
+/// own loopback.
+pub const RELOAD_COMMAND: &str = "caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile";
+
+/// bcrypt cost of a basic-auth hash. Caddy's `basic_auth` reads bcrypt only.
+const HASH_COST: u32 = 10;
+
+/// Render the routes into `caddy/sites/{app}.caddy`.
+///
+/// # Errors
+///
+/// [`ProxyError::Unsupported`] for an option Caddy cannot honour,
+/// [`ProxyError::InvalidConfig`] for a value that cannot be written as a
+/// Caddyfile token.
+pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>, ProxyError> {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < routes.routes.len() {
+        // One site block per host and scheme: every route of it follows.
+        let site = &routes.routes[i];
+        let address = site_address(site)?;
+        let end = routes
+            .routes
+            .iter()
+            .skip(i)
+            .position(|r| site_address(r).ok().as_deref() != Some(address.as_str()))
+            .map_or(routes.routes.len(), |n| i + n);
+
+        out.push_str(&address);
+        out.push_str(" {\n");
+        redirect_matchers(routes, &mut out)?;
+        for route in &routes.routes[i..end] {
+            out.push_str(&render_route(route, routes)?);
+        }
+        out.push_str("}\n\n");
+        i = end;
+    }
+    if out.is_empty() {
+        // No enabled domain: nothing is served, and nothing is written that
+        // Caddy could not load.
+        out.push_str("# no enabled domain\n");
+    }
+    Ok(vec![ProxyConfigFile { path: app_route_file(&routes.app_name), content: out.into_bytes() }])
+}
+
+/// The Caddyfile token for one argument value.
+///
+/// Backticks take their content literally, which a regular expression with
+/// backslashes needs. A value holding a backtick goes into double quotes,
+/// where Caddy keeps a backslash unless it is the escape of a quote; a
+/// backslash that stands before a quote in the value cannot be said there, so
+/// it is refused.
+fn token(value: &str) -> Result<String, ProxyError> {
+    if !value.contains('`') {
+        return Ok(format!("`{value}`"));
+    }
+    if value.contains("\\\"") {
+        return Err(ProxyError::InvalidConfig(
+            "a value cannot hold a backtick and a backslash before a quote at once".to_owned(),
+        ));
+    }
+    Ok(format!("\"{}\"", value.replace('"', "\\\"")))
+}
+
+/// `example.com` over HTTPS, `http://example.com` over plain HTTP: without
+/// the scheme Caddy would serve the site over HTTPS and redirect HTTP to it.
+fn site_address(route: &ProxyRoute) -> Result<String, ProxyError> {
+    if !route.host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*'))
+    {
+        return Err(ProxyError::InvalidConfig(format!("invalid host '{}'", route.host)));
+    }
+    Ok(if route.https { route.host.clone() } else { format!("http://{}", route.host) })
+}
+
+/// Require a feature of the table, or say it is not Caddy's.
+fn require(supported: bool, feature: ProxyFeature) -> Result<(), ProxyError> {
+    if supported {
+        Ok(())
+    } else {
+        Err(ProxyError::Unsupported(feature.as_str(), ProxyType::Caddy))
+    }
+}
+
+/// One `handle` block: the route's matcher, then what happens to a request
+/// that matched, in the order Traefik chains them.
+fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, ProxyError> {
+    require(route.custom_entrypoint.is_none(), ProxyFeature::CustomEntrypoint)?;
+    require(route.extra_middlewares.is_empty(), ProxyFeature::ExtraMiddlewares)?;
+    require(!route.forward_auth, ProxyFeature::ForwardAuth)?;
+    if route.certificate == ProxyCertificate::Custom {
+        require(false, ProxyFeature::CustomCertificate)?;
+    }
+    // The user name must be a bare word: Caddy splits `user password` on
+    // whitespace, and a quoted user would be a second argument.
+    if routes
+        .basic_auth
+        .iter()
+        .any(|u| u.username.is_empty() || u.username.chars().any(char::is_whitespace))
+    {
+        return Err(ProxyError::InvalidConfig(
+            "a basic-auth user name must be one word".to_owned(),
+        ));
+    }
+    let named_resolver =
+        route.custom_cert_resolver.as_deref().is_some_and(|r| !r.is_empty() && r != "letsencrypt");
+    require(!named_resolver, ProxyFeature::CustomCertResolver)?;
+
+    let mut out = String::new();
+    match &route.path {
+        Some(path) if !path.is_empty() => {
+            let _ = writeln!(out, "\thandle {} {{", token(&format!("{path}*"))?);
+        }
+        _ => out.push_str("\thandle {\n"),
+    }
+    out.push_str("\t\troute {\n");
+    if route.strip_path
+        && let Some(path) = &route.path
+        && !path.is_empty()
+    {
+        let _ = writeln!(out, "\t\t\turi strip_prefix {}", token(path)?);
+    }
+    if let Some(internal_path) = &route.internal_path
+        && !internal_path.is_empty()
+    {
+        let path = if internal_path.starts_with('/') {
+            internal_path.trim_end_matches('/').to_owned()
+        } else {
+            format!("/{internal_path}")
+        };
+        let _ = writeln!(out, "\t\t\trewrite * {}", token(&format!("{path}{{uri}}"))?);
+    }
+    if !routes.basic_auth.is_empty() {
+        out.push_str("\t\t\tbasic_auth {\n");
+        for user in &routes.basic_auth {
+            let hash = bcrypt::hash(user.password.as_bytes(), HASH_COST)
+                .map_err(|e| ProxyError::InvalidConfig(format!("basic-auth hash: {e}")))?;
+            let _ = writeln!(out, "\t\t\t\t{} {}", user.username, token(&hash)?);
+        }
+        out.push_str("\t\t\t}\n");
+    }
+    for (n, redirect) in routes.redirects.iter().enumerate() {
+        let matcher = format!("oxploy_redirect_{n}");
+        let code = if redirect.permanent { 301 } else { 302 };
+        let _ = writeln!(
+            out,
+            "\t\t\tredir @{matcher} {} {code}",
+            token(&caddy_replacement(&redirect.replacement, &matcher))?
+        );
+    }
+    let upstream = route.service.clone().unwrap_or_else(|| routes.upstream.clone());
+    let _ = writeln!(out, "\t\t\treverse_proxy {}:{}", token(&upstream)?, route.port);
+    out.push_str("\t\t}\n");
+    out.push_str("\t}\n");
+    Ok(out)
+}
+
+/// The named matchers of the redirects of an application, declared once per
+/// site block.
+fn redirect_matchers(routes: &ProxyAppRoutes, out: &mut String) -> Result<(), ProxyError> {
+    for (n, redirect) in routes.redirects.iter().enumerate() {
+        let _ = writeln!(out, "\t@oxploy_redirect_{n} regexp {}", token(&redirect.regex)?);
+    }
+    Ok(())
+}
+
+/// Say a Traefik replacement in Caddy's placeholders: `$1` and `${name}`
+/// become `{re.<matcher>.<group>}`, and `$$` a dollar, as Go's `Expand`
+/// reads them for Traefik.
+fn caddy_replacement(replacement: &str, matcher: &str) -> String {
+    let mut out = String::with_capacity(replacement.len());
+    let mut rest = replacement;
+    while let Some(i) = rest.find('$') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let Some(first) = after.chars().next() else {
+            out.push('$');
+            return out;
+        };
+        if first == '$' {
+            out.push('$');
+            rest = &after[1..];
+            continue;
+        }
+        if first == '{' {
+            if let Some(j) = after.find('}') {
+                let _ = write!(out, "{{re.{matcher}.{}}}", &after[1..j]);
+                rest = &after[j + 1..];
+            } else {
+                out.push('$');
+                rest = after;
+            }
+            continue;
+        }
+        let name: String =
+            after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        if name.is_empty() {
+            out.push('$');
+            rest = after;
+            continue;
+        }
+        let _ = write!(out, "{{re.{matcher}.{name}}}");
+        rest = &after[name.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Drop what could take a file name out of the sites directory.
+fn file_stem(app_name: &str) -> String {
+    let stem: String = app_name.chars().filter(|c| !matches!(c, '/' | '\\' | '\0')).collect();
+    if stem.trim_matches('.').is_empty() { "unnamed".to_owned() } else { stem }
+}
+
+/// The site file of an application, relative to the data dir.
+#[must_use]
+pub fn app_route_file(app_name: &str) -> PathBuf {
+    PathBuf::from("caddy").join("sites").join(format!("{}.caddy", file_stem(app_name)))
+}

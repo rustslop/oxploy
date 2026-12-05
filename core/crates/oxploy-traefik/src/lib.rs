@@ -11,6 +11,7 @@ pub mod error;
 pub mod labels;
 pub mod middleware;
 pub mod reader;
+pub mod routes;
 pub mod setup;
 pub mod writer;
 
@@ -31,7 +32,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use oxploy_proxy::{
-    ProxyAppConfig, ProxyContainerSpec, ProxyError, ProxyLabelInput, ProxyType, ReverseProxy,
+    ProxyAppConfig, ProxyAppRoutes, ProxyContainerSpec, ProxyError, ProxyLabelInput, ProxyType,
+    ReverseProxy,
 };
 
 /// Traefik reverse proxy implementation.
@@ -195,5 +197,20 @@ impl ReverseProxy for TraefikProxy {
         let writer = ConfigWriter::new(base_path);
         writer.remove_app_config(app_name).map_err(|e| ProxyError::InvalidConfig(e.to_string()))?;
         Ok(())
+    }
+
+    fn capabilities(&self) -> &'static oxploy_proxy::ProxyCapabilities {
+        &oxploy_proxy::ProxyCapabilities::TRAEFIK
+    }
+
+    fn render_app_routes(
+        &self,
+        routes: &ProxyAppRoutes,
+    ) -> Result<Vec<oxploy_proxy::ProxyConfigFile>, ProxyError> {
+        routes::render_app_routes(routes)
+    }
+
+    fn app_route_files(&self, app_name: &str) -> Vec<std::path::PathBuf> {
+        vec![routes::app_route_file(app_name)]
     }
 }

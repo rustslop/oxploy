@@ -20,8 +20,8 @@
 | PRX-006 | Redirects | DC | ✅ | `core/crates/oxploy-api/src/routers/redirects.rs` | — |
 | PRX-007 | Basic auth | DC | ✅ | `core/crates/oxploy-api/src/routers/security.rs`; `core/crates/oxploy-api/src/routers/proxy_sync.rs:455` | — |
 | PRX-008 | IP allow-list and rate-limit middleware | D | ✅ | `core/crates/oxploy-api/src/routers/proxy_sync.rs:457` | — |
-| PRX-009 | Caddy on the deploy path | C | ❌ | `core/crates/oxploy-caddy/src/lib.rs:23` generates config, and only `core/crates/oxploy-cli/src/setup.rs:23` uses it. Domain sync is Traefik only | P09.S01 |
-| PRX-010 | No proxy: bring your own | C | ❌ | Coolify `ProxyTypes::NONE` | P09.S01 |
+| PRX-009 | Caddy on the deploy path | C | 🟡 | Implemented in the commit of P09.S01 on 2026-12-05: `ReverseProxy::render_app_routes` (`core/crates/oxploy-proxy/src/lib.rs`) turns the proxy-neutral `ProxyAppRoutes` into files, which `core/crates/oxploy-jobs/src/proxy_routes.rs` writes through the `ServerContext` of the application's server on the deploy, on every domain, redirect and basic-auth change and on a change of proxy, so Traefik (`oxploy-traefik/src/routes.rs`) and Caddy (`oxploy-caddy/src/routes.rs`, one label-free Caddyfile per application with a site block per host and scheme, `handle` per path, `uri strip_prefix`, `rewrite` for the internal path, `basic_auth` with bcrypt hashes and `redir` per redirect, then `caddy reload` over the admin API on the container's loopback) take one path. A proxy is chosen per server (`proxy_type` on `server`, on the local host's settings row or `OXPLOY_PROXY`), `POST /servers/{id}/proxy` needs `confirm`, stores the choice and rewrites the routes of every application there, and the feature-support table (`ProxyCapabilities`) makes `require_supported` answer 422 before a row with an option the proxy cannot honour is written. Not yet verified: that is the final pass (D-21): no Caddy container has read a rendered file. | P09.S01 |
+| PRX-010 | No proxy: bring your own | C | 🟡 | Implemented in the commit of P09.S01 on 2026-12-05: `ProxyType::None` and `NoProxy` (`core/crates/oxploy-proxy/src/lib.rs`) render no file, name none to remove and reload nothing, `oxploy setup --proxy none` starts no proxy container and stops one of ours that runs, and the rows of a domain, redirect or basic auth are stored as they are on any server. `GET /servers/{id}/proxy` answers the proxy, its feature-support table and, for `none`, the `warning` the admin's proxy page shows (`Traefik.svelte`, the local host only). Not yet verified: that is the final pass (D-21). | P09.S01 |
 | PRX-011 | Traefik version check and upgrade | DC | ❌ | Dokploy `updateTraefik`, Coolify `CheckTraefikVersionJob` | P09.S02 |
 | PRX-012 | Traefik overview | D | ❌ | Dokploy `getTraefikOverview` | P09.S02 |
 | PRX-013 | Panel port toggle | D | ❌ | Dokploy `togglePanelPort`, added 2026-11 | P09.S02 |
@@ -34,6 +34,9 @@
 | PRX-020 | Rebuild every route from the database | PY | ❌ | `ref/ployer/crates/ployer-api/src/services/caddy_reconcile.rs` | P09.S11 |
 | PRX-021 | Discover routes from an existing Traefik | T | ❌ | `ref/temps/crates/temps-traefik-discovery` | P09.S11 |
 | PRX-022 | Add path prefix | D | ❌ | Upstream's `createPathMiddlewares` builds `addPrefix` next to `stripPrefix` (`ref/dokploy/packages/server/src/utils/traefik/middleware.ts`); HEAD's `TraefikMiddleware` has `StripPrefix` and no add-prefix. A draft with tests is on `implementation` (P00.S07) | P09.S03 |
+| PRX-023 | Name the certificate of a domain, for Caddy | C | ❌ | A domain on Traefik takes the uploaded certificate whose names match its host by SNI; Caddy's `tls` names files per site, and `domain` has no column for a certificate, so `certificate_type=custom` answers 422 on a Caddy server (`ProxyCapabilities::CADDY`) | P09.S13 |
+| PRX-024 | Standalone runtime through the chosen proxy | O | ❌ | An application on the Standalone runtime is routed by Traefik Docker labels (`build_standalone_traefik_labels` in `core/crates/oxploy-jobs/src/deploy.rs`), so it gets no route on a Caddy or `none` server | P09.S13 |
+| PRX-025 | Replace the proxy container on a remote server | O | ❌ | `POST /servers/{id}/proxy` replaces the container on the local host only (`replace_local_proxy_container` in `core/crates/oxploy-api/src/routers/proxy_sync.rs`); on a remote server it rewrites the routes and says in `note` that the container is not replaced | P09.S13 |
 
 ### Domains and certificates
 
@@ -83,6 +86,7 @@
 - **Acceptance:** Every domain scenario passes with `OXPLOY_E2E_PROXY=caddy`. An unsupported option returns 422. Switching proxy on a server requires a confirm, and regenerates config.
 - **Verify:** `OXPLOY_E2E_PROXY=caddy just e2e domain_`
 - **Size:** XL
+- **Implemented:** 2026-12-05. Verification is deferred to the final pass (D-21). Not done yet, and left for P09.S13 and P09.S04: an uploaded certificate on a Caddy server answers 422 because a domain cannot name its certificate (PRX-023), an application on the Standalone runtime still gets Traefik labels (PRX-024), a remote server's proxy container is not replaced by a switch (PRX-025), and the `none` warning shows only on the proxy page of the local host. Check first that the runner gets the `domain_` scenarios the Verify line names (it has none) and passes `OXPLOY_E2E_PROXY` to the daemon as `OXPLOY_PROXY`, then on a real Caddy that it loads a rendered site file, expands `{re.<matcher>.<n>}` in a redirect and accepts the bcrypt hashes of `basic_auth`.
 
 ### P09.S02 — Proxy operations
 - **Features:** PRX-011, PRX-012, PRX-013
@@ -176,4 +180,12 @@
 - **Do:** Offer `<ip>.nip.io` when no domain is set. Add an ask endpoint that allows on-demand certificates only for known hosts. Move the panel domain from settings, creating the record through a configured DNS provider. Let one domain be primary, and redirect the others to it.
 - **Acceptance:** A fresh panel is reachable at its `nip.io` name. The ask endpoint refuses an unknown host. A moved panel keeps working, and its old address still answers until removed. Secondary domains redirect.
 - **Verify:** `just e2e domain_options`
+- **Size:** M
+
+### P09.S13 — Proxy gaps of the trait
+- **Features:** PRX-023, PRX-024, PRX-025
+- **Depends on:** P09.S01
+- **Do:** Let a domain name the certificate it uses, and write `tls <cert> <key>` into its Caddy site block. Route an application on the Standalone runtime through the proxy of its server. Replace the proxy container of a remote server when its proxy is switched, with the image pulled and the first config written through its `ServerContext`.
+- **Acceptance:** A domain with an uploaded certificate answers with it on Caddy. A standalone application answers through Caddy after a deploy. A remote server switched to Caddy routes through a Caddy container.
+- **Verify:** `OXPLOY_E2E_PROXY=caddy just e2e domain_certificate`
 - **Size:** M

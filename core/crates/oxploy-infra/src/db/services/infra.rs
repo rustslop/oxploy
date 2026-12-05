@@ -1319,6 +1319,7 @@ pub async fn create_web_server_settings(
         max_restart_count: Set(oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT),
         max_upload_size_mb: Set(crate::upload::DEFAULT_MAX_UPLOAD_SIZE_MB),
         rollback_retention_count: Set(oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT),
+        proxy_type: Set(oxploy_domain::constants::DEFAULT_PROXY_TYPE.to_owned()),
     };
     model.insert(db).await
 }

@@ -254,6 +254,43 @@ pub async fn delete_domain(
     })))
 }
 
+/// The wire name of a certificate type.
+fn certificate_name(
+    certificate_type: oxploy_infra::db::entities::enums::CertificateType,
+) -> String {
+    format!("{certificate_type:?}").to_lowercase()
+}
+
+/// The options of a domain as a request leaves them, for the check against
+/// the feature-support table. An empty string counts as absent, as it does
+/// when the row is stored.
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+fn options_of<'a>(
+    host: &'a str,
+    https: bool,
+    path: Option<&'a str>,
+    strip_path: bool,
+    internal_path: Option<&'a str>,
+    certificate_type: &'a str,
+    custom_cert_resolver: Option<&'a str>,
+    custom_entrypoint: Option<&'a str>,
+    middlewares: usize,
+    forward_auth: bool,
+) -> proxy_sync::DomainOptions<'a> {
+    proxy_sync::DomainOptions {
+        host,
+        https,
+        path: path.filter(|p| !p.is_empty()),
+        strip_path,
+        internal_path: internal_path.is_some_and(|p| !p.is_empty()),
+        certificate_type,
+        custom_cert_resolver: custom_cert_resolver.filter(|r| !r.is_empty()),
+        custom_entrypoint: custom_entrypoint.is_some_and(|e| !e.is_empty()),
+        middlewares,
+        forward_auth,
+    }
+}
+
 /// Create a new domain and apply it to the live proxy config.
 #[instrument(skip_all)]
 pub async fn create_domain(
@@ -274,6 +311,24 @@ pub async fn create_domain(
     }
 
     let cert_type = parse_certificate_type(&body.certificate_type)?;
+
+    proxy_sync::require_domain_supported(
+        &state.db,
+        body.application_id.as_deref(),
+        &options_of(
+            body.host.trim(),
+            body.https,
+            body.path.as_deref(),
+            body.strip_path,
+            body.internal_path.as_deref(),
+            &body.certificate_type,
+            body.custom_cert_resolver.as_deref(),
+            body.custom_entrypoint.as_deref(),
+            body.middlewares.len(),
+            false,
+        ),
+    )
+    .await?;
 
     let domain_model = oxploy_infra::db::services::infra::create_domain(
         &state.db,
@@ -349,6 +404,31 @@ pub async fn update_domain(
         body.custom_entrypoint.as_deref(),
         body.certificate_type.as_deref(),
     )?;
+
+    // An option the proxy of the application's server cannot honour is
+    // refused before the row is written (D-08), so the stored domain and the
+    // live config never disagree.
+    let existing_middlewares =
+        proxy_sync::parse_domain_middlewares(existing.middlewares.as_ref()).unwrap_or_default();
+    proxy_sync::require_domain_supported(
+        &state.db,
+        existing.application_id.as_deref(),
+        &options_of(
+            body.host.as_deref().map_or(existing.host.as_str(), str::trim),
+            body.https.unwrap_or(existing.https),
+            body.path.as_deref().or(existing.path.as_deref()),
+            body.strip_path.unwrap_or(existing.strip_path),
+            body.internal_path.as_deref().or(existing.internal_path.as_deref()),
+            body.certificate_type
+                .as_deref()
+                .unwrap_or(&certificate_name(existing.certificate_type)),
+            body.custom_cert_resolver.as_deref().or(existing.custom_cert_resolver.as_deref()),
+            body.custom_entrypoint.as_deref().or(existing.custom_entrypoint.as_deref()),
+            body.middlewares.as_ref().map_or(existing_middlewares.len(), Vec::len),
+            body.forward_auth_enabled.unwrap_or(existing.forward_auth_enabled),
+        ),
+    )
+    .await?;
 
     let mut active: oxploy_infra::db::entities::domain::ActiveModel = existing.clone().into();
     if let Some(host) = body.host {

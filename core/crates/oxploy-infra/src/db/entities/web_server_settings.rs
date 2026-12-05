@@ -54,6 +54,9 @@ pub struct Model {
     pub max_upload_size_mb: i32,
     /// Number of rollback snapshots retained per application (APP-008, P05.S07).
     pub rollback_retention_count: i32,
+    /// The reverse proxy the local host routes through (D-08, P09.S01). The
+    /// local host has no row in `server`, so its choice lives here.
+    pub proxy_type: String,
 }
 
 /// This table relates to no other entity.

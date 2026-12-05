@@ -22,19 +22,37 @@ pub enum ProxyType {
     Traefik,
     /// Caddy reverse proxy.
     Caddy,
+    /// Bring your own: Oxploy writes no proxy config and manages no proxy
+    /// container on that server (D-08).
+    None,
 }
 
 impl ProxyType {
+    /// Every proxy type, in the order the API lists them.
+    pub const ALL: [Self; 3] = [Self::Traefik, Self::Caddy, Self::None];
+
     /// Parse from a string (case-insensitive).
     ///
     /// # Errors
     ///
-    /// Returns an error if the string is not "traefik" or "caddy".
+    /// Returns an error if the string is not "traefik", "caddy" or "none".
     pub fn from_str_ci(s: &str) -> Result<Self, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "traefik" => Ok(Self::Traefik),
             "caddy" => Ok(Self::Caddy),
-            other => Err(format!("Unknown proxy type: {other}. Must be 'traefik' or 'caddy'")),
+            "none" => Ok(Self::None),
+            other => {
+                Err(format!("Unknown proxy type: {other}. Must be 'traefik', 'caddy' or 'none'"))
+            }
+        }
+    }
+
+    /// The feature-support table of this proxy.
+    pub const fn capabilities(&self) -> &'static ProxyCapabilities {
+        match self {
+            Self::Traefik => &ProxyCapabilities::TRAEFIK,
+            Self::Caddy => &ProxyCapabilities::CADDY,
+            Self::None => &ProxyCapabilities::NONE,
         }
     }
 }
@@ -44,7 +62,229 @@ impl std::fmt::Display for ProxyType {
         match self {
             Self::Traefik => write!(f, "traefik"),
             Self::Caddy => write!(f, "caddy"),
+            Self::None => write!(f, "none"),
         }
+    }
+}
+
+/// One option of a domain, redirect or security row.
+///
+/// The feature-support table says for each proxy whether it can honour each
+/// one (D-08): an option a proxy cannot do is refused with `422`, never
+/// written and ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyFeature {
+    /// Regex redirects (`redirectRegex` in Traefik, `redir` in Caddy).
+    Redirects,
+    /// Basic-auth users.
+    BasicAuth,
+    /// A domain that routes one path prefix of its host.
+    PathPrefix,
+    /// Removing the routed prefix before the request reaches the app.
+    StripPath,
+    /// Rewriting the request path onto an internal path.
+    InternalPath,
+    /// A domain served over plain HTTP only.
+    PlainHttp,
+    /// A `*.example.com` host.
+    WildcardHost,
+    /// A Let's Encrypt certificate.
+    LetsEncrypt,
+    /// A certificate uploaded by the user.
+    CustomCertificate,
+    /// A named ACME resolver other than the built-in `letsencrypt` one.
+    CustomCertResolver,
+    /// A Traefik entrypoint other than `web` and `websecure`.
+    CustomEntrypoint,
+    /// Middleware names defined in another dynamic config file.
+    ExtraMiddlewares,
+    /// The forward-auth hook (P09.S04).
+    ForwardAuth,
+}
+
+impl ProxyFeature {
+    /// Every feature, in the order the API lists them.
+    pub const ALL: [Self; 13] = [
+        Self::Redirects,
+        Self::BasicAuth,
+        Self::PathPrefix,
+        Self::StripPath,
+        Self::InternalPath,
+        Self::PlainHttp,
+        Self::WildcardHost,
+        Self::LetsEncrypt,
+        Self::CustomCertificate,
+        Self::CustomCertResolver,
+        Self::CustomEntrypoint,
+        Self::ExtraMiddlewares,
+        Self::ForwardAuth,
+    ];
+
+    /// The request field that carries the option, for the `422` it gets.
+    pub const fn field(&self) -> &'static str {
+        match self {
+            Self::Redirects => "regex",
+            Self::BasicAuth => "username",
+            Self::PathPrefix => "path",
+            Self::StripPath => "strip_path",
+            Self::InternalPath => "internal_path",
+            Self::PlainHttp => "https",
+            Self::WildcardHost => "host",
+            Self::LetsEncrypt | Self::CustomCertificate => "certificate_type",
+            Self::CustomCertResolver => "custom_cert_resolver",
+            Self::CustomEntrypoint => "custom_entrypoint",
+            Self::ExtraMiddlewares => "middlewares",
+            Self::ForwardAuth => "forward_auth_enabled",
+        }
+    }
+
+    /// Why a proxy that lacks the feature lacks it.
+    pub const fn unsupported_reason(&self) -> &'static str {
+        match self {
+            Self::CustomCertificate => {
+                "a domain on Caddy has to name the certificate it uses, and a domain does not"
+            }
+            Self::CustomCertResolver => "Caddy has one ACME configuration and no named resolvers",
+            Self::CustomEntrypoint => "Caddy has no Traefik entrypoints",
+            Self::ExtraMiddlewares => "Traefik middleware files mean nothing to Caddy",
+            Self::ForwardAuth => "forward auth on Caddy is not built yet (P09.S04)",
+            _ => "the proxy has no such option",
+        }
+    }
+
+    /// The snake_case name the API uses for this feature.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Redirects => "redirects",
+            Self::BasicAuth => "basic_auth",
+            Self::PathPrefix => "path_prefix",
+            Self::StripPath => "strip_path",
+            Self::InternalPath => "internal_path",
+            Self::PlainHttp => "plain_http",
+            Self::WildcardHost => "wildcard_host",
+            Self::LetsEncrypt => "lets_encrypt",
+            Self::CustomCertificate => "custom_certificate",
+            Self::CustomCertResolver => "custom_cert_resolver",
+            Self::CustomEntrypoint => "custom_entrypoint",
+            Self::ExtraMiddlewares => "extra_middlewares",
+            Self::ForwardAuth => "forward_auth",
+        }
+    }
+}
+
+/// The feature-support table of one proxy: which options it can honour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct ProxyCapabilities {
+    /// Regex redirects.
+    pub redirects: bool,
+    /// Basic-auth users.
+    pub basic_auth: bool,
+    /// A domain that routes one path prefix of its host.
+    pub path_prefix: bool,
+    /// Removing the routed prefix before the request reaches the app.
+    pub strip_path: bool,
+    /// Rewriting the request path onto an internal path.
+    pub internal_path: bool,
+    /// A domain served over plain HTTP only.
+    pub plain_http: bool,
+    /// A `*.example.com` host.
+    pub wildcard_host: bool,
+    /// A Let's Encrypt certificate.
+    pub lets_encrypt: bool,
+    /// A certificate uploaded by the user.
+    pub custom_certificate: bool,
+    /// A named ACME resolver other than the built-in `letsencrypt` one.
+    pub custom_cert_resolver: bool,
+    /// A Traefik entrypoint other than `web` and `websecure`.
+    pub custom_entrypoint: bool,
+    /// Middleware names defined in another dynamic config file.
+    pub extra_middlewares: bool,
+    /// The forward-auth hook (P09.S04).
+    pub forward_auth: bool,
+}
+
+impl ProxyCapabilities {
+    /// No option: the `none` proxy honours nothing, because Oxploy writes
+    /// nothing for it.
+    pub const NONE: Self = Self {
+        redirects: false,
+        basic_auth: false,
+        path_prefix: false,
+        strip_path: false,
+        internal_path: false,
+        plain_http: false,
+        wildcard_host: false,
+        lets_encrypt: false,
+        custom_certificate: false,
+        custom_cert_resolver: false,
+        custom_entrypoint: false,
+        extra_middlewares: false,
+        forward_auth: false,
+    };
+
+    /// Traefik: every option.
+    pub const TRAEFIK: Self = Self {
+        redirects: true,
+        basic_auth: true,
+        path_prefix: true,
+        strip_path: true,
+        internal_path: true,
+        plain_http: true,
+        wildcard_host: true,
+        lets_encrypt: true,
+        custom_certificate: true,
+        custom_cert_resolver: true,
+        custom_entrypoint: true,
+        extra_middlewares: true,
+        forward_auth: true,
+    };
+
+    /// Caddy. It has no Traefik entrypoints, no Traefik middleware files and
+    /// no named ACME resolvers, and forward auth is built for it in P09.S04.
+    /// An uploaded certificate is chosen by SNI from the files Traefik loads,
+    /// and a site block names its own files, so a domain of a Caddy server
+    /// cannot say which upload it uses until a domain names its certificate.
+    pub const CADDY: Self = Self {
+        redirects: true,
+        basic_auth: true,
+        path_prefix: true,
+        strip_path: true,
+        internal_path: true,
+        plain_http: true,
+        wildcard_host: true,
+        lets_encrypt: true,
+        custom_certificate: false,
+        custom_cert_resolver: false,
+        custom_entrypoint: false,
+        extra_middlewares: false,
+        forward_auth: false,
+    };
+
+    /// Whether the proxy can honour `feature`.
+    pub const fn supports(&self, feature: ProxyFeature) -> bool {
+        match feature {
+            ProxyFeature::Redirects => self.redirects,
+            ProxyFeature::BasicAuth => self.basic_auth,
+            ProxyFeature::PathPrefix => self.path_prefix,
+            ProxyFeature::StripPath => self.strip_path,
+            ProxyFeature::InternalPath => self.internal_path,
+            ProxyFeature::PlainHttp => self.plain_http,
+            ProxyFeature::WildcardHost => self.wildcard_host,
+            ProxyFeature::LetsEncrypt => self.lets_encrypt,
+            ProxyFeature::CustomCertificate => self.custom_certificate,
+            ProxyFeature::CustomCertResolver => self.custom_cert_resolver,
+            ProxyFeature::CustomEntrypoint => self.custom_entrypoint,
+            ProxyFeature::ExtraMiddlewares => self.extra_middlewares,
+            ProxyFeature::ForwardAuth => self.forward_auth,
+        }
+    }
+
+    /// Every feature the proxy cannot honour, in the order of
+    /// [`ProxyFeature::ALL`].
+    pub fn unsupported(&self) -> Vec<ProxyFeature> {
+        ProxyFeature::ALL.into_iter().filter(|f| !self.supports(*f)).collect()
     }
 }
 
@@ -101,6 +341,97 @@ pub struct ProxyAppConfig {
     pub https: bool,
 }
 
+/// The certificate a route is served with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyCertificate {
+    /// One from Let's Encrypt (or the ACME server the proxy is set up with).
+    LetsEncrypt,
+    /// One the user uploaded.
+    Custom,
+    /// None named: the proxy serves what it has.
+    None,
+}
+
+/// One domain row, as every proxy renders it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyRoute {
+    /// External hostname, `*.example.com` for a wildcard.
+    pub host: String,
+    /// Whether the route is served over HTTPS.
+    pub https: bool,
+    /// Path prefix the route answers, when it answers one.
+    pub path: Option<String>,
+    /// Remove `path` before the request reaches the app.
+    pub strip_path: bool,
+    /// Path the request is rewritten onto before it reaches the app.
+    pub internal_path: Option<String>,
+    /// The service the route targets, when it is not the application's own.
+    pub service: Option<String>,
+    /// The port the route targets on that service.
+    pub port: u16,
+    /// A proxy-specific entrypoint the route listens on.
+    pub custom_entrypoint: Option<String>,
+    /// The certificate the route is served with.
+    pub certificate: ProxyCertificate,
+    /// Name of the ACME resolver, when `certificate` is [`ProxyCertificate::Custom`].
+    pub custom_cert_resolver: Option<String>,
+    /// Middleware names defined in another config file.
+    pub extra_middlewares: Vec<String>,
+    /// Whether the forward-auth hook applies.
+    pub forward_auth: bool,
+}
+
+/// One redirect rule, as every proxy renders it: `regex` is matched against
+/// the request path, and `replacement` refers to its capture groups as
+/// `$1`, `${name}` and `$$` (a literal dollar).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyRedirect {
+    /// Go regular expression the request path is matched against.
+    pub regex: String,
+    /// Where the request goes instead.
+    pub replacement: String,
+    /// `301` instead of `302`.
+    pub permanent: bool,
+    /// Number that tells two redirects of one application apart in their
+    /// config names, when the row has one.
+    pub unique_config_key: Option<i32>,
+}
+
+/// One basic-auth user, with the password as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyAuthUser {
+    /// Login name.
+    pub username: String,
+    /// Password, unhashed.
+    pub password: String,
+}
+
+/// Every route of one application, as every proxy renders it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyAppRoutes {
+    /// Name of the application, which keys its config files.
+    pub app_name: String,
+    /// The Swarm service the application runs as.
+    pub upstream: String,
+    /// Port of `upstream` a route without its own port targets.
+    pub base_port: u16,
+    /// Domain rows, only those that are enabled.
+    pub routes: Vec<ProxyRoute>,
+    /// Redirect rules, attached to every route.
+    pub redirects: Vec<ProxyRedirect>,
+    /// Basic-auth users. Empty means no basic auth.
+    pub basic_auth: Vec<ProxyAuthUser>,
+}
+
+/// One rendered config file, its path relative to the data dir of the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyConfigFile {
+    /// Path under the data dir, such as `traefik/dynamic/myapp.yml`.
+    pub path: std::path::PathBuf,
+    /// Whole content of the file.
+    pub content: Vec<u8>,
+}
+
 /// Trait that all reverse proxy implementations must satisfy.
 ///
 /// No Docker dependency — `container_spec()` returns a data struct that
@@ -135,12 +466,112 @@ pub trait ReverseProxy: Send + Sync {
 
     /// Remove the routing config for a specific application.
     fn remove_app_config(&self, base_path: &Path, app_name: &str) -> Result<(), ProxyError>;
+
+    /// The feature-support table of this proxy.
+    fn capabilities(&self) -> &'static ProxyCapabilities {
+        self.proxy_type().capabilities()
+    }
+
+    /// Render every route of an application into the files the proxy reads,
+    /// without writing them: the caller writes each one through the
+    /// `ServerContext` of the application's server (D-05). A proxy that
+    /// honours an option in `routes` that its table does not list returns
+    /// [`ProxyError::Unsupported`]; `none` renders no files.
+    fn render_app_routes(
+        &self,
+        routes: &ProxyAppRoutes,
+    ) -> Result<Vec<ProxyConfigFile>, ProxyError>;
+
+    /// The files [`Self::render_app_routes`] writes for `app_name`, relative
+    /// to the data dir, so the caller can remove them.
+    fn app_route_files(&self, app_name: &str) -> Vec<std::path::PathBuf>;
+
+    /// The command that makes the running proxy read its files again, run on
+    /// the server after a write. `None` when the proxy watches its files, or
+    /// when Oxploy manages no proxy container there.
+    fn reload_command(&self) -> Option<String> {
+        None
+    }
+}
+
+/// What the UI shows for a server whose proxy is `none`.
+pub const NONE_PROXY_WARNING: &str = "This server runs its own reverse proxy. Oxploy writes no routing config here: domains, redirects and basic auth are stored, and it is up to you to point your proxy at each application.";
+
+/// The `none` proxy: bring your own (D-08). It renders no file, names no
+/// file to remove and reloads nothing, so nothing is written on its server.
+///
+/// [`ReverseProxy::container_spec`] is never asked of it: a caller that
+/// manages a container checks [`ReverseProxy::proxy_type`] for
+/// [`ProxyType::None`] first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoProxy;
+
+impl NoProxy {
+    /// The container name `none` reports, which no container ever has.
+    pub const UNUSED_CONTAINER_NAME: &'static str = "oxploy-no-proxy";
+}
+
+impl ReverseProxy for NoProxy {
+    fn proxy_type(&self) -> ProxyType {
+        ProxyType::None
+    }
+
+    fn container_name(&self) -> &str {
+        Self::UNUSED_CONTAINER_NAME
+    }
+
+    fn generate_labels(&self, _input: &ProxyLabelInput) -> HashMap<String, String> {
+        HashMap::new()
+    }
+
+    fn write_initial_config(&self, _base_path: &Path) -> Result<(), ProxyError> {
+        Ok(())
+    }
+
+    fn container_spec(&self, _base_path: &Path, _network_name: &str) -> ProxyContainerSpec {
+        ProxyContainerSpec {
+            name: Self::UNUSED_CONTAINER_NAME.to_owned(),
+            image: String::new(),
+            env: HashMap::new(),
+            labels: HashMap::new(),
+            binds: vec![],
+            port_bindings: vec![],
+            network: None,
+            restart_policy: None,
+            cmd: vec![],
+        }
+    }
+
+    fn write_app_config(
+        &self,
+        _base_path: &Path,
+        _app_name: &str,
+        _config: &ProxyAppConfig,
+    ) -> Result<(), ProxyError> {
+        Ok(())
+    }
+
+    fn remove_app_config(&self, _base_path: &Path, _app_name: &str) -> Result<(), ProxyError> {
+        Ok(())
+    }
+
+    fn render_app_routes(
+        &self,
+        _routes: &ProxyAppRoutes,
+    ) -> Result<Vec<ProxyConfigFile>, ProxyError> {
+        Ok(Vec::new())
+    }
+
+    fn app_route_files(&self, _app_name: &str) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     // ── ProxyType construction ────────────────────────────────────────────
 
@@ -543,6 +974,15 @@ mod tests {
         }
         fn remove_app_config(&self, _base_path: &Path, _app_name: &str) -> Result<(), ProxyError> {
             Ok(())
+        }
+        fn render_app_routes(
+            &self,
+            _routes: &ProxyAppRoutes,
+        ) -> Result<Vec<ProxyConfigFile>, ProxyError> {
+            Ok(Vec::new())
+        }
+        fn app_route_files(&self, _app_name: &str) -> Vec<PathBuf> {
+            Vec::new()
         }
     }
 

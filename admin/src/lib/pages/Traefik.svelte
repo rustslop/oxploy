@@ -31,6 +31,7 @@
 
 	const directory = useQuery(() => serverSettingsApi.listTraefikFiles());
 	const staticConfig = useQuery(() => serverSettingsApi.getTraefikConfig());
+	const localProxy = useQuery(() => serverSettingsApi.getLocalProxy());
 
 	$effect(() => {
 		if (mode === "static" && staticConfig.data) {
@@ -115,6 +116,15 @@
 				</CardDescription>
 			</CardHeader>
 			<CardContent class="space-y-2 py-8 border-t">
+				{#if localProxy.data?.warning}
+					<div class="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm" role="alert">
+						<AlertCircle class="mt-0.5 size-4 shrink-0 text-amber-500" />
+						<span>
+							<strong>Bring your own proxy.</strong>
+							{localProxy.data.warning} Nothing on this page is read by a proxy on this host.
+						</span>
+					</div>
+				{/if}
 				<div class="flex flex-col lg:flex-row gap-4 md:gap-10 w-full">
 					<!-- Sidebar -->
 					<div class="flex flex-col gap-2 w-full lg:w-64 shrink-0">

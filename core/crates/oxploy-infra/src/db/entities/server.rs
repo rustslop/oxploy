@@ -53,6 +53,9 @@ pub struct Model {
     pub runtime_target: String,
     /// Whether the Sysbox OCI runtime (`sysbox-runc`) is installed on this server (RUN-030).
     pub sysbox_installed: bool,
+    /// The reverse proxy this server routes through: `"traefik"`, `"caddy"`
+    /// or `"none"` for bring your own (D-08, P09.S01).
+    pub proxy_type: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

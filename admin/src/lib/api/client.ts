@@ -2141,6 +2141,11 @@ export const serverSettingsApi = {
 			method: "POST",
 		}),
 
+	// The proxy this host routes through (P09.S01): `none` comes with a
+	// warning, since nothing on this page is read by a proxy of ours then.
+	getLocalProxy: () =>
+		apiFetch<{ proxy_type: string; warning: string | null }>("/servers/local/proxy"),
+
 	// ── batch C (round 32) ────────────────────────────────────────────────
 	// Web-domain panel (task 9): PATCH /settings accepts host/https/
 	// lets_encrypt_email/server_ip.

@@ -7,12 +7,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+oxploy-caddy = { path = "../oxploy-caddy" }
 oxploy-domain = { path = "../oxploy-domain" }
+oxploy-proxy = { path = "../oxploy-proxy" }
 oxploy-infra = { path = "../oxploy-infra" }
 oxploy-auth = { path = "../oxploy-auth" }
 oxploy-notifications = { path = "../oxploy-notifications" }
 oxploy-monitoring = { path = "../oxploy-monitoring" }
 oxploy-providers = { path = "../oxploy-providers" }
+oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-templates = { path = "../oxploy-templates" }
 tokio = { workspace = true, features = ["process", "fs"] }
 tokio-cron-scheduler = { workspace = true }

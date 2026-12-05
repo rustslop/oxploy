@@ -158,9 +158,11 @@ pub async fn run(args: ServeArgs) -> Result<()> {
 
     // Crash recovery (P02.S06): the jobs the last run of this server left
     // held go back on the queue or fail, and the deployments nothing can
-    // resume are cancelled. This must happen before the worker pool or the
-    // HTTP server starts, so that a job put back is claimed at once and no
-    // deployment is being created while the ones without a job are found.
+    // resume are cancelled. What the volume backups that no worker runs
+    // stopped is started again (P08.S08). This must happen before the worker
+    // pool or the HTTP server starts, so that a job put back is claimed at
+    // once and no deployment is being created while the ones without a job
+    // are found.
     match oxploy_jobs::recovery::at_boot(&db).await {
         Ok(found) => {
             tracing::info!(
@@ -168,6 +170,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
                 failed = found.jobs.failed.len(),
                 cancelled_deployments = found.never_resumed,
                 terminated_cloud_instances = found.cloud_instances_terminated,
+                volumes_let_go = found.volumes_let_go,
                 "recovered what the previous run of the server left"
             );
             if !found.jobs.failed.is_empty() {

@@ -32,6 +32,13 @@
 //! server is a `cleanup` job, put there by
 //! [`crate::cleanup::enqueue_scheduled`] (JOB-024). The monitoring sampler is
 //! kept out of it.
+//!
+//! A volume backup is scheduled the same way (P08.S08, BAK-027): the cron of
+//! every enabled `volume_backup` row is registered at startup and when the row
+//! is created, updated or deleted, keyed `volume_backup:{id}`, and when it
+//! fires it is an entry of the catch-up: what goes on the queue is the job
+//! `POST /volume-backups/{id}/run` starts, through
+//! [`crate::backup::queue_volume_backup`].
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -44,12 +51,14 @@ use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 
 use oxploy_infra::db::entities::enums::{DeploymentStatus, ScheduleType, ShellType};
+use oxploy_infra::db::entities::volume_backup;
 use oxploy_infra::db::services::core::{
     create_deployment, find_compose_by_id, find_enabled_schedules, update_deployment_status,
 };
 use oxploy_infra::docker::DockerClient;
 
 use crate::catchup::{self, CronEntry};
+use crate::queue::Actor;
 use crate::timezone::{ZoneRegistration, resolve_instance_timezone};
 use crate::{JobError, JobResult};
 
@@ -160,6 +169,12 @@ impl JobScheduler {
         match self.register_backup_crons_inner().await {
             Ok(n) => info!(backup_crons = n, "registered scheduled backups"),
             Err(e) => warn!(error = %e, "failed to register scheduled backups"),
+        }
+
+        // Volume backups (P08.S08): their rows carry their own cron too.
+        match self.register_volume_backup_crons_inner().await {
+            Ok(n) => info!(volume_backup_crons = n, "registered scheduled volume backups"),
+            Err(e) => warn!(error = %e, "failed to register scheduled volume backups"),
         }
 
         // Rolling-JSON monitoring sampler (servers-monitoring task 4):
@@ -336,6 +351,104 @@ impl JobScheduler {
         );
         self.remember(&key).await;
         info!(backup_id = %backup_id, job_id = %job_id, cron = %cron_expr, "registered backup cron");
+        Ok(())
+    }
+
+    /// The key of the cron of the volume backup `volume_backup_id`.
+    fn volume_backup_key(volume_backup_id: &str) -> String {
+        format!("volume_backup:{volume_backup_id}")
+    }
+
+    /// The body of the registration of the volume backup crons; caller holds
+    /// the mutation lock.
+    async fn register_volume_backup_crons_inner(&self) -> Result<usize, JobError> {
+        let rows = find_scheduled_volume_backups(&self.db).await?;
+
+        let count = rows.len();
+        for record in &rows {
+            if let Err(e) = self.add_volume_backup_cron(record).await {
+                warn!(
+                    volume_backup_id = %record.volume_backup_id,
+                    cron = %record.cron_expression,
+                    error = %e,
+                    "failed to register scheduled volume backup"
+                );
+            }
+        }
+        Ok(count)
+    }
+
+    /// Add or update the cron of a volume backup at runtime (called from the
+    /// volume backup routes, P08.S08).
+    ///
+    /// A volume backup that is disabled, or whose cron is blank, has no cron:
+    /// the old one is removed and none is put in its place. A previous
+    /// registration that cannot be removed fails the upsert, and stays tracked:
+    /// adding a cron beside a live one it cannot retire would run the backup
+    /// twice. Serialized against the DST sweep by the mutation lock.
+    #[instrument(skip_all, fields(volume_backup_id = %record.volume_backup_id))]
+    pub async fn upsert_volume_backup_cron(
+        &self,
+        record: &volume_backup::Model,
+    ) -> Result<(), JobError> {
+        let _mutations = self.mutation_lock.lock().await;
+        self.remove_job_key(&Self::volume_backup_key(&record.volume_backup_id)).await?;
+        if is_scheduled_volume_backup(record) {
+            self.add_volume_backup_cron(record).await?;
+        }
+        Ok(())
+    }
+
+    /// Remove the cron of a volume backup at runtime (called from the volume
+    /// backup delete). Serialized against the DST sweep by the mutation lock.
+    #[instrument(skip_all, fields(volume_backup_id))]
+    pub async fn remove_volume_backup_cron(&self, volume_backup_id: &str) -> Result<(), JobError> {
+        let _mutations = self.mutation_lock.lock().await;
+        self.remove_job_key(&Self::volume_backup_key(volume_backup_id)).await
+    }
+
+    /// Register one volume backup row as a cron job keyed
+    /// `volume_backup:{id}`.
+    async fn add_volume_backup_cron(&self, record: &volume_backup::Model) -> Result<(), JobError> {
+        // The same 5-field normalization as every other cron here.
+        let cron_expr = normalize_cron_expression(&record.cron_expression).into_owned();
+        let volume_backup_id = record.volume_backup_id.clone();
+        let key = Self::volume_backup_key(&volume_backup_id);
+        let closure_id = volume_backup_id.clone();
+        let closure_key = key.clone();
+        let db = self.db.clone();
+        let data_dir = self.data_dir.clone();
+        let tz = resolve_instance_timezone(&self.db).await;
+
+        let job = Job::new_async_tz(&cron_expr, tz, move |_uuid, _l| {
+            let db = db.clone();
+            let data_dir = data_dir.clone();
+            let key = closure_key.clone();
+            let volume_backup_id = closure_id.clone();
+            Box::pin(async move {
+                record_fire(&db, &key).await;
+                fire_volume_backup(&db, &data_dir, &volume_backup_id).await;
+            })
+        })
+        .map_err(|e| JobError::Other(format!("invalid volume backup cron '{cron_expr}': {e}")))?;
+
+        let job_id = job.guid();
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add volume backup cron {volume_backup_id}: {e}"))
+        })?;
+        self.job_ids.write().await.insert(
+            key.clone(),
+            TrackedJob {
+                job_id,
+                registered: ZoneRegistration::at(tz, Utc::now()),
+                entry: CronEntry::VolumeBackup {
+                    volume_backup_id: volume_backup_id.clone(),
+                    cron: cron_expr.clone(),
+                },
+            },
+        );
+        self.remember(&key).await;
+        info!(volume_backup_id = %volume_backup_id, job_id = %job_id, cron = %cron_expr, "registered volume backup cron");
         Ok(())
     }
 
@@ -654,7 +767,7 @@ impl JobScheduler {
     ///   part-way (bad cron, database hiccup) leaves the old jobs live and
     ///   the next sweep retries;
     /// - a tracked key whose source row no longer qualifies (schedule
-    ///   disabled or deleted, backup disabled, cleanup turned off) is
+    ///   disabled or deleted, backup or volume backup disabled, cleanup turned off) is
     ///   retired — even when nothing is stale, so a phantom resurrected by
     ///   an older interleaving cannot outlive one sweep.
     ///
@@ -689,12 +802,15 @@ impl JobScheduler {
         // their old, possibly hour-shifted, times until the next sweep).
         let schedules = find_enabled_schedules(&self.db).await.map_err(JobError::Database)?;
         let backups = find_scheduled_backups(&self.db).await?;
+        let volume_backups = find_scheduled_volume_backups(&self.db).await?;
         let cleanup_targets = self.cleanup_targets().await?;
 
         // Every key that qualifies for a live cron right now.
         let mut fresh_keys: HashSet<String> = HashSet::new();
         fresh_keys.extend(schedules.iter().map(|s| s.schedule_id.clone()));
         fresh_keys.extend(backups.iter().map(|b| format!("backup:{}", b.backup_id)));
+        fresh_keys
+            .extend(volume_backups.iter().map(|v| Self::volume_backup_key(&v.volume_backup_id)));
         fresh_keys.extend(cleanup_targets.iter().map(|id| format!("cleanup:{id}")));
 
         // The pre-sweep registrations, for retirement below and for the
@@ -737,6 +853,21 @@ impl JobScheduler {
                     backup_id = %record.backup_id,
                     error = %e,
                     "failed to re-register backup cron under the fresh zone offset"
+                );
+            } else {
+                count += 1;
+            }
+        }
+        for record in &volume_backups {
+            let key = Self::volume_backup_key(&record.volume_backup_id);
+            if !needs_work(&key, &pre_sweep) {
+                continue;
+            }
+            if let Err(e) = self.add_volume_backup_cron(record).await {
+                warn!(
+                    volume_backup_id = %record.volume_backup_id,
+                    error = %e,
+                    "failed to re-register volume backup cron under the fresh zone offset"
                 );
             } else {
                 count += 1;
@@ -886,6 +1017,57 @@ pub(crate) async fn fire_backup(db: &DatabaseConnection, data_dir: &str, backup_
             backup_id = %backup_id,
             error = %e,
             "scheduled backup could not be put on the queue"
+        ),
+    }
+}
+
+/// Put one scheduled volume backup on the queue, as its cron fires for it and
+/// as [`catchup::catch_up`] replays a run the server was off for (P08.S08,
+/// BAK-027).
+///
+/// The row is read again, so a volume backup that was disabled or deleted since
+/// does not run. The job is the one `POST /volume-backups/{id}/run` starts
+/// ([`crate::backup::queue_volume_backup`]), so a scheduled volume backup the
+/// server is killed during is failed with a reason by [`crate::recovery`], and
+/// what it stopped is started again there.
+pub(crate) async fn fire_volume_backup(
+    db: &DatabaseConnection,
+    data_dir: &str,
+    volume_backup_id: &str,
+) {
+    let record = match oxploy_infra::db::services::infra::find_volume_backup_by_id(
+        db,
+        volume_backup_id,
+    )
+    .await
+    {
+        Ok(Some(r)) if r.enabled.unwrap_or(false) => r,
+        Ok(_) => {
+            info!(volume_backup_id = %volume_backup_id, "scheduled volume backup disabled or deleted, skipping");
+            return;
+        }
+        Err(e) => {
+            error!(volume_backup_id = %volume_backup_id, error = %e, "failed to load scheduled volume backup");
+            return;
+        }
+    };
+    match crate::backup::queue_volume_backup(
+        db,
+        data_dir,
+        &record,
+        Actor::Schedule(record.volume_backup_id.clone()),
+    )
+    .await
+    {
+        Ok(queued) => info!(
+            volume_backup_id = %volume_backup_id,
+            job_id = %queued.job_id,
+            "scheduled volume backup put on the queue"
+        ),
+        Err(e) => error!(
+            volume_backup_id = %volume_backup_id,
+            error = %e,
+            "scheduled volume backup could not be put on the queue"
         ),
     }
 }
@@ -1250,6 +1432,30 @@ async fn find_scheduled_backups(
         .all(db)
         .await
         .map_err(JobError::Database)
+}
+
+/// Whether a volume backup has a live cron: it is enabled, and its cron is not
+/// blank. A blank cron means a backup that runs only by hand, as an empty
+/// schedule does for a database backup, and as
+/// [`validate_cron_expression`] reads it.
+fn is_scheduled_volume_backup(record: &volume_backup::Model) -> bool {
+    record.enabled.unwrap_or(false) && !record.cron_expression.trim().is_empty()
+}
+
+/// The volume backups that carry a cron schedule (the rows
+/// [`JobScheduler::load_from_db`] and the DST sweep register).
+async fn find_scheduled_volume_backups(
+    db: &DatabaseConnection,
+) -> Result<Vec<volume_backup::Model>, JobError> {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    let mut rows = volume_backup::Entity::find()
+        .filter(volume_backup::Column::Enabled.eq(true))
+        .all(db)
+        .await
+        .map_err(JobError::Database)?;
+    rows.retain(is_scheduled_volume_backup);
+    Ok(rows)
 }
 
 /// Normalize a user-supplied cron expression to the 6/7-field (seconds-first)

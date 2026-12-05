@@ -42,28 +42,38 @@
 //! import was cancelled from the queue or lost its worker (DBS-037). A dump
 //! that no job names goes once it has gone an hour without being written to:
 //! that is an upload whose request died before its job was queued (DBS-040).
+//!
+//! [`let_go_of_unheld_volumes`] runs in the same sweep and at boot, for the
+//! runs of volume backups that stopped what uses their volume (P08.S08). Such
+//! a run keeps a row in `volume_backup_hold`, written before each stop, and
+//! starts again everything itself on every path of its own; when its worker
+//! dies mid-copy the row is what is left, and it is read to start again what
+//! the run stopped, once no worker holds the run.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use oxploy_infra::db::entities::enums::{DeploymentStatus, JobKind, JobStatus};
-use oxploy_infra::db::entities::{deployment, job};
+use oxploy_infra::db::entities::{deployment, job, server, volume_backup_hold};
+use oxploy_infra::server::ServerContext;
 use oxploy_notifications::{NotificationEvent, NotificationMessage, Severity};
 use sea_orm::sea_query::extension::postgres::PgExpr;
 use sea_orm::sea_query::{Condition, Expr, LockType};
 use sea_orm::{
-    ActiveEnum, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, TransactionTrait,
+    ActiveEnum, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
 };
 use time::OffsetDateTime;
 use tracing::{error, info, instrument, warn};
 
+use crate::backup::Stopped;
 use crate::deploy::{
     BUILD_DIR_PREFIX, DOCKERFILE_DIR_PREFIX, GIT_KEY_FILE_PREFIX, RAILPACK_DIR_PREFIX,
     REGISTRY_DIR_PREFIX,
 };
 use crate::queue::{self, Holder, QueueError};
+use crate::{JobError, JobResult};
 
 /// How old the heartbeat of a held job must be for its worker to count as
 /// gone: three missed heartbeats.
@@ -88,6 +98,21 @@ const INTERRUPTED: &str = "interrupted: the worker that ran it stopped";
 /// The reason on a `deployment` row that no job names.
 const NEVER_RESUMED: &str =
     "the server stopped before this deployment ended, and nothing resumes it: start it again";
+
+/// What became of the row of one run of a volume backup that no worker holds
+/// ([`let_go_of_unheld_volumes`]).
+enum Released {
+    /// A worker holds the run: it is left alone, and its worker starts again
+    /// what it stopped.
+    Held,
+    /// Everything it named is started again, and the row is gone.
+    LetGo,
+    /// The server it names is gone: nothing could be started again from here,
+    /// and the row is gone too.
+    Gone,
+    /// Some of what it named could not be started again, and the row keeps it.
+    Left(Vec<String>),
+}
 
 /// Can a job of this kind run again after its worker died?
 #[must_use]
@@ -123,6 +148,9 @@ pub struct Found {
     /// The cloud instances that a builder started for runs which no worker
     /// holds, and that are now terminated.
     pub cloud_instances_terminated: usize,
+    /// The runs of volume backups that no worker held, and whose stopped
+    /// containers and Swarm services are all started again.
+    pub volumes_let_go: usize,
 }
 
 /// A held job whose heartbeat is missing or older than [`STALE_AFTER`]. The
@@ -242,9 +270,12 @@ pub async fn recover_stale(db: &DatabaseConnection) -> Result<Recovered, QueueEr
     Ok(recovered)
 }
 
-/// Look for the jobs of dead workers once, remove what the deploys no worker
-/// runs left under the temp dir and the staged dumps nothing will read, and
-/// tell of the backups and the restores that failed.
+/// Look once for the jobs of dead workers and for what they left behind.
+///
+/// The volume backups that no worker runs stopped are started again, what the
+/// deploys no worker runs left under the temp dir and the staged dumps nothing
+/// will read is removed, and the backups and the restores that failed are told
+/// of.
 ///
 /// `data_dir` is the data directory of this server, under which an import
 /// stages its upload.
@@ -257,8 +288,13 @@ pub async fn recover_stale(db: &DatabaseConnection) -> Result<Recovered, QueueEr
 #[instrument(skip_all)]
 pub async fn sweep(db: &DatabaseConnection, data_dir: &str) -> Result<Recovered, QueueError> {
     let recovered = recover_stale(db).await?;
-    // After recovery, so that the job of a worker that has just gone stale is
-    // read in the state recovery left it.
+    // After recovery, so that the run of a worker that has just gone stale is
+    // read as no longer held, and what it stopped is started again now.
+    // Boxed: it reaches servers over SSH, and that future is larger than the
+    // callers of this one may hold on their stack.
+    if let Err(e) = Box::pin(let_go_of_unheld_volumes(db)).await {
+        error!(error = %e, "what the volume backups no worker runs stopped could not be looked for; it is looked for again");
+    }
     if let Err(e) = remove_unheld_clones(db).await {
         error!(error = %e, "what the deploys no worker runs left under the temp dir could not be looked for; it is looked for again");
     }
@@ -273,6 +309,199 @@ pub async fn sweep(db: &DatabaseConnection, data_dir: &str) -> Result<Recovered,
     }
     notify_failed(db, &recovered.failed).await;
     Ok(recovered)
+}
+
+/// Start again what the runs of volume backups that no worker holds stopped
+/// (P08.S08, BAK-028), and say how many are all started again.
+///
+/// A run of a volume backup that stops what uses the volume while it is copied
+/// keeps a row in `volume_backup_hold`: written before each stop, and changed
+/// as each is started again ([`backup::Stopped`](crate::backup::Stopped)). The
+/// run starts again everything on every path of its own. When its worker dies
+/// mid-copy the row is what is left, and nothing else would ever start the
+/// containers again or scale the Swarm services back. So each row is read with
+/// the row of its run locked, as a claim locks it: when no worker holds the
+/// run, because it failed when its worker was found gone, was let go of at a
+/// shutdown and not claimed again yet, or is gone altogether, what the row
+/// names is started again on the server it names, and the row goes when all of
+/// it was.
+///
+/// A run that is held is left alone: its worker starts again what it stopped
+/// itself. The lock keeps a run that is just being claimed from being read as
+/// unheld, so what its new attempt stops is never started under its copy. A
+/// server that cannot be reached is logged, and tried again at the next sweep.
+/// Each line said goes to the log of the run's deployment.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] when the rows cannot be read. A run that
+/// could not be let go of is logged, and looked at again.
+#[instrument(skip_all)]
+pub async fn let_go_of_unheld_volumes(db: &DatabaseConnection) -> Result<usize, QueueError> {
+    let holds = volume_backup_hold::Entity::find()
+        .order_by_asc(volume_backup_hold::Column::HeldAt)
+        .all(db)
+        .await?;
+    let mut let_go = 0;
+    for hold in holds {
+        match let_go_of_one(db, &hold).await {
+            Ok(Released::LetGo) => let_go += 1,
+            Ok(Released::Held | Released::Gone) => {}
+            Ok(Released::Left(failed)) => warn!(
+                job_id = %hold.job_id,
+                failed = %failed.join("; "),
+                "what a volume backup that no worker runs stopped could not all be started again; it is tried again at the next sweep"
+            ),
+            Err(e) => warn!(
+                job_id = %hold.job_id,
+                error = %e,
+                "what a volume backup that no worker runs stopped could not be started again; it is tried again at the next sweep"
+            ),
+        }
+    }
+    Ok(let_go)
+}
+
+/// Whether a worker holds the run `job_id`. A run that no longer exists is
+/// held by nobody.
+///
+/// The row is taken `FOR UPDATE`: on the connection of an open transaction the
+/// lock stays until it ends, and a claim, which locks the row it takes, is
+/// waited for here and then read as holding the run.
+async fn run_is_held<C: ConnectionTrait>(db: &C, job_id: &str) -> Result<bool, sea_orm::DbErr> {
+    Ok(job::Entity::find_by_id(job_id.to_owned())
+        .lock(LockType::Update)
+        .one(db)
+        .await?
+        .is_some_and(|job| queue::is_held(job.status)))
+}
+
+/// What one row names, ready to be started again: the server it is on, what it
+/// names, and the log of its run.
+struct ToStart {
+    server: ServerContext,
+    stopped: Stopped,
+    log_path: String,
+}
+
+/// [`let_go_of_unheld_volumes`] for one row.
+///
+/// The server is reached before anything is locked: reaching it can take a
+/// while, and a run a worker holds must not make the sweeper wait for it.
+///
+/// # Errors
+///
+/// Returns [`JobError::Database`] when a row cannot be read or written, and
+/// the error of [`ServerContext::resolve`] when the server cannot be reached.
+/// Nothing is started again then, and the row is left as it was.
+async fn let_go_of_one(
+    db: &DatabaseConnection,
+    hold: &volume_backup_hold::Model,
+) -> JobResult<Released> {
+    // Read once without holding anything: a run a worker holds is left alone.
+    if run_is_held(db, &hold.job_id).await? {
+        return Ok(Released::Held);
+    }
+    let Some(ToStart { server, stopped, log_path }) = what_to_start(db, hold).await? else {
+        return Ok(Released::Gone);
+    };
+    let log = crate::backup::Log::new(&log_path);
+
+    let tx = db.begin().await?;
+    // Read again under the lock: a worker that claimed the run in between is
+    // waited for, and read as holding it, so what its new attempt stops is
+    // never started under its copy.
+    if run_is_held(&tx, &hold.job_id).await? {
+        tx.rollback().await?;
+        return Ok(Released::Held);
+    }
+    let released = start_again_and_record(&tx, hold, server, stopped, &log).await;
+    match &released {
+        // The row could not be written: what it had still names everything
+        // that is stopped, so nothing is lost by trying again.
+        Err(_) => tx.rollback().await?,
+        Ok(_) => tx.commit().await?,
+    }
+    released
+}
+
+/// Reach the server of `hold` and read what it names, or take the row away
+/// when its server is gone: nothing could be started again from here.
+///
+/// # Errors
+///
+/// Returns [`JobError::Database`] when a row cannot be read or the row cannot
+/// be taken away, the error of [`ServerContext::resolve`] when the server
+/// cannot be reached, and [`JobError::Other`] when what the row keeps cannot
+/// be read back.
+async fn what_to_start(
+    db: &DatabaseConnection,
+    hold: &volume_backup_hold::Model,
+) -> JobResult<Option<ToStart>> {
+    let job = job::Entity::find_by_id(hold.job_id.clone()).one(db).await?;
+    let log_path = job
+        .as_ref()
+        .and_then(|job| job.payload.get("log_path"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let remote =
+        hold.server_id.as_deref().filter(|id| !oxploy_infra::server::is_local_server_id(Some(id)));
+    if let Some(id) = remote
+        && server::Entity::find_by_id(id.to_owned()).one(db).await?.is_none()
+    {
+        warn!(
+            job_id = %hold.job_id,
+            server_id = %id,
+            "the server a volume backup that no worker runs stopped things on is gone; what it \
+             stopped cannot be started again from here"
+        );
+        volume_backup_hold::Entity::delete_by_id(hold.job_id.clone()).exec(db).await?;
+        return Ok(None);
+    }
+    let server = ServerContext::resolve(db, hold.server_id.as_deref()).await?;
+    let stopped = crate::backup::from_stopped(hold.stopped.clone())?;
+    Ok(Some(ToStart { server, stopped, log_path }))
+}
+
+/// Start again what `stopped` names on `server`, and bring the row of `hold`
+/// up to date or take it away.
+///
+/// # Errors
+///
+/// Returns [`JobError::Database`] when the row cannot be written, and
+/// [`JobError::Other`] when what is left cannot be written.
+async fn start_again_and_record(
+    tx: &DatabaseTransaction,
+    hold: &volume_backup_hold::Model,
+    server: ServerContext,
+    mut stopped: Stopped,
+    log: &crate::backup::Log<'_>,
+) -> JobResult<Released> {
+    if stopped.is_empty() {
+        volume_backup_hold::Entity::delete_by_id(hold.job_id.clone()).exec(tx).await?;
+        return Ok(Released::LetGo);
+    }
+    log.say(
+        "The worker that ran this volume backup is gone; starting again what the backup stopped",
+    )
+    .await;
+    let failed = crate::backup::start_again(server.docker(), &mut stopped, log).await;
+    if stopped.is_empty() {
+        volume_backup_hold::Entity::delete_by_id(hold.job_id.clone()).exec(tx).await?;
+    } else {
+        let left = serde_json::to_value(&stopped).map_err(|e| {
+            JobError::Other(format!(
+                "what a run of a volume backup stopped could not be written: {e}"
+            ))
+        })?;
+        volume_backup_hold::Entity::update_many()
+            .col_expr(volume_backup_hold::Column::Stopped, Expr::value(left))
+            .filter(volume_backup_hold::Column::JobId.eq(hold.job_id.as_str()))
+            .exec(tx)
+            .await?;
+    }
+    if failed.is_empty() { Ok(Released::LetGo) } else { Ok(Released::Left(failed)) }
 }
 
 /// Remove what the deploys that no worker runs left under the temp dir
@@ -739,9 +968,11 @@ pub async fn cancel_never_resumed(db: &DatabaseConnection) -> Result<u64, QueueE
     Ok(cancelled)
 }
 
-/// What the server found when it started, and what it did with it: the jobs
-/// whose worker stopped, the deployments that nothing can resume, and the
-/// cloud instances of the runs that stopped.
+/// What the server found when it started, and what it did with it.
+///
+/// That is the jobs whose worker stopped, the deployments that nothing can
+/// resume, the cloud instances of the runs that stopped, and what the volume
+/// backups that no worker runs stopped, which is started again.
 ///
 /// The instances are looked for after the jobs are recovered, so that a job
 /// put back on the queue is no longer held: nothing is live here, and every
@@ -756,7 +987,27 @@ pub async fn at_boot(db: &DatabaseConnection) -> Result<Found, QueueError> {
     let jobs = recover_stale(db).await?;
     let never_resumed = cancel_never_resumed(db).await?;
     let cloud_instances_terminated = end_leftover_cloud_instances(db).await;
-    Ok(Found { jobs, never_resumed, cloud_instances_terminated })
+    // After recovery, so that a run whose worker was found gone is no longer
+    // held, and what it stopped is started again before a worker claims a job.
+    let volumes_let_go = let_go_stopped_volumes(db).await;
+    Ok(Found { jobs, never_resumed, cloud_instances_terminated, volumes_let_go })
+}
+
+/// Start again what the volume backups that no worker runs stopped, and say
+/// how many are all started again. A look that fails is logged: the next sweep
+/// makes it again.
+async fn let_go_stopped_volumes(db: &DatabaseConnection) -> usize {
+    match Box::pin(let_go_of_unheld_volumes(db)).await {
+        Ok(let_go) => let_go,
+        Err(e) => {
+            warn!(
+                error = %e,
+                "what the volume backups no worker runs stopped could not be looked for; the next \
+                 sweep looks again"
+            );
+            0
+        }
+    }
 }
 
 /// Terminate the cloud instances that belong to no live run, and say how

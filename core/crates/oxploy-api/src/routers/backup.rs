@@ -2254,11 +2254,11 @@ fn database_type_to_str(database_type: DatabaseType) -> &'static str {
     }
 }
 
-/// Validate a Docker volume name (anti-traversal for volume restores).
+/// Validate a Docker volume name (anti-traversal for volume restores). The
+/// rule is the one the job of a volume backup keeps, which a schedule reaches
+/// with no route in front of it (P08.S08).
 pub(crate) fn is_valid_docker_volume_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+    oxploy_jobs::backup::is_valid_docker_volume_name(name)
 }
 
 /// Load a backup record, returning 404 if not found.

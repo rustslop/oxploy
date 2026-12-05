@@ -237,6 +237,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         vault_provider::Entity,
         verification::Entity,
         volume_backup::Entity,
+        volume_backup_hold::Entity,
         web_server_settings::Entity,
     );
 

@@ -4,7 +4,9 @@
 //! pulls and container creation survive client disconnects and server restarts. The engine says
 //! which image variables, which command and which health check the container gets (P07.S02),
 //! and the job gives it the command, the extra arguments, the config file, the init scripts and
-//! the mounts the database stored (P07.S04, P07.S08).
+//! the mounts the database stored (P07.S04, P07.S08). A MySQL database whose image would not keep
+//! the passwords of its row at its first start is given them once the image has made its users
+//! (DBS-042).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +15,7 @@ use std::time::Duration;
 use bollard::models::{HealthConfig, HealthStatusEnum};
 use oxploy_infra::databases::{
     Engine, EngineSecrets, SqldSecrets, check_init_scripts, find_database, parse_init_scripts,
-    set_database_status,
+    probe_password_line, set_database_status, sql_account, sql_literal,
 };
 use oxploy_infra::db::entities::enums::{ApplicationStatus, MountType, ServiceType, SqldNode};
 use oxploy_infra::db::services::infra::find_mounts_by_service;
@@ -431,6 +433,27 @@ struct ContainerSpec<'a> {
     resources: ContainerResourceLimits,
     target_network: &'a crate::deploy::ResolvedTargetNetwork,
     health_check: HealthConfig,
+    /// The passwords a MySQL database's image would not keep at its first start, with what the
+    /// container was given for them (DBS-042); `None` for every other database.
+    first_start: Option<FirstStart>,
+}
+
+/// The passwords of a MySQL database that its image would not keep at its first start (DBS-042).
+///
+/// The container was given a stand-in in its environment for each of them, so its first start
+/// made its users with that. A stand-in is `None` where the image keeps the password of the row.
+#[derive(Debug)]
+struct FirstStart {
+    /// The application user of the row, which the image makes from any host when it makes one.
+    user: Option<String>,
+    /// The application user's password of the row.
+    password: String,
+    /// The root password of the row, empty when the row has none.
+    root_password: String,
+    /// The stand-in the container was given in `MYSQL_PASSWORD`.
+    application_stand_in: Option<String>,
+    /// The stand-in the container was given in `MYSQL_ROOT_PASSWORD`.
+    root_stand_in: Option<String>,
 }
 
 /// How long a database container gets to pass its health check after Docker started it.
@@ -549,6 +572,8 @@ async fn pull_start_and_wait_healthy(
         }
     };
     let network_name = spec.target_network.name.as_str();
+    let app_name = spec.app_name;
+    let first_start = spec.first_start.as_ref();
     let cfg = ContainerRunConfig {
         name: spec.app_name,
         image: spec.docker_image,
@@ -589,7 +614,165 @@ async fn pull_start_and_wait_healthy(
         }
         Err(e) => Err(JobError::Infra(e)),
     }?;
-    wait_healthy(docker, spec.app_name).await
+    // The image has made the users by now, if its first start got that far.
+    if let Some(first) = first_start {
+        set_first_start_passwords(docker, app_name, first).await?;
+    }
+    wait_healthy(docker, app_name).await
+}
+
+/// Give the users of a MySQL database the passwords of its row, once its image has made them
+/// (DBS-042).
+///
+/// The image was given a stand-in for each password it would not have kept, and made its users
+/// with that. The server it starts for its setup listens on the socket alone, while it is still
+/// making the users and running the init scripts as root with the stand-in, so root is awaited
+/// over TCP, with the password of the row first, which a later start leaves it having, and then
+/// with the stand-in, which the first start gave it. The statements carry the literal that
+/// `change-password` sends. The application user's password of the row is then written where the
+/// health probe reads it, ahead of the stand-in in the environment.
+///
+/// A container that stopped returns `Ok`, and the wait for its health that follows says how its
+/// first start failed.
+///
+/// # Errors
+///
+/// With [`JobError::DeployFailed`] when root answered with neither password before the container
+/// had run for [`START_TIMEOUT`], when the server refused the statements, or when the probe
+/// password file was not written, which would leave the probe reading the stand-in.
+async fn set_first_start_passwords(
+    docker: &DockerClient,
+    app_name: &str,
+    first: &FirstStart,
+) -> JobResult<()> {
+    use std::fmt::Write as _;
+
+    let connect = [
+        "mysql",
+        "-h",
+        "127.0.0.1",
+        "-u",
+        "root",
+        "--database=mysql",
+        "-N",
+        "-B",
+        "-e",
+        "select 1",
+    ];
+    let candidates: Vec<&str> = std::iter::once(first.root_password.as_str())
+        .chain(first.root_stand_in.as_deref())
+        .collect();
+    let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+    let mut last_attempt = String::from("no attempt has run yet");
+    let root_password = loop {
+        let inspect = docker.inspect_container(app_name).await?;
+        let state = inspect.state.ok_or_else(|| {
+            JobError::DeployFailed(format!("container {app_name} reports no state"))
+        })?;
+        if !state.running.unwrap_or(false) {
+            return Ok(());
+        }
+        let mut answered = None;
+        for candidate in &candidates {
+            match docker.exec_output(app_name, &connect, &[("MYSQL_PWD", candidate)]).await {
+                Ok(output) if output.exit_code == 0 => {
+                    answered = Some(*candidate);
+                    break;
+                }
+                // Refused, or the server is not listening on the network yet. What the client
+                // printed is kept: the statement is `select 1`, which carries no password.
+                Ok(output) => {
+                    last_attempt =
+                        format!("exit code {}: {}", output.exit_code, output.stderr.trim());
+                }
+                Err(error) => {
+                    debug!(container = app_name, error = %error, "waiting for the database to answer as root");
+                    last_attempt = format!("no answer from Docker: {error}");
+                }
+            }
+        }
+        if let Some(root_password) = answered {
+            break root_password;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(JobError::DeployFailed(format!(
+                "{app_name}: root answered with neither the password of its row nor its stand-in \
+                 {} s after its container started; the last attempt said: {}",
+                START_TIMEOUT.as_secs(),
+                last_attempt.trim()
+            )));
+        }
+        sleep(HEALTH_POLL).await;
+    };
+
+    // Writing to a `String` cannot fail, so nothing is done about its result.
+    let mut statements = String::new();
+    if first.root_stand_in.is_some() {
+        // Both of root's accounts, as the image makes them; the second only when it is there.
+        let _ = writeln!(
+            statements,
+            "ALTER USER 'root'@'localhost' IDENTIFIED BY {};",
+            sql_literal(&first.root_password)
+        );
+        let _ = writeln!(
+            statements,
+            "ALTER USER IF EXISTS 'root'@'%' IDENTIFIED BY {};",
+            sql_literal(&first.root_password)
+        );
+    }
+    if let Some(user) = &first.user
+        && first.application_stand_in.is_some()
+    {
+        let _ = writeln!(
+            statements,
+            "ALTER USER IF EXISTS {} IDENTIFIED BY {};",
+            sql_account(user),
+            sql_literal(&first.password)
+        );
+    }
+    statements.push_str("FLUSH PRIVILEGES;\n");
+    // The client reads the statements from its standard input and the password from its
+    // environment, so neither is on a command line.
+    let result = docker
+        .exec_with_stdin(
+            app_name,
+            &["mysql", "-h", "127.0.0.1", "-u", "root", "--database=mysql"],
+            &[("MYSQL_PWD", root_password)],
+            statements.as_bytes(),
+        )
+        .await?;
+    if result.exit_code != 0 {
+        // What the client printed is not repeated: it can hold the statements.
+        return Err(JobError::DeployFailed(format!(
+            "{app_name}: the server refused to give its users the passwords of its row (exit \
+             code {})",
+            result.exit_code
+        )));
+    }
+    info!(container = app_name, "the users of the database were given the passwords of its row");
+
+    if first.application_stand_in.is_some() {
+        let line = probe_password_line();
+        let written = match docker
+            .exec_output(app_name, &["sh", "-c", &line], &[("OXPLOY_PASSWORD", &first.password)])
+            .await
+        {
+            Ok(output) => output.exit_code == 0,
+            // What the exec printed is not logged: it can hold the password.
+            Err(error) => {
+                debug!(container = app_name, error = %error, "the probe password file could not be written in the container");
+                false
+            }
+        };
+        if !written {
+            return Err(JobError::DeployFailed(format!(
+                "{app_name}: its users were given the passwords of its row, but the probe \
+                 password file was not written, so its health check would go on reading the \
+                 stand-in"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Build what the container of `item` runs with, start it, and wait until it is healthy.
@@ -642,6 +825,19 @@ async fn start_container(
         })
         .into_iter()
         .collect();
+    // A password the image would not keep reaches it as a stand-in, and the row's reaches the
+    // server once the image has made the users (DBS-042).
+    let stand_in = |value: &str| {
+        (!engine.first_start_keeps(value)).then(|| engine.first_start_stand_in(value))
+    };
+    let application_stand_in = stand_in(&password);
+    let root_stand_in = root_password.as_deref().and_then(stand_in);
+    if let Some(stand_in) = &application_stand_in {
+        env.insert("MYSQL_PASSWORD".into(), stand_in.clone());
+    }
+    if let Some(stand_in) = &root_stand_in {
+        env.insert("MYSQL_ROOT_PASSWORD".into(), stand_in.clone());
+    }
     append_extra_env(&mut env, item.env.as_deref());
 
     let mut labels = HashMap::new();
@@ -700,6 +896,15 @@ async fn start_container(
     after.extend(extra_args);
     let command = container_command(engine, stored_command, &password, after);
 
+    let first_start =
+        (application_stand_in.is_some() || root_stand_in.is_some()).then(|| FirstStart {
+            user: item.database_user.clone(),
+            password: password.clone(),
+            root_password: root_password.clone().unwrap_or_default(),
+            application_stand_in,
+            root_stand_in,
+        });
+
     let target_network = crate::deploy::resolve_target_network_for_server(
         db,
         item.network_id.as_deref(),
@@ -724,6 +929,7 @@ async fn start_container(
             ),
             target_network: &target_network,
             health_check: health_check(engine),
+            first_start,
         },
     )
     .await

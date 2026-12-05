@@ -324,6 +324,26 @@ pub struct SqldSecrets<'a> {
 /// the container: a container made again reads the row's password, which the change updated.
 pub const PROBE_PASSWORD_FILE: &str = "/var/run/oxploy-password";
 
+/// The `sh -c` line that writes a password into [`PROBE_PASSWORD_FILE`].
+///
+/// It is builtins alone, so it wants no program of the image. The password comes in the
+/// environment of the exec as `OXPLOY_PASSWORD`, so it is on no command line.
+pub fn probe_password_line() -> String {
+    format!("umask 077; printf '%s' \"$OXPLOY_PASSWORD\" > {PROBE_PASSWORD_FILE}")
+}
+
+/// `text` as a string literal of MySQL and MariaDB, quotes included (DBS-038). They read a
+/// backslash as the start of an escape, so it is doubled; `'` is doubled, as PostgreSQL reads it.
+pub fn sql_literal(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
+}
+
+/// The user `name` as MySQL and MariaDB name one, from any host, as the image makes the
+/// application user.
+pub fn sql_account(name: &str) -> String {
+    format!("'{}'@'%'", name.replace('\'', "''"))
+}
+
 /// The health check of an engine's container: the arguments of Docker's
 /// `test`, which the container runs against itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -520,6 +540,36 @@ impl Engine {
     /// Whether the image makes a superuser beside the application user.
     pub const fn has_root_password(self) -> bool {
         matches!(self, Self::Mysql | Self::Mariadb)
+    }
+
+    /// Whether the image keeps `password` as it is when it makes the users at its first start
+    /// (DBS-042).
+    ///
+    /// The entrypoint of `mysql` puts `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD` into its own
+    /// statements and into the option file of its client with nothing escaped: a backslash starts
+    /// an escape, a single quote ends the literal, `$` and a backtick are expanded by the shell
+    /// that reads the entrypoint's unquoted heredocs, and a double quote ends the value of the
+    /// option file. A password with any of those in it, or with anything but printable ASCII in
+    /// it, is one the image does not keep. Only that entrypoint was read for this; every other
+    /// engine is taken to keep what it is given.
+    pub fn first_start_keeps(self, password: &str) -> bool {
+        self != Self::Mysql
+            || password
+                .bytes()
+                .all(|byte| (0x21..=0x7e).contains(&byte) && !b"\\'\"$`".contains(&byte))
+    }
+
+    /// What the container is given in place of a password the image would not keep at its first
+    /// start (DBS-042): the bytes of the password as lowercase hex, which the image keeps as it
+    /// is. It follows from the password alone, so every deploy of the database finds the same
+    /// one, after a first start that got no further as well as on the first.
+    pub fn first_start_stand_in(self, password: &str) -> String {
+        use std::fmt::Write as _;
+
+        password.bytes().fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
     }
 
     /// Whether the engine stores extra arguments for its container.

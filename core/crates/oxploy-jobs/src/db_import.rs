@@ -10,6 +10,13 @@
 //! An engine takes back what its dump tool makes ([`Engine::dump`]): a `pg_dump` archive or a
 //! plain SQL file, a `mysqldump` file, a `mongodump` archive, a `sqlite3 .dump` file, or a
 //! ClickHouse `BACKUP` archive.
+//!
+//! The dump of an upload is a file, up to 10 GiB, and it goes once nothing reads it. The job
+//! removes it when it has run, however the import went. A job that ends without running to its
+//! end removes nothing: [`discard_staged`] removes the dump of one that is cancelled from the
+//! queue or whose database is deleted under it, and
+//! [`recovery::remove_staged_imports`](crate::recovery::remove_staged_imports) removes what ends
+//! any other way (DBS-037).
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,14 +24,19 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use oxploy_infra::databases::{DatabaseRecord, Engine, IMPORT_MAX_BYTES, find_database};
+use oxploy_infra::db::entities::enums::{JobKind, JobStatus};
+use oxploy_infra::db::entities::job;
 use oxploy_infra::docker::{DockerClient, ExecChunk, ExecOutput, ExecResult};
 use oxploy_infra::s3::S3Service;
 use oxploy_infra::server::ServerContext;
-use sea_orm::DatabaseConnection;
+use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::extension::postgres::PgExpr;
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use tracing::{info, instrument, warn};
 
 use crate::job::{DatabaseImportJob, DatabaseImportResult, ImportSource};
+use crate::queue::{self, QueueError};
 use crate::{JobError, JobResult, secrets};
 
 /// The most the tools print that the log keeps.
@@ -87,11 +99,8 @@ pub async fn run_database_import(
 ) -> JobResult<DatabaseImportResult> {
     let log = Log { path: &job.log_path };
     let outcome = import(db, s3, &job, &log).await;
-    if let ImportSource::Upload { path, .. } = &job.source
-        && let Err(e) = tokio::fs::remove_file(path).await
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        warn!(path, error = %e, "the staged dump of an import was left behind");
+    if let ImportSource::Upload { path, .. } = &job.source {
+        discard(path).await;
     }
     match outcome {
         Ok(bytes) => {
@@ -107,6 +116,66 @@ pub async fn run_database_import(
             Err(e)
         }
     }
+}
+
+/// Remove the staged dump at `path`, and say when it could not be removed. One that is gone
+/// already is not an error.
+async fn discard(path: &str) {
+    if let Err(e) = tokio::fs::remove_file(path).await
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!(path, error = %e, "the staged dump of an import was left behind");
+    }
+}
+
+/// Remove the staged dump of the job `row`, when it is an import that read an upload.
+///
+/// For a job that ended without reading its dump, so that the file goes at once and does not
+/// wait for [`recovery::remove_staged_imports`](crate::recovery::remove_staged_imports). A job
+/// of another kind, one that read an S3 object, and one whose payload does not read back are
+/// left alone.
+pub async fn discard_staged(row: &job::Model) {
+    if row.kind != JobKind::DatabaseImport {
+        return;
+    }
+    let Ok(payload) = serde_json::from_value::<DatabaseImportJob>(row.payload.clone()) else {
+        return;
+    };
+    if let ImportSource::Upload { path, .. } = payload.source {
+        info!(job_id = %row.id, path = %path, "the staged dump of an import that will not read it was removed");
+        discard(&path).await;
+    }
+}
+
+/// End the imports of the database `database_id` that are still waiting, and remove the dumps
+/// staged for them.
+///
+/// What the delete of a database does with the imports queued for it (DBS-037): nothing can be
+/// imported into a row that is gone, so each is cancelled as a cancel from the task history
+/// cancels it, and its staged dump goes at once. One that a worker claimed since is asked to
+/// stop and left to that worker, which removes its dump when the job ends. Returns the jobs
+/// that were cancelled.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if a read or a move fails.
+#[instrument(skip_all, fields(database_id))]
+pub async fn cancel_waiting_for(
+    db: &DatabaseConnection,
+    database_id: &str,
+) -> Result<Vec<job::Model>, QueueError> {
+    let waiting = job::Entity::find()
+        .filter(job::Column::Kind.eq(JobKind::DatabaseImport))
+        .filter(job::Column::Status.eq(JobStatus::Queued))
+        .filter(Expr::col(job::Column::Payload).cast_json_field("database_id").eq(database_id))
+        .order_by_asc(job::Column::Id)
+        .all(db)
+        .await?;
+    let queue::Cancelled { cancelled, stopping: _ } = queue::cancel_jobs(db, waiting).await?;
+    for row in &cancelled {
+        discard_staged(row).await;
+    }
+    Ok(cancelled)
 }
 
 /// The decrypted credentials of the row, as the import runs with them.

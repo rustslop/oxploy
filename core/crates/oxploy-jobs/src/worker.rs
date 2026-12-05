@@ -6,8 +6,8 @@
 //!
 //! The pool also holds the sweeper of [`crate::recovery`], which returns the
 //! jobs of dead workers to the queue and removes the clone, the git key and
-//! the registry login of the deploys no worker runs. When the server shuts
-//! down, the pool
+//! the registry login of the deploys no worker runs, and the staged dumps of
+//! the imports that will never read them. When the server shuts down, the pool
 //! stops claiming, lets the jobs that run finish for [`SHUTDOWN_GRACE`], and
 //! then lets go of the rest, so they run again after the restart (P02.S06).
 
@@ -416,7 +416,7 @@ impl Stopper {
 /// the sweeper that returns the jobs of dead workers to the queue.
 ///
 /// The sweeper also removes what the deploys no worker runs left under the
-/// temp dir.
+/// temp dir, and the dumps the imports that ended left under `data_dir`.
 ///
 /// While the server runs, [`begin_shutdown`](WorkerPool::begin_shutdown) makes
 /// every worker stop claiming and starts the grace period of the job it is
@@ -431,9 +431,15 @@ pub struct WorkerPool {
 
 impl WorkerPool {
     /// Start `worker_count` queue workers and one sweeper. A `worker_count`
-    /// of zero starts one worker.
+    /// of zero starts one worker. The sweeper looks under `data_dir`, the data
+    /// directory of this server, for what the jobs that ended left.
     #[must_use]
-    pub fn spawn(db: &DatabaseConnection, docker: DockerClient, worker_count: usize) -> Self {
+    pub fn spawn(
+        db: &DatabaseConnection,
+        docker: DockerClient,
+        worker_count: usize,
+        data_dir: &str,
+    ) -> Self {
         let count = worker_count.max(1);
         let dispatcher = Arc::new(QueueDispatcher::new(docker));
         let pid = std::process::id();
@@ -450,13 +456,14 @@ impl WorkerPool {
             }));
         }
         let sweeper_db = db.clone();
+        let data_dir = data_dir.to_owned();
         let sweeper = tokio::spawn(async move {
             let mut signal = signal;
             loop {
                 tokio::select! {
                     // A sleep dropped midway only delays the next look.
                     () = tokio::time::sleep(crate::recovery::SWEEP_INTERVAL) => {
-                        if let Err(e) = crate::recovery::sweep(&sweeper_db).await {
+                        if let Err(e) = crate::recovery::sweep(&sweeper_db, &data_dir).await {
                             error!(error = %e, "the jobs of dead workers could not be looked for; they are looked for again");
                         }
                     }

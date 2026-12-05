@@ -758,7 +758,7 @@ pub(crate) fn is_held(status: JobStatus) -> bool {
 }
 
 /// Does the state end the job, so that `finished_at` is stamped?
-fn is_final(status: JobStatus) -> bool {
+pub(crate) fn is_final(status: JobStatus) -> bool {
     matches!(status, JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled)
 }
 

@@ -37,6 +37,7 @@
 //! - [`service_dependency`] - Project-scoped service dependency graph validation and cascade ordering
 //! - [`entity`] - Domain entity structs (Application, Server, Deployment, etc.)
 //! - [`cloud_builder`] - Builders: a server, or a cloud instance that exists for one run
+//! - [`dns_check`] - The DNS pre-check of a domain before a certificate is asked for it
 
 #![warn(missing_docs)]
 
@@ -51,6 +52,7 @@ pub mod compose;
 pub mod constants;
 pub mod container_options;
 pub mod deploy_hooks;
+pub mod dns_check;
 pub mod entity;
 pub mod env;
 pub mod error;
@@ -80,6 +82,7 @@ pub use cdn::{CdnProvider, detect_cdn};
 pub use command::{CommandParseError, parse_args_json, parse_args_str, parse_command};
 pub use compose::{ComposeSpecification, parse_compose, serialize_compose};
 pub use constants::CLEANUP_CRON;
+pub use dns_check::{DnsCheck, DnsCheckStatus, Lookup, ServerAddresses};
 pub use entity::{
     Application, AuditLog, Backup, Certificate, ComposeProject, DatabaseService, Deployment,
     Destination, Domain, Environment, GitProvider, Mount, Notification, Organization,

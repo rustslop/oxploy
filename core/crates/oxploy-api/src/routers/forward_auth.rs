@@ -20,12 +20,14 @@ use axum::{
     Json,
     extract::{Path, State},
 };
+use oxploy_domain::dns_check::DnsCheck;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_domain::sso::SsoOidcConfig;
 use oxploy_infra::db::entities::{
     application, domain, enums::CertificateType, forward_auth_settings, sso_provider,
 };
 use oxploy_infra::server::{ServerContext, is_local_server_id};
+use oxploy_jobs::dns_check::{CertificateDomain, check_domain};
 use oxploy_jobs::proxy_routes::{
     forward_auth_routes, proxy_of, proxy_type_for_server, reload as reload_proxy, write_routes,
 };
@@ -105,6 +107,10 @@ pub struct ForwardAuthStatus {
     pub protected_domains: Vec<ProtectedDomain>,
     /// Why the container could not be read, when it could not.
     pub error: Option<String>,
+    /// The DNS pre-check of the auth domain before a certificate is asked for
+    /// it (DOM-008), on a deploy only. `None` when the proxy of the server
+    /// asks for none.
+    pub dns_check: Option<DnsCheck>,
 }
 
 /// A domain on a server with forward auth enabled.
@@ -189,6 +195,7 @@ pub(crate) async fn status_of(
         proxy_type,
         protected_domains: protected,
         error: None,
+        dns_check: None,
     };
     let Some(settings) = settings else { return Ok(status) };
     status.auth_domain = Some(settings.auth_domain.clone());
@@ -337,11 +344,29 @@ pub async fn deploy_forward_auth(
     };
 
     start_container(&state, server_id.as_deref(), &settings, &provider, &oidc).await?;
+
+    // The route makes the proxy ask for a certificate: resolve the auth
+    // domain before it is written (DOM-008).
+    let dns_check = check_domain(
+        &state.db,
+        server_id.as_deref(),
+        CertificateDomain {
+            host: &settings.auth_domain,
+            https: settings.https,
+            certificate_type: settings.certificate_type,
+            custom_cert_resolver: settings.custom_cert_resolver.as_deref(),
+            enabled: true,
+        },
+    )
+    .await;
+
     write_service_routes(&state, server_id.as_deref(), &settings).await?;
     rewrite_protected(&state, server_id.as_deref()).await;
 
     info!(server_id = ?server_id, auth_domain = %settings.auth_domain, "the auth service is deployed");
-    Ok(Json(status_of(&state, server_id.as_deref()).await?))
+    let mut status = status_of(&state, server_id.as_deref()).await?;
+    status.dns_check = dns_check;
+    Ok(Json(status))
 }
 
 fn validate_domains(auth_domain: &str, base_domain: &str) -> Result<(), ApiError> {

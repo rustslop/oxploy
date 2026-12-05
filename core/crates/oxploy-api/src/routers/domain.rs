@@ -18,7 +18,9 @@ use axum::{
     extract::{Path, Query, State},
 };
 use oxploy_domain::cdn::{CdnProvider, detect_cdn};
+use oxploy_domain::dns_check::DnsCheck;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_jobs::dns_check::{CertificateDomain, check_domain, domain_server};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -46,6 +48,10 @@ pub struct DomainResponse {
     /// True when the change cannot be applied to the live proxy without a
     /// redeploy (compose-owned domains are routed via deploy-time labels).
     pub requires_redeploy: bool,
+    /// The DNS pre-check of the host before a certificate is asked for it
+    /// (DOM-008), on a create, an update and a toggle only. `None` when the
+    /// proxy of the server asks for none.
+    pub dns_check: Option<DnsCheck>,
 }
 
 impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
@@ -71,6 +77,7 @@ impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
             preview_deployment_id: m.preview_deployment_id,
             certificate_type: format!("{:?}", m.certificate_type).to_lowercase(),
             requires_redeploy: m.compose_id.is_some(),
+            dns_check: None,
         }
     }
 }
@@ -295,6 +302,31 @@ fn options_of<'a>(
     }
 }
 
+/// The DNS pre-check of a domain that asks for a certificate (DOM-008): its
+/// host is resolved and compared with the address of the server it is
+/// deployed on, the one of its application or of its compose. A warning is
+/// the result's `warning`; nothing is refused, and a server that cannot be
+/// read leaves the domain unchecked.
+async fn domain_dns_check(
+    db: &sea_orm::DatabaseConnection,
+    domain: &oxploy_infra::db::entities::domain::Model,
+) -> Option<DnsCheck> {
+    let server_id = match domain_server(
+        db,
+        domain.application_id.as_deref(),
+        domain.compose_id.as_deref(),
+    )
+    .await
+    {
+        Ok(server_id) => server_id,
+        Err(e) => {
+            tracing::warn!(host = %domain.host, error = %e, "the server of a domain could not be read; its DNS was not checked");
+            return None;
+        }
+    };
+    check_domain(db, server_id.as_deref(), CertificateDomain::from(domain)).await
+}
+
 /// Create a new domain and apply it to the live proxy config.
 #[instrument(skip_all)]
 pub async fn create_domain(
@@ -366,12 +398,18 @@ pub async fn create_domain(
     active.forward_auth_enabled = Set(body.forward_auth_enabled);
     let domain = active.update(&state.db).await?;
 
+    // The routes make the proxy ask for a certificate: resolve the host
+    // before they are written (DOM-008).
+    let dns_check = domain_dns_check(&state.db, &domain).await;
+
     if let Some(app_id) = &domain.application_id {
         proxy_sync::sync_application_proxy(&state.db, app_id, &state.config.data_dir).await;
     }
 
-    tracing::info!(host = %domain.host, "domain created");
-    Ok(Json(DomainResponse::from(domain)))
+    let mut response = DomainResponse::from(domain);
+    response.dns_check = dns_check;
+    tracing::info!(host = %response.host, "domain created");
+    Ok(Json(response))
 }
 
 /// Whether a change to a domain reaches the proxy only through a redeploy:
@@ -413,11 +451,16 @@ pub async fn toggle_domain(
     active.enabled = Set(enabled);
     let domain = active.update(&state.db).await?;
 
+    // Enabled, the domain's routes make the proxy ask for a certificate
+    // again: resolve the host before they are written (DOM-008).
+    let dns_check = domain_dns_check(&state.db, &domain).await;
+
     if let Some(app_id) = &domain.application_id {
         proxy_sync::sync_application_proxy(&state.db, app_id, &state.config.data_dir).await;
     }
     let mut response = DomainResponse::from(domain);
     response.requires_redeploy = requires_redeploy;
+    response.dns_check = dns_check;
     tracing::info!(host = %response.host, enabled = response.enabled, "domain toggled");
     Ok(Json(response))
 }
@@ -534,11 +577,17 @@ pub async fn update_domain(
 
     let domain = active.update(&state.db).await?;
 
+    // The routes make the proxy ask for a certificate: resolve the host
+    // before they are written (DOM-008).
+    let dns_check = domain_dns_check(&state.db, &domain).await;
+
     if let Some(app_id) = &domain.application_id {
         proxy_sync::sync_application_proxy(&state.db, app_id, &state.config.data_dir).await;
     }
 
-    Ok(Json(DomainResponse::from(domain)))
+    let mut response = DomainResponse::from(domain);
+    response.dns_check = dns_check;
+    Ok(Json(response))
 }
 
 // ---------------------------------------------------------------------------
@@ -751,6 +800,7 @@ mod tests {
             preview_deployment_id: None,
             certificate_type: "letsencrypt".into(),
             requires_redeploy: false,
+            dns_check: None,
         }
     }
 

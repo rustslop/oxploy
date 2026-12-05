@@ -1025,6 +1025,15 @@ async fn run_application_deploy_with_contexts(
                     warn!(error = %e, "failed to write preview proxy config");
                 }
             } else {
+                // The routes make the proxy ask for certificates: say first
+                // whether their hosts point at this server (DOM-008).
+                crate::dns_check::log_application_domains(
+                    db,
+                    server_ctx.server_id(),
+                    &job.log_path,
+                    &job.application_id,
+                )
+                .await;
                 write_application_proxy_config(
                     db,
                     server_ctx,
@@ -1412,6 +1421,12 @@ async fn run_compose_deploy_inner(
     )
     .await?;
     if let Some(spec) = spec.as_mut() {
+        // The labels make the proxy ask for certificates: say first whether
+        // their hosts point at this server (DOM-008).
+        let checked: Vec<crate::dns_check::CertificateDomain<'_>> =
+            domains.iter().map(crate::dns_check::CertificateDomain::from).collect();
+        crate::dns_check::log_to_deploy(db, server_ctx.server_id(), &job.log_path, &checked).await;
+
         let service_networks = resolve_service_networks(db, &compose.service_networks).await?;
         crate::compose_builder::add_domains_to_compose(
             spec,
@@ -5404,6 +5419,12 @@ async fn deploy_standalone_container(
             }
         }
     };
+
+    // The labels make the proxy ask for certificates: say first whether their
+    // hosts point at this server (DOM-008).
+    let checked: Vec<crate::dns_check::CertificateDomain<'_>> =
+        domains.iter().map(crate::dns_check::CertificateDomain::from).collect();
+    crate::dns_check::log_to_deploy(db, server_ctx.server_id(), &job.log_path, &checked).await;
 
     // The application's own wildcard, else the server's, else `traefik.me`
     // (DOM-013).

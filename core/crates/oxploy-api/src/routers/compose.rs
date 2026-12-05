@@ -1268,7 +1268,7 @@ async fn clone_compose_repository(
 /// What this reads is a snapshot: the worker of the deploy clones again. A
 /// repository that cannot be cloned, or a file that is nowhere to be read, is
 /// an error rather than a file guessed at.
-async fn deployable_compose(
+pub(crate) async fn deployable_compose(
     state: &AppState,
     compose: &oxploy_infra::db::entities::compose::Model,
 ) -> Result<String, ApiError> {
@@ -1316,7 +1316,7 @@ async fn deployable_compose(
 /// A compose whose magic variables could not reach their containers is
 /// refused rather than deployed without them: they resolve from the `.env`
 /// file.
-async fn materialize_magic_variables(
+pub(crate) async fn materialize_magic_variables(
     tx: &sea_orm::DatabaseTransaction,
     state: &AppState,
     compose_id: &str,

@@ -1,7 +1,8 @@
-//! Secret-at-rest decryption for job workers.
+//! Secret-at-rest encryption and decryption for job workers.
 //!
 //! Mirrors the `enc:`-prefix semantics of `oxploy-api::crypto` so job
-//! workers (backup scheduler, restore) can decrypt stored S3 / database
+//! workers (backup scheduler, restore, a cascade that gives a compose its
+//! magic variables) can read and write stored S3 / database / env
 //! credentials without depending on the API crate. The key is read from
 //! `OXPLOY_DATA_KEY` (hex-encoded 32 bytes) on each use, so live key
 //! rotation is picked up without a restart.
@@ -36,6 +37,24 @@ pub fn decrypt_stored(value: &str) -> Result<String, oxploy_auth::AuthError> {
     }
     let key = oxploy_auth::parse_key(&hex)?;
     oxploy_auth::decrypt(&key, ciphertext)
+}
+
+/// Encrypt a value before it is stored, using the key from `OXPLOY_DATA_KEY`,
+/// as the API's `encrypt_value` does: with no key configured the value is
+/// stored as it is, and with one as `enc:` and the ciphertext.
+///
+/// # Errors
+///
+/// Returns the underlying [`oxploy_auth::AuthError`] when the key does not
+/// parse or the value cannot be encrypted.
+pub fn encrypt_stored(value: &str) -> Result<String, oxploy_auth::AuthError> {
+    let hex = std::env::var(DATA_KEY_ENV).unwrap_or_default();
+    if hex.is_empty() {
+        return Ok(value.to_owned());
+    }
+    let key = oxploy_auth::parse_key(&hex)?;
+    let ciphertext = oxploy_auth::encrypt(&key, value)?;
+    Ok(format!("{ENC_PREFIX}{ciphertext}"))
 }
 
 #[cfg(test)]

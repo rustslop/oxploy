@@ -814,7 +814,10 @@ fn overwrite_field(text: &str) -> Result<bool, ApiError> {
 /// The dump is in a file field named `file`, and more than [`IMPORT_MAX_BYTES`] of it is refused
 /// as it arrives, not after it was stored. Nothing is kept when the body is refused or holds no
 /// dump at all. What is staged goes once the job has read it, and when the job ends without
-/// reading it ([`oxploy_jobs::db_import`] and [`oxploy_jobs::recovery`], DBS-037).
+/// reading it ([`oxploy_jobs::db_import`] and [`oxploy_jobs::recovery`], DBS-037). It goes as
+/// well when this request dies before the job is queued, once an hour has gone without a write
+/// to it ([`oxploy_jobs::recovery::STAGED_STALE_AFTER`], DBS-040), so an upload that stops
+/// receiving for that long loses its file.
 #[instrument(skip_all)]
 async fn stage_import(
     state: &AppState,

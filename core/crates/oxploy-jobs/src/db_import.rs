@@ -16,7 +16,8 @@
 //! end removes nothing: [`discard_staged`] removes the dump of one that is cancelled from the
 //! queue or whose database is deleted under it, and
 //! [`recovery::remove_staged_imports`](crate::recovery::remove_staged_imports) removes what ends
-//! any other way (DBS-037).
+//! any other way (DBS-037). The same sweep removes the dump of a request that died before it
+//! queued its job, once an hour has gone without a write to it (DBS-040).
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};

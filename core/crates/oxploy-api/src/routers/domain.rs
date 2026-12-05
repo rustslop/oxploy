@@ -47,6 +47,10 @@ pub struct DomainResponse {
     pub compose_id: Option<String>,
     pub preview_deployment_id: Option<String>,
     pub certificate_type: String,
+    /// The uploaded certificate the domain is served with, by the id of its
+    /// row, when `certificate_type` is `custom` and it names one (PRX-023).
+    /// Caddy serves an uploaded certificate only to a domain that names it.
+    pub certificate_id: Option<String>,
     /// Whether the domain is the primary one of its application, to which
     /// every other domain of it sends its requests (DOM-018).
     pub is_primary: bool,
@@ -85,6 +89,7 @@ impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
             compose_id: m.compose_id.clone(),
             preview_deployment_id: m.preview_deployment_id,
             certificate_type: format!("{:?}", m.certificate_type).to_lowercase(),
+            certificate_id: m.certificate_id,
             is_primary: m.is_primary,
             requires_redeploy: m.compose_id.is_some(),
             dns_check: None,
@@ -109,6 +114,10 @@ pub struct CreateDomainRequest {
     /// Certificate type: "letsencrypt", "none", or "custom".
     #[serde(default = "default_certificate_type")]
     pub certificate_type: String,
+    /// The uploaded certificate the domain is served with, by the id of its
+    /// row, with certificate type "custom" (PRX-023). Caddy serves an
+    /// uploaded certificate only to a domain that names it.
+    pub certificate_id: Option<String>,
     /// Application ID to associate this domain with.
     pub application_id: Option<String>,
     /// Compose ID to associate this domain with.
@@ -288,6 +297,58 @@ fn certificate_name(
     format!("{certificate_type:?}").to_lowercase()
 }
 
+/// An id as a request names it: trimmed, and `None` when empty, as it is
+/// stored.
+fn named_id(id: Option<&str>) -> Option<&str> {
+    id.map(str::trim).filter(|id| !id.is_empty())
+}
+
+/// Refuse, with `422`, an uploaded certificate a domain cannot be served
+/// with (PRX-023).
+///
+/// Said before its row is written: the certificate is served only to a
+/// domain of certificate type `custom`, it has to exist, and its files have
+/// to be on the server of the domain's application, where the proxy reads
+/// them.
+async fn require_named_certificate(
+    db: &sea_orm::DatabaseConnection,
+    application_id: Option<&str>,
+    certificate_type: &str,
+    certificate_id: &str,
+) -> Result<(), ApiError> {
+    let refused = |field: &str, reason: String| ApiError::Validation {
+        fields: std::collections::HashMap::from([(field.to_owned(), vec![reason])]),
+    };
+    if certificate_type != "custom" {
+        return Err(refused(
+            "certificate_type",
+            "an uploaded certificate is served only to a domain of certificate type custom"
+                .to_owned(),
+        ));
+    }
+    let certificate = oxploy_infra::db::services::infra::find_certificate_by_id(db, certificate_id)
+        .await?
+        .ok_or_else(|| {
+            refused("certificate_id", format!("certificate {certificate_id} not found"))
+        })?;
+    let local = oxploy_infra::server::is_local_server_id;
+    let domain_server = proxy_sync::application_server(db, application_id).await?;
+    let same_server = match (&domain_server, &certificate.server_id) {
+        (Some(a), Some(b)) => a == b,
+        _ => local(domain_server.as_deref()) && local(certificate.server_id.as_deref()),
+    };
+    if !same_server {
+        return Err(refused(
+            "certificate_id",
+            format!(
+                "the files of certificate {} are on another server than the domain's application: upload it for that server",
+                certificate.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// The options of a domain as a request leaves them, for the check against
 /// the feature-support table. An empty string counts as absent, as it does
 /// when the row is stored.
@@ -299,6 +360,7 @@ fn options_of<'a>(
     strip_path: bool,
     internal_path: Option<&'a str>,
     certificate_type: &'a str,
+    certificate_id: Option<&'a str>,
     custom_cert_resolver: Option<&'a str>,
     custom_entrypoint: Option<&'a str>,
     middlewares: usize,
@@ -311,6 +373,7 @@ fn options_of<'a>(
         strip_path,
         internal_path: internal_path.is_some_and(|p| !p.is_empty()),
         certificate_type,
+        certificate_id: named_id(certificate_id),
         custom_cert_resolver: custom_cert_resolver.filter(|r| !r.is_empty()),
         custom_entrypoint: custom_entrypoint.is_some_and(|e| !e.is_empty()),
         middlewares,
@@ -376,6 +439,16 @@ pub(crate) async fn create_domain_row(
     }
 
     let cert_type = parse_certificate_type(&body.certificate_type)?;
+    let certificate_id = named_id(body.certificate_id.as_deref());
+    if let Some(id) = certificate_id {
+        require_named_certificate(
+            &state.db,
+            body.application_id.as_deref(),
+            &body.certificate_type,
+            id,
+        )
+        .await?;
+    }
 
     proxy_sync::require_domain_supported(
         &state.db,
@@ -387,6 +460,7 @@ pub(crate) async fn create_domain_row(
             body.strip_path,
             body.internal_path.as_deref(),
             &body.certificate_type,
+            certificate_id,
             body.custom_cert_resolver.as_deref(),
             body.custom_entrypoint.as_deref(),
             body.middlewares.len(),
@@ -422,6 +496,7 @@ pub(crate) async fn create_domain_row(
         Some(serde_json::json!(body.middlewares))
     });
     active.custom_cert_resolver = Set(body.custom_cert_resolver.filter(|r| !r.is_empty()));
+    active.certificate_id = Set(certificate_id.map(str::to_owned));
     active.enabled = Set(body.enabled);
     active.preview_deployment_id = Set(body.preview_deployment_id);
     active.forward_auth_enabled = Set(body.forward_auth_enabled);
@@ -445,19 +520,13 @@ pub(crate) async fn create_domain_row(
     Ok(response)
 }
 
-/// Whether a change to a domain reaches the proxy only through a redeploy:
-/// a compose domain, or one of an application on the Standalone runtime, is
-/// routed by Docker labels written when its application is deployed.
-async fn change_needs_redeploy(
-    db: &sea_orm::DatabaseConnection,
-    domain: &oxploy_infra::db::entities::domain::Model,
-) -> Result<bool, ApiError> {
-    if domain.compose_id.is_some() {
-        return Ok(true);
-    }
-    let server_id = proxy_sync::application_server(db, domain.application_id.as_deref()).await?;
-    Ok(oxploy_infra::server::resolve_server_runtime_target(db, server_id.as_deref()).await?
-        == oxploy_domain::RuntimeTarget::Standalone)
+/// Whether a change to a domain reaches the proxy only through a redeploy.
+///
+/// A compose domain is: it is routed by labels written when its compose is
+/// deployed. An application is routed by files on both runtimes (PRX-024),
+/// which its sync writes.
+fn change_needs_redeploy(domain: &oxploy_infra::db::entities::domain::Model) -> bool {
+    domain.compose_id.is_some()
 }
 
 /// `POST /domains/{id}/toggle`: switch a domain on or off and apply it to the
@@ -478,7 +547,7 @@ pub async fn toggle_domain(
         .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
 
     // Read before the row is written, so a lookup that fails changes nothing.
-    let requires_redeploy = change_needs_redeploy(&state.db, &existing).await?;
+    let requires_redeploy = change_needs_redeploy(&existing);
     let enabled = !existing.enabled;
     let mut active: oxploy_infra::db::entities::domain::ActiveModel = existing.into();
     active.enabled = Set(enabled);
@@ -532,7 +601,7 @@ pub async fn set_primary_domain(
         ));
     }
     // Read before the rows are written, so a lookup that fails changes nothing.
-    let requires_redeploy = change_needs_redeploy(&state.db, &domain).await?;
+    let requires_redeploy = change_needs_redeploy(&domain);
 
     let txn = state.db.begin().await?;
     use sea_orm::sea_query::Expr;
@@ -574,7 +643,7 @@ pub async fn unset_primary_domain(
     if !domain.is_primary {
         return Ok(Json(DomainResponse::from(domain)));
     }
-    let requires_redeploy = change_needs_redeploy(&state.db, &domain).await?;
+    let requires_redeploy = change_needs_redeploy(&domain);
     let mut active: domain::ActiveModel = domain.into();
     active.is_primary = Set(false);
     let domain = active.update(&state.db).await?;
@@ -596,6 +665,10 @@ pub struct UpdateDomainRequest {
     pub port: Option<i32>,
     pub path: Option<String>,
     pub certificate_type: Option<String>,
+    /// The uploaded certificate the domain is served with, by the id of its
+    /// row (PRX-023). Empty removes it. It goes with certificate type
+    /// `custom`: an uploaded certificate is served to no other domain.
+    pub certificate_id: Option<String>,
     pub service_name: Option<String>,
     pub custom_entrypoint: Option<String>,
     pub internal_path: Option<String>,
@@ -630,6 +703,21 @@ pub async fn update_domain(
     // An option the proxy of the application's server cannot honour is
     // refused before the row is written (D-08), so the stored domain and the
     // live config never disagree.
+    let existing_type = certificate_name(existing.certificate_type);
+    let certificate_type = body.certificate_type.as_deref().unwrap_or(existing_type.as_str());
+    let certificate_id = match body.certificate_id.as_deref() {
+        Some(raw) => named_id(Some(raw)),
+        None => existing.certificate_id.as_deref(),
+    };
+    if let Some(id) = certificate_id {
+        require_named_certificate(
+            &state.db,
+            existing.application_id.as_deref(),
+            certificate_type,
+            id,
+        )
+        .await?;
+    }
     let existing_middlewares =
         proxy_sync::parse_domain_middlewares(existing.middlewares.as_ref()).unwrap_or_default();
     proxy_sync::require_domain_supported(
@@ -641,9 +729,8 @@ pub async fn update_domain(
             body.path.as_deref().or(existing.path.as_deref()),
             body.strip_path.unwrap_or(existing.strip_path),
             body.internal_path.as_deref().or(existing.internal_path.as_deref()),
-            body.certificate_type
-                .as_deref()
-                .unwrap_or(&certificate_name(existing.certificate_type)),
+            certificate_type,
+            certificate_id,
             body.custom_cert_resolver.as_deref().or(existing.custom_cert_resolver.as_deref()),
             body.custom_entrypoint.as_deref().or(existing.custom_entrypoint.as_deref()),
             body.middlewares.as_ref().map_or(existing_middlewares.len(), Vec::len),
@@ -671,6 +758,9 @@ pub async fn update_domain(
     }
     if let Some(ct) = body.certificate_type {
         active.certificate_type = Set(parse_certificate_type(&ct)?);
+    }
+    if let Some(id) = body.certificate_id.as_deref() {
+        active.certificate_id = Set(named_id(Some(id)).map(str::to_owned));
     }
     if let Some(sn) = body.service_name {
         active.service_name = Set(proxy_sync::non_empty(sn));
@@ -940,6 +1030,7 @@ mod tests {
             preview_deployment_id: None,
             certificate_type: "letsencrypt".into(),
             is_primary: false,
+            certificate_id: None,
             requires_redeploy: false,
             dns_check: None,
             managed_dns: None,

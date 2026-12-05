@@ -9,19 +9,20 @@
 use std::path::{Path, PathBuf};
 
 use oxploy_caddy::CaddyProxy;
+use oxploy_domain::RuntimeTarget;
 use oxploy_domain::constants::DEFAULT_WILDCARD_DOMAIN;
 use oxploy_infra::db::entities::{
-    application, domain, forward_auth_settings, redirect, security, server,
+    application, domain, forward_auth_settings, network, redirect, security, server,
 };
 use oxploy_infra::db::services::core::find_application_by_id;
 use oxploy_infra::db::services::core::find_web_server_settings;
 use oxploy_infra::error::InfraError;
-use oxploy_infra::server::{ServerContext, is_local_server_id};
+use oxploy_infra::server::{FileApi, ServerContext, is_local_server_id};
 use oxploy_proxy::{
     FORWARD_AUTH_CONTAINER, FORWARD_AUTH_PORT, NoProxy, PANEL_PORT, PANEL_UPSTREAM,
-    ProxyAppOptions, ProxyAppRoutes, ProxyAuthUser, ProxyCertificate, ProxyDisabledHost,
-    ProxyError, ProxyForwardAuth, ProxyRedirect, ProxyRoute, ProxyType, ProxyWwwRedirect,
-    ReverseProxy,
+    ProxyAppOptions, ProxyAppRoutes, ProxyAuthUser, ProxyCertificate, ProxyContainerSpec,
+    ProxyDisabledHost, ProxyError, ProxyForwardAuth, ProxyRedirect, ProxyRoute, ProxyType,
+    ProxyWwwRedirect, ReverseProxy,
 };
 use oxploy_traefik::TraefikProxy;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
@@ -183,6 +184,7 @@ pub fn routes_from_rows(
                         ProxyCertificate::None
                     }
                 },
+                certificate_id: d.certificate_id.clone().filter(|c| !c.is_empty()),
                 custom_cert_resolver: d.custom_cert_resolver.clone(),
                 extra_middlewares: parse_middleware_names(d.middlewares.as_ref()),
                 forward_auth: d.forward_auth_enabled,
@@ -192,7 +194,11 @@ pub fn routes_from_rows(
         disabled_hosts: domains
             .iter()
             .filter(|d| !d.enabled)
-            .map(|d| ProxyDisabledHost { host: d.host.clone(), https: d.https })
+            .map(|d| ProxyDisabledHost {
+                host: d.host.clone(),
+                https: d.https,
+                certificate_id: d.certificate_id.clone().filter(|c| !c.is_empty()),
+            })
             .collect(),
         redirects: redirects
             .iter()
@@ -272,6 +278,7 @@ pub fn forward_auth_routes(settings: &forward_auth_settings::Model) -> ProxyAppR
                 }
                 oxploy_infra::db::entities::enums::CertificateType::None => ProxyCertificate::None,
             },
+            certificate_id: None,
             custom_cert_resolver: settings.custom_cert_resolver.clone(),
             extra_middlewares: Vec::new(),
             forward_auth: false,
@@ -481,6 +488,7 @@ pub fn preview_routes(
             port: port_of(internal_port.unwrap_or(80)),
             custom_entrypoint: None,
             certificate: ProxyCertificate::None,
+            certificate_id: None,
             custom_cert_resolver: None,
             extra_middlewares: Vec::new(),
             forward_auth: false,
@@ -523,6 +531,7 @@ pub fn panel_routes(addresses: &[String], https: bool) -> ProxyAppRoutes {
                 } else {
                     ProxyCertificate::None
                 },
+                certificate_id: None,
                 custom_cert_resolver: None,
                 extra_middlewares: Vec::new(),
                 forward_auth: false,
@@ -591,6 +600,213 @@ pub async fn write_panel_routes(
     }
     write_routes(ctx, proxy.as_ref(), &panel_routes(&addresses, https), data_dir).await?;
     Ok(proxy_type)
+}
+
+// ---------------------------------------------------------------------------
+// The first config and the container of a server's proxy (PRX-025)
+// ---------------------------------------------------------------------------
+
+/// Write the first config of a proxy on a server through its context, as
+/// `oxploy setup` leaves it on the local host (PRX-025).
+///
+/// The directories are made, and a file is written where none is, or where
+/// the proxy replaces one that is there; any other is left as it is. `none`
+/// has no first config.
+///
+/// # Errors
+///
+/// [`ProxyRouteError::Write`] for a directory or a file the server refuses.
+pub async fn write_initial_config(
+    ctx: &ServerContext,
+    proxy: &dyn ReverseProxy,
+    data_dir: &str,
+) -> Result<(), ProxyRouteError> {
+    let config = proxy.initial_config();
+    for directory in &config.directories {
+        let path = Path::new(data_dir).join(directory);
+        ctx.create_dir_all(&path)
+            .await
+            .map_err(|source| ProxyRouteError::Write { path, source: Box::new(source) })?;
+    }
+    for file in &config.files {
+        let path = Path::new(data_dir).join(&file.path);
+        let existing = ctx.files().read(&path).await.ok();
+        let content = match (&existing, file.replace_existing) {
+            (Some(bytes), Some(replace)) => replace(bytes),
+            (Some(_), None) => None,
+            (None, _) => Some(file.content.clone()),
+        };
+        let Some(content) = content else { continue };
+        if existing.as_deref() == Some(content.as_slice()) {
+            continue;
+        }
+        ctx.write_file_atomic(&path, &content).await.map_err(|source| ProxyRouteError::Write {
+            path: path.clone(),
+            source: Box::new(source),
+        })?;
+        if let Some(mode) = file.mode {
+            ctx.set_file_mode(&path, mode)
+                .await
+                .map_err(|source| ProxyRouteError::Write { path, source: Box::new(source) })?;
+        }
+    }
+    Ok(())
+}
+
+/// Replace the proxy container of a server after its proxy was switched
+/// (PRX-025).
+///
+/// The first config of the new proxy is written through the `ServerContext`
+/// of the server (D-05), the container of the old proxy is removed, the image
+/// of the new one is pulled there, and its container is started on the shared
+/// network and joined to the other networks of the server. `none` starts
+/// nothing: only the old container goes. The routes on disk are the new
+/// proxy's already: the caller wrote them.
+///
+/// # Errors
+///
+/// Why the container was not replaced: the server could not be reached, its
+/// first config could not be written, or the container could not be started.
+/// An image that cannot be pulled is logged and gone on with, as `oxploy
+/// setup` does, since the server may hold it already.
+pub async fn replace_proxy_container(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    data_dir: &str,
+    previous: ProxyType,
+    proxy_type: ProxyType,
+) -> Result<(), String> {
+    let ctx = ServerContext::resolve(db, server_id)
+        .await
+        .map_err(|e| format!("the server could not be reached: {e}"))?;
+    let replaced = replace_on(&ctx, db, server_id, data_dir, previous, proxy_type).await;
+    ctx.close().await;
+    replaced
+}
+
+async fn replace_on(
+    ctx: &ServerContext,
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    data_dir: &str,
+    previous: ProxyType,
+    proxy_type: ProxyType,
+) -> Result<(), String> {
+    let proxy = proxy_of(proxy_type);
+    write_initial_config(ctx, proxy.as_ref(), data_dir)
+        .await
+        .map_err(|e| format!("the first config of the new proxy could not be written: {e}"))?;
+    if previous != ProxyType::None {
+        let _ = ctx.docker().remove_container(proxy_of(previous).container_name(), true).await;
+    }
+    let Some(spec) = proxy_container_spec(ctx, data_dir, proxy_type).await else {
+        return Ok(());
+    };
+    // The driver is the one the applications of the server are deployed on,
+    // as a deploy ensures it before them.
+    let (driver, attachable) = match ctx.runtime_target() {
+        RuntimeTarget::Swarm => ("overlay", true),
+        RuntimeTarget::Standalone => ("bridge", false),
+    };
+    ctx.docker()
+        .ensure_network(oxploy_domain::compose::OXPLOY_NETWORK, driver, false, attachable)
+        .await
+        .map_err(|e| {
+            format!("the {} network could not be made: {e}", oxploy_domain::compose::OXPLOY_NETWORK)
+        })?;
+    start_proxy_container(ctx, spec).await.map_err(|e| {
+        format!("the {} container could not be started: {e}", proxy.container_name())
+    })?;
+    join_server_networks(db, ctx, server_id).await;
+    Ok(())
+}
+
+/// The container a server's proxy is started from after a switch.
+///
+/// Traefik starts from the image an upgrade recorded on that server, else
+/// from its default one. `None` for `none`, which has no container.
+async fn proxy_container_spec(
+    ctx: &ServerContext,
+    data_dir: &str,
+    proxy_type: ProxyType,
+) -> Option<ProxyContainerSpec> {
+    let base = Path::new(data_dir);
+    let network = oxploy_domain::compose::OXPLOY_NETWORK;
+    match proxy_type {
+        ProxyType::Traefik => {
+            let recorded = ctx
+                .files()
+                .read(&base.join("traefik").join(oxploy_traefik::version::IMAGE_FILE))
+                .await
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .and_then(|raw| oxploy_traefik::version::recorded_image_in(&raw));
+            let traefik = TraefikProxy {
+                image: recorded.unwrap_or_else(oxploy_traefik::version::default_image),
+            };
+            Some(traefik.container_spec(&base.join("traefik"), network))
+        }
+        ProxyType::Caddy => Some(CaddyProxy::default().container_spec(base, network)),
+        ProxyType::None => None,
+    }
+}
+
+/// Pull the image of the proxy on the server, then start its container.
+///
+/// A pull that fails is logged and gone on with: the server may hold the
+/// image, and a start from an image it lacks fails on its own.
+async fn start_proxy_container(
+    ctx: &ServerContext,
+    spec: ProxyContainerSpec,
+) -> Result<(), InfraError> {
+    if let Err(e) = ctx.docker().pull_image_blocking(&spec.image).await {
+        warn!(image = %spec.image, error = %e, "the image of the proxy could not be pulled; starting the container from what the server holds");
+    }
+    let ports = spec
+        .port_bindings
+        .iter()
+        .map(|(host, container, protocol)| (*host, *container, protocol.as_str()))
+        .collect::<Vec<_>>();
+    ctx.docker()
+        .create_and_start_full(
+            &spec.name,
+            &spec.image,
+            spec.env,
+            spec.labels,
+            spec.binds,
+            ports,
+            spec.network.as_deref(),
+            spec.restart_policy.as_deref(),
+            spec.cmd,
+        )
+        .await
+        .map(|_| ())
+}
+
+/// Join the proxy containers to the other managed networks of the server
+/// (RUN-024).
+///
+/// The applications on them stay reachable now that the old container is
+/// gone.
+async fn join_server_networks(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    server_id: Option<&str>,
+) {
+    let mut query = network::Entity::find();
+    if is_local_server_id(server_id) {
+        query = query.filter(network::Column::ServerId.is_null());
+    } else {
+        query = query.filter(network::Column::ServerId.eq(server_id.unwrap_or_default()));
+    }
+    let Ok(rows) = query.all(db).await else {
+        return;
+    };
+    for row in rows {
+        if row.name != oxploy_domain::compose::OXPLOY_NETWORK {
+            ctx.docker().connect_proxy_containers_to_network(&row.name).await;
+        }
+    }
 }
 
 /// The id of the container this server runs in: the hostname Docker gives a

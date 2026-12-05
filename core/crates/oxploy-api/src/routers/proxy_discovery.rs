@@ -455,6 +455,7 @@ pub async fn import_routers(
                 port: None,
                 path: read.path.clone(),
                 certificate_type: read.certificate_type.to_owned(),
+                certificate_id: None,
                 application_id: body.application_id.clone(),
                 compose_id: body.compose_id.clone(),
                 service_name: chosen.service_name.clone().filter(|s| !s.trim().is_empty()),

@@ -24,18 +24,27 @@
 //! application answers with a `301` to it, path and query kept. A site under
 //! a wildcard host gets its certificates on demand, which the ask endpoint of
 //! the main Caddyfile lets it for known hosts only (DOM-016).
+//!
+//! An uploaded certificate is served only by a domain that names it: the
+//! site block of the domain gets `tls <cert> <key>`, pointing at the files
+//! the Caddy container mounts (PRX-023). A `custom` domain that names none is
+//! refused, as it cannot be served.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use oxploy_proxy::{
-    ProxyAppRoutes, ProxyCertificate, ProxyConfigFile, ProxyError, ProxyFeature, ProxyForwardAuth,
-    ProxyRoute, ProxyType,
+    CERTIFICATE_CHAIN_FILE, CERTIFICATE_KEY_FILE, ProxyAppRoutes, ProxyCertificate,
+    ProxyConfigFile, ProxyError, ProxyFeature, ProxyForwardAuth, ProxyRoute, ProxyType,
 };
 
 /// Where the Caddy container finds the directory the host mounts at
 /// `{data_dir}/caddy`.
 pub const CONTAINER_CONFIG_DIR: &str = "/etc/caddy";
+
+/// Where the Caddy container finds the uploaded certificates, which the host
+/// keeps under `{data_dir}/traefik/certificates`, mounted read-only (PRX-023).
+pub const CONTAINER_CERTIFICATES_DIR: &str = "/etc/oxploy/certificates";
 
 /// The file the Caddy container starts from.
 pub const CONTAINER_CADDYFILE: &str = "/etc/caddy/Caddyfile";
@@ -79,6 +88,7 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
             .skip(i)
             .position(|r| site_address(r).ok().as_deref() != Some(address.as_str()))
             .map_or(routes.routes.len(), |n| i + n);
+        let certificate = if site.https { site_certificate(&routes.routes[i..end])? } else { None };
 
         // Force HTTPS: a host served over HTTPS has its plain-HTTP site
         // answer with the redirect, and gets one when it has no such site.
@@ -100,12 +110,12 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
         // A secondary domain only sends its requests to the primary one.
         if let Some(target) = routes.primary_redirect(site) {
             let _ = writeln!(out, "\tredir {target}{{uri}} 301");
-            write_on_demand(&mut out, site);
+            write_tls(&mut out, site, certificate)?;
             out.push_str("}\n\n");
             i = end;
             continue;
         }
-        write_on_demand(&mut out, site);
+        write_tls(&mut out, site, certificate)?;
         if let Some(target) = routes.options.www_target(&site.host) {
             let scheme = if site.https { "https" } else { "http" };
             let _ = writeln!(out, "\tredir {scheme}://{target}{{uri}} 301");
@@ -129,14 +139,80 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
     Ok(vec![ProxyConfigFile { path: app_route_file(&routes.app_name), content: out.into_bytes() }])
 }
 
-/// On-demand TLS for a site under a wildcard host (DOM-016): Caddy cannot
-/// name the hosts under the wildcard in advance, so it gets each one's
-/// certificate at the handshake, after the ask endpoint of the global options
-/// said the panel knows the name.
-fn write_on_demand(out: &mut String, site: &ProxyRoute) {
-    if site.https && site.host.starts_with("*.") {
+/// The uploaded certificate a site is served with, when its domains name one
+/// (PRX-023). Every route of the site answers the same address, so they have
+/// to name the same certificate.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] when two routes of the site name different
+/// certificates, or one names an id that cannot be a path.
+fn site_certificate(routes: &[ProxyRoute]) -> Result<Option<&str>, ProxyError> {
+    let Some(first) = routes.first() else {
+        return Ok(None);
+    };
+    let named = first.uploaded_certificate();
+    if routes.iter().skip(1).any(|r| r.uploaded_certificate() != named) {
+        return Err(ProxyError::InvalidConfig(format!(
+            "the domains of {} name different uploaded certificates",
+            first.host
+        )));
+    }
+    if let Some(id) = named {
+        check_certificate_id(id)?;
+    }
+    Ok(named)
+}
+
+/// Whether an id can be put in the `tls` line: letters, digits, `-` and `_`
+/// only, so it cannot end the path early. The id of a certificate row is a
+/// ULID.
+fn check_certificate_id(id: &str) -> Result<(), ProxyError> {
+    if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+        return Ok(());
+    }
+    Err(ProxyError::InvalidConfig(format!("invalid certificate id '{id}'")))
+}
+
+/// The `tls` directive of a site served over HTTPS (PRX-023).
+///
+/// It is the uploaded certificate its domain names, else certificates on
+/// demand under a wildcard host (DOM-016): Caddy cannot name the hosts under
+/// the wildcard in advance, so it gets each one's certificate at the
+/// handshake, after the ask endpoint of the global options said the panel
+/// knows the name. A site over plain HTTP gets none.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] for a certificate id that cannot be a path.
+fn write_tls(
+    out: &mut String,
+    site: &ProxyRoute,
+    certificate: Option<&str>,
+) -> Result<(), ProxyError> {
+    if !site.https {
+        return Ok(());
+    }
+    if let Some(id) = certificate {
+        return write_uploaded_certificate(out, id);
+    }
+    if site.host.starts_with("*.") {
         out.push_str("\ttls {\n\t\ton_demand\n\t}\n");
     }
+    Ok(())
+}
+
+/// `tls <cert> <key>`: the files of an uploaded certificate, as the Caddy
+/// container finds them (PRX-023).
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] for a certificate id that cannot be a path.
+fn write_uploaded_certificate(out: &mut String, certificate_id: &str) -> Result<(), ProxyError> {
+    check_certificate_id(certificate_id)?;
+    let dir = format!("{CONTAINER_CERTIFICATES_DIR}/{certificate_id}");
+    let _ = writeln!(out, "\ttls {dir}/{CERTIFICATE_CHAIN_FILE} {dir}/{CERTIFICATE_KEY_FILE}");
+    Ok(())
 }
 
 /// The plain-HTTP site of a host under the force-HTTPS option: a `301` to
@@ -151,10 +227,15 @@ fn write_force_https_site(out: &mut String, host: &str) {
 /// An address no site block takes gets no `404` from Caddy by promise, so one
 /// site is written for each address of a disabled host: always the plain-HTTP
 /// one, and the HTTPS one when the domain was served over HTTPS, with the
-/// certificate Caddy already manages for it. An address an enabled route
-/// serves is left to it, under the force-HTTPS option the plain-HTTP address
-/// of a host served over HTTPS is the redirect, and two disabled rows of one
-/// address share one site.
+/// certificate Caddy already manages for it, or the one the domain names
+/// (PRX-023). An address an enabled route serves is left to it, under the
+/// force-HTTPS option the plain-HTTP address of a host served over HTTPS is
+/// the redirect, and two disabled rows of one address share one site.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] for a host or a certificate id that cannot be
+/// written as it is.
 fn write_disabled_sites(routes: &ProxyAppRoutes, out: &mut String) -> Result<(), ProxyError> {
     let mut written: Vec<String> = Vec::new();
     for disabled in &routes.disabled_hosts {
@@ -177,7 +258,14 @@ fn write_disabled_sites(routes: &ProxyAppRoutes, out: &mut String) -> Result<(),
                 continue;
             }
             written.push(address.clone());
-            let _ = writeln!(out, "{address} {{\n\trespond 404\n}}\n");
+            out.push_str(&address);
+            out.push_str(" {\n");
+            if address == disabled.host
+                && let Some(id) = disabled.certificate_id.as_deref()
+            {
+                write_uploaded_certificate(out, id)?;
+            }
+            out.push_str("\trespond 404\n}\n");
         }
     }
     Ok(())
@@ -232,8 +320,13 @@ fn require(supported: bool, feature: ProxyFeature) -> Result<(), ProxyError> {
 fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, ProxyError> {
     require(route.custom_entrypoint.is_none(), ProxyFeature::CustomEntrypoint)?;
     require(route.extra_middlewares.is_empty(), ProxyFeature::ExtraMiddlewares)?;
-    if route.certificate == ProxyCertificate::Custom {
-        require(false, ProxyFeature::CustomCertificate)?;
+    // An uploaded certificate is served only when the domain names it
+    // (PRX-023): Caddy has no store to choose one from by the name asked for.
+    if route.certificate == ProxyCertificate::Custom && route.certificate_id.is_none() {
+        return Err(ProxyError::Unsupported(
+            ProxyFeature::CustomCertificate.as_str(),
+            ProxyType::Caddy,
+        ));
     }
     // The user name must be a bare word: Caddy splits `user password` on
     // whitespace, and a quoted user would be a second argument.

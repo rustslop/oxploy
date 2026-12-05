@@ -8,13 +8,9 @@
 //! from one somebody wrote by hand.
 //!
 //! It runs when the daemon starts, for every server, and on demand through
-//! `POST /servers/{id}/proxy/reconcile`.
-//!
-//! On the Standalone runtime an application and its previews are routed by
-//! the labels their deploy wrote, so the reconcile cannot restore their
-//! routes: each is listed as skipped, and needs a redeploy (PRX-024).
+//! `POST /servers/{id}/proxy/reconcile`. An application on the Standalone
+//! runtime is routed by the same files as one on Swarm (PRX-024).
 
-use oxploy_domain::RuntimeTarget;
 use std::time::Duration;
 
 use oxploy_infra::db::entities::application;
@@ -34,11 +30,6 @@ use crate::proxy_routes::{
 };
 use crate::queue::{Actor, NewJob, QueueError};
 use crate::{JobError, JobResult};
-
-/// Why the routes of an application on the Standalone runtime are not
-/// written.
-const STANDALONE_REASON: &str =
-    "its deploy wrote its labels on the standalone runtime, and only a redeploy writes them again";
 
 /// Job payload: write every route of a server again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,7 +231,6 @@ async fn reconcile(
         return Ok(result);
     }
 
-    let standalone = ctx.runtime_target() == RuntimeTarget::Standalone;
     let mut query = application::Entity::find();
     if is_local_server_id(server_id) {
         query = query.filter(application::Column::ServerId.is_null());
@@ -251,10 +241,6 @@ async fn reconcile(
 
     for app in &apps {
         let target = format!("application:{}", app.app_name);
-        if standalone {
-            skip(&mut result, target, STANDALONE_REASON);
-            continue;
-        }
         let routes = application_routes(
             db,
             server_id,
@@ -273,31 +259,28 @@ async fn reconcile(
         record(&mut result, target, outcome);
     }
 
-    if !standalone {
-        let previews = preview_deployment::Entity::find()
-            .filter(preview_deployment::Column::PreviewStatus.eq(ApplicationStatus::Running))
-            .all(db)
-            .await?;
-        for preview in &previews {
-            let Some(app) = apps.iter().find(|app| app.application_id == preview.application_id)
-            else {
-                continue;
-            };
-            let wildcard = match app.preview_wildcard.as_deref().filter(|w| !w.is_empty()) {
-                Some(own) => own.to_owned(),
-                None => default_wildcard_for_server(db, server_id).await,
-            };
-            let routes = preview_routes(
-                &preview.app_name,
-                &swarm_service_name(&preview.app_name),
-                Some(preview_port(db, app).await),
-                &wildcard,
-            );
-            let outcome = write_route_files(ctx, proxy.as_ref(), &routes, &job.data_dir)
-                .await
-                .map_err(|e| e.to_string());
-            record(&mut result, format!("preview:{}", preview.app_name), outcome);
-        }
+    let previews = preview_deployment::Entity::find()
+        .filter(preview_deployment::Column::PreviewStatus.eq(ApplicationStatus::Running))
+        .all(db)
+        .await?;
+    for preview in &previews {
+        let Some(app) = apps.iter().find(|app| app.application_id == preview.application_id) else {
+            continue;
+        };
+        let wildcard = match app.preview_wildcard.as_deref().filter(|w| !w.is_empty()) {
+            Some(own) => own.to_owned(),
+            None => default_wildcard_for_server(db, server_id).await,
+        };
+        let routes = preview_routes(
+            &preview.app_name,
+            &swarm_service_name(&preview.app_name),
+            Some(preview_port(db, app).await),
+            &wildcard,
+        );
+        let outcome = write_route_files(ctx, proxy.as_ref(), &routes, &job.data_dir)
+            .await
+            .map_err(|e| e.to_string());
+        record(&mut result, format!("preview:{}", preview.app_name), outcome);
     }
 
     let mut query = forward_auth_settings::Entity::find();

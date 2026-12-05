@@ -472,9 +472,11 @@ pub struct SwitchProxyRequest {
 /// Switch the proxy a server routes through (D-08).
 ///
 /// Needs `confirm`. Stores the choice, then rewrites the routing config of
-/// every application on the server through the new proxy. On the local host
-/// the old proxy container is replaced by the new one; on a remote server
-/// the container is left as it is and the response says so.
+/// every application on the server through the new proxy and replaces the
+/// old proxy container by the new one: on the local host with its saved
+/// ports and env, on a remote server with the first config of the new proxy
+/// written and its image pulled through that server's `ServerContext`
+/// (PRX-025). When the container cannot be replaced the response says why.
 #[instrument(skip_all, fields(server_id = %id))]
 pub async fn switch_server_proxy(
     auth: AuthUser,
@@ -521,8 +523,21 @@ pub async fn switch_server_proxy(
             }
         }
     } else {
-        switched.note =
-            Some("the proxy container on a remote server is not replaced from here: start the new proxy on that server".to_owned());
+        match oxploy_jobs::proxy_routes::replace_proxy_container(
+            &state.db,
+            server_id.as_deref(),
+            &state.config.data_dir,
+            previous,
+            proxy_type,
+        )
+        .await
+        {
+            Ok(()) => switched.proxy_container_replaced = Some(true),
+            Err(e) => {
+                switched.proxy_container_replaced = Some(false);
+                switched.note = Some(format!("the proxy container was not replaced: {e}"));
+            }
+        }
     }
     if switched.note.is_none() && switched.applications.iter().any(|a| a.error.is_some()) {
         switched.note = Some(

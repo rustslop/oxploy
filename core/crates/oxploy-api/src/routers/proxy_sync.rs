@@ -135,6 +135,9 @@ pub struct DomainOptions<'a> {
     pub internal_path: bool,
     /// `letsencrypt`, `custom` or `none`.
     pub certificate_type: &'a str,
+    /// The uploaded certificate the domain names, by the id of its row, when
+    /// it names one (PRX-023).
+    pub certificate_id: Option<&'a str>,
     /// Name of an ACME resolver, when the domain names one.
     pub custom_cert_resolver: Option<&'a str>,
     /// Whether a custom entrypoint is named.
@@ -265,13 +268,34 @@ pub async fn require_forward_auth_deployed(
 }
 
 /// Refuse the options of a domain before its row is written.
+///
+/// On top of the feature-support table: a `custom` domain of a Caddy server
+/// that is served over HTTPS has to name the certificate it is served with,
+/// since Caddy has no store to choose one from by the name a request asks for
+/// (PRX-023).
 pub async fn require_domain_supported(
     db: &DatabaseConnection,
     application_id: Option<&str>,
     options: &DomainOptions<'_>,
 ) -> Result<(), ApiError> {
     let server_id = application_server(db, application_id).await?;
-    require_supported(db, server_id.as_deref(), &domain_features(options)).await
+    require_supported(db, server_id.as_deref(), &domain_features(options)).await?;
+    // A domain over plain HTTP is served no certificate, so it names none.
+    if options.https
+        && options.certificate_type == "custom"
+        && options.certificate_id.is_none_or(str::is_empty)
+        && proxy_type_for_server(db, server_id.as_deref()).await == ProxyType::Caddy
+    {
+        return Err(ApiError::Validation {
+            fields: HashMap::from([(
+                "certificate_id".to_owned(),
+                vec![
+                    "caddy serves an uploaded certificate only to a domain that names it, and this one does not: name one with certificate_id, or let Let's Encrypt issue one".to_owned(),
+                ],
+            )]),
+        });
+    }
+    Ok(())
 }
 
 /// The proxy a server routes through.
@@ -335,7 +359,7 @@ pub struct ProxySwitch {
     pub changed: bool,
     /// Every application of the server, and whether its routes were rewritten.
     pub applications: Vec<SwitchedApplication>,
-    /// Whether the proxy container on the local host was replaced.
+    /// Whether the proxy container of the server was replaced.
     pub proxy_container_replaced: Option<bool>,
     /// What is left to do by hand, when something is.
     pub note: Option<String>,
@@ -667,9 +691,10 @@ pub async fn write_certificate_files(
 ) -> Result<PathBuf, ApiError> {
     validate_certificate_pem(certificate_chain, private_key)?;
 
+    let files = oxploy_proxy::certificate_files(cert_id);
     let dir = traefik_certificates_dir(data_dir).join(cert_id);
-    let chain_path = dir.join("chain.crt");
-    let key_path = dir.join("privkey.key");
+    let chain_path = PathBuf::from(data_dir).join(&files.certificate);
+    let key_path = PathBuf::from(data_dir).join(&files.key);
     let dynamic = format!(
         "tls:\n  certificates:\n    - certFile: {}\n      keyFile: {}\n",
         chain_path.display(),
@@ -1208,6 +1233,7 @@ mod tests {
             enabled: true,
             forward_auth_enabled: false,
             is_primary: false,
+            certificate_id: None,
         }
     }
 

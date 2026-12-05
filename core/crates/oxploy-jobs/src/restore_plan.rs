@@ -834,6 +834,17 @@ pub async fn plan_restore(
         ));
         return Ok(plan);
     }
+    // A continuous archive is kept of a PostgreSQL database alone. A PostGIS or a TimescaleDB
+    // database is restored from its dump as a PostgreSQL one is (P08.S11), but its backup keeps
+    // no archive to replay.
+    if pitr && backup.database_type != oxploy_infra::db::entities::enums::DatabaseType::Postgres {
+        plan.refuse(format!(
+            "a restore to a moment replays the continuous archive of a PostgreSQL backup, and \
+             this backup is of a {} database, which keeps none: restore its dump instead",
+            format!("{:?}", backup.database_type).to_lowercase()
+        ));
+        return Ok(plan);
+    }
     if pitr && !backup.wal_archiving {
         plan.refuse(format!(
             "WAL archiving is off for the backup {}: turn it on, and run the backup once, before \

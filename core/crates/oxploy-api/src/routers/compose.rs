@@ -394,8 +394,7 @@ pub async fn create_compose(
             })?
     };
 
-    let source_type =
-        created_source_type(body.compose_source_type.as_deref(), body.compose_content.is_some())?;
+    let source_type = created_source_type(body.compose_source_type.as_deref())?;
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),
@@ -584,13 +583,11 @@ fn unknown_source_type(value: &str) -> ApiError {
 
 fn created_source_type(
     named: Option<&str>,
-    has_content: bool,
 ) -> Result<oxploy_infra::db::entities::enums::SourceTypeCompose, ApiError> {
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
     match named {
         Some(value) => parse_source_type(value).ok_or_else(|| unknown_source_type(value)),
-        None if has_content => Ok(SourceTypeCompose::Raw),
-        None => Ok(SourceTypeCompose::Github),
+        None => Ok(SourceTypeCompose::Raw),
     }
 }
 

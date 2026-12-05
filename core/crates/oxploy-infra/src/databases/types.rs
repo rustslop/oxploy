@@ -840,6 +840,25 @@ impl Engine {
         vars
     }
 
+    /// The names of every variable [`Self::env`] can give the container of a database of this
+    /// engine, whatever its row holds (DBS-045).
+    ///
+    /// A deploy applies the database's extra environment after those, so no line of it may name
+    /// one: it would put another password or user in place of the row's. They are read from
+    /// [`Self::env`] itself, with every optional secret set, so the two cannot disagree.
+    pub fn own_env_names(self) -> Vec<String> {
+        self.env(&EngineSecrets {
+            database_name: Some(""),
+            database_user: Some(""),
+            password: "",
+            root_password: Some(""),
+            sqld: Some(SqldSecrets { replica: false, primary_url: Some(""), admin_api: true }),
+        })
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+    }
+
     /// The command the container runs when the database stored none: the
     /// server with its password, for the engines that take it there, followed
     /// by the stored extra arguments.
@@ -1018,6 +1037,18 @@ fn sets_setting(line: &str, name: &str) -> bool {
         return false;
     }
     line.split('=').next().is_some_and(|key| key.trim() == name)
+}
+
+/// The pairs a database's extra environment gives its container: each line that holds a `=`
+/// names the text before it, trimmed, and the text after it, trimmed (DBS-045).
+///
+/// A deploy applies them after [`Engine::env`], so the API refuses an extra environment from
+/// these same pairs: a line it does not read here is not one the deploy applies.
+pub fn extra_env_pairs(extra_env: &str) -> impl Iterator<Item = (String, String)> {
+    extra_env.lines().filter_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        Some((name.trim().to_owned(), value.trim().to_owned()))
+    })
 }
 
 /// One init script of a database, as a request and its row hold it.

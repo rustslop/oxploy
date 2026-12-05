@@ -14,13 +14,19 @@
 //! A backup is a `backup` job on the queue ([`queue`](crate::queue)), started
 //! by hand through the API or by the schedule of the backup:
 //! [`enqueue_backup`] puts it there and [`run_backup`] is what the worker runs.
+//!
+//! Each run has a row in `backup_execution`, written with the job and kept in
+//! step with it by the queue, and writes the log of its deployment while it
+//! runs, which the WebSocket of deployments streams (P08.S01).
 
 #![allow(clippy::cast_sign_loss)]
 
+use std::time::{Duration, Instant};
+
 use chrono::Utc;
 use oxploy_infra::databases::{Dump, Engine};
-use oxploy_infra::db::entities::backup;
 use oxploy_infra::db::entities::enums::{BackupType, DatabaseType, JobKind};
+use oxploy_infra::db::entities::{backup, backup_execution};
 use oxploy_infra::db::services::core::{create_deployment, find_compose_by_id};
 use oxploy_infra::db::services::infra::{
     find_destination_by_id, find_engine_database_by_id, find_libsql_by_id, find_mariadb_by_id,
@@ -30,7 +36,7 @@ use oxploy_infra::docker::{AttachedContainer, AttachedExec, DockerClient, ExecCh
 use oxploy_infra::s3::S3Service;
 use oxploy_infra::server::ServerContext;
 use oxploy_infra::ssh::SshChunk;
-use sea_orm::{DatabaseConnection, TransactionTrait};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, NotSet, Set, TransactionTrait};
 use tracing::{info, instrument, warn};
 
 use crate::job::{BackupJob, BackupResult};
@@ -39,6 +45,88 @@ use crate::{JobError, JobResult};
 
 /// Maximum stderr bytes retained from a dump command for diagnostics.
 const MAX_STDERR_BYTES: usize = 65_536;
+
+/// How much time passes between two lines that say how far a stream has got.
+pub(crate) const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
+
+/// A kibibyte and a mebibyte, as the log counts a stream.
+const KIB: u64 = 1024;
+pub(crate) const MIB: u64 = 1024 * 1024;
+
+/// How many bytes of what a tool prints on stderr the log repeats at most.
+const MAX_LOGGED_STDERR_BYTES: usize = 16_384;
+
+/// The log of the backup's deployment, which is read while the job runs. A
+/// restore writes the log of its own the same way
+/// ([`restore`](crate::restore)).
+pub(crate) struct Log<'a> {
+    path: &'a str,
+}
+
+impl<'a> Log<'a> {
+    /// The log at `path`. An empty path is a job that names no log, which
+    /// writes nothing.
+    pub(crate) fn new(path: &'a str) -> Self {
+        Self { path }
+    }
+}
+
+impl Log<'_> {
+    /// Write one line, and say it in the server's own log. A job that names
+    /// no log file writes nothing.
+    pub(crate) async fn say(&self, line: impl AsRef<str>) {
+        let line = line.as_ref();
+        if line.is_empty() || self.path.is_empty() {
+            return;
+        }
+        info!("backup: {line}");
+        crate::deploy::append_log(&Some(self.path.to_owned()), line).await;
+    }
+}
+
+/// How a size is written in the log.
+pub(crate) fn size(bytes: u64) -> String {
+    if bytes >= MIB { format!("{} MiB", bytes / MIB) } else { format!("{} KiB", bytes / KIB) }
+}
+
+/// What a stream has said so far, so that the log neither repeats itself
+/// every chunk nor grows without end.
+#[derive(Default)]
+struct Noted {
+    /// How many bytes have gone by.
+    streamed: u64,
+    /// When the log last said how far the stream had got.
+    last_said: Option<Instant>,
+    /// How much of what the tool printed on stderr the log has repeated.
+    said: usize,
+}
+
+impl Noted {
+    /// Count `bytes`, and say how far the stream has got once
+    /// [`PROGRESS_INTERVAL`] has passed since the log last did.
+    fn streamed(&mut self, bytes: usize) -> Option<String> {
+        self.streamed = self.streamed.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        if bytes == 0 || self.last_said.is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL) {
+            return None;
+        }
+        self.last_said = Some(Instant::now());
+        Some(format!("{} of the dump streamed so far", size(self.streamed)))
+    }
+
+    /// Repeat what a tool printed on stderr, until [`MAX_LOGGED_STDERR_BYTES`]
+    /// of it is in the log.
+    async fn stderr(&mut self, log: &Log<'_>, text: &str) {
+        for line in text.lines().map(str::trim_end).filter(|line| !line.trim().is_empty()) {
+            if self.said >= MAX_LOGGED_STDERR_BYTES {
+                log.say("...the rest of what the dump tool printed is left out of this log").await;
+                self.said = 0;
+                return;
+            }
+            self.said += line.len();
+            log.say(line).await;
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Main backup entry point
@@ -49,6 +137,10 @@ const MAX_STDERR_BYTES: usize = 65_536;
 /// Resolves [`ServerContext`] for `job.server_id`, streams the dump directly
 /// into S3 without buffering the whole archive on the Oxploy host, and rotates
 /// old backups.
+///
+/// What the job does goes to the log of its deployment while it runs, which
+/// the WebSocket of deployments streams as it does for a deploy. A job saved
+/// before it named a log writes none.
 ///
 /// `job` is skipped from the tracing span: `BackupJob` derives `Debug` and
 /// carries the decrypted database password — it must never reach the logs.
@@ -63,7 +155,32 @@ pub async fn run_backup(
     s3: &S3Service,
     job: BackupJob,
 ) -> JobResult<BackupResult> {
+    let path = job.log_path.clone().unwrap_or_default();
+    let log = Log::new(path.as_str());
+    let outcome = run(db, s3, &job, &log).await;
+    match &outcome {
+        Ok(result) => {
+            log.say(format!(
+                "Backup completed: {} written to {}",
+                size(result.size_bytes),
+                result.s3_key
+            ))
+            .await;
+        }
+        Err(e) => log.say(format!("Backup failed: {e}")).await,
+    }
+    outcome
+}
+
+/// The backup itself: what [`run_backup`] does, with every step said in `log`.
+async fn run(
+    db: &DatabaseConnection,
+    s3: &S3Service,
+    job: &BackupJob,
+    log: &Log<'_>,
+) -> JobResult<BackupResult> {
     info!("starting database backup");
+    log.say(format!("Backup of {} ({}) started", job.app_name, job.database_type)).await;
 
     // 1. Load destination config from DB
     let _destination = find_destination_by_id(db, &job.destination_id)
@@ -85,6 +202,7 @@ pub async fn run_backup(
     } else {
         format!("{}/{}/{}/{}.dump", job.prefix, job.app_name, job.database_type, timestamp)
     };
+    log.say(format!("Streaming the dump into {s3_key}")).await;
 
     // 4. Stream the backup directly to S3 without buffering the whole dump
     let size_bytes = if job.backup_type == "compose" {
@@ -94,15 +212,17 @@ pub async fn run_backup(
             &s3_key,
             &job.app_name,
             &job.service_name,
+            log,
         )
         .await?
     } else if job.backup_type == "web-server" {
-        stream_webserver_to_s3(&server_ctx, s3, &s3_key, job.data_dir.as_deref()).await?
+        stream_webserver_to_s3(&server_ctx, s3, &s3_key, job.data_dir.as_deref(), log).await?
     } else {
-        stream_database_to_s3(server_ctx.docker(), s3, &s3_key, &job).await?
+        stream_database_to_s3(server_ctx.docker(), s3, &s3_key, job, log).await?
     };
 
     info!(s3_key = %s3_key, size_bytes, "backup streamed to S3");
+    log.say(format!("Streamed {} into {s3_key}", size(size_bytes))).await;
 
     // databases-backups task 12: a web-server backup may also export the
     // AES data-encryption key (upstream includeEncryptionKey) so restores on
@@ -116,11 +236,18 @@ pub async fn run_backup(
                 .strip_suffix(".dump")
                 .map_or_else(|| format!("{s3_key}.key.txt"), |stem| format!("{stem}.key.txt"));
             match s3.put_object(&key_key, key_hex.as_bytes()).await {
-                Ok(()) => info!(s3_key = %key_key, "exported encryption key alongside backup"),
-                Err(e) => warn!(s3_key = %key_key, error = %e, "failed to export encryption key"),
+                Ok(()) => {
+                    info!(s3_key = %key_key, "exported encryption key alongside backup");
+                    log.say(format!("Wrote the encryption key to {key_key}")).await;
+                }
+                Err(e) => {
+                    warn!(s3_key = %key_key, error = %e, "failed to export encryption key");
+                    log.say(format!("The encryption key was not exported: {e}")).await;
+                }
             }
         } else {
             warn!("OXPLOY_DATA_KEY not set; skipping encryption-key export");
+            log.say("OXPLOY_DATA_KEY is not set, so the encryption key was not exported").await;
         }
     }
 
@@ -128,7 +255,8 @@ pub async fn run_backup(
     if let Some(keep) = job.keep_latest_count
         && keep > 0
     {
-        rotate_backups(s3, &job.app_name, &job.prefix, &job.database_type, keep as usize).await?;
+        rotate_backups(s3, &job.app_name, &job.prefix, &job.database_type, keep as usize, log)
+            .await?;
     }
 
     info!(backup_id = %job.backup_id, "backup completed successfully");
@@ -158,15 +286,24 @@ pub async fn run_backup(
     };
     crate::notify_event(db, event, message).await;
 
-    Ok(BackupResult { backup_id: job.backup_id, s3_key, size_bytes })
+    Ok(BackupResult { backup_id: job.backup_id.clone(), s3_key, size_bytes })
 }
 
 // ---------------------------------------------------------------------------
 // The queue (JOB-023)
 // ---------------------------------------------------------------------------
 
+/// A backup job on the queue: its id, and the deployment whose log it writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedBackup {
+    /// The `job` row that runs the backup.
+    pub job_id: String,
+    /// The `deployment` row whose log the job writes while it runs.
+    pub deployment_id: String,
+}
+
 /// Put on the queue the `backup` job the API starts for `record` by hand, and
-/// return the id of the job.
+/// return the job and the deployment whose log it writes.
 ///
 /// Every manual backup route of the API calls this with what it read from the
 /// engine row of the backup: the `database_type` it names the job by, and the
@@ -177,9 +314,10 @@ pub async fn run_backup(
 ///
 /// The payload carries no secret and names no database user: the worker reads
 /// the user a dump runs as, and that user's password, from the engine row when
-/// the job runs (JOB-027). The `deployment` row the job names and the job are
-/// written in one transaction, so a job the queue does not take leaves no
-/// record behind (JOB-022).
+/// the job runs (JOB-027). The `deployment` row the job names, the job and
+/// the row of the run in `backup_execution` (P08.S01) are written in one
+/// transaction, so a job the queue does not take leaves no record behind
+/// (JOB-022).
 ///
 /// # Errors
 ///
@@ -196,7 +334,7 @@ pub async fn enqueue_backup(
     database: &str,
     server_id: Option<String>,
     actor: Actor,
-) -> Result<String, QueueError> {
+) -> Result<QueuedBackup, QueueError> {
     let backup_type = if database_type == "web-server" {
         "web-server"
     } else {
@@ -207,9 +345,14 @@ pub async fn enqueue_backup(
     };
     let log_path = format!("{data_dir}/logs/backups/{}.log", record.backup_id);
     let tx = db.begin().await?;
-    let deployment =
-        create_deployment(&tx, format!("Backup: {}", record.app_name), log_path, None, None)
-            .await?;
+    let deployment = create_deployment(
+        &tx,
+        format!("Backup: {}", record.app_name),
+        log_path.clone(),
+        None,
+        None,
+    )
+    .await?;
     let job = BackupJob {
         backup_id: record.backup_id.clone(),
         destination_id: record.destination_id.clone(),
@@ -225,12 +368,28 @@ pub async fn enqueue_backup(
         data_dir: Some(data_dir.to_owned()),
         include_encryption_key: record.include_encryption_key,
         server_id: server_id.clone(),
-        deployment_id: Some(deployment.deployment_id),
+        deployment_id: Some(deployment.deployment_id.clone()),
+        log_path: Some(log_path),
     };
     let new_job = NewJob::new(JobKind::Backup, &job, server_id.as_deref(), actor)?;
     let queued = enqueue_in(&tx, new_job).await?;
+    backup_execution::ActiveModel {
+        job_id: Set(queued.id.clone()),
+        backup_id: Set(record.backup_id.clone()),
+        deployment_id: Set(Some(deployment.deployment_id.clone())),
+        status: NotSet,
+        size_bytes: NotSet,
+        duration_ms: NotSet,
+        file_key: NotSet,
+        error: NotSet,
+        created_at: NotSet,
+        started_at: NotSet,
+        finished_at: NotSet,
+    }
+    .insert(&tx)
+    .await?;
     tx.commit().await?;
-    Ok(queued.id)
+    Ok(QueuedBackup { job_id: queued.id, deployment_id: deployment.deployment_id })
 }
 
 /// Put a scheduled backup on the queue: the job the manual route of its kind
@@ -268,6 +427,7 @@ pub async fn enqueue_scheduled(
         Actor::Schedule(record.backup_id.clone()),
     )
     .await
+    .map(|queued| queued.job_id)
     .map_err(|e| JobError::Other(format!("the backup job could not be put on the queue: {e}")))
 }
 
@@ -374,9 +534,11 @@ async fn stream_exec_to_s3(
     s3: &S3Service,
     s3_key: &str,
     label: &str,
+    log: &Log<'_>,
 ) -> JobResult<u64> {
     let mut uploader = s3.start_stream_upload(s3_key);
     let mut stderr = String::new();
+    let mut noted = Noted::default();
 
     loop {
         match exec.next_chunk().await {
@@ -385,11 +547,15 @@ async fn stream_exec_to_s3(
                     uploader.abort().await;
                     return Err(JobError::S3(e));
                 }
+                if let Some(line) = noted.streamed(bytes.len()) {
+                    log.say(line).await;
+                }
             }
             Ok(Some(ExecChunk::Stderr(text))) => {
                 if stderr.len() < MAX_STDERR_BYTES {
                     stderr.push_str(&text);
                 }
+                noted.stderr(log, &text).await;
             }
             Ok(None) => break,
             Err(e) => {
@@ -425,9 +591,11 @@ async fn stream_container_to_s3(
     s3: &S3Service,
     s3_key: &str,
     label: &str,
+    log: &Log<'_>,
 ) -> JobResult<u64> {
     let mut uploader = s3.start_stream_upload(s3_key);
     let mut stderr = String::new();
+    let mut noted = Noted::default();
 
     loop {
         match container.next_chunk().await {
@@ -437,11 +605,15 @@ async fn stream_container_to_s3(
                     container.cleanup().await;
                     return Err(JobError::S3(e));
                 }
+                if let Some(line) = noted.streamed(bytes.len()) {
+                    log.say(line).await;
+                }
             }
             Ok(Some(ExecChunk::Stderr(text))) => {
                 if stderr.len() < MAX_STDERR_BYTES {
                     stderr.push_str(&text);
                 }
+                noted.stderr(log, &text).await;
             }
             Ok(None) => break,
             Err(e) => {
@@ -485,7 +657,7 @@ async fn resolve_db_container(docker: &DockerClient, service_name: &str) -> Stri
 // ---------------------------------------------------------------------------
 
 /// Stream a database dump directly from the target server's container into S3.
-#[instrument(skip(docker, s3, job), fields(
+#[instrument(skip(docker, s3, job, log), fields(
     app_name = %job.app_name,
     service_name = %job.service_name,
     database_type = %job.database_type,
@@ -496,6 +668,7 @@ async fn stream_database_to_s3(
     s3: &S3Service,
     s3_key: &str,
     job: &BackupJob,
+    log: &Log<'_>,
 ) -> JobResult<u64> {
     let container = resolve_db_container(docker, &job.service_name).await;
     match job.database_type.as_str() {
@@ -509,6 +682,7 @@ async fn stream_database_to_s3(
                 &job.database,
                 job.database_user.as_deref(),
                 job.database_password.as_deref(),
+                log,
             )
             .await
         }
@@ -522,6 +696,7 @@ async fn stream_database_to_s3(
                 &job.database_type,
                 job.database_user.as_deref(),
                 job.database_password.as_deref(),
+                log,
             )
             .await
         }
@@ -534,15 +709,18 @@ async fn stream_database_to_s3(
                 &job.database,
                 job.database_user.as_deref(),
                 job.database_password.as_deref(),
+                log,
             )
             .await
         }
-        "libsql" => dump_libsql_to_s3(docker, s3, s3_key, &container, &job.database).await,
+        "libsql" => dump_libsql_to_s3(docker, s3, s3_key, &container, &job.database, log).await,
         "sqlite" => {
-            dump_described_to_s3(docker, s3, s3_key, &container, Engine::Sqlite, &job.database)
+            dump_described_to_s3(docker, s3, s3_key, &container, Engine::Sqlite, &job.database, log)
                 .await
         }
-        "clickhouse" => dump_clickhouse_to_s3(docker, s3, s3_key, &container, &job.database).await,
+        "clickhouse" => {
+            dump_clickhouse_to_s3(docker, s3, s3_key, &container, &job.database, log).await
+        }
         _ => Err(JobError::Other(format!(
             "unsupported database type for backup: {}",
             job.database_type
@@ -552,6 +730,7 @@ async fn stream_database_to_s3(
 
 /// Stream a PostgreSQL dump (`pg_dump --format=custom`) through the Docker API
 /// directly to S3.
+#[allow(clippy::too_many_arguments)]
 async fn dump_postgres_to_s3(
     docker: &DockerClient,
     s3: &S3Service,
@@ -560,6 +739,7 @@ async fn dump_postgres_to_s3(
     database: &str,
     database_user: Option<&str>,
     database_password: Option<&str>,
+    log: &Log<'_>,
 ) -> JobResult<u64> {
     let user = database_user.unwrap_or("postgres");
     let env = database_password
@@ -576,7 +756,7 @@ async fn dump_postgres_to_s3(
         .map_err(|e| JobError::Other(format!("failed to execute pg_dump: {e}")))?;
 
     let label = format!("pg_dump for {service_name}/{database}");
-    stream_exec_to_s3(exec, s3, s3_key, &label).await
+    stream_exec_to_s3(exec, s3, s3_key, &label, log).await
 }
 
 /// Stream a MariaDB or MySQL dump (`mysqldump`) through the Docker API
@@ -599,6 +779,7 @@ async fn dump_mysql_compat_to_s3(
     db_type: &str,
     database_user: Option<&str>,
     database_password: Option<&str>,
+    log: &Log<'_>,
 ) -> JobResult<u64> {
     let default_user = match db_type {
         "mariadb" => "mariadb",
@@ -627,7 +808,7 @@ async fn dump_mysql_compat_to_s3(
         .map_err(|e| JobError::Other(format!("failed to execute mysqldump: {e}")))?;
 
     let label = format!("mysqldump for {service_name}/{database}");
-    stream_exec_to_s3(exec, s3, s3_key, &label).await
+    stream_exec_to_s3(exec, s3, s3_key, &label, log).await
 }
 
 /// Stream a MongoDB dump (`mongodump --archive`) through the Docker API
@@ -636,6 +817,7 @@ async fn dump_mysql_compat_to_s3(
 /// When a password is set, it is uploaded to a private (`0600`) temporary YAML
 /// file inside the container and passed via `--config`, then removed once
 /// `mongodump` finishes or fails.
+#[allow(clippy::too_many_arguments)]
 #[instrument(skip_all, fields(
     service_name = %service_name,
     database = %database,
@@ -648,6 +830,7 @@ async fn dump_mongo_to_s3(
     database: &str,
     database_user: Option<&str>,
     database_password: Option<&str>,
+    log: &Log<'_>,
 ) -> JobResult<u64> {
     let config_path = crate::restore::write_mongo_password_config(
         docker,
@@ -669,7 +852,7 @@ async fn dump_mongo_to_s3(
     let result = match docker.start_exec_output(service_name, &args, &[]).await {
         Ok(exec) => {
             let label = format!("mongodump for {service_name}/{database}");
-            stream_exec_to_s3(exec, s3, s3_key, &label).await
+            stream_exec_to_s3(exec, s3, s3_key, &label, log).await
         }
         Err(e) => Err(JobError::Other(format!("failed to execute mongodump: {e}"))),
     };
@@ -688,6 +871,7 @@ async fn dump_libsql_to_s3(
     s3_key: &str,
     service_name: &str,
     database: &str,
+    log: &Log<'_>,
 ) -> JobResult<u64> {
     let db_path = format!("/var/lib/libsql/{database}");
     let exec = docker
@@ -696,7 +880,7 @@ async fn dump_libsql_to_s3(
         .map_err(|e| JobError::Other(format!("failed to execute sqlite3 dump: {e}")))?;
 
     let label = format!("sqlite3 dump for {service_name}/{database}");
-    stream_exec_to_s3(exec, s3, s3_key, &label).await
+    stream_exec_to_s3(exec, s3, s3_key, &label, log).await
 }
 
 /// Run the dump an engine describes, with the dump on the program's standard output, straight
@@ -708,6 +892,7 @@ async fn dump_described_to_s3(
     service_name: &str,
     engine: Engine,
     database: &str,
+    log: &Log<'_>,
 ) -> JobResult<u64> {
     let Some(Dump::ToStdout { program, arguments, password_variable: _ }) = engine.dump() else {
         return Err(JobError::Other(format!(
@@ -724,7 +909,7 @@ async fn dump_described_to_s3(
         .map_err(|e| JobError::Other(format!("failed to execute {program}: {e}")))?;
 
     let label = format!("{program} dump for {service_name}/{database}");
-    stream_exec_to_s3(exec, s3, s3_key, &label).await
+    stream_exec_to_s3(exec, s3, s3_key, &label, log).await
 }
 
 /// The directory ClickHouse's `BACKUP ... TO File(...)` writes into.
@@ -751,6 +936,7 @@ async fn dump_clickhouse_to_s3(
     s3_key: &str,
     service_name: &str,
     database: &str,
+    log: &Log<'_>,
 ) -> JobResult<u64> {
     if !is_plain_name(database) {
         return Err(JobError::Other(format!(
@@ -760,6 +946,7 @@ async fn dump_clickhouse_to_s3(
     }
     let archive = format!("oxploy-{}.backup", Utc::now().timestamp_millis());
     let statement = format!("BACKUP DATABASE `{database}` TO File('{archive}')");
+    log.say(format!("ClickHouse is writing the archive {archive}")).await;
     let made = docker
         .exec_output(service_name, &["clickhouse-client", "--query", &statement], &[])
         .await
@@ -778,11 +965,12 @@ async fn dump_clickhouse_to_s3(
         .await
         .map_err(|e| JobError::Other(format!("failed to read the ClickHouse backup: {e}")))?;
     let label = format!("ClickHouse backup for {service_name}/{database}");
-    let result = stream_exec_to_s3(exec, s3, s3_key, &label).await;
+    let result = stream_exec_to_s3(exec, s3, s3_key, &label, log).await;
 
     // The archive is in the database's own volume, so it is removed however the upload went.
     if let Err(e) = docker.exec_output(service_name, &["rm", "-f", &path], &[]).await {
         warn!(container = service_name, path, error = %e, "the ClickHouse backup archive was left in the database's volume");
+        log.say(format!("The archive {path} was left in the database's volume: {e}")).await;
     }
     result
 }
@@ -795,13 +983,14 @@ async fn dump_clickhouse_to_s3(
 ///
 /// Lists all objects under the backup prefix, sorts by key (which includes a
 /// timestamp), and deletes any excess.
-#[instrument(skip(s3), fields(app_name = %app_name, prefix = %prefix, db_type = %db_type, keep))]
+#[instrument(skip(s3, log), fields(app_name = %app_name, prefix = %prefix, db_type = %db_type, keep))]
 async fn rotate_backups(
     s3: &S3Service,
     app_name: &str,
     prefix: &str,
     db_type: &str,
     keep: usize,
+    log: &Log<'_>,
 ) -> JobResult<()> {
     let list_prefix = if prefix.is_empty() {
         format!("backups/{app_name}/{db_type}/")
@@ -817,6 +1006,11 @@ async fn rotate_backups(
 
     if keys.len() <= keep {
         info!(total_backups = keys.len(), keep, "no rotation needed");
+        log.say(format!(
+            "Rotation keeps all {} files under {list_prefix}, as {keep} are kept",
+            keys.len()
+        ))
+        .await;
         return Ok(());
     }
 
@@ -826,8 +1020,14 @@ async fn rotate_backups(
 
     for key in to_delete {
         match s3.delete_object(key).await {
-            Ok(()) => info!(key = %key, "deleted old backup"),
-            Err(e) => warn!(key = %key, error = %e, "failed to delete old backup"),
+            Ok(()) => {
+                info!(key = %key, "deleted old backup");
+                log.say(format!("Rotation deleted {key}")).await;
+            }
+            Err(e) => {
+                warn!(key = %key, error = %e, "failed to delete old backup");
+                log.say(format!("Rotation could not delete {key}: {e}")).await;
+            }
         }
     }
 
@@ -840,7 +1040,7 @@ async fn rotate_backups(
 
 /// Backup compose volumes by streaming a tar archive from a short-lived
 /// helper container on the owning server directly to S3.
-#[instrument(skip(docker, s3, app_name, service_name), fields(
+#[instrument(skip(docker, s3, app_name, service_name, log), fields(
     app_name = %app_name,
     service_name = %service_name,
     s3_key = %s3_key,
@@ -851,6 +1051,7 @@ async fn stream_compose_volumes_to_s3(
     s3_key: &str,
     app_name: &str,
     service_name: &str,
+    log: &Log<'_>,
 ) -> JobResult<u64> {
     let volume_names = list_compose_volumes(docker, app_name, service_name).await?;
 
@@ -872,7 +1073,8 @@ async fn stream_compose_volumes_to_s3(
             .await
             .map_err(|e| JobError::Other(format!("failed to tar volume {volume_name}: {e}")))?;
         let label = format!("volume tar for {volume_name}");
-        return stream_container_to_s3(container, s3, s3_key, &label).await;
+        log.say(format!("Archiving the volume {volume_name}")).await;
+        return stream_container_to_s3(container, s3, s3_key, &label, log).await;
     }
 
     let binds: Vec<String> =
@@ -885,7 +1087,8 @@ async fn stream_compose_volumes_to_s3(
         .await
         .map_err(|e| JobError::Other(format!("failed to archive compose volumes: {e}")))?;
     let label = format!("compose volume tar for {app_name}");
-    stream_container_to_s3(container, s3, s3_key, &label).await
+    log.say(format!("Archiving {} volumes of {app_name}", volume_names.len())).await;
+    stream_container_to_s3(container, s3, s3_key, &label, log).await
 }
 
 /// List Docker volumes for a compose service on the owning server's daemon.
@@ -916,15 +1119,17 @@ async fn list_compose_volumes(
 
 /// Backup web-server data (Traefik configs, ACME certs, settings) by streaming
 /// `tar cf -` directly into S3 without buffering the whole archive in memory.
-#[instrument(skip(server_ctx, s3, data_dir), fields(data_dir = ?data_dir, s3_key = %s3_key))]
+#[instrument(skip(server_ctx, s3, data_dir, log), fields(data_dir = ?data_dir, s3_key = %s3_key))]
 async fn stream_webserver_to_s3(
     server_ctx: &ServerContext,
     s3: &S3Service,
     s3_key: &str,
     data_dir: Option<&str>,
+    log: &Log<'_>,
 ) -> JobResult<u64> {
     let base = data_dir.unwrap_or("/var/lib/oxploy");
     info!(path = %base, "streaming web-server data directory archive to S3");
+    log.say(format!("Archiving {base}")).await;
 
     if let Some(ssh) = server_ctx.ssh() {
         let cmd = format!("tar cf - -C {} --exclude monitoring .", shell_quote(base));
@@ -934,6 +1139,7 @@ async fn stream_webserver_to_s3(
             .map_err(|e| JobError::Other(format!("failed to start remote tar backup: {e}")))?;
         let mut uploader = s3.start_stream_upload(s3_key);
         let mut stderr = String::new();
+        let mut noted = Noted::default();
         while let Some(chunk) = stream.next_chunk().await {
             match chunk {
                 SshChunk::Stdout(bytes) => {
@@ -941,11 +1147,15 @@ async fn stream_webserver_to_s3(
                         uploader.abort().await;
                         return Err(JobError::S3(e));
                     }
+                    if let Some(line) = noted.streamed(bytes.len()) {
+                        log.say(line).await;
+                    }
                 }
                 SshChunk::Stderr(text) => {
                     if stderr.len() < MAX_STDERR_BYTES {
                         stderr.push_str(&text);
                     }
+                    noted.stderr(log, &text).await;
                 }
             }
         }
@@ -989,6 +1199,7 @@ async fn stream_webserver_to_s3(
     });
 
     let mut uploader = s3.start_stream_upload(s3_key);
+    let mut noted = Noted::default();
     let mut buf = vec![0u8; 65_536];
     loop {
         match stdout.read(&mut buf).await {
@@ -998,6 +1209,9 @@ async fn stream_webserver_to_s3(
                     uploader.abort().await;
                     let _ = child.kill().await;
                     return Err(JobError::S3(e));
+                }
+                if let Some(line) = noted.streamed(n) {
+                    log.say(line).await;
                 }
             }
             Err(e) => {
@@ -1022,6 +1236,7 @@ async fn stream_webserver_to_s3(
 
     let size_bytes = uploader.finish().await.map_err(JobError::S3)?;
     info!(size_bytes, "web-server data streamed to S3");
+    log.say(format!("Streamed {} into {s3_key}", size(size_bytes))).await;
     Ok(size_bytes)
 }
 #[cfg(test)]
@@ -1047,6 +1262,7 @@ mod tests {
             include_encryption_key: false,
             server_id: None,
             deployment_id: None,
+            log_path: None,
         }
     }
 

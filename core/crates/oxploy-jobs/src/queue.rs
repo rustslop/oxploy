@@ -33,9 +33,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oxploy_domain::service_dependency::ServiceRef;
-use oxploy_infra::db::entities::deployment;
 use oxploy_infra::db::entities::enums::{DeploymentStatus, JobActor, JobKind, JobStatus};
 use oxploy_infra::db::entities::job;
+use oxploy_infra::db::entities::{backup_execution, deployment};
 use oxploy_infra::db::services::core::generate_id;
 use sea_orm::sea_query::extension::postgres::PgExpr;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType, SimpleExpr};
@@ -873,6 +873,7 @@ async fn move_to<C: ConnectionTrait>(
     let mut rows = update.exec_with_returning(db).await?;
     if let Some(row) = rows.pop() {
         sync_deployment_status(db, &row, to, error).await?;
+        sync_backup_execution(db, &row, to, error).await?;
         return Ok(row);
     }
 
@@ -946,6 +947,41 @@ async fn sync_deployment_status<C: ConnectionTrait>(
     // (RUN-025) moves its parent with it: the parent's status is read from
     // every part, so one server failing leaves the others' success in view.
     oxploy_infra::db::services::core::refresh_group_deployment(db, deployment_id).await?;
+    Ok(())
+}
+
+/// Keep the `backup_execution` row of a `backup` job in step with the job
+/// (P08.S01): its status, its error, how long it ran, and when.
+///
+/// [`backup::enqueue_backup`](crate::backup::enqueue_backup) writes the row
+/// with the job, so every move the job makes from there reaches a row. A job
+/// of another kind, one put on the queue without a row, and one queued before
+/// the table existed move nothing: they have no row to update. The file and
+/// its size come from the job's result, once it is kept
+/// ([`record_result`]).
+async fn sync_backup_execution<C: ConnectionTrait>(
+    db: &C,
+    row: &job::Model,
+    to: JobStatus,
+    error: Option<&str>,
+) -> Result<(), QueueError> {
+    if row.kind != JobKind::Backup {
+        return Ok(());
+    }
+    let mut update = backup_execution::Entity::update_many()
+        .col_expr(backup_execution::Column::Status, to.as_enum())
+        .col_expr(backup_execution::Column::DurationMs, Expr::value(row.duration_ms))
+        .filter(backup_execution::Column::JobId.eq(row.id.as_str()));
+    if to == JobStatus::Running {
+        update =
+            update.col_expr(backup_execution::Column::StartedAt, Expr::current_timestamp().into());
+    }
+    if is_final(to) {
+        update = update
+            .col_expr(backup_execution::Column::FinishedAt, Expr::current_timestamp().into())
+            .col_expr(backup_execution::Column::Error, Expr::value(error.map(str::to_owned)));
+    }
+    update.exec(db).await?;
     Ok(())
 }
 
@@ -1461,7 +1497,7 @@ async fn finish(
                 if let Some(output) =
                     output.filter(|output| row.status == JobStatus::Done && !output.is_null())
                 {
-                    record_result(db, job_id, output).await?;
+                    record_result(db, &row, output).await?;
                 }
                 return Ok(row);
             }
@@ -1474,17 +1510,33 @@ async fn finish(
 /// Keep what the handler produced on a job that ended `done`. The move that
 /// ended it comes first, so a job asked to stop that ended `cancelled` keeps
 /// no result.
+///
+/// A backup keeps on its `backup_execution` row the size and the key of the
+/// file it uploaded, which its result names (P08.S01).
 async fn record_result(
     db: &DatabaseConnection,
-    job_id: &str,
+    row: &job::Model,
     output: JobOutput,
 ) -> Result<(), QueueError> {
     job::Entity::update_many()
-        .col_expr(job::Column::Result, Expr::value(output))
-        .filter(job::Column::Id.eq(job_id))
+        .col_expr(job::Column::Result, Expr::value(output.clone()))
+        .filter(job::Column::Id.eq(row.id.as_str()))
         .filter(job::Column::Status.eq(JobStatus::Done))
         .exec(db)
         .await?;
+    if row.kind == JobKind::Backup {
+        let file = output.get("s3_key").and_then(serde_json::Value::as_str);
+        let size = output.get("size_bytes").and_then(serde_json::Value::as_i64);
+        backup_execution::Entity::update_many()
+            .col_expr(
+                backup_execution::Column::FileKey,
+                Expr::value(file.filter(|key| !key.is_empty()).map(str::to_owned)),
+            )
+            .col_expr(backup_execution::Column::SizeBytes, Expr::value(size))
+            .filter(backup_execution::Column::JobId.eq(row.id.as_str()))
+            .exec(db)
+            .await?;
+    }
     Ok(())
 }
 

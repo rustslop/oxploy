@@ -23,9 +23,9 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 589 | 170 | 176 | 243 | 29% |
+| **All reference features** | 589 | 170 | 177 | 242 | 29% |
 | Dokploy | 303 | 168 | 93 | 42 | 55% |
-| Coolify | 332 | 118 | 115 | 99 | 36% |
+| Coolify | 332 | 118 | 116 | 98 | 36% |
 | Komodo | 79 | 27 | 21 | 31 | 34% |
 | Pier | 107 | 56 | 15 | 36 | 52% |
 | Temps | 128 | 34 | 14 | 80 | 27% |
@@ -46,7 +46,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P05 | [Applications and builds](plans/05-applications.md) | 22 | 76 | 29 | 42 | 5 | 38% | 74 | P00, P01, P02, P03, P04, P10 |
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 16 | 39 | 1 | 29% | 43 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 20 | 47 | 12 | 32 | 3 | 26% | 63 | P00, P01, P02, P03, P04, P09 |
-| P08 | [Backups and restore](plans/08-backups.md) | 7 | 25 | 8 | 4 | 13 | 32% | 26 | P00, P01, P02, P03, P07, P13 |
+| P08 | [Backups and restore](plans/08-backups.md) | 7 | 25 | 8 | 5 | 12 | 32% | 26 | P00, P01, P02, P03, P07, P13 |
 | P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 12 | 49 | 18 | 3 | 28 | 37% | 52 | P00, P01, P02, P03, P04, P11, P13 |
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 5 | 21 | 7 | 5 | 9 | 33% | 9 | P00, P01 |
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 13 | 55 | 19 | 3 | 33 | 35% | 67 | P00, P01, P02, P03, P13 |

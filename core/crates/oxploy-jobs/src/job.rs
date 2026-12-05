@@ -226,6 +226,10 @@ pub struct BackupJob {
     /// Optional deployment record ID linked to this backup run.
     #[serde(default)]
     pub deployment_id: Option<String>,
+    /// Log file of that deployment, which the job writes while it runs. A job
+    /// saved before this field existed has it missing, which reads as `None`.
+    #[serde(default)]
+    pub log_path: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -688,10 +692,12 @@ mod tests {
             include_encryption_key: false,
             server_id: None,
             deployment_id: None,
+            log_path: Some("/tmp/backup.log".to_string()),
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: BackupJob = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.database_type, "postgres");
+        assert_eq!(parsed.log_path.as_deref(), Some("/tmp/backup.log"));
         assert_eq!(parsed.keep_latest_count, Some(5));
     }
 

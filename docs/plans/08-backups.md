@@ -15,13 +15,13 @@
 | BAK-003 | Scheduled database backups | DC | ✅ | `core/crates/oxploy-jobs/src/scheduler.rs:106` | — |
 | BAK-004 | Retention: keep latest N | DC | ✅ | `core/crates/oxploy-jobs/src/backup.rs:10` | — |
 | BAK-005 | Restore a database | DC | ✅ | `core/crates/oxploy-jobs/src/restore.rs:38`; live on Postgres, data came back | — |
-| BAK-006 | Restore with a live log | D | 🟡 | `core/crates/oxploy-api/src/routers/backup.rs:1403` is marked as a stub | P08.S01 |
+| BAK-006 | Restore with a live log | D | 🟡 | Implemented in the commit of P08.S01 on 2026-12-05: `POST /backups/{id}/restore-with-logs` and `/restore` (`queue_restore` in `core/crates/oxploy-api/src/routers/backup.rs`) put the restore on the queue with a `deployment` row whose log the job writes while it runs, and `restore-with-logs` answers 202 with the job, that deployment, the log path and `/ws/listen-deployment/{deployment_id}`, the WebSocket of deployments. The log (`run_restore` in `core/crates/oxploy-jobs/src/restore.rs`) says each step, the command, what the tool prints and how many bytes have gone in; a volume and a web-server restore still write no log (P08.S02). Not yet verified: that is the final pass (D-21). | P08.S01 |
 | BAK-007 | Compose volume backup and restore | D | ✅ | `POST /backups/{id}/manual/compose`, `/restore/compose` | — |
 | BAK-008 | Instance backup and restore | DC | ✅ | `POST /backups/{id}/manual/webserver`, `/restore/webserver` | — |
 | BAK-009 | Volume backups: CRUD and run now | DC | 🟡 | `core/crates/oxploy-api/src/routers/volume_backups.rs:82`; missing update, run now, restore | P08.S02 |
 | BAK-010 | List backup files | D | ✅ | `GET /backups/{id}/files` | — |
 | BAK-011 | Download a backup | D | ❌ | `presign` exists at `core/crates/oxploy-infra/src/s3.rs:275`; no route | P08.S03 |
-| BAK-012 | Backup execution history | C | ❌ | Coolify `ScheduledDatabaseBackupExecution`; no table | P08.S01 |
+| BAK-012 | Backup execution history | C | 🟡 | Implemented in the commit of P08.S01 on 2026-12-05: `backup_execution` (`core/crates/oxploy-infra/src/db/migrations/m20261205_000006_create_backup_execution.rs`) holds one row per run of a backup, by hand or by its schedule: `enqueue_backup` (`core/crates/oxploy-jobs/src/backup.rs`) writes it with the job, the queue keeps its status, error, duration and times in step with the job (`sync_backup_execution` and `record_result` in `core/crates/oxploy-jobs/src/queue.rs`), and a run that ends well gets the size and the key of its file. `GET /backups/{id}/executions` lists them newest first, and the manual routes answer with the job and the deployment whose log the backup writes while it runs. Not yet verified: that is the final pass (D-21). | P08.S01 |
 | BAK-013 | Second S3 destination (replica) | C | ❌ | Coolify `DatabaseBackupS3Replica`, `VolumeBackupS3Replica` | P08.S04 |
 | BAK-014 | Missed backup detection | C | ❌ | Coolify `CheckMissingDatabaseBackupsJob` | P08.S04 |
 | BAK-015 | Re-check failing S3 storage | C | ❌ | Coolify `RevalidateUnusableS3StoragesJob` | P08.S04 |
@@ -45,6 +45,7 @@
 - **Acceptance:** Each run makes one row, with size. A failed run stores the error. The restore log streams live.
 - **Verify:** `just e2e backup_restore_postgres backup_history`
 - **Size:** M
+- **Implemented:** 2026-12-05. Verification is deferred to the final pass (D-21). Check first, through `just e2e backup_restore_postgres`, that the run leaves one `backup_execution` row with a size and its key, and that the log of the deployment of `restore-with-logs` grows while the restore runs; `backup_history` is not written, so the verification pass has to bring it, with a failed run and its stored error.
 
 ### P08.S02 — Complete volume backups
 - **Features:** BAK-009

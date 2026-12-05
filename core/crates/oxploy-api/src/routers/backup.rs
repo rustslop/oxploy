@@ -25,7 +25,7 @@ use oxploy_infra::db::services::infra::{
     find_backup_by_id, find_destination_by_id, find_libsql_by_id, find_mariadb_by_id,
     find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
 };
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -634,48 +634,65 @@ pub struct RestoreResponse {
     pub message: String,
 }
 
-/// Trigger a restore from a specific backup.
-///
-/// POST /api/v1/backups/{id}/restore
-///
-/// Looks up the backup record, finds the associated database entity for
-/// credentials, constructs an S3Service from the destination, and spawns
-/// a restore job via `tokio::spawn`.
-#[instrument(skip_all)]
-pub async fn restore_backup(
-    auth: AuthUser,
-    State(state): State<AppState>,
-    Path(backup_id): Path<String>,
-    Json(body): Json<RestoreBackupRequest>,
-) -> Result<(axum::http::StatusCode, Json<RestoreResponse>), ApiError> {
-    auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    // 1. Load backup record
-    let backup = find_backup_by_id(&state.db, &backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+/// What a route answers once it has put the restore of a backup on the queue.
+#[derive(Debug)]
+struct QueuedRestore {
+    /// The job that runs the restore.
+    job_id: String,
+    /// The deployment whose log the job writes while it runs.
+    deployment_id: String,
+    /// That log, under the data directory.
+    log_path: String,
+    /// The file the restore reads.
+    s3_key: String,
+}
 
-    // 2. Load destination for S3 config
+/// The file a restore reads: the one the request names, or the newest one
+/// under the backup's prefix.
+async fn s3_key_to_restore(
+    state: &AppState,
+    backup: &oxploy_infra::db::entities::backup::Model,
+    requested: Option<String>,
+) -> Result<String, ApiError> {
+    if let Some(key) = requested.filter(|key| !key.is_empty()) {
+        return Ok(key);
+    }
     let destination =
         find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
             ApiError::NotFound(format!("destination {} not found", backup.destination_id))
         })?;
+    resolve_latest_s3_key(state, backup, &destination).await
+}
 
-    // 3. Resolve the S3 key (use provided key, or list and pick latest)
-    let s3_key = match body.s3_key {
-        Some(key) if !key.is_empty() => key,
-        _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
-    };
+/// Put the restore of `backup` on the queue, with the deployment whose log
+/// the job writes while it runs.
+///
+/// The job names the deployment in its payload, so the queue keeps the
+/// deployment's status in step with the job (JOB-013), and what the job does
+/// is read from `/ws/listen-deployment/{deployment_id}` as a deploy's log is.
+/// The two rows and the job are written in one transaction, as a backup's are
+/// ([`oxploy_jobs::backup::enqueue_backup`]), so a job the queue does not
+/// take leaves no record behind (JOB-022).
+async fn queue_restore(
+    state: &AppState,
+    auth: &AuthUser,
+    backup: &oxploy_infra::db::entities::backup::Model,
+    s3_key: String,
+) -> Result<QueuedRestore, ApiError> {
+    let (database_type, database_user, _database_password, server_id) =
+        resolve_database_credentials(&state.db, backup, state.encryption_key.as_deref()).await?;
 
-    // 4. Load database credentials and owning server_id from the linked entity
-    let (database_type, database_user, database_password, server_id) =
-        resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
-
-    // 5. Determine service name for container lookup
-    let service_name = backup.service_name.unwrap_or_else(|| backup.app_name.clone());
-
-    // 6. Build and enqueue the restore job targeting the owning server
-    let _db = state.db.clone();
-    let enc_key = state.encryption_key.clone();
+    let service_name = backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone());
+    let log_path = format!("{}/logs/restores/{}.log", state.config.data_dir, backup.backup_id);
+    let tx = state.db.begin().await?;
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &tx,
+        format!("Restore: {}", backup.app_name),
+        log_path.clone(),
+        None,
+        None,
+    )
+    .await?;
     let job = oxploy_jobs::job::RestoreJob {
         backup_id: backup.backup_id.clone(),
         destination_id: backup.destination_id.clone(),
@@ -686,29 +703,56 @@ pub async fn restore_backup(
         prefix: backup.prefix.clone(),
         s3_key: s3_key.clone(),
         server_id,
-        log_path: None,
+        log_path: Some(log_path.clone()),
         database_user,
         database_password: String::new(),
-        deployment_id: None,
+        deployment_id: Some(deployment.deployment_id.clone()),
     };
-
-    let _ = (&destination, &enc_key, &database_password);
     let new_job = oxploy_jobs::queue::NewJob::new(
         oxploy_infra::db::entities::enums::JobKind::Restore,
         &job,
         job.server_id.as_deref(),
-        crate::routers::actor_of(&auth),
+        crate::routers::actor_of(auth),
     )
     .map_err(ApiError::from)?;
-    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+    tx.commit().await?;
+    Ok(QueuedRestore {
+        job_id: queued.id,
+        deployment_id: deployment.deployment_id,
+        log_path,
+        s3_key,
+    })
+}
+
+/// Trigger a restore from a specific backup.
+///
+/// POST /api/v1/backups/{id}/restore
+///
+/// Looks up the backup record, finds the associated database entity for
+/// credentials, constructs an S3Service from the destination, and puts a
+/// restore job on the queue, with the deployment whose log the job writes.
+#[instrument(skip_all)]
+pub async fn restore_backup(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Json(body): Json<RestoreBackupRequest>,
+) -> Result<(axum::http::StatusCode, Json<RestoreResponse>), ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let s3_key = s3_key_to_restore(&state, &backup, body.s3_key).await?;
+    let queued = queue_restore(&state, &auth, &backup, s3_key).await?;
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
         Json(RestoreResponse {
-            job_id: queued.id,
+            job_id: queued.job_id,
             ok: true,
             backup_id: backup.backup_id,
-            s3_key,
+            s3_key: queued.s3_key,
             message: "restore job queued".to_owned(),
         }),
     ))
@@ -944,6 +988,24 @@ pub struct ManualBackupResponse {
     pub ok: bool,
     /// Human-readable status message.
     pub message: String,
+    /// The job that runs the backup.
+    pub job_id: Option<String>,
+    /// The deployment whose log the job writes while it runs. Its log streams
+    /// from `/ws/listen-deployment/{deployment_id}`, as a deploy's does.
+    pub deployment_id: Option<String>,
+}
+
+/// What a manual backup route answers once the backup is on the queue.
+fn manual_backup_response(
+    queued: oxploy_jobs::backup::QueuedBackup,
+    what: &str,
+) -> ManualBackupResponse {
+    ManualBackupResponse {
+        ok: true,
+        message: format!("{what} backup job started"),
+        job_id: Some(queued.job_id),
+        deployment_id: Some(queued.deployment_id),
+    }
 }
 
 /// POST /api/v1/backups/{id}/manual/postgres
@@ -970,7 +1032,7 @@ pub async fn manual_backup_postgres(
     let service_name = pg.app_name.clone();
     let database = pg.database_name;
 
-    let _job_id = enqueue_backup_job(
+    let queued = enqueue_backup_job(
         state,
         backup,
         "postgres",
@@ -980,7 +1042,7 @@ pub async fn manual_backup_postgres(
         crate::routers::actor_of(&auth),
     )
     .await?;
-    Ok(Json(ManualBackupResponse { ok: true, message: "postgres backup job started".to_owned() }))
+    Ok(Json(manual_backup_response(queued, "postgres")))
 }
 
 /// POST /api/v1/backups/{id}/manual/mysql
@@ -1005,7 +1067,7 @@ pub async fn manual_backup_mysql(
     let service_name = mysql.app_name.clone();
     let database = mysql.database_name;
 
-    let _job_id = enqueue_backup_job(
+    let queued = enqueue_backup_job(
         state,
         backup,
         "mysql",
@@ -1015,7 +1077,7 @@ pub async fn manual_backup_mysql(
         crate::routers::actor_of(&auth),
     )
     .await?;
-    Ok(Json(ManualBackupResponse { ok: true, message: "mysql backup job started".to_owned() }))
+    Ok(Json(manual_backup_response(queued, "mysql")))
 }
 
 /// POST /api/v1/backups/{id}/manual/mariadb
@@ -1040,7 +1102,7 @@ pub async fn manual_backup_mariadb(
     let service_name = mariadb.app_name.clone();
     let database = mariadb.database_name;
 
-    let _job_id = enqueue_backup_job(
+    let queued = enqueue_backup_job(
         state,
         backup,
         "mariadb",
@@ -1050,7 +1112,7 @@ pub async fn manual_backup_mariadb(
         crate::routers::actor_of(&auth),
     )
     .await?;
-    Ok(Json(ManualBackupResponse { ok: true, message: "mariadb backup job started".to_owned() }))
+    Ok(Json(manual_backup_response(queued, "mariadb")))
 }
 
 /// POST /api/v1/backups/{id}/manual/mongo
@@ -1076,7 +1138,7 @@ pub async fn manual_backup_mongo(
     // Mongo uses `name` as the database name.
     let database = mongo.name;
 
-    let _job_id = enqueue_backup_job(
+    let queued = enqueue_backup_job(
         state,
         backup,
         "mongo",
@@ -1086,7 +1148,7 @@ pub async fn manual_backup_mongo(
         crate::routers::actor_of(&auth),
     )
     .await?;
-    Ok(Json(ManualBackupResponse { ok: true, message: "mongo backup job started".to_owned() }))
+    Ok(Json(manual_backup_response(queued, "mongo")))
 }
 
 /// POST /api/v1/backups/{id}/manual/libsql
@@ -1112,7 +1174,7 @@ pub async fn manual_backup_libsql(
     // LibSQL uses `name` as the database name.
     let database = libsql.name;
 
-    let _job_id = enqueue_backup_job(
+    let queued = enqueue_backup_job(
         state,
         backup,
         "libsql",
@@ -1122,7 +1184,7 @@ pub async fn manual_backup_libsql(
         crate::routers::actor_of(&auth),
     )
     .await?;
-    Ok(Json(ManualBackupResponse { ok: true, message: "libsql backup job started".to_owned() }))
+    Ok(Json(manual_backup_response(queued, "libsql")))
 }
 
 /// POST /api/v1/backups/{id}/manual/clickhouse
@@ -1191,7 +1253,7 @@ async fn manual_backup_shared(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("{} {id} not found", engine.slug())))?;
 
-    let _job_id = enqueue_backup_job(
+    let queued = enqueue_backup_job(
         state.clone(),
         backup,
         engine.slug(),
@@ -1201,10 +1263,7 @@ async fn manual_backup_shared(
         crate::routers::actor_of(auth),
     )
     .await?;
-    Ok(Json(ManualBackupResponse {
-        ok: true,
-        message: format!("{} backup job started", engine.slug()),
-    }))
+    Ok(Json(manual_backup_response(queued, engine.slug())))
 }
 
 /// POST /api/v1/backups/{id}/manual/compose
@@ -1230,7 +1289,7 @@ pub async fn manual_backup_compose(
     let service_name = backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone());
     let database = backup.database.clone();
 
-    let _job_id = enqueue_backup_job(
+    let queued = enqueue_backup_job(
         state,
         backup,
         "compose",
@@ -1240,7 +1299,7 @@ pub async fn manual_backup_compose(
         crate::routers::actor_of(&auth),
     )
     .await?;
-    Ok(Json(ManualBackupResponse { ok: true, message: "compose backup job started".to_owned() }))
+    Ok(Json(manual_backup_response(queued, "compose")))
 }
 
 /// POST /api/v1/backups/{id}/manual/webserver
@@ -1259,7 +1318,7 @@ pub async fn manual_backup_webserver(
     let service_name = backup.service_name.clone().unwrap_or_default();
     let database = backup.database.clone();
 
-    let _job_id = enqueue_backup_job(
+    let queued = enqueue_backup_job(
         state,
         backup,
         "web-server",
@@ -1269,7 +1328,7 @@ pub async fn manual_backup_webserver(
         crate::routers::actor_of(&auth),
     )
     .await?;
-    Ok(Json(ManualBackupResponse { ok: true, message: "web-server backup job started".to_owned() }))
+    Ok(Json(manual_backup_response(queued, "web-server")))
 }
 
 /// Request body for a web-server restore.
@@ -1471,23 +1530,159 @@ pub async fn list_backup_files(
 // Restore with logs
 // ---------------------------------------------------------------------------
 
+/// Response of `POST /api/v1/backups/{id}/restore-with-logs`.
+#[derive(Debug, Serialize)]
+pub struct RestoreWithLogsResponse {
+    /// Queued job ID.
+    pub job_id: String,
+    /// The deployment whose log the restore writes while it runs.
+    pub deployment_id: String,
+    /// That log, under the data directory.
+    pub log_path: String,
+    /// The WebSocket that streams that log: the one deployments use.
+    pub log_stream: String,
+    pub ok: bool,
+    pub backup_id: String,
+    pub s3_key: String,
+    pub message: String,
+}
+
 /// POST /api/v1/backups/{id}/restore-with-logs
 ///
-/// Intended contract: restore a backup while streaming the restore logs to
-/// the client over the WebSocket used for deployments. The log-streaming
-/// part is not built (P08.S01), and `POST /backups/{id}/restore` already
-/// performs the same restore, so this answers `501` rather than claiming a
-/// log-streaming restore that does not exist.
+/// The restore of [`restore_backup`], answering with where its output really
+/// goes: the job that runs it, the deployment whose log the job writes while
+/// it runs, and `log_stream`, the WebSocket of deployments, which sends each
+/// line of that log as it is written.
 #[instrument(skip_all)]
 pub async fn restore_with_logs(
     auth: AuthUser,
-    State(_state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Json(body): Json<RestoreBackupRequest>,
+) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let s3_key = s3_key_to_restore(&state, &backup, body.s3_key).await?;
+    let queued = queue_restore(&state, &auth, &backup, s3_key).await?;
+    let log_stream = format!("/ws/listen-deployment/{}", queued.deployment_id);
 
-    Err(ApiError::NotImplemented(
-        "restore-with-logs is not implemented: use POST /backups/{id}/restore until log streaming lands (P08.S01)".into(),
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(RestoreWithLogsResponse {
+            job_id: queued.job_id,
+            deployment_id: queued.deployment_id,
+            log_path: queued.log_path,
+            log_stream,
+            ok: true,
+            backup_id: backup.backup_id,
+            s3_key: queued.s3_key,
+            message: "restore job queued: its log is written while it runs, and log_stream sends                       each line as it is written"
+                .to_owned(),
+        }),
     ))
+}
+
+// ---------------------------------------------------------------------------
+// Execution history
+// ---------------------------------------------------------------------------
+
+/// Query parameters for listing the runs of one backup.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListExecutionsQuery {
+    /// Page number (1-based).
+    pub page: Option<usize>,
+    /// Items per page.
+    pub per_page: Option<usize>,
+}
+
+impl ListExecutionsQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
+}
+
+/// One run of a backup, as `backup_execution` keeps it (P08.S01).
+#[derive(Debug, Serialize)]
+pub struct BackupExecutionResponse {
+    /// The job that ran the backup.
+    pub job_id: String,
+    pub backup_id: String,
+    /// The deployment whose log the run wrote. Its log streams from
+    /// `/ws/listen-deployment/{deployment_id}`.
+    pub deployment_id: Option<String>,
+    /// `queued`, `running`, `cancel_requested`, `done`, `failed`, `cancelled`
+    /// or `interrupted`, as the job is.
+    pub status: String,
+    /// How many bytes the run uploaded, once its upload ended.
+    pub size_bytes: Option<i64>,
+    /// How long workers ran the job in total.
+    pub duration_ms: i64,
+    /// The key of the file the run uploaded in its destination.
+    pub file_key: Option<String>,
+    /// Why the run failed, or why it was cancelled.
+    pub error: Option<String>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+impl From<oxploy_infra::db::entities::backup_execution::Model> for BackupExecutionResponse {
+    fn from(m: oxploy_infra::db::entities::backup_execution::Model) -> Self {
+        let stamp = |at: Option<time::OffsetDateTime>| {
+            at.map(|at| {
+                at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+            })
+        };
+        Self {
+            job_id: m.job_id,
+            backup_id: m.backup_id,
+            deployment_id: m.deployment_id,
+            status: m.status.to_string(),
+            size_bytes: m.size_bytes,
+            duration_ms: m.duration_ms,
+            file_key: m.file_key,
+            error: m.error,
+            created_at: stamp(Some(m.created_at)).unwrap_or_default(),
+            started_at: stamp(m.started_at),
+            finished_at: stamp(m.finished_at),
+        }
+    }
+}
+
+/// GET /api/v1/backups/{id}/executions
+///
+/// The runs of one backup, newest first: one row for each time its schedule
+/// or a user started it, whether it ran, failed, was cancelled or is still
+/// waiting. A run that failed says why in `error`, and one that ended says
+/// how large a file it wrote.
+#[instrument(skip(auth, state))]
+pub async fn list_backup_executions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Query(query): Query<ListExecutionsQuery>,
+) -> Result<Json<PaginatedResponse<BackupExecutionResponse>>, ApiError> {
+    use sea_orm::PaginatorTrait;
+    auth.require_permission(Action::Read, ResourceType::Backup)?;
+    if find_backup_by_id(&state.db, &backup_id).await?.is_none() {
+        return Err(ApiError::NotFound(format!("backup {backup_id} not found")));
+    }
+    let params = query.pagination();
+    let runs = oxploy_infra::db::entities::backup_execution::Entity::find()
+        .filter(oxploy_infra::db::entities::backup_execution::Column::BackupId.eq(backup_id))
+        .order_by_desc(oxploy_infra::db::entities::backup_execution::Column::CreatedAt)
+        .order_by_desc(oxploy_infra::db::entities::backup_execution::Column::JobId)
+        .paginate(&state.db, params.limit());
+    let total = runs.num_items().await?;
+    let rows = runs.fetch_page(params.page.saturating_sub(1) as u64).await?;
+    let items = rows.into_iter().map(BackupExecutionResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, usize::try_from(total).unwrap_or(usize::MAX))))
 }
 
 // ---------------------------------------------------------------------------
@@ -1545,7 +1740,8 @@ async fn load_backup_for_manual_run(
     Ok(backup)
 }
 
-/// Put the backup job of a manual route on the queue, and return the job's id.
+/// Put the backup job of a manual route on the queue, and return the job and
+/// the deployment whose log it writes.
 ///
 /// The job is built by [`oxploy_jobs::backup::enqueue_backup`], which the cron
 /// of a scheduled backup goes through too (JOB-023), so both start the same
@@ -1559,7 +1755,7 @@ async fn enqueue_backup_job(
     database: &str,
     server_id: Option<String>,
     actor: oxploy_jobs::queue::Actor,
-) -> Result<String, ApiError> {
+) -> Result<oxploy_jobs::backup::QueuedBackup, ApiError> {
     oxploy_jobs::backup::enqueue_backup(
         &state.db,
         &state.config.data_dir,
@@ -2139,33 +2335,55 @@ mod tests {
 
     #[test]
     fn manual_backup_response_serialize_success() {
-        let resp =
-            ManualBackupResponse { ok: true, message: "postgres backup job started".to_string() };
+        let resp = ManualBackupResponse {
+            ok: true,
+            message: "postgres backup job started".to_string(),
+            job_id: Some("job_1".to_string()),
+            deployment_id: Some("dep_1".to_string()),
+        };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["ok"], true);
         assert_eq!(json["message"], "postgres backup job started");
+        assert_eq!(json["job_id"], "job_1");
+        assert_eq!(json["deployment_id"], "dep_1");
     }
 
     #[test]
-    fn manual_backup_response_serialize_only_has_ok_and_message() {
-        let resp = ManualBackupResponse { ok: false, message: "error".to_string() };
+    fn manual_backup_response_serialize_has_its_four_fields() {
+        let resp = ManualBackupResponse {
+            ok: false,
+            message: "error".to_string(),
+            job_id: None,
+            deployment_id: None,
+        };
         let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 2);
+        assert_eq!(json.as_object().unwrap().len(), 4);
         assert!(json.get("ok").is_some());
         assert!(json.get("message").is_some());
+        assert_eq!(json["job_id"], serde_json::Value::Null);
+        assert_eq!(json["deployment_id"], serde_json::Value::Null);
     }
 
     #[test]
     fn manual_backup_response_serialize_empty_message() {
-        let resp = ManualBackupResponse { ok: true, message: String::new() };
+        let resp = ManualBackupResponse {
+            ok: true,
+            message: String::new(),
+            job_id: None,
+            deployment_id: None,
+        };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["message"], "");
     }
 
     #[test]
     fn manual_backup_response_serialize_roundtrip() {
-        let resp =
-            ManualBackupResponse { ok: true, message: "mongo backup job started".to_string() };
+        let resp = ManualBackupResponse {
+            ok: true,
+            message: "mongo backup job started".to_string(),
+            job_id: Some("job_2".to_string()),
+            deployment_id: None,
+        };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["ok"], true);
         assert_eq!(json["message"], "mongo backup job started");
@@ -2412,8 +2630,13 @@ mod tests {
         .unwrap();
         assert!(restore.is_object());
 
-        let manual =
-            serde_json::to_value(ManualBackupResponse { ok: true, message: "m".into() }).unwrap();
+        let manual = serde_json::to_value(ManualBackupResponse {
+            ok: true,
+            message: "m".into(),
+            job_id: None,
+            deployment_id: None,
+        })
+        .unwrap();
         assert!(manual.is_object());
 
         let file_entry = serde_json::to_value(BackupFileEntry {

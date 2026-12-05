@@ -22,6 +22,7 @@ pub mod compose;
 pub mod compose_discovery;
 pub mod compose_policy;
 pub mod custom_role;
+pub mod database;
 pub mod dependencies;
 pub mod deployment;
 pub mod destination;
@@ -36,25 +37,19 @@ pub mod github;
 pub mod gitlab;
 pub mod health;
 pub mod image_update;
-pub mod libsql;
-pub mod mariadb;
-pub mod mongo;
 pub mod monitoring;
 pub mod mount;
-pub mod mysql;
 pub mod network;
 pub mod notification;
 pub mod organization;
 pub mod overview;
 pub mod patch;
 pub mod port;
-pub mod postgres;
 pub mod preset;
 pub mod preview_deployment;
 pub mod project;
 pub mod proxy_sync;
 pub mod redirects;
-pub mod redis;
 pub mod registry;
 pub mod rollbacks;
 pub mod schedule;
@@ -81,6 +76,10 @@ use crate::ws;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, patch, post, put};
+use oxploy_infra::databases::{
+    ClickhouseStore, DragonflyStore, KeydbStore, LibsqlStore, MariadbStore, MongoStore, MysqlStore,
+    PostgresStore, RedisStore, SqliteStore,
+};
 
 /// Who starts a task from a request: the signed-in user, and whether they
 /// came with an API key (JOB-017).
@@ -677,6 +676,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/backups/{id}/manual/mariadb", post(backup::manual_backup_mariadb))
         .route("/backups/{id}/manual/mongo", post(backup::manual_backup_mongo))
         .route("/backups/{id}/manual/libsql", post(backup::manual_backup_libsql))
+        .route("/backups/{id}/manual/clickhouse", post(backup::manual_backup_clickhouse))
+        .route("/backups/{id}/manual/sqlite", post(backup::manual_backup_sqlite))
         .route("/backups/{id}/manual/compose", post(backup::manual_backup_compose))
         .route("/backups/{id}/manual/webserver", post(backup::manual_backup_webserver))
         .route("/backups/{id}/restore/compose", post(backup::restore_compose_volume))
@@ -896,126 +897,30 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(preview_deployment::get_preview_deployment)
                 .delete(preview_deployment::delete_preview_deployment),
         )
-        // Postgres
-        .route("/postgres", get(postgres::list_postgres).post(postgres::create_postgres))
-        .route("/postgres/search", get(postgres::search))
-        .route("/postgres/{id}", get(postgres::get_postgres).delete(postgres::delete_postgres))
-        .route("/postgres/{id}/deploy", post(postgres::deploy_postgres))
-        .route("/postgres/{id}/deploy-with-logs", post(postgres::deploy_with_logs))
-        .route("/postgres/{id}/stop", post(postgres::stop_postgres))
-        .route("/postgres/{id}/start", post(postgres::start_postgres))
-        .route("/postgres/{id}/rebuild", post(postgres::rebuild))
-        .route("/postgres/{id}/reload", post(postgres::reload))
-        .route("/postgres/{id}/change-password", post(postgres::change_password))
-        .route("/postgres/{id}/change-status", post(postgres::change_status_postgres))
-        .route("/postgres/{id}/save-environment", post(postgres::save_environment_postgres))
-        .route("/postgres/{id}/save-connection", post(postgres::save_connection_postgres))
-        .route("/postgres/{id}/stats", get(postgres::stats_postgres))
-        .route("/postgres/{id}/logs", get(postgres::read_logs))
-        .route("/postgres/{id}/move", post(postgres::move_database))
+        // Databases: one router for every engine (P07.S02), mounted under the engine's name.
+        // Clone and move-between-servers stay with the six engines a transfer can carry.
+        .nest("/postgres", database::routes::<PostgresStore>())
         .route("/postgres/{id}/clone", post(transfer::clone_postgres))
         .route("/postgres/{id}/move-server", post(transfer::move_postgres_server))
-        .route("/postgres/{id}/update", post(postgres::update_postgres))
-        // MySQL
-        .route("/mysql", get(mysql::list_mysql).post(mysql::create_mysql))
-        .route("/mysql/search", get(mysql::search))
-        .route("/mysql/{id}", get(mysql::get_mysql).delete(mysql::delete_mysql))
-        .route("/mysql/{id}/deploy", post(mysql::deploy_mysql))
-        .route("/mysql/{id}/deploy-with-logs", post(mysql::deploy_with_logs))
-        .route("/mysql/{id}/stop", post(mysql::stop_mysql))
-        .route("/mysql/{id}/start", post(mysql::start_mysql))
-        .route("/mysql/{id}/rebuild", post(mysql::rebuild))
-        .route("/mysql/{id}/reload", post(mysql::reload))
-        .route("/mysql/{id}/change-password", post(mysql::change_password))
-        .route("/mysql/{id}/change-status", post(mysql::change_status_mysql))
-        .route("/mysql/{id}/save-environment", post(mysql::save_environment_mysql))
-        .route("/mysql/{id}/save-connection", post(mysql::save_connection_mysql))
-        .route("/mysql/{id}/stats", get(mysql::stats_mysql))
-        .route("/mysql/{id}/logs", get(mysql::read_logs))
-        .route("/mysql/{id}/move", post(mysql::move_database))
+        .nest("/mysql", database::routes::<MysqlStore>())
         .route("/mysql/{id}/clone", post(transfer::clone_mysql))
         .route("/mysql/{id}/move-server", post(transfer::move_mysql_server))
-        .route("/mysql/{id}/update", post(mysql::update_mysql))
-        // MariaDB
-        .route("/mariadb", get(mariadb::list_mariadb).post(mariadb::create_mariadb))
-        .route("/mariadb/search", get(mariadb::search))
-        .route("/mariadb/{id}", get(mariadb::get_mariadb).delete(mariadb::delete_mariadb))
-        .route("/mariadb/{id}/deploy", post(mariadb::deploy_mariadb))
-        .route("/mariadb/{id}/deploy-with-logs", post(mariadb::deploy_with_logs))
-        .route("/mariadb/{id}/stop", post(mariadb::stop_mariadb))
-        .route("/mariadb/{id}/start", post(mariadb::start_mariadb))
-        .route("/mariadb/{id}/rebuild", post(mariadb::rebuild))
-        .route("/mariadb/{id}/reload", post(mariadb::reload))
-        .route("/mariadb/{id}/change-password", post(mariadb::change_password))
-        .route("/mariadb/{id}/change-status", post(mariadb::change_status_mariadb))
-        .route("/mariadb/{id}/save-environment", post(mariadb::save_environment_mariadb))
-        .route("/mariadb/{id}/save-connection", post(mariadb::save_connection_mariadb))
-        .route("/mariadb/{id}/stats", get(mariadb::stats_mariadb))
-        .route("/mariadb/{id}/logs", get(mariadb::read_logs))
-        .route("/mariadb/{id}/move", post(mariadb::move_database))
+        .nest("/mariadb", database::routes::<MariadbStore>())
         .route("/mariadb/{id}/clone", post(transfer::clone_mariadb))
         .route("/mariadb/{id}/move-server", post(transfer::move_mariadb_server))
-        .route("/mariadb/{id}/update", post(mariadb::update_mariadb))
-        // MongoDB
-        .route("/mongo", get(mongo::list_mongo).post(mongo::create_mongo))
-        .route("/mongo/search", get(mongo::search))
-        .route("/mongo/{id}", get(mongo::get_mongo).delete(mongo::delete_mongo))
-        .route("/mongo/{id}/deploy", post(mongo::deploy_mongo))
-        .route("/mongo/{id}/deploy-with-logs", post(mongo::deploy_with_logs))
-        .route("/mongo/{id}/stop", post(mongo::stop_mongo))
-        .route("/mongo/{id}/start", post(mongo::start_mongo))
-        .route("/mongo/{id}/rebuild", post(mongo::rebuild))
-        .route("/mongo/{id}/reload", post(mongo::reload))
-        .route("/mongo/{id}/change-password", post(mongo::change_password))
-        .route("/mongo/{id}/change-status", post(mongo::change_status_mongo))
-        .route("/mongo/{id}/save-environment", post(mongo::save_environment_mongo))
-        .route("/mongo/{id}/save-connection", post(mongo::save_connection_mongo))
-        .route("/mongo/{id}/stats", get(mongo::stats_mongo))
-        .route("/mongo/{id}/logs", get(mongo::read_logs))
-        .route("/mongo/{id}/move", post(mongo::move_database))
+        .nest("/mongo", database::routes::<MongoStore>())
         .route("/mongo/{id}/clone", post(transfer::clone_mongo))
         .route("/mongo/{id}/move-server", post(transfer::move_mongo_server))
-        .route("/mongo/{id}/update", post(mongo::update_mongo))
-        // Redis
-        .route("/redis", get(redis::list_redis).post(redis::create_redis))
-        .route("/redis/search", get(redis::search))
-        .route("/redis/{id}", get(redis::get_redis).delete(redis::delete_redis))
-        .route("/redis/{id}/deploy", post(redis::deploy_redis))
-        .route("/redis/{id}/deploy-with-logs", post(redis::deploy_with_logs))
-        .route("/redis/{id}/stop", post(redis::stop_redis))
-        .route("/redis/{id}/start", post(redis::start_redis))
-        .route("/redis/{id}/rebuild", post(redis::rebuild))
-        .route("/redis/{id}/reload", post(redis::reload))
-        .route("/redis/{id}/change-password", post(redis::change_password))
-        .route("/redis/{id}/change-status", post(redis::change_status_redis))
-        .route("/redis/{id}/save-environment", post(redis::save_environment_redis))
-        .route("/redis/{id}/save-connection", post(redis::save_connection_redis))
-        .route("/redis/{id}/stats", get(redis::stats_redis))
-        .route("/redis/{id}/logs", get(redis::read_logs))
-        .route("/redis/{id}/move", post(redis::move_database))
+        .nest("/redis", database::routes::<RedisStore>())
         .route("/redis/{id}/clone", post(transfer::clone_redis))
         .route("/redis/{id}/move-server", post(transfer::move_redis_server))
-        .route("/redis/{id}/update", post(redis::update_redis))
-        // LibSQL
-        .route("/libsql", get(libsql::list_libsql).post(libsql::create_libsql))
-        .route("/libsql/search", get(libsql::search))
-        .route("/libsql/{id}", get(libsql::get_libsql).delete(libsql::delete_libsql))
-        .route("/libsql/{id}/deploy", post(libsql::deploy_libsql))
-        .route("/libsql/{id}/deploy-with-logs", post(libsql::deploy_with_logs))
-        .route("/libsql/{id}/stop", post(libsql::stop_libsql))
-        .route("/libsql/{id}/start", post(libsql::start_libsql))
-        .route("/libsql/{id}/rebuild", post(libsql::rebuild))
-        .route("/libsql/{id}/reload", post(libsql::reload))
-        .route("/libsql/{id}/change-password", post(libsql::change_password))
-        .route("/libsql/{id}/change-status", post(libsql::change_status_libsql))
-        .route("/libsql/{id}/save-environment", post(libsql::save_environment_libsql))
-        .route("/libsql/{id}/save-connection", post(libsql::save_connection_libsql))
-        .route("/libsql/{id}/stats", get(libsql::stats_libsql))
-        .route("/libsql/{id}/logs", get(libsql::read_logs))
-        .route("/libsql/{id}/move", post(libsql::move_database))
+        .nest("/libsql", database::routes::<LibsqlStore>())
         .route("/libsql/{id}/clone", post(transfer::clone_libsql))
         .route("/libsql/{id}/move-server", post(transfer::move_libsql_server))
-        .route("/libsql/{id}/update", post(libsql::update_libsql))
+        .nest("/keydb", database::routes::<KeydbStore>())
+        .nest("/dragonfly", database::routes::<DragonflyStore>())
+        .nest("/clickhouse", database::routes::<ClickhouseStore>())
+        .nest("/sqlite", database::routes::<SqliteStore>())
         // Resource transfers (clone and move between servers — P05.S09)
         .route("/transfers", get(transfer::list_transfers))
         .route("/transfers/clone", post(transfer::clone_resource))

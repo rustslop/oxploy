@@ -26,6 +26,7 @@ pub mod discord;
 pub mod dns_provider;
 pub mod domain;
 pub mod email_notification;
+pub mod engine_database;
 pub mod environment;
 pub mod forward_auth_settings;
 pub mod git_provider;

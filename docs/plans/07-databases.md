@@ -10,23 +10,23 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| DBS-001 | PostgreSQL | DC | ✅ | `core/crates/oxploy-api/src/routers/postgres.rs`; live: data survives rebuild and restart | — |
-| DBS-002 | MySQL | DC | ✅ | `core/crates/oxploy-api/src/routers/mysql.rs`; live: refuses a wrong password, and root with no password | — |
-| DBS-003 | MariaDB | DC | ✅ | `core/crates/oxploy-api/src/routers/mariadb.rs`; live: refuses a wrong password, and root with no password | — |
-| DBS-004 | MongoDB | DC | ✅ | `core/crates/oxploy-api/src/routers/mongo.rs`; live: refuses a client with no password | — |
-| DBS-005 | Redis | DC | ✅ | `core/crates/oxploy-api/src/routers/redis.rs`; live: refuses a client with no password, and a password change applies to the running server | — |
-| DBS-006 | LibSQL | D | ✅ | `core/crates/oxploy-api/src/routers/libsql.rs`; live: refuses a client with no credentials | — |
+| DBS-001 | PostgreSQL | DC | ✅ | Served through `core/crates/oxploy-api/src/routers/database.rs` since P07.S02 replaced the six engine routers; live before that: data survives rebuild and restart | — |
+| DBS-002 | MySQL | DC | ✅ | Served through `core/crates/oxploy-api/src/routers/database.rs` since P07.S02 replaced the six engine routers; live before that: refuses a wrong password, and root with no password | — |
+| DBS-003 | MariaDB | DC | ✅ | Served through `core/crates/oxploy-api/src/routers/database.rs` since P07.S02 replaced the six engine routers; live before that: refuses a wrong password, and root with no password | — |
+| DBS-004 | MongoDB | DC | ✅ | Served through `core/crates/oxploy-api/src/routers/database.rs` since P07.S02 replaced the six engine routers; live before that: refuses a client with no password | — |
+| DBS-005 | Redis | DC | ✅ | Served through `core/crates/oxploy-api/src/routers/database.rs` since P07.S02 replaced the six engine routers; live before that: refuses a client with no password, and a password change applies to the running server | — |
+| DBS-006 | LibSQL | D | ✅ | Served through `core/crates/oxploy-api/src/routers/database.rs` since P07.S02 replaced the six engine routers; live before that: refuses a client with no credentials | — |
 | DBS-007 | LibSQL replicas | D | 🟡 | Implemented in the commit of P07.S01 on 2026-12-05: the deploy of a replica (`core/crates/oxploy-jobs/src/db_deploy.rs`) sets `SQLD_NODE=replica` with `SQLD_PRIMARY_URL`, the gRPC address of its primary from `sqld_primary_url` without which the job fails, a primary publishes `external_grpc_port` to container port 5001, and `external_admin_port` is published to 5000 with `SQLD_ADMIN_LISTEN_ADDR` set, which the image leaves unset so that no admin API starts at all (that API has no password of its own, so it starts only for a database that publishes the port). `POST /libsql` and `POST /libsql/{id}/update` refuse a replica with no primary URL and a replica with a gRPC port, which it has no listener for; `sqld` facts read in the source of `tursodatabase/libsql` (`docker-entrypoint.sh`, `libsql-server/src/main.rs`). The `db_lifecycle` scenario creates a primary with both ports and a replica of it, and reads on the replica the row written to the primary. Not yet verified: that is the final pass (D-21). | P07.S01 |
-| DBS-008 | KeyDB | C | ❌ | Not an engine here | P07.S02 |
-| DBS-009 | Dragonfly | C | ❌ | Not an engine here | P07.S02 |
-| DBS-010 | ClickHouse | C | ❌ | Not an engine here | P07.S02 |
-| DBS-011 | SQLite as a managed resource | C | ❌ | Coolify `StartSqlite` | P07.S02 |
+| DBS-008 | KeyDB | C | 🟡 | Implemented in the commit of P07.S02 on 2026-12-05: `GET` and `POST /{engine}` and sixteen companion routes, served by `core/crates/oxploy-api/src/routers/database.rs` from one row of `engine_database` (`core/crates/oxploy-infra/src/db/migrations/m20261205_000001_create_engine_database.rs`). The deploy (`core/crates/oxploy-jobs/src/db_deploy.rs`) starts `eqalpha/keydb:latest` as `keydb-server --requirepass` with `REDIS_PASSWORD`, a `/data` volume and `keydb-cli ping` as its health check (`Engine` in `core/crates/oxploy-infra/src/databases/types.rs`). It has no dump tool, so there is no backup of it. Not yet verified: that is the final pass (D-21). | P07.S02 |
+| DBS-009 | Dragonfly | C | 🟡 | Implemented in the commit of P07.S02 on 2026-12-05: `GET` and `POST /{engine}` and sixteen companion routes, served by `core/crates/oxploy-api/src/routers/database.rs` from one row of `engine_database` (`core/crates/oxploy-infra/src/db/migrations/m20261205_000001_create_engine_database.rs`). The deploy starts `docker.dragonflydb.io/dragonflydb/dragonfly:latest` as `dragonfly --requirepass` with `REDIS_PASSWORD`, a `/data` volume and `redis-cli ping` as its health check (`Engine` in `core/crates/oxploy-infra/src/databases/types.rs`). It has no dump tool, so there is no backup of it. Not yet verified: that is the final pass (D-21). | P07.S02 |
+| DBS-010 | ClickHouse | C | 🟡 | Implemented in the commit of P07.S02 on 2026-12-05: `GET` and `POST /{engine}` and sixteen companion routes, served by `core/crates/oxploy-api/src/routers/database.rs` from one row of `engine_database` (`core/crates/oxploy-infra/src/db/migrations/m20261205_000001_create_engine_database.rs`). The deploy starts `clickhouse/clickhouse-server:latest` with `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` and `CLICKHOUSE_DB`, a `/var/lib/clickhouse` volume, the native port 9000 published by `save-connection`, and `clickhouse-client` running `SELECT 1` as its health check (`Engine` in `core/crates/oxploy-infra/src/databases/types.rs`); a password change runs `ALTER USER` in the server, and `POST /backups/{id}/manual/clickhouse` dumps the database with `BACKUP DATABASE ... TO File(...)` into S3 (`core/crates/oxploy-jobs/src/backup.rs`), while restoring it answers 501 (BAK-026). Not yet verified: that is the final pass (D-21). | P07.S02 |
+| DBS-011 | SQLite as a managed resource | C | 🟡 | Implemented in the commit of P07.S02 on 2026-12-05: `GET` and `POST /{engine}` and sixteen companion routes, served by `core/crates/oxploy-api/src/routers/database.rs` from one row of `engine_database` (`core/crates/oxploy-infra/src/db/migrations/m20261205_000001_create_engine_database.rs`). The deploy starts `peakimages/sqlite:3.54.1-v0.2.0` with `SQLITE_DATABASES`, a `/var/lib/sqlite` volume and the image's `healthcheck.sh` as its health check (`Engine` in `core/crates/oxploy-infra/src/databases/types.rs`); it is a file, so `save-connection` and `change-password` answer 400, and `POST /backups/{id}/manual/sqlite` dumps the database with `sqlite3 .dump` into S3 (`core/crates/oxploy-jobs/src/backup.rs`), while restoring it answers 501 (BAK-026). Not yet verified: that is the final pass (D-21). | P07.S02 |
 | DBS-012 | Start, stop, reload, rebuild, deploy with logs | DC | ✅ | Shared route set on all six engine routers | — |
 | DBS-013 | Change password | D | ✅ | `POST /postgres/{id}/change-password`, shell-quoted | — |
-| DBS-014 | Data volume persistence | DC | ✅ | Named volume bound at `core/crates/oxploy-api/src/routers/postgres.rs:231`; live | — |
+| DBS-014 | Data volume persistence | DC | ✅ | Named volume `{app}-data` bound to the engine's data directory by the deploy job (`core/crates/oxploy-jobs/src/db_deploy.rs`); live | — |
 | DBS-015 | External port | DC | ✅ | `POST /postgres/{id}/save-connection` | — |
 | DBS-016 | Update settings, image, resources | DC | 🟡 | Implemented on 2026-12-03 in the commit of P04.S01: all six database update handlers validate CPU/memory limits with 422 and return them in responses, and `db_deploy.rs` applies `nano_cpus`, `memory`, and `memory_reservation` via `DockerClient::create_and_start_configured`. Not yet verified: that is the final pass (D-21). | P04.S01 |
-| DBS-017 | Custom args and env | D | 🟡 | `env` is applied. `command` and `args` are stored and ignored at deploy, except Redis `args`: every engine starts with an empty command in its router, such as `core/crates/oxploy-api/src/routers/postgres.rs` | P07.S04 |
+| DBS-017 | Custom args and env | D | 🟡 | `env` is applied. `command` and `args` are stored and ignored at deploy, except Redis `args`: every engine starts with an empty command in the shared engine router (`core/crates/oxploy-api/src/routers/database.rs`) | P07.S04 |
 | DBS-018 | Move between environments | DC | ✅ | `POST /postgres/{id}/move` | — |
 | DBS-019 | Logs with search | DC | ✅ | `GET /postgres/{id}/logs` | — |
 | DBS-020 | TLS with a managed CA | C | ❌ | Coolify `enable_ssl`, `ssl_mode`, `RegenerateSslCertJob` | P07.S03 |
@@ -43,6 +43,8 @@
 | DBS-031 | Major version upgrade and data-directory repair | PT | ❌ | `ref/pier/crates/pier-core/src/api/pgdata_repair.rs`, `ref/temps/crates/temps-providers/src/postgres_upgrade_service.rs` | P07.S07 |
 | DBS-033 | S3-compatible storage as a managed service | T | ❌ | `ref/temps/crates/temps-providers-s3` | P07.S06 |
 | DBS-034 | Query statistics | T | ❌ | `ref/temps/crates/temps-providers/src/pg_stat_statements.rs` | P07.S07 |
+| DBS-035 | KeyDB, Dragonfly, ClickHouse and SQLite in transfers, mounts and reconcile | O | ❌ | Their rows live in `engine_database`, which no transfer, mount or reconcile reads: `core/crates/oxploy-jobs/src/transfer.rs` and `core/crates/oxploy-api/src/routers/mount.rs` name the six older tables alone, and a dependency edge cannot name them (found in P07.S02) | P07.S08 |
+| DBS-036 | A password change keeps the container healthy | O | ❌ | Every probe reads the password from the container's environment, which `change-password` does not touch, so after a change the container reads unhealthy until its next deploy (`health_check` in `core/crates/oxploy-infra/src/databases/types.rs`; found in P07.S02) | P07.S08 |
 
 ## Steps
 
@@ -65,6 +67,7 @@
 - **Acceptance:** `db_lifecycle` covers ten engines. The engine routers shrink by at least 3,000 lines. Existing route paths are unchanged.
 - **Verify:** `just e2e db_lifecycle`
 - **Size:** XL
+- **Implemented:** 2026-12-05. Verification is deferred to the final pass (D-21). Check first, through `just e2e db_lifecycle` grown to the four new engines, that the six older engines still pass on the shared router, whose paths and bodies did not change, and that a ClickHouse and a SQLite backup reach S3.
 
 ### P07.S03 — Database TLS
 - **Features:** DBS-020
@@ -107,3 +110,11 @@
 - **Acceptance:** A new user can only reach its own database. An upgrade from 15 to 16 keeps data, and a failed upgrade restores the backup. The stats page lists a test query.
 - **Verify:** `just e2e db_admin db_major_upgrade`
 - **Size:** L
+
+### P07.S08 — The four new engines everywhere, and a probe that follows a password change
+- **Features:** DBS-035, DBS-036
+- **Depends on:** P07.S02
+- **Do:** Let a clone, a move between servers, a mount and a dependency edge name KeyDB, Dragonfly, ClickHouse and SQLite, by reading their rows from `engine_database` where the six older tables are read, and have reconcile and the live status see them. Make a password change leave the container healthy: the probe reads a password the change keeps current, or the change redeploys the container.
+- **Acceptance:** A ClickHouse database clones with its volume data and mounts a file. After `change-password` on any engine the container is healthy again without a manual deploy.
+- **Verify:** `just e2e db_new_engines_everywhere password_health`
+- **Size:** M

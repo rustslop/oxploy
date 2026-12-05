@@ -999,20 +999,21 @@ fn the_dead_inner_allowances_that_stay_are_the_recorded_frozen_migrations() {
     );
 }
 
-/// The database routers of `oxploy-api`, each of which starts a container
-/// (P00.S21, REP-034).
-const DATABASE_ROUTERS: [&str; 6] = ["libsql", "redis", "mysql", "mariadb", "mongo", "postgres"];
+/// Where the database routers of `oxploy-api` went (P07.S02): the one deploy
+/// job that starts the container of every engine. It was six routers, one per
+/// engine, each of which started a container (P00.S21, REP-034).
+const DATABASE_ROUTERS: [&str; 1] = ["core/crates/oxploy-jobs/src/db_deploy.rs"];
 
 /// P00.S21 (REP-034). The Acceptance of that step, in its first clause: the
-/// six routers hold no allowance of `clippy::redundant_clone`, by its name or
-/// through a group that holds it, inner or outer. A statement-level one stood
-/// on the `match` that starts the container in each, and silenced nothing.
+/// database routers hold no allowance of `clippy::redundant_clone`, by its name
+/// or through a group that holds it, inner or outer. A statement-level one
+/// stood on the `match` that started the container in each, and silenced
+/// nothing.
 #[test]
 fn no_database_router_holds_an_allowance_of_a_redundant_clone() {
     let mut found = Vec::new();
-    for router in DATABASE_ROUTERS {
-        let path = format!("core/crates/oxploy-api/src/routers/{router}.rs");
-        let text = read_repo_file(&path);
+    for path in DATABASE_ROUTERS {
+        let text = read_repo_file(path);
         assert!(
             !text.starts_with("# missing file"),
             "the database router {path} is gone; point this guard at where it went"

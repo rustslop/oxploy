@@ -15,10 +15,6 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::{JobKind, JobStatus};
 use oxploy_infra::db::entities::task_template;
 use oxploy_infra::db::services::core::generate_id;
-use oxploy_infra::db::services::infra::{
-    find_libsql_by_id, find_mariadb_by_id, find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
-    find_redis_by_id,
-};
 use sea_orm::{ActiveModelTrait, EntityTrait, ModelTrait, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -270,27 +266,17 @@ pub async fn delete_template(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
-/// The database record a `database_deploy` template names, with the engine
-/// and the name and server the manual route passes on.
+/// The database a `database_deploy` template names, with its engine: whichever of the ten
+/// tables its row is in.
 async fn find_database(
     state: &AppState,
     id: &str,
-) -> Result<(oxploy_jobs::job::DatabaseDeployType, &'static str, String, Option<String>), ApiError>
-{
-    use oxploy_jobs::job::DatabaseDeployType as T;
-    macro_rules! by_engine {
-        ($find:ident, $variant:ident, $slug:literal) => {
-            if let Some(row) = $find(&state.db, id).await? {
-                return Ok((T::$variant, $slug, row.app_name, row.server_id));
-            }
-        };
+) -> Result<(oxploy_infra::databases::Engine, oxploy_infra::databases::DatabaseRecord), ApiError> {
+    for engine in oxploy_infra::databases::Engine::ALL {
+        if let Some(row) = oxploy_infra::databases::find_database(&state.db, engine, id).await? {
+            return Ok((engine, row));
+        }
     }
-    by_engine!(find_postgres_by_id, Postgres, "postgres");
-    by_engine!(find_mysql_by_id, Mysql, "mysql");
-    by_engine!(find_mariadb_by_id, Mariadb, "mariadb");
-    by_engine!(find_mongo_by_id, Mongo, "mongo");
-    by_engine!(find_redis_by_id, Redis, "redis");
-    by_engine!(find_libsql_by_id, Libsql, "libsql");
     Err(ApiError::NotFound(format!("database {id} not found")))
 }
 
@@ -331,18 +317,8 @@ pub async fn run_template(
         }
         JobKind::DatabaseDeploy => {
             auth.require_permission(Action::Execute, ResourceType::Database)?;
-            let (database_type, slug, app_name, server_id) =
-                find_database(&state, &target_id).await?;
-            crate::routers::postgres::enqueue_database_deploy(
-                &state,
-                database_type,
-                slug,
-                &target_id,
-                &app_name,
-                server_id,
-                actor,
-            )
-            .await?
+            let (engine, database) = find_database(&state, &target_id).await?;
+            crate::routers::database::enqueue_deploy(&state, engine, &database, actor).await?
             .1["job_id"]
                 .as_str()
                 .map_or_default(str::to_owned)

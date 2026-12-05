@@ -63,7 +63,7 @@ just e2e smoke
 | **A crash-looping container reports `done`** | `core/crates/oxploy-jobs/src/deploy.rs:2077` | P04.S03 |
 | **OpenAPI document has 0 paths**, from both the API and the CLI | `core/crates/oxploy-api/src/routers/mod.rs:645` | P16.S01 |
 | **A member with no project access can read an app by id** | `core/crates/oxploy-api/src/routers/application.rs` | P14.S01 |
-| **Database `command` and `args` are stored and ignored**, except Redis `args`. Found in code | `core/crates/oxploy-api/src/routers/postgres.rs` | P07.S04 |
+| **Database `command` and `args` are stored and ignored**, except Redis `args`. Found in code | `core/crates/oxploy-api/src/routers/database.rs` | P07.S04 |
 | **The first person to sign up on a fresh panel becomes admin.** Found in code | `core/crates/oxploy-api/src/routers/auth.rs` | P14.S11 |
 
 ### Bugs fixed in P00.S09

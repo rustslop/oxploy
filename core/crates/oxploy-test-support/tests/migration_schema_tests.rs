@@ -183,6 +183,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         dns_provider::Entity,
         domain::Entity,
         email_notification::Entity,
+        engine_database::Entity,
         environment::Entity,
         forward_auth_settings::Entity,
         git_provider::Entity,

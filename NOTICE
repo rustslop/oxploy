@@ -28,6 +28,15 @@ follows the same parser file, whose `serviceParser` declares at the top level
 every named volume a service mounts. No code was taken; the behaviour was read
 and rebuilt.
 
+How the KeyDB, Dragonfly, ClickHouse and SQLite containers of a managed
+database are started (core/crates/oxploy-infra/src/databases/types.rs: default
+images, data directories, environment variables, start commands and health
+checks) follows the behaviour of Coolify (https://github.com/coollabsio/coolify,
+app/Actions/Database/StartKeydb.php, StartDragonfly.php, StartClickhouse.php
+and StartSqlite.php), Copyright Coolify Contributors, licensed under the
+Apache License, Version 2.0. No code was taken; the behaviour was read and
+rebuilt.
+
 The bundled service template catalog
 (core/crates/oxploy-templates/catalog/coolify-service-templates.json) is the
 service template catalog of Coolify (https://github.com/coollabsio/coolify,

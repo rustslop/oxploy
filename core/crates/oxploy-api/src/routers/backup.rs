@@ -18,6 +18,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::databases::Engine;
 use oxploy_infra::db::entities::enums::{BackupType, DatabaseType};
 use oxploy_infra::db::services::core::find_compose_by_id;
 use oxploy_infra::db::services::infra::{
@@ -242,9 +243,12 @@ pub async fn create_backup(
         "mysql" => (BackupType::Database, DatabaseType::Mysql),
         "mongo" => (BackupType::Database, DatabaseType::Mongo),
         "libsql" => (BackupType::Database, DatabaseType::Libsql),
+        "clickhouse" => (BackupType::Database, DatabaseType::Clickhouse),
+        "sqlite" => (BackupType::Database, DatabaseType::Sqlite),
         other => {
             return Err(ApiError::BadRequest(format!(
-                "unknown service_type '{other}' (expected postgres, mariadb, mysql, mongo, libsql, compose or web-server)"
+                "unknown service_type '{other}' (expected postgres, mariadb, mysql, mongo, libsql, \
+                 clickhouse, sqlite, compose or web-server)"
             )));
         }
     };
@@ -316,6 +320,29 @@ pub async fn create_backup(
     let mut app_name = service_type.to_owned();
     let mut service_name = None;
     let mut database = body.database.clone().unwrap_or_default();
+    // A ClickHouse or SQLite database keeps its row in the shared table (P07.S02). KeyDB and
+    // Dragonfly have no dump tool, so there is nothing to back up.
+    let engine_database_id = match service_type {
+        "clickhouse" | "sqlite" => {
+            let id = body.service_id.trim();
+            if id.is_empty() {
+                return Err(ApiError::BadRequest("service_id is required".to_owned()));
+            }
+            let engine = oxploy_infra::databases::Engine::parse(service_type).ok_or_else(|| {
+                ApiError::Internal("a known service_type named no engine".to_owned())
+            })?;
+            let row = oxploy_infra::databases::find_database(&state.db, engine, id)
+                .await?
+                .ok_or_else(|| ApiError::NotFound(format!("{service_type} {id} not found")))?;
+            app_name.clone_from(&row.app_name);
+            service_name = Some(row.app_name.clone());
+            if database.is_empty() {
+                database.clone_from(&row.database_name.clone().unwrap_or_default());
+            }
+            Some(row.id)
+        }
+        _ => None,
+    };
     let (postgres_id, mysql_id, mariadb_id, mongo_id, libsql_id, compose_id) = match service_type {
         "postgres" => {
             let id = body.service_id.trim();
@@ -452,6 +479,7 @@ pub async fn create_backup(
             mysql_id: sea_orm::Set(mysql_id),
             mongo_id: sea_orm::Set(mongo_id),
             libsql_id: sea_orm::Set(libsql_id),
+            engine_database_id: sea_orm::Set(engine_database_id),
             user_id: sea_orm::Set(None),
             metadata: sea_orm::Set(metadata),
             include_encryption_key: sea_orm::Set(true),
@@ -892,6 +920,13 @@ async fn resolve_database_credentials(
         return Ok((DatabaseRestoreType::Libsql, String::new(), String::new(), libsql.server_id));
     }
 
+    if backup.engine_database_id.is_some() {
+        // Restoring a dump into a ClickHouse or SQLite database is not built (P07.S02).
+        return Err(ApiError::NotImplemented(
+            "restoring a ClickHouse or SQLite backup is not built yet".to_owned(),
+        ));
+    }
+
     Err(ApiError::BadRequest("backup record has no linked database entity".to_owned()))
 }
 
@@ -1085,6 +1120,64 @@ pub async fn manual_backup_libsql(
     )
     .await?;
     Ok(Json(ManualBackupResponse { ok: true, message: "libsql backup job started".to_owned() }))
+}
+
+/// POST /api/v1/backups/{id}/manual/clickhouse
+///
+/// Trigger a manual ClickHouse backup.
+#[instrument(skip(auth, state))]
+pub async fn manual_backup_clickhouse(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    manual_backup_shared(&auth, &state, &backup_id, Engine::Clickhouse).await
+}
+
+/// POST /api/v1/backups/{id}/manual/sqlite
+///
+/// Trigger a manual SQLite backup.
+#[instrument(skip(auth, state))]
+pub async fn manual_backup_sqlite(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    manual_backup_shared(&auth, &state, &backup_id, Engine::Sqlite).await
+}
+
+/// Start a manual backup of a database that keeps its row in the shared table, read through
+/// `store`: the engine named in the URL, which has to be the one the backup is of.
+async fn manual_backup_shared(
+    auth: &AuthUser,
+    state: &AppState,
+    backup_id: &str,
+    engine: Engine,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = load_backup_for_manual_run(state, backup_id).await?;
+
+    let id = backup.engine_database_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest(format!("backup is not linked to a {} database", engine.label()))
+    })?;
+    let row = oxploy_infra::databases::find_database(&state.db, engine, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("{} {id} not found", engine.slug())))?;
+
+    let _job_id = enqueue_backup_job(
+        state.clone(),
+        backup,
+        engine.slug(),
+        &row.app_name,
+        &row.database_name.clone().unwrap_or_default(),
+        row.server_id,
+        crate::routers::actor_of(auth),
+    )
+    .await?;
+    Ok(Json(ManualBackupResponse {
+        ok: true,
+        message: format!("{} backup job started", engine.slug()),
+    }))
 }
 
 /// POST /api/v1/backups/{id}/manual/compose
@@ -1400,6 +1493,8 @@ fn database_type_to_str(database_type: DatabaseType) -> &'static str {
         DatabaseType::Mongo => "Mongo",
         DatabaseType::WebServer => "WebServer",
         DatabaseType::Libsql => "Libsql",
+        DatabaseType::Clickhouse => "Clickhouse",
+        DatabaseType::Sqlite => "Sqlite",
     }
 }
 
@@ -1483,6 +1578,7 @@ mod tests {
                 mysql_id: None,
                 mongo_id: None,
                 libsql_id: None,
+                engine_database_id: None,
                 user_id: None,
                 metadata: None,
                 include_encryption_key: false,

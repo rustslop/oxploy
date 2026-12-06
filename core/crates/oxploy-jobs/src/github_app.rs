@@ -87,6 +87,9 @@ pub async fn read_of(account: &github::Model, private_key: &str) -> Result<AppPe
 
 /// Write a reading of what one GitHub App may do to its account.
 ///
+/// `db` is the connection, or the transaction that holds the row of the
+/// provider (GIT-036).
+///
 /// `read` is what GitHub answered, or why it did not answer. A reading that
 /// succeeded writes what the App may do, the permissions Oxploy needs that it
 /// lacks, and when it was taken. One that failed writes only why, and leaves
@@ -94,7 +97,7 @@ pub async fn read_of(account: &github::Model, private_key: &str) -> Result<AppPe
 /// the App lacked, or why nothing could be written.
 #[instrument(skip_all, fields(github_id = account.github_id))]
 pub async fn write_reading(
-    db: &DatabaseConnection,
+    db: &(impl sea_orm::ConnectionTrait + Send),
     account: &github::Model,
     read: Result<AppPermissions, String>,
 ) -> Result<Vec<String>, String> {

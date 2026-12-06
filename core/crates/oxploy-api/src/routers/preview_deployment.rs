@@ -568,11 +568,16 @@ fn manual_pull_request_url(
 /// `acme/api` for `https://github.com/acme/api.git` and for
 /// `git@github.com:acme/api.git`.
 ///
+/// The host is read with no difference of case, as the owner and the
+/// repository are (PRV-028), since a git URL is written by hand: so
+/// `git@GitHub.com:acme/api.git` names `acme/api` as
+/// `git@github.com:acme/api.git` does.
+///
 /// A URL of another host names none, and so does one whose path is not an
 /// owner and a repository GitHub takes in the path of a request.
 pub(crate) fn github_url_repository(url: &str) -> Option<(String, String)> {
     let (host, path) = git_url_host_and_path(url)?;
-    (host == "github.com")
+    host.eq_ignore_ascii_case("github.com")
         .then(|| crate::routers::github::split_repo(&path).ok())
         .flatten()
         .map(|(owner, repository)| (owner.to_owned(), repository.to_owned()))

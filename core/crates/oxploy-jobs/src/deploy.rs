@@ -3492,9 +3492,12 @@ fn pull_request_head_ref(number: u64) -> String {
 
 /// Build a git URL from the job's repository, owner, and source type.
 fn build_git_url(job: &DeployJob) -> JobResult<String> {
-    // For custom git URLs
+    // For custom git URLs. The scheme is read with no difference of case, as
+    // it is where GitHub is asked of a repository on github.com (PRV-024).
     if let Some(ref url) = job.repository
-        && (url.starts_with("http://") || url.starts_with("https://") || url.starts_with("git@"))
+        && (starts_with_ignore_ascii_case(url, "http://")
+            || starts_with_ignore_ascii_case(url, "https://")
+            || url.starts_with("git@"))
     {
         return Ok(url.clone());
     }
@@ -3534,9 +3537,25 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
 
 /// Whether a clone URL is an HTTPS URL of github.com, with nothing before the
 /// host: the only place an installation token of a GitHub App is sent to.
+///
+/// The scheme and the host are read with no difference of case, as the URL of
+/// a repository is read where GitHub is asked of its pull requests (PRV-024):
+/// `https://GitHub.com/acme/api.git` is given the token as
+/// `https://github.com/acme/api.git` is.
 pub(crate) fn is_github_https_url(url: &str) -> bool {
-    url.strip_prefix("https://github.com/")
-        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+    const PREFIX: &str = "https://github.com/";
+    starts_with_ignore_ascii_case(url, PREFIX)
+        && !url[PREFIX.len()..].is_empty()
+        && !url[PREFIX.len()..].starts_with('/')
+}
+
+/// Whether `text` begins with `prefix`, with no difference of case in the
+/// letters. The bytes that match are ASCII letters, one byte each, so the text
+/// can be cut by the length of the prefix.
+fn starts_with_ignore_ascii_case(text: &str, prefix: &str) -> bool {
+    text.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix.as_bytes()))
 }
 
 // ---------------------------------------------------------------------------

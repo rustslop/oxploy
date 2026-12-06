@@ -643,9 +643,14 @@ async fn prepare_source(
         BuildSourceType::Git => {
             let ssh_key_path =
                 resolve_git_ssh_key(db, run.spec.ssh_key_id.as_deref(), run.id, cancel).await?;
-            let prepared =
-                clone_and_prepare(db, &clone_job(run), ssh_key_path.as_deref(), None, cancel)
-                    .await?;
+            let prepared = clone_and_prepare(
+                db,
+                &clone_job(run),
+                ssh_key_path.as_deref(),
+                &crate::deploy::CloneAccounts::default(),
+                cancel,
+            )
+            .await?;
             Ok((prepared.build_dir, prepared.commit_sha))
         }
     }

@@ -90,6 +90,21 @@ fn named_host(url: &str) -> String {
     Endpoint::parse(url).map_or_else(|| "no host".to_owned(), |endpoint| endpoint.host_key())
 }
 
+/// Whether `url` is an HTTP or HTTPS URL on the host `instance` names, the
+/// host read as the credentials of a clone read it ([`Endpoint::host_key`]):
+/// in lowercase and with no port that is the scheme's own.
+///
+/// This is how a caller that holds the credential of a Git host decides
+/// whether a clone's URL is on that host, and so may be given the credential.
+/// An SSH URL, or a local path, is on no host.
+#[must_use]
+pub fn same_http_host(url: &str, instance: &str) -> bool {
+    match (Endpoint::parse(url), Endpoint::parse(instance)) {
+        (Some(url), Some(instance)) => url.is_http() && url.host_key() == instance.host_key(),
+        _ => false,
+    }
+}
+
 /// Whether a submodule at `sub_url`, in a clone asked for `clone_url`, is
 /// on the clone's host.
 ///

@@ -60,13 +60,15 @@ use oxploy_infra::docker::swarm_service_name;
 use oxploy_infra::error::InfraError;
 use oxploy_infra::git::{
     CloneOptions, GitAuth, apply_patches, apply_patches_for_compose, clone_repo_with_options,
-    clone_repository,
+    clone_repository, same_http_host,
 };
 use oxploy_infra::process::ProcessExecutor;
 use oxploy_infra::server::{FileApi, ServerContext, build_and_target_servers_differ};
+use oxploy_providers::token_refresh::TokenError;
 
 use crate::build::{self, generate_image_tag_with_prefix};
 use crate::deploy_hooks::{run_post_deploy_hook, run_pre_deploy_hook};
+use crate::git_token::{self, TokenHost};
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
 use crate::proxy_routes;
 use crate::{JobError, JobResult};
@@ -821,7 +823,12 @@ async fn run_application_deploy_with_contexts(
                         db,
                         &job,
                         ssh_key_path,
-                        job.github_id.as_deref().or(app.github_id.as_deref()),
+                        &CloneAccounts {
+                            github: job.github_id.as_deref().or(app.github_id.as_deref()),
+                            gitlab: app.gitlab_id.as_deref(),
+                            gitea: app.gitea_id.as_deref(),
+                            bitbucket: app.bitbucket_id.as_deref(),
+                        },
                         cancel,
                     )
                     .await?;
@@ -1911,7 +1918,9 @@ pub(crate) fn build_compose_git_url(
 /// A GitHub compose whose `github_id` names an account that is for an App is
 /// cloned with an installation token of that App, minted as the job runs
 /// ([`github_app_credentials`]), so a private repository is read and no
-/// token is stored in the job's payload.
+/// token is stored in the job's payload. A compose of GitLab, Gitea or
+/// Bitbucket is cloned through the account it names, with its token
+/// ([`compose_clone_source`]).
 // Complexity is inherent to the deploy pipeline: sequential stage ladder; splitting into stages is a tracked backlog item.
 async fn resolve_compose_source(
     db: &DatabaseConnection,
@@ -1932,24 +1941,15 @@ async fn resolve_compose_source(
     }
     tokio::fs::create_dir_all(compose_dir).await.map_err(JobError::Io)?;
 
-    let repo_url = build_compose_git_url(compose)?;
+    let CloneSource { repo_url, credentials } = compose_clone_source(db, compose).await?;
 
-    // An installation token of a GitHub App goes to github.com alone: a
-    // clone whose URL is not an HTTPS URL of that host goes without one.
-    let app_credentials = if matches!(compose.source_type, SourceTypeCompose::Github)
-        && is_github_https_url(&repo_url)
-    {
-        github_app_credentials(db, compose.github_id.as_deref()).await?
-    } else {
-        None
-    };
     let ssh_key_path =
         resolve_git_ssh_key(db, compose.custom_git_ssh_key_id.as_deref(), deployment_id, cancel)
             .await?;
-    let auth = match app_credentials {
+    // A token read or minted for this clone goes with no SSH key: git2 would
+    // read it as the key's passphrase.
+    let auth = match credentials {
         Some((username, token)) => GitAuth {
-            // No SSH key beside a token minted for this clone: git2 would
-            // read the token as the key's passphrase.
             ssh_key_path: None,
             ssh_key_content: None,
             username: Some(username),
@@ -2652,6 +2652,244 @@ pub(crate) async fn github_app_credentials(
     Ok(Some(("x-access-token".to_owned(), token)))
 }
 
+/// The git provider accounts an application or compose names, one for each
+/// host: the accounts its clone may be given the credential of, read as the
+/// job runs.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct CloneAccounts<'a> {
+    /// The GitHub account whose App's installation token clones a `github`
+    /// source, and a `git` source on github.com when the job names one
+    /// (PRV-022).
+    pub github: Option<&'a str>,
+    /// The GitLab account a `gitlab` source is cloned with the token of.
+    pub gitlab: Option<&'a str>,
+    /// The Gitea account a `gitea` source is cloned with the token of.
+    pub gitea: Option<&'a str>,
+    /// The Bitbucket account a `bitbucket` source is cloned with the
+    /// credentials of.
+    pub bitbucket: Option<&'a str>,
+}
+
+impl<'a> CloneAccounts<'a> {
+    /// The account of the host `source_type`, where that is one of the three
+    /// hosts whose token a clone carries.
+    fn of(self, source_type: &str) -> Option<&'a str> {
+        match source_type {
+            "gitlab" => self.gitlab,
+            "gitea" => self.gitea,
+            "bitbucket" => self.bitbucket,
+            _ => None,
+        }
+    }
+}
+
+/// Where a clone goes, and what it is given.
+pub(crate) struct CloneSource {
+    /// The URL cloned.
+    pub(crate) repo_url: String,
+    /// The username and the secret git is given by a git provider account,
+    /// read or minted as the job runs and stored in no job's payload. `None`
+    /// when the clone is given none.
+    pub(crate) credentials: Option<(String, String)>,
+}
+
+/// The GitLab or Gitea an account is with.
+struct Instance {
+    /// Its internal URL, where the Oxploy host reaches it when it has one.
+    internal: Option<String>,
+    /// Its URL.
+    public: String,
+}
+
+impl Instance {
+    fn new(internal: Option<&str>, public: &str) -> Self {
+        Self {
+            internal: internal.filter(|url| !url.is_empty()).map(str::to_owned),
+            public: public.to_owned(),
+        }
+    }
+
+    /// Where a repository of the instance is cloned from: through its
+    /// internal URL when it has one, as it is asked for its tokens.
+    fn base(&self) -> &str {
+        self.internal.as_deref().unwrap_or(&self.public)
+    }
+
+    /// Whether `url` is on the instance, where its token is good.
+    fn hosts(&self, url: &str) -> bool {
+        self.internal.as_deref().is_some_and(|internal| same_http_host(url, internal))
+            || same_http_host(url, &self.public)
+    }
+}
+
+/// The token an account gave, and `None` when the account holds none: the
+/// clone then goes without one, as a public repository needs none. Any other
+/// failure is the clone's: the token expired and its host gave no new one.
+fn token_or_none(result: Result<String, TokenError>) -> JobResult<Option<String>> {
+    match result {
+        Ok(token) => Ok(Some(token)),
+        Err(TokenError::NotConfigured { .. }) => Ok(None),
+        Err(error) => Err(JobError::DeployFailed(error.to_string())),
+    }
+}
+
+/// How a clone of a `gitlab`, `gitea` or `bitbucket` source goes when the
+/// application or compose names an account of that host (GIT-025): where it
+/// is cloned from, and the username and the secret git is given.
+///
+/// The token is read as the job runs, through [`git_token::access_token`] for
+/// GitLab and Gitea, which refreshes it first when it is about to expire, one
+/// refresh at a time for the account. It is stored in no job's payload.
+/// GitLab is given `oauth2` with the access token, Gitea the owner with the
+/// token, and Bitbucket `x-bitbucket-api-token-auth` with its API token, or
+/// else the Bitbucket username with its app password
+/// ([`git_token::bitbucket_clone_credentials`]).
+///
+/// `built_url` is the clone's URL as the source names it with no account,
+/// and `owner` and `repository` what it was built from. A GitLab or Gitea
+/// repository named by an owner and a repository is cloned from the GitLab or
+/// Gitea of its account, where before every GitLab application was cloned
+/// from `https://gitlab.com`. A repository that is a URL of its own is cloned
+/// from it as it is written.
+///
+/// The credentials go to the host of the account alone: a URL of its own on
+/// another host is cloned without them, so no token is sent where it is not
+/// good. A source of another host, one that names no account or whose account
+/// is gone, is cloned from `built_url` with none.
+///
+/// # Errors
+///
+/// [`JobError::Database`] when the account could not be read, and
+/// [`JobError::DeployFailed`] when the token of the account expired and its
+/// host gave no new one, the provider then being marked broken
+/// ([`git_token::access_token`]), or when a credential of the account is
+/// stored encrypted and cannot be read back.
+#[instrument(skip_all, fields(source_type, account = account_id))]
+async fn clone_through_account(
+    db: &DatabaseConnection,
+    source_type: &str,
+    account_id: Option<&str>,
+    built_url: &str,
+    owner: Option<&str>,
+    repository: Option<&str>,
+) -> JobResult<CloneSource> {
+    use oxploy_infra::db::entities::{bitbucket, gitea, gitlab};
+
+    let with = |repo_url: String, credentials: Option<(String, String)>| CloneSource {
+        repo_url,
+        credentials,
+    };
+    let Some(account_id) = account_id.filter(|id| !id.is_empty()) else {
+        return Ok(with(built_url.to_owned(), None));
+    };
+    let (owner, repository) = (owner.unwrap_or(""), repository.unwrap_or(""));
+    // The clone's URL on the GitLab or Gitea `base`.
+    let on = |base: &str| {
+        if is_own_url(repository) {
+            built_url.to_owned()
+        } else {
+            format!("{}/{owner}/{repository}.git", base.trim_end_matches('/'))
+        }
+    };
+    match source_type {
+        "gitlab" => {
+            let Some(account) = gitlab::Entity::find_by_id(account_id.to_owned()).one(db).await?
+            else {
+                return Ok(with(built_url.to_owned(), None));
+            };
+            let instance =
+                Instance::new(account.gitlab_internal_url.as_deref(), &account.gitlab_url);
+            let repo_url = on(instance.base());
+            let given = instance.hosts(&repo_url);
+            let token = token_or_none(
+                git_token::access_token(db, None, TokenHost::Gitlab, account_id).await,
+            )?;
+            Ok(with(repo_url, token.filter(|_| given).map(|token| ("oauth2".to_owned(), token))))
+        }
+        "gitea" => {
+            let Some(account) = gitea::Entity::find_by_id(account_id.to_owned()).one(db).await?
+            else {
+                return Ok(with(built_url.to_owned(), None));
+            };
+            let instance = Instance::new(account.gitea_internal_url.as_deref(), &account.gitea_url);
+            let repo_url = on(instance.base());
+            let given = instance.hosts(&repo_url);
+            let token = token_or_none(
+                git_token::access_token(db, None, TokenHost::Gitea, account_id).await,
+            )?;
+            Ok(with(repo_url, token.filter(|_| given).map(|token| (owner.to_owned(), token))))
+        }
+        "bitbucket" => {
+            let Some(account) =
+                bitbucket::Entity::find_by_id(account_id.to_owned()).one(db).await?
+            else {
+                return Ok(with(built_url.to_owned(), None));
+            };
+            let credentials = git_token::bitbucket_clone_credentials(None, &account, Some(owner))
+                .map_err(|error| JobError::DeployFailed(error.to_string()))?;
+            let given = same_http_host(built_url, "https://bitbucket.org");
+            Ok(with(built_url.to_owned(), credentials.filter(|_| given)))
+        }
+        _ => Ok(with(built_url.to_owned(), None)),
+    }
+}
+
+/// Where the clone of a compose goes and what it carries, for its deploy and
+/// for the reading of its compose files.
+///
+/// A GitHub compose whose `github_id` names an account that is for an App is
+/// cloned with an installation token of that App, minted as the job runs
+/// ([`github_app_credentials`]), so a private repository is read and no token
+/// is stored in the job's payload. A compose of one of the three other hosts
+/// is cloned through the account it names with that host
+/// ([`clone_through_account`]).
+///
+/// # Errors
+///
+/// As [`clone_through_account`], and when the compose has no git URL.
+pub(crate) async fn compose_clone_source(
+    db: &DatabaseConnection,
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> JobResult<CloneSource> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+    let built_url = build_compose_git_url(compose)?;
+    // An installation token of a GitHub App goes to github.com alone: a
+    // clone whose URL is not an HTTPS URL of that host goes without one.
+    let github = if matches!(compose.source_type, SourceTypeCompose::Github)
+        && is_github_https_url(&built_url)
+    {
+        github_app_credentials(db, compose.github_id.as_deref()).await?
+    } else {
+        None
+    };
+    let (host, account_id, owner, repository) = match compose.source_type {
+        SourceTypeCompose::Gitlab => (
+            "gitlab",
+            compose.gitlab_id.as_deref(),
+            compose.gitlab_owner.as_deref(),
+            compose.gitlab_repository.as_deref(),
+        ),
+        SourceTypeCompose::Gitea => (
+            "gitea",
+            compose.gitea_id.as_deref(),
+            compose.gitea_owner.as_deref(),
+            compose.gitea_repository.as_deref(),
+        ),
+        SourceTypeCompose::Bitbucket => (
+            "bitbucket",
+            compose.bitbucket_id.as_deref(),
+            compose.bitbucket_owner.as_deref(),
+            compose.bitbucket_repository.as_deref(),
+        ),
+        _ => ("", None, None, None),
+    };
+    let mut source =
+        clone_through_account(db, host, account_id, &built_url, owner, repository).await?;
+    source.credentials = github.or(source.credentials);
+    Ok(source)
+}
+
 /// Resolved deploy-target Docker network for a resource (RUN-024).
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedTargetNetwork {
@@ -3348,22 +3586,34 @@ async fn prepare_uploaded_source(
 /// and checked-out commit SHA. A run of a build resource clones through it
 /// too.
 ///
-/// `github_id` is the GitHub account whose App's token clones the repository,
-/// when it has one. A clone of github.com over HTTPS is then given an
-/// installation token of that account's App, minted as the job runs
+/// `accounts` names the git provider accounts the application names with each
+/// host, read as the job runs. A clone of github.com over HTTPS is given an
+/// installation token of the GitHub account's App, minted as the job runs
 /// ([`github_app_credentials`]), so a private repository is read and no token
 /// is stored in the job's payload. The account is the application's own for a
 /// `github` source, and for a `git` source the one its job names: the account
-/// GitHub was asked of the pull request of its preview through (PRV-022).
-#[instrument(skip(db, job, ssh_key_path, github_id, cancel), fields(app_name = %job.app_name, repo = ?job.repository))]
+/// GitHub was asked of the pull request of its preview through (PRV-022). A
+/// clone of a `gitlab`, `gitea` or `bitbucket` source is given the token of
+/// the account of that host, through [`clone_through_account`] (GIT-025).
+#[instrument(skip(db, job, ssh_key_path, accounts, cancel), fields(app_name = %job.app_name, repo = ?job.repository))]
 pub(crate) async fn clone_and_prepare(
     db: &DatabaseConnection,
     job: &DeployJob,
     ssh_key_path: Option<&str>,
-    github_id: Option<&str>,
+    accounts: &CloneAccounts<'_>,
     cancel: &crate::cancel::CancelScope,
 ) -> JobResult<PreparedSource> {
-    let repo_url = build_git_url(job)?;
+    let built_url = build_git_url(job)?;
+    let host_clone = clone_through_account(
+        db,
+        &job.source_type,
+        accounts.of(&job.source_type),
+        &built_url,
+        job.owner.as_deref(),
+        job.repository.as_deref(),
+    )
+    .await?;
+    let repo_url = host_clone.repo_url;
 
     // An installation token of a GitHub App goes to github.com alone, with
     // nothing before the host: the only place it is sent to. A `github`
@@ -3374,7 +3624,7 @@ pub(crate) async fn clone_and_prepare(
     let app_credentials = if is_github_https_url(&repo_url)
         && (job.source_type == "github" || job.github_id.is_some())
     {
-        github_app_credentials(db, github_id).await?
+        github_app_credentials(db, accounts.github).await?
     } else {
         None
     };
@@ -3389,10 +3639,11 @@ pub(crate) async fn clone_and_prepare(
     // Removed by the worker when the deploy ends, however it ends.
     cancel.temp_dir(build_dir.clone());
 
-    let auth = match app_credentials {
+    // A token read or minted for this clone goes with no SSH key: git2 would
+    // read it as the key's passphrase.
+    let credentials = app_credentials.or(host_clone.credentials);
+    let auth = match credentials {
         Some((username, token)) => GitAuth {
-            // No SSH key beside a token minted for this clone: git2 would
-            // read the token as the key's passphrase.
             ssh_key_path: None,
             ssh_key_content: None,
             username: Some(username),
@@ -3496,12 +3747,8 @@ fn pull_request_head_ref(number: u64) -> String {
 fn build_git_url(job: &DeployJob) -> JobResult<String> {
     // For custom git URLs. The scheme is read with no difference of case, as
     // it is where GitHub is asked of a repository on github.com (PRV-024).
-    if let Some(ref url) = job.repository
-        && (starts_with_ignore_ascii_case(url, "http://")
-            || starts_with_ignore_ascii_case(url, "https://")
-            || url.starts_with("git@"))
-    {
-        return Ok(url.clone());
+    if let Some(url) = job.repository.as_deref().filter(|url| is_own_url(url)) {
+        return Ok(url.to_owned());
     }
 
     // For GitHub/GitLab/Bitbucket/Gitea
@@ -3535,6 +3782,15 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
     };
 
     Ok(url)
+}
+
+/// Whether a repository is a URL of its own, which a clone goes to as it is
+/// written instead of an owner and a repository name on the host of its
+/// source. The scheme is read as [`build_git_url`] reads it.
+fn is_own_url(repository: &str) -> bool {
+    starts_with_ignore_ascii_case(repository, "http://")
+        || starts_with_ignore_ascii_case(repository, "https://")
+        || repository.starts_with("git@")
 }
 
 /// Whether a clone URL is an HTTPS URL of github.com, with nothing before the

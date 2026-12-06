@@ -16,8 +16,13 @@
 //! given, the one the process runs with (`OXPLOY_DATA_KEY`), as a worker
 //! does. A secret stored before those routes, in the clear, reads back as it
 //! is.
+//!
+//! A Bitbucket account has no token to refresh: its API token, or its app
+//! password, is read as it is stored by [`bitbucket_clone_credentials`], for
+//! the clone of a deploy, which GitLab and Gitea go through [`access_token`]
+//! (GIT-025).
 
-use oxploy_infra::db::entities::{git_provider, gitea, gitlab};
+use oxploy_infra::db::entities::{bitbucket, git_provider, gitea, gitlab};
 use oxploy_notifications::{NotificationEvent, NotificationMessage, Severity};
 use oxploy_providers::token_refresh::{
     OAuthToken, RefreshError, TokenAccount, TokenError, TokenState, usable_token,
@@ -570,4 +575,70 @@ pub async fn oauth_accounts(
             .collect(),
     };
     Ok(ids)
+}
+
+/// Why the credentials of a Bitbucket account could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum CloneCredentialError {
+    /// A credential is stored encrypted and cannot be read back: the process
+    /// has no data key, or another one than stored it. The detail says which,
+    /// and holds no credential.
+    #[error("the {field} of the Bitbucket account cannot be read: {detail}")]
+    Unreadable {
+        /// Which credential of the account.
+        field: &'static str,
+        /// Why it could not be read back.
+        detail: String,
+    },
+}
+
+/// The username and the secret a clone reads a repository of the Bitbucket
+/// account `account` with, or `None` when the account stores neither whole.
+///
+/// `x-bitbucket-api-token-auth` with its API token, where one is stored, and
+/// else the Bitbucket username, or `owner` when the account stores none, with
+/// its app password (GIT-025, GIT-012). With `None` the clone goes without.
+///
+/// Both are read back under `key`, as for GitLab and Gitea: the account routes
+/// store them encrypted (P10.S06), and an account stored before them holds
+/// them in the clear, which reads back as it is. Nothing is refreshed, since
+/// neither of them expires.
+///
+/// # Errors
+///
+/// [`CloneCredentialError::Unreadable`] when a stored credential cannot be
+/// read back.
+pub fn bitbucket_clone_credentials(
+    key: SecretKey<'_>,
+    account: &bitbucket::Model,
+    owner: Option<&str>,
+) -> Result<Option<(String, String)>, CloneCredentialError> {
+    let stored = |value: &Option<String>| {
+        value.as_deref().filter(|value| !value.is_empty()).map(str::to_owned)
+    };
+    let read = |field: &'static str,
+                value: &Option<String>|
+     -> Result<Option<String>, CloneCredentialError> {
+        let Some(value) = stored(value) else {
+            return Ok(None);
+        };
+        key.map_or_else(
+            || crate::secrets::decrypt_stored(&value),
+            |key| crate::secrets::decrypt_stored_with(key, &value),
+        )
+        .map(Some)
+        .map_err(|error| CloneCredentialError::Unreadable { field, detail: error.to_string() })
+    };
+    if let Some(token) = read("API token", &account.api_token)? {
+        return Ok(Some((oxploy_providers::CLONE_TOKEN_USER.to_owned(), token)));
+    }
+    let Some(password) = read("app password", &account.app_password)? else {
+        return Ok(None);
+    };
+    let Some(username) = stored(&account.bitbucket_username)
+        .or_else(|| owner.filter(|o| !o.is_empty()).map(str::to_owned))
+    else {
+        return Ok(None);
+    };
+    Ok(Some((username, password)))
 }

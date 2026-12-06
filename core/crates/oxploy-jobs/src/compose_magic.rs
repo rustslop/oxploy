@@ -179,9 +179,11 @@ async fn merged_compose_source(
 
 /// Clone the repository of a Git-backed compose into a new temporary
 /// directory, as its deploy clones it: on its branch, with its enabled patches
-/// applied, and with an installation token of the GitHub App its `github_id`
-/// names when it has one, so that a private repository is read and no token is
-/// stored anywhere. The caller keeps the directory until it is done with it.
+/// applied, and with the credential of the git provider account it names when
+/// it has one, an installation token of the GitHub App its `github_id` names
+/// or the token of its GitLab, Gitea or Bitbucket account, so that a private
+/// repository is read and no token is stored anywhere. The caller keeps the
+/// directory until it is done with it.
 ///
 /// # Errors
 ///
@@ -194,16 +196,8 @@ async fn clone_compose_repository(
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
     use oxploy_infra::git::{CloneOptions, GitAuth, clone_repository};
 
-    let repo_url = crate::deploy::build_compose_git_url(compose)?;
-    // An installation token of a GitHub App goes to github.com alone: a clone
-    // whose URL is not an HTTPS URL of that host goes without one.
-    let app_credentials = if matches!(compose.source_type, SourceTypeCompose::Github)
-        && crate::deploy::is_github_https_url(&repo_url)
-    {
-        crate::deploy::github_app_credentials(db, compose.github_id.as_deref()).await?
-    } else {
-        None
-    };
+    let crate::deploy::CloneSource { repo_url, credentials } =
+        crate::deploy::compose_clone_source(db, compose).await?;
     let ssh_key_content = match compose.custom_git_ssh_key_id.as_deref().filter(|id| !id.is_empty())
     {
         Some(id) => {
@@ -217,9 +211,9 @@ async fn clone_compose_repository(
         }
         None => None,
     };
-    // No SSH key beside a token minted for this clone: git2 would read the
-    // token as the key's passphrase.
-    let auth = match app_credentials {
+    // No SSH key beside the token of a git provider account: git2 would read
+    // the token as the key's passphrase.
+    let auth = match credentials {
         Some((username, token)) => GitAuth {
             ssh_key_path: None,
             ssh_key_content: None,

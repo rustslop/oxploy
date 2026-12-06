@@ -4022,10 +4022,14 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
 
 /// Whether a repository is a URL of its own, which a clone goes to as it is
 /// written instead of an owner and a repository name on the host of its
-/// source. The scheme is read as [`build_git_url`] reads it.
+/// source.
+///
+/// An `http://`, `https://` or `ssh://` address, or a `git@` one. The scheme
+/// is read as [`build_git_url`] reads it.
 pub fn is_own_url(repository: &str) -> bool {
     starts_with_ignore_ascii_case(repository, "http://")
         || starts_with_ignore_ascii_case(repository, "https://")
+        || starts_with_ignore_ascii_case(repository, "ssh://")
         || repository.starts_with("git@")
 }
 

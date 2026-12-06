@@ -2586,7 +2586,9 @@ fn parse_trigger_type(
 /// columns of its host before the shared `branch`, `owner` and `repository`
 /// where they hold something but blanks (GIT-030), so a value written to a
 /// shared column alone is cloned by none. Each value is written to the column
-/// that is read first. The `repository` a `repo_url` names goes to the column
+/// that is read first. A `branch` of a `git` application goes to its
+/// `custom_git_branch` where that is not empty, and else to the shared `branch`
+/// (GIT-048). The `repository` a `repo_url` names goes to the column
 /// `repository` goes to (GIT-039).
 #[derive(Debug, Clone, Copy)]
 struct SourceColumns {
@@ -2599,7 +2601,8 @@ impl SourceColumns {
     /// The columns the clone of `app` reads first for the source `source`,
     /// the one it has once the request is written: a column of the host of a
     /// `gitlab`, `gitea` or `bitbucket` source that holds something, and else
-    /// the shared one.
+    /// the shared one. For a `git` source it is `custom_git_branch` where that
+    /// is not empty, blanks included, as the clone reads it (GIT-048).
     fn of(app: &oxploy_infra::db::entities::application::Model, source: SourceType) -> Self {
         use oxploy_infra::db::entities::application::Column as C;
 
@@ -2643,6 +2646,11 @@ impl SourceColumns {
                     columns.repository = C::BitbucketRepository;
                 }
             }
+            SourceType::Git
+                if app.custom_git_branch.as_deref().is_some_and(|custom| !custom.is_empty()) =>
+            {
+                columns.branch = C::CustomGitBranch;
+            }
             _ => {}
         }
         columns
@@ -2659,8 +2667,9 @@ impl SourceColumns {
 /// A `branch`, an `owner` and a `repository` go to the columns the clone of
 /// the application reads first ([`SourceColumns`], GIT-035): those of the host
 /// of a `gitlab`, `gitea` or `bitbucket` source where they hold something, and
-/// else the shared `branch`, `owner` and `repository`. A `repo_url` goes where
-/// a `repository` goes (GIT-039).
+/// else the shared `branch`, `owner` and `repository`. A `branch` of a `git`
+/// application goes to its `custom_git_branch` where that is not empty
+/// (GIT-048). A `repo_url` goes where a `repository` goes (GIT-039).
 #[instrument(skip_all)]
 pub async fn update_application(
     auth: AuthUser,

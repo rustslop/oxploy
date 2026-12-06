@@ -859,32 +859,57 @@ pub(crate) enum Vouched<'a> {
 
 /// Whether `app` is one of the applications of the pull request of `owner/repo`
 /// whose base branch is `base_branch`, as [`spawn_matching_previews`] queues a
-/// preview for it: its `owner`, `repository` and `branch` name them, or it has
-/// a `git` source that names the repository on github.com (PRV-026).
+/// preview for it (PRV-026).
+///
+/// The source of the application is asked first, as [`application_of_push`]
+/// asks it (GIT-044, GIT-050). A `github` source is matched by the shared
+/// `owner`, `repository` and `branch`. A `git` source is matched by the
+/// repository its `custom_git_url` names on github.com and by its
+/// `custom_git_branch` ([`git_source_of_pull_request`]). No other source is
+/// matched: a `docker`, `dockerfile` or `drop` source clones no repository, and
+/// a `gitlab`, `gitea` or `bitbucket` source clones one of another host,
+/// whatever an earlier source left in the shared three.
 pub(crate) fn application_of_pull_request(
     app: &oxploy_infra::db::entities::application::Model,
     owner: &str,
     repo: &str,
     base_branch: &str,
 ) -> bool {
-    (app.owner.as_deref() == Some(owner)
-        && app.repository.as_deref() == Some(repo)
-        && app.branch.as_deref() == Some(base_branch))
-        || git_source_of_pull_request(app, owner, repo, base_branch)
+    use oxploy_infra::db::entities::enums::SourceType;
+    match app.source_type {
+        SourceType::Github => {
+            app.owner.as_deref() == Some(owner)
+                && app.repository.as_deref() == Some(repo)
+                && app.branch.as_deref() == Some(base_branch)
+        }
+        SourceType::Git => git_source_of_pull_request(app, owner, repo, base_branch),
+        _ => false,
+    }
 }
 
 /// Whether `app` is one of the applications of the repository `owner/repo`, as
 /// a closed pull request takes their previews down
-/// ([`super::preview_deployment::close_pull_request_previews`]): its `owner`
-/// and `repository` name it, or it has a `git` source whose `custom_git_url`
-/// names it on github.com, whatever its branch (PRV-027).
+/// ([`super::preview_deployment::close_pull_request_previews`]): a `github`
+/// source by the shared `owner` and `repository`, and a `git` source by the
+/// repository its `custom_git_url` names on github.com, whatever its branch
+/// (PRV-027).
+///
+/// The source of the application is asked first, as [`application_of_pull_request`]
+/// asks it (GIT-044, GIT-050): no other source is matched, whatever an earlier
+/// source left in the shared two.
 pub(crate) fn application_of_repository(
     app: &oxploy_infra::db::entities::application::Model,
     owner: &str,
     repo: &str,
 ) -> bool {
-    (app.owner.as_deref() == Some(owner) && app.repository.as_deref() == Some(repo))
-        || git_source_of_repository(app, owner, repo)
+    use oxploy_infra::db::entities::enums::SourceType;
+    match app.source_type {
+        SourceType::Github => {
+            app.owner.as_deref() == Some(owner) && app.repository.as_deref() == Some(repo)
+        }
+        SourceType::Git => git_source_of_repository(app, owner, repo),
+        _ => false,
+    }
 }
 
 /// Spawn a preview deployment for a pull-request webhook
@@ -897,12 +922,14 @@ pub(crate) fn application_of_repository(
 /// already has, with the branch and the title of the push, under the same id
 /// and subdomain (PRV-011).
 ///
-/// The applications are those whose `owner`, `repository` and `branch` name
-/// the repository of the pull request and its base branch, and those with a
-/// `git` source whose `custom_git_url` names the repository on github.com and
-/// whose `custom_git_branch` is the base branch (PRV-026). The latter name no
-/// GitHub account, so their preview is queued with the one whose App
-/// installation was asked of the pull request
+/// The applications are those with a `github` source whose `owner`, `repository`
+/// and `branch` name the repository of the pull request and its base branch,
+/// and those with a `git` source whose `custom_git_url` names the repository on
+/// github.com and whose `custom_git_branch` is the base branch (PRV-026), as
+/// [`application_of_pull_request`] asks first what the source of each is: no
+/// other source is matched, whatever an earlier source left in the shared three
+/// (GIT-050). The latter name no GitHub account, so their preview is queued
+/// with the one whose App installation was asked of the pull request
 /// ([`super::github::webhook_account`], PRV-025), and its clone takes a token
 /// of it, as a preview made by hand does (PRV-022, PRV-023). Where no account
 /// answers, they get no preview, and the pull request is told why.

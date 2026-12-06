@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use sea_orm::{DatabaseConnection, EntityTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait};
 use tracing::{debug, info, instrument, warn};
 
 use bollard::models::{
@@ -1868,16 +1868,29 @@ fn compose_code_dir(data_dir: &str, app_name: &str) -> PathBuf {
     PathBuf::from(data_dir).join(oxploy_domain::constants::COMPOSE_PATH).join(app_name).join("code")
 }
 
+/// The pages of GitHub itself, where a job or a compose that names no host
+/// clones a `github` source from.
+const GITHUB_PAGES: &str = "https://github.com";
+
 /// Build the git URL for a git-sourced compose service from its entity fields.
+///
+/// `github_host` is where a `github` compose is cloned from: the pages of the
+/// GitHub its account is on ([`github_clone_host`]), and GitHub's own when it
+/// names none (GIT-029).
 pub(crate) fn build_compose_git_url(
     compose: &oxploy_infra::db::entities::compose::Model,
+    github_host: Option<&str>,
 ) -> JobResult<String> {
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
     match compose.source_type {
         SourceTypeCompose::Github => {
             let owner = compose.owner.as_deref().unwrap_or_default();
             let repo = compose.repository.as_deref().unwrap_or_default();
-            Ok(format!("https://github.com/{owner}/{repo}.git"))
+            let base = github_host
+                .filter(|host| !host.is_empty())
+                .unwrap_or(GITHUB_PAGES)
+                .trim_end_matches('/');
+            Ok(format!("{base}/{owner}/{repo}.git"))
         }
         SourceTypeCompose::Gitlab => {
             let owner = compose.gitlab_owner.as_deref().unwrap_or_default();
@@ -2605,15 +2618,77 @@ pub(crate) async fn resolve_git_ssh_key(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+/// The pages of the GitHub whose API a `github_url` names (GIT-029).
+///
+/// Where a `github` source of an application or a compose naming that account
+/// is cloned from. `None` for GitHub's own, whose pages a job names by naming
+/// no host.
+#[must_use]
+pub fn github_pages_of(github_url: &str) -> Option<&str> {
+    let pages = oxploy_providers::github_app::html_base_of(
+        oxploy_providers::github_app::api_base_of(github_url),
+    );
+    (pages != GITHUB_PAGES).then_some(pages)
+}
+
+/// Where a `github` source naming the account `github_id` is cloned from
+/// (GIT-029).
+///
+/// The pages of the GitHub whose API the account's `github_url` names: `None`
+/// when no account is named, when it is gone, and when it is on GitHub's own,
+/// whose pages a job names by naming no host.
+///
+/// # Errors
+///
+/// [`sea_orm::DbErr`] when the account could not be read.
+pub async fn github_clone_host<C: ConnectionTrait>(
+    db: &C,
+    github_id: Option<&str>,
+) -> Result<Option<String>, sea_orm::DbErr> {
+    let Some(github_id) = github_id.filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(account) =
+        oxploy_infra::db::entities::github::Entity::find_by_id(github_id.to_owned())
+            .one(db)
+            .await?
+    else {
+        return Ok(None);
+    };
+    Ok(github_pages_of(&account.github_url).map(str::to_owned))
+}
+
+/// Whether a clone of `repo_url` is given the installation token of a GitHub
+/// App whose account's API is `github_url`: on the pages of that GitHub
+/// alone, where the token is good ([`github_pages_of`]).
+///
+/// GitHub's own gives it to github.com over HTTPS, with nothing before the
+/// host ([`is_github_https_url`]). Another GitHub, a GitHub Enterprise Server,
+/// gives it to its own host as the three other hosts give their tokens to
+/// theirs (GIT-025). So a clone URL on github.com is given no token minted on
+/// another API, and a clone URL on another host none minted on GitHub's own
+/// (GIT-029).
+#[must_use]
+pub fn github_token_good_on(repo_url: &str, github_url: &str) -> bool {
+    github_pages_of(github_url)
+        .map_or_else(|| is_github_https_url(repo_url), |pages| same_http_host(repo_url, pages))
+}
+
 /// The credentials a job clones a GitHub repository with when its owner has a
 /// GitHub account that is for an App: the username git takes for a GitHub
 /// App, and an installation access token of that App, asked for as the job
 /// runs, so that no token is stored in a job's payload. `None` when there is
 /// no such account, and the repository is read without one.
+///
+/// `repo_url` is the URL about to be cloned. The token is asked for on the API
+/// the account's `github_url` names and is returned for a clone on the pages
+/// of that GitHub alone ([`github_token_good_on`]): any other clone goes
+/// without one (GIT-029).
 #[instrument(skip(db), fields(github_id = ?github_id))]
 pub(crate) async fn github_app_credentials(
     db: &DatabaseConnection,
     github_id: Option<&str>,
+    repo_url: &str,
 ) -> JobResult<Option<(String, String)>> {
     let Some(github_id) = github_id.filter(|id| !id.is_empty()) else {
         return Ok(None);
@@ -2630,6 +2705,14 @@ pub(crate) async fn github_app_credentials(
     else {
         return Ok(None);
     };
+    if !github_token_good_on(repo_url, &account.github_url) {
+        debug!(
+            github_id = %github_id,
+            api = %oxploy_providers::github_app::api_base_of(&account.github_url),
+            "a clone that is not on the pages of its GitHub account is given no installation token"
+        );
+        return Ok(None);
+    }
     // The manifest flow stores the key encrypted; one stored before it is in the clear.
     let key = crate::secrets::decrypt_stored(&stored_key).map_err(|e| {
         JobError::DeployFailed(format!(
@@ -2840,8 +2923,10 @@ async fn clone_through_account(
 /// A GitHub compose whose `github_id` names an account that is for an App is
 /// cloned with an installation token of that App, minted as the job runs
 /// ([`github_app_credentials`]), so a private repository is read and no token
-/// is stored in the job's payload. A compose of one of the three other hosts
-/// is cloned through the account it names with that host
+/// is stored in the job's payload. It is cloned from the pages of the GitHub
+/// that account is on, github.com when it names no account or its account is
+/// on GitHub's own (GIT-029). A compose of one of the three other hosts is
+/// cloned through the account it names with that host
 /// ([`clone_through_account`]).
 ///
 /// # Errors
@@ -2853,13 +2938,20 @@ pub(crate) async fn compose_clone_source(
 ) -> JobResult<CloneSource> {
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
 
-    let built_url = build_compose_git_url(compose)?;
-    // An installation token of a GitHub App goes to github.com alone: a
-    // clone whose URL is not an HTTPS URL of that host goes without one.
-    let github = if matches!(compose.source_type, SourceTypeCompose::Github)
-        && is_github_https_url(&built_url)
-    {
-        github_app_credentials(db, compose.github_id.as_deref()).await?
+    let github_source = matches!(compose.source_type, SourceTypeCompose::Github);
+    // A `github` compose is cloned from the pages of the GitHub its account
+    // is on (GIT-029).
+    let github_host = if github_source {
+        github_clone_host(db, compose.github_id.as_deref()).await?
+    } else {
+        None
+    };
+    let built_url = build_compose_git_url(compose, github_host.as_deref())?;
+    // An installation token of a GitHub App goes to the pages of the GitHub
+    // whose API minted it alone: a clone whose URL is not on them goes
+    // without one.
+    let github = if github_source {
+        github_app_credentials(db, compose.github_id.as_deref(), &built_url).await?
     } else {
         None
     };
@@ -3587,10 +3679,13 @@ async fn prepare_uploaded_source(
 /// too.
 ///
 /// `accounts` names the git provider accounts the application names with each
-/// host, read as the job runs. A clone of github.com over HTTPS is given an
-/// installation token of the GitHub account's App, minted as the job runs
-/// ([`github_app_credentials`]), so a private repository is read and no token
-/// is stored in the job's payload. The account is the application's own for a
+/// host, read as the job runs. A `github` source is cloned from the pages of
+/// the GitHub its application's account is on, which the job carries as
+/// `github_host`, and github.com when it names none (GIT-029). A clone there
+/// is given an installation token of the GitHub account's App, minted as the
+/// job runs on that GitHub's API ([`github_app_credentials`]), so a private
+/// repository is read and no token is stored in the job's payload; a clone
+/// anywhere else is given none. The account is the application's own for a
 /// `github` source, and for a `git` source the one its job names: the account
 /// GitHub was asked of the pull request of its preview through (PRV-022). A
 /// clone of a `gitlab`, `gitea` or `bitbucket` source is given the token of
@@ -3615,16 +3710,14 @@ pub(crate) async fn clone_and_prepare(
     .await?;
     let repo_url = host_clone.repo_url;
 
-    // An installation token of a GitHub App goes to github.com alone, with
-    // nothing before the host: the only place it is sent to. A `github`
-    // source is given one of its application's account. A `git` source is
-    // given one when its job names an account, which a preview of a
-    // repository on github.com does where GitHub was asked of its pull
-    // request (PRV-022); any other clones without one.
-    let app_credentials = if is_github_https_url(&repo_url)
-        && (job.source_type == "github" || job.github_id.is_some())
-    {
-        github_app_credentials(db, accounts.github).await?
+    // An installation token of a GitHub App goes to the pages of the GitHub
+    // whose API minted it alone ([`github_token_good_on`]). A `github` source
+    // is given one of its application's account. A `git` source is given one
+    // when its job names an account, which a preview of a repository on
+    // github.com does where GitHub was asked of its pull request (PRV-022);
+    // any other clones without one.
+    let app_credentials = if job.source_type == "github" || job.github_id.is_some() {
+        github_app_credentials(db, accounts.github, &repo_url).await?
     } else {
         None
     };
@@ -3744,6 +3837,10 @@ fn pull_request_head_ref(number: u64) -> String {
 }
 
 /// Build a git URL from the job's repository, owner, and source type.
+///
+/// A `github` source is built on the pages of the GitHub the job carries as
+/// `github_host`, the host of its application's account, and on github.com
+/// when it carries none ([`github_clone_host`], GIT-029).
 fn build_git_url(job: &DeployJob) -> JobResult<String> {
     // For custom git URLs. The scheme is read with no difference of case, as
     // it is where GitHub is asked of a repository on github.com (PRV-024).
@@ -3757,7 +3854,12 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
     let source = job.source_type.as_str();
 
     let url = match source {
-        "github" => format!("https://github.com/{owner}/{repo}.git"),
+        "github" => {
+            let base =
+                job.github_host.as_deref().filter(|host| !host.is_empty()).unwrap_or(GITHUB_PAGES);
+            let base = base.trim_end_matches('/');
+            format!("{base}/{owner}/{repo}.git")
+        }
         "gitlab" => format!("https://gitlab.com/{owner}/{repo}.git"),
         "bitbucket" => format!("https://bitbucket.org/{owner}/{repo}.git"),
         "gitea" => {
@@ -3794,7 +3896,8 @@ fn is_own_url(repository: &str) -> bool {
 }
 
 /// Whether a clone URL is an HTTPS URL of github.com, with nothing before the
-/// host: the only place an installation token of a GitHub App is sent to.
+/// host: where an installation token of a GitHub App on GitHub's own is sent
+/// to, and nowhere else ([`github_token_good_on`]).
 ///
 /// The scheme and the host are read with no difference of case, as the URL of
 /// a repository is read where GitHub is asked of its pull requests (PRV-024):
@@ -6202,6 +6305,7 @@ mod tests {
             pull_request_head: None,
             is_public_pull_request: false,
             github_id: None,
+            github_host: None,
         }
     }
 

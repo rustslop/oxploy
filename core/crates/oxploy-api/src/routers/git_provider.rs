@@ -663,7 +663,7 @@ pub(crate) async fn spawn_matching_previews(
         // A branch of the repository itself can only be pushed by someone who
         // may write to it, so only a fork is asked about its author.
         let fork = if from_fork {
-            super::github::fork_preview(state, &app, owner, repo, author).await
+            super::github::fork_preview(state, &app, owner, repo, pr_number, author).await
         } else {
             super::github::ForkPreview { blocked: None, author_is_collaborator: true }
         };

@@ -308,27 +308,14 @@ pub async fn github_webhook(
 
         // What the pull request is told: the previews that started and where
         // they answer, and each one skipped or blocked. Best-effort through
-        // the GitHub App installation; it never blocks the answer.
+        // the GitHub account whose App installation may act on the repository
+        // (PRV-025); it never blocks the answer.
         if !spawn.comments.is_empty() {
-            let db = state.db.clone();
-            let key = state.encryption_key.clone();
             let owner = payload_owner.to_owned();
             let repo = payload_repo.to_owned();
             let comments = spawn.comments.clone();
             tokio::spawn(async move {
-                for body in &comments {
-                    if let Err(e) =
-                        post_pr_comment(key.as_deref(), &db, &owner, &repo, pr_number, body).await
-                    {
-                        tracing::warn!(
-                            owner,
-                            repo,
-                            pr_number,
-                            error = %e,
-                            "failed to post a comment on a pull request"
-                        );
-                    }
-                }
+                post_pr_comments(&state, &owner, &repo, pr_number, &comments).await;
             });
         }
 
@@ -427,21 +414,52 @@ pub(crate) async fn repository_client(
     repository_account(key, db, app).await.map(|(_, client)| client)
 }
 
-/// Leave a comment on pull request `pr_number` of `owner/repo`, through an
-/// App installation. What went wrong is returned, for the log: a comment is
-/// never the reason a deploy fails.
-pub(crate) async fn post_pr_comment(
-    key: Option<&Vec<u8>>,
-    db: &sea_orm::DatabaseConnection,
+/// Leave `comments` on pull request `pr_number` of `owner/repo`, each through
+/// the GitHub account whose App installation may act on the repository of the
+/// pull request ([`webhook_account`], PRV-025).
+///
+/// Nothing is returned: what goes wrong goes to the log, once for the account
+/// and once for each comment, since a comment is never the reason a deploy
+/// fails.
+pub(crate) async fn post_pr_comments(
+    state: &AppState,
     owner: &str,
     repo: &str,
     pr_number: u64,
-    body: &str,
-) -> Result<(), String> {
+    comments: &[String],
+) {
     let full_name = format!("{owner}/{repo}");
-    let (owner, repo) = split_repo(&full_name).map_err(|e| detail_of(&e))?;
-    let client = repository_client(key, db, None).await?;
-    client.post_issue_comment(owner, repo, pr_number, body).await.map_err(|e| e.to_string())
+    let (owner, repo) = match split_repo(&full_name) {
+        Ok(segments) => segments,
+        Err(e) => {
+            tracing::warn!(error = %detail_of(&e), "the comments of a pull request are not left");
+            return;
+        }
+    };
+    let account = match webhook_account(state, owner, repo, pr_number).await {
+        Ok(account) => account,
+        Err(e) => {
+            tracing::warn!(
+                owner,
+                repo,
+                pr_number,
+                error = %detail_of(&e),
+                "the comments of a pull request are not left"
+            );
+            return;
+        }
+    };
+    for body in comments {
+        if let Err(e) = account.client.post_issue_comment(owner, repo, pr_number, body).await {
+            tracing::warn!(
+                owner,
+                repo,
+                pr_number,
+                error = %e,
+                "failed to post a comment on a pull request"
+            );
+        }
+    }
 }
 
 /// A login, an owner or a repository name that can go into the path of a
@@ -473,11 +491,14 @@ fn author_login(author: Option<&str>) -> &str {
 }
 
 /// Say whether a pull request from a fork gets a preview of the application,
-/// and whether its author is a collaborator of the repository.
+/// and whether its author is a collaborator of the repository, for a webhook.
 ///
 /// `author` is who opened it. GitHub is always asked, through the App
 /// installation that speaks for the repository, what the author may do there:
 /// the answer says both whether the fork is built and what its build is given.
+/// The installation is the account the application names, or where it names
+/// none, the one whose installation may act on the repository of the pull
+/// request ([`webhook_account`], PRV-025).
 /// The application's `previewRequireCollaboratorPermissions` off builds every
 /// fork, as Dokploy does without it; when GitHub cannot then be asked the fork
 /// is still built, of an author that counts as no collaborator, so nothing of
@@ -490,10 +511,22 @@ pub(crate) async fn fork_preview(
     app: &ApplicationModel,
     owner: &str,
     repo: &str,
+    pr_number: u64,
     author: Option<&str>,
 ) -> ForkPreview {
     let login = author_login(author);
-    let permission = collaborator_permission(state, app, owner, repo, login).await;
+    let client = if names_account(app) {
+        repository_client(state.encryption_key.as_deref(), &state.db, Some(app)).await
+    } else {
+        webhook_account(state, owner, repo, pr_number)
+            .await
+            .map(|account| account.client)
+            .map_err(|e| detail_of(&e))
+    };
+    let permission = match client {
+        Ok(client) => permission_through(&client, owner, repo, login).await,
+        Err(e) => Err(e),
+    };
     fork_verdict(app, owner, repo, login, permission)
 }
 
@@ -509,13 +542,22 @@ pub(crate) async fn fork_preview_through(
     author: Option<&str>,
 ) -> ForkPreview {
     let login = author_login(author);
-    let permission = match split_repo(&format!("{owner}/{repo}")) {
-        Ok((owner, repo)) => {
-            client.collaborator_permission(owner, repo, login).await.map_err(|e| e.to_string())
-        }
-        Err(e) => Err(detail_of(&e)),
-    };
+    let permission = permission_through(client, owner, repo, login).await;
     fork_verdict(app, owner, repo, login, permission)
+}
+
+/// What GitHub says `username` may do in `owner/repo`, asked through
+/// `client`: `admin`, `write` or `read`; `None` when the user is no
+/// collaborator of it.
+async fn permission_through(
+    client: &oxploy_providers::GitHubClient,
+    owner: &str,
+    repo: &str,
+    username: &str,
+) -> Result<Option<String>, String> {
+    let full_name = format!("{owner}/{repo}");
+    let (owner, repo) = split_repo(&full_name).map_err(|e| detail_of(&e))?;
+    client.collaborator_permission(owner, repo, username).await.map_err(|e| e.to_string())
 }
 
 /// What a pull request from a fork gets of an application, once GitHub has
@@ -601,59 +643,50 @@ fn on_github_itself(account: &github::Model) -> bool {
         == oxploy_providers::github_app::GITHUB_API_BASE
 }
 
-/// What GitHub says of the pull request `pr_number` of `owner/repo`, for a
-/// preview made by hand or deployed again (PRV-017), and the GitHub account
-/// it was asked through.
+/// Whether an application goes by a GitHub account of its own: the one its
+/// `github_id` names, which its deploys clone through.
 ///
-/// An application whose own deploys clone through a GitHub account it names,
-/// as one with a `github` source does, is asked through the App installation
-/// of that account alone ([`repository_account`]). Any other application names
-/// no account to go by, and is asked through the accounts on GitHub's own in
-/// turn until one answers of the pull request (PRV-023): GitHub answers `404`
-/// of a repository the installation may not read, so the account that answers
-/// is the one whose installation may read it. That account, and no other, is
-/// asked what the author of a fork may do ([`fork_preview_through`]).
+/// A `git` source clones from its `custom_git_url` and never through the
+/// account its row may still name, so it goes by none.
+fn names_account(app: &ApplicationModel) -> bool {
+    app.github_id.as_deref().is_some_and(|id| !id.is_empty())
+        && !matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Git)
+}
+
+/// Why no GitHub account answered of a pull request asked of in turn
+/// ([`pull_request_in_turn`]).
+#[derive(Debug)]
+enum NoAnswer {
+    /// No account could be asked, or one that was asked failed for another
+    /// reason than `404`: what went wrong, account by account.
+    Unaskable(String),
+    /// Every account asked answered `404`.
+    Unknown,
+}
+
+/// Ask of the pull request `pr_number` of `owner/repo` through each GitHub
+/// account on GitHub's own in turn until one answers, the accounts `own`
+/// names first, and give what GitHub said with the account that said it
+/// (PRV-023).
 ///
-/// The error says why GitHub could not be asked, or that it knows no such
-/// pull request. It says the latter only where every account asked did.
-pub(crate) async fn pull_request_of(
+/// GitHub answers `404` of a repository the installation may not read, so the
+/// account that answers is the one whose installation may read it. An account
+/// whose client cannot be built, or that fails for any other reason, does not
+/// end the asking: the next is asked, and where none answered it is what the
+/// error says. `404` is the answer only where every account asked gave it.
+///
+/// `owner` and `repo` are the two segments GitHub is asked for.
+async fn pull_request_in_turn(
     state: &AppState,
-    app: &ApplicationModel,
+    own: impl Fn(&github::Model) -> bool,
     owner: &str,
     repo: &str,
     pr_number: u64,
-) -> Result<(oxploy_providers::github::PullRequest, RepositoryAccount), ApiError> {
-    use sea_orm::EntityTrait;
-    let repository = format!("{owner}/{repo}");
-    let unaskable = |why: String| {
-        ApiError::Upstream(format!(
-            "GitHub could not be asked what the head of pull request {pr_number} of {repository} \
-             is: {why}"
-        ))
-    };
-
-    // A `git` source never clones through the account its row may still name,
-    // so it is asked in turn like an application that names none.
-    let own_alone = app.github_id.as_deref().is_some_and(|id| !id.is_empty())
-        && !matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Git);
-    if own_alone {
-        let (github_id, client) =
-            repository_account(state.encryption_key.as_deref(), &state.db, Some(app))
-                .await
-                .map_err(unaskable)?;
-        let pull_request = client
-            .pull_request(owner, repo, pr_number)
-            .await
-            .map_err(|e| no_pull_request(pr_number, &repository, e))?;
-        return Ok((pull_request, RepositoryAccount { github_id, client }));
-    }
-
+) -> Result<(oxploy_providers::github::PullRequest, RepositoryAccount), NoAnswer> {
     let accounts = github::Entity::find()
         .all(&state.db)
         .await
-        .map_err(|e| unaskable(format!("failed to load the GitHub accounts: {e}")))?;
-    let own =
-        |account: &github::Model| Some(account.github_id.as_str()) == app.github_id.as_deref();
+        .map_err(|e| NoAnswer::Unaskable(format!("failed to load the GitHub accounts: {e}")))?;
     let mut ordered: Vec<&github::Model> = accounts.iter().filter(|a| own(a)).collect();
     ordered.extend(accounts.iter().filter(|a| !own(a)));
 
@@ -695,7 +728,7 @@ pub(crate) async fn pull_request_of(
             .map(|(github_id, why)| format!("through {github_id}: {why}"))
             .collect::<Vec<_>>()
             .join("; ");
-        return Err(unaskable(why));
+        return Err(NoAnswer::Unaskable(why));
     }
     if asked == 0 {
         let why = if accounts.is_empty() {
@@ -703,16 +736,129 @@ pub(crate) async fn pull_request_of(
         } else {
             "no GitHub App is configured for github.com"
         };
-        return Err(unaskable(why.to_owned()));
+        return Err(NoAnswer::Unaskable(why.to_owned()));
     }
     tracing::debug!(
         accounts = refused.len(),
         "no GitHub App installation may read the repository of a pull request"
     );
-    Err(ApiError::NotFound(format!(
-        "GitHub knows no pull request {pr_number} of {repository} that the App installation of \
-         any configured GitHub account may read"
-    )))
+    Err(NoAnswer::Unknown)
+}
+
+/// What GitHub says of the pull request `pr_number` of `owner/repo`, for a
+/// preview made by hand or deployed again (PRV-017), and the GitHub account
+/// it was asked through.
+///
+/// An application that goes by a GitHub account of its own, as one with a
+/// `github` source does, is asked through the App installation of that account
+/// alone ([`repository_account`]). Any other application names no account to
+/// go by, and is asked through the accounts on GitHub's own in turn until one
+/// answers of the pull request (PRV-023, [`pull_request_in_turn`]): GitHub
+/// answers `404` of a repository the installation may not read, so the account
+/// that answers is the one whose installation may read it. That account, and
+/// no other, is asked what the author of a fork may do
+/// ([`fork_preview_through`]).
+///
+/// The error says why GitHub could not be asked, or that it knows no such
+/// pull request. It says the latter only where every account asked did.
+pub(crate) async fn pull_request_of(
+    state: &AppState,
+    app: &ApplicationModel,
+    owner: &str,
+    repo: &str,
+    pr_number: u64,
+) -> Result<(oxploy_providers::github::PullRequest, RepositoryAccount), ApiError> {
+    let repository = format!("{owner}/{repo}");
+    let unaskable = |why: String| {
+        ApiError::Upstream(format!(
+            "GitHub could not be asked what the head of pull request {pr_number} of {repository} \
+             is: {why}"
+        ))
+    };
+
+    if names_account(app) {
+        let (github_id, client) =
+            repository_account(state.encryption_key.as_deref(), &state.db, Some(app))
+                .await
+                .map_err(unaskable)?;
+        let pull_request = client
+            .pull_request(owner, repo, pr_number)
+            .await
+            .map_err(|e| no_pull_request(pr_number, &repository, e))?;
+        return Ok((pull_request, RepositoryAccount { github_id, client }));
+    }
+
+    pull_request_in_turn(
+        state,
+        |account: &github::Model| Some(account.github_id.as_str()) == app.github_id.as_deref(),
+        owner,
+        repo,
+        pr_number,
+    )
+    .await
+    .map_err(|no_answer| match no_answer {
+        NoAnswer::Unaskable(why) => unaskable(why),
+        NoAnswer::Unknown => ApiError::NotFound(format!(
+            "GitHub knows no pull request {pr_number} of {repository} that the App installation of \
+             any configured GitHub account may read"
+        )),
+    })
+}
+
+/// The GitHub account a webhook speaks through for the pull request
+/// `pr_number` of `owner/repo`: the one whose App installation may act on the
+/// repository (PRV-025).
+///
+/// It is the account an application of the repository names, as
+/// [`repository_account`] finds it. Where none does, the accounts on GitHub's
+/// own are asked of the pull request in turn until one answers, as a preview
+/// made by hand is asked ([`pull_request_in_turn`], PRV-023); those the rows
+/// of the repository still name are asked first.
+///
+/// The error says why GitHub could not be asked, or that no installation may
+/// read the repository.
+pub(crate) async fn webhook_account(
+    state: &AppState,
+    owner: &str,
+    repo: &str,
+    pr_number: u64,
+) -> Result<RepositoryAccount, ApiError> {
+    let full_name = format!("{owner}/{repo}");
+    let (owner, repo) = split_repo(&full_name)?;
+    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let apps: Vec<ApplicationModel> = apps
+        .into_iter()
+        .filter(|app| {
+            app.owner.as_deref() == Some(owner) && app.repository.as_deref() == Some(repo)
+        })
+        .collect();
+    if let Some(app) = apps.iter().find(|app| names_account(app)) {
+        let (github_id, client) =
+            repository_account(state.encryption_key.as_deref(), &state.db, Some(app))
+                .await
+                .map_err(ApiError::Upstream)?;
+        return Ok(RepositoryAccount { github_id, client });
+    }
+    pull_request_in_turn(
+        state,
+        |account: &github::Model| {
+            apps.iter().any(|app| Some(account.github_id.as_str()) == app.github_id.as_deref())
+        },
+        owner,
+        repo,
+        pr_number,
+    )
+    .await
+    .map_err(|no_answer| match no_answer {
+        NoAnswer::Unaskable(why) => ApiError::Upstream(format!(
+            "GitHub could not be asked of pull request {pr_number} of {full_name}: {why}"
+        )),
+        NoAnswer::Unknown => ApiError::NotFound(format!(
+            "no App installation of a configured GitHub account may read the repository of pull \
+             request {pr_number} of {full_name}"
+        )),
+    })
+    .map(|(_, account)| account)
 }
 
 /// Why GitHub, asked of the pull request `pr_number` of `repository` through
@@ -732,21 +878,6 @@ fn no_pull_request(
              is: {e}"
         )),
     }
-}
-
-/// What GitHub says `username` may do in `owner/repo`: `admin`, `write` or
-/// `read`; `None` when the user is no collaborator of it.
-async fn collaborator_permission(
-    state: &AppState,
-    app: &ApplicationModel,
-    owner: &str,
-    repo: &str,
-    username: &str,
-) -> Result<Option<String>, String> {
-    let full_name = format!("{owner}/{repo}");
-    let (owner, repo) = split_repo(&full_name).map_err(|e| detail_of(&e))?;
-    let client = repository_client(state.encryption_key.as_deref(), &state.db, Some(app)).await?;
-    client.collaborator_permission(owner, repo, username).await.map_err(|e| e.to_string())
 }
 
 /// Load all configured GitHub webhook secrets for HMAC verification.

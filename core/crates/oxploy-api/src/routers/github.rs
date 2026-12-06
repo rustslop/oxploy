@@ -1132,8 +1132,11 @@ pub async fn list_repositories(
 }
 
 /// The GitHub account of a git provider, by the provider's id.
+///
+/// `db` is the connection, or the transaction that holds the row of the
+/// provider while its account is written (GIT-032).
 pub(crate) async fn account_of(
-    db: &sea_orm::DatabaseConnection,
+    db: &(impl sea_orm::ConnectionTrait + Send),
     provider_id: &str,
 ) -> Result<Option<github::Model>, ApiError> {
     github::Entity::find()

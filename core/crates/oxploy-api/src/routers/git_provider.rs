@@ -812,21 +812,18 @@ pub(crate) async fn spawn_matching_previews(
 }
 
 /// Whether an application has a `git` source whose `custom_git_url` names
-/// `owner/repo` on github.com and whose `custom_git_branch` is `base_branch`
-/// (PRV-026).
+/// `owner/repo` on github.com (PRV-026), whatever its `custom_git_branch`.
 ///
 /// GitHub knows a repository by its names whatever their case, and a `git` URL
 /// is written by hand, so the owner and the repository are read as GitHub reads
-/// them. The branch is compared as it is, since git tells two apart by case.
-fn git_source_of_pull_request(
+/// them.
+pub(crate) fn git_source_of_repository(
     app: &oxploy_infra::db::entities::application::Model,
     owner: &str,
     repo: &str,
-    base_branch: &str,
 ) -> bool {
     use oxploy_infra::db::entities::enums::SourceType;
     app.source_type == SourceType::Git
-        && app.custom_git_branch.as_deref() == Some(base_branch)
         && app
             .custom_git_url
             .as_deref()
@@ -834,6 +831,22 @@ fn git_source_of_pull_request(
             .is_some_and(|(url_owner, url_repo)| {
                 url_owner.eq_ignore_ascii_case(owner) && url_repo.eq_ignore_ascii_case(repo)
             })
+}
+
+/// Whether an application has a `git` source whose `custom_git_url` names
+/// `owner/repo` on github.com and whose `custom_git_branch` is `base_branch`
+/// (PRV-026).
+///
+/// The repository is read as GitHub reads it ([`git_source_of_repository`]).
+/// The branch is compared as it is, since git tells two apart by case.
+fn git_source_of_pull_request(
+    app: &oxploy_infra::db::entities::application::Model,
+    owner: &str,
+    repo: &str,
+    base_branch: &str,
+) -> bool {
+    app.custom_git_branch.as_deref() == Some(base_branch)
+        && git_source_of_repository(app, owner, repo)
 }
 
 #[cfg(test)]

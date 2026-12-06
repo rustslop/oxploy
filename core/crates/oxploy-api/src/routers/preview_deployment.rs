@@ -252,8 +252,9 @@ impl PreviewBuild {
 ///
 /// A pull request of the repository itself is built as before: from
 /// `commit_sha` where one is named, else from the head of its branch. One
-/// from a fork gets the verdict a webhook gives it (`fork_preview` in
-/// [`super::github`]): one the application gives no preview answers
+/// from a fork gets the verdict a webhook gives it, asked through the account
+/// that answered of the pull request alone (`fork_preview_through` in
+/// [`super::github`], PRV-023): one the application gives no preview answers
 /// [`ApiError::Conflict`] with the reason, and nothing is queued; one that is
 /// built is pinned to the head GitHub names, which the clone fetches where
 /// GitHub keeps it (PRV-014), and is built as a public one when its author is
@@ -273,7 +274,7 @@ async fn github_preview_build(
     branch: &str,
     commit_sha: Option<String>,
 ) -> Result<(oxploy_providers::github::PullRequest, PreviewBuild), ApiError> {
-    let (pull_request, github_id) =
+    let (pull_request, account) =
         crate::routers::github::pull_request_of(state, app, owner, repo, pr_number).await?;
     let mut build = PreviewBuild {
         branch: pull_request.head_branch.clone().unwrap_or_else(|| branch.to_owned()),
@@ -284,11 +285,11 @@ async fn github_preview_build(
         // preview takes a token of the one GitHub was asked through, whose
         // installation may then read the repository (PRV-022).
         github_id: matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Git)
-            .then_some(github_id),
+            .then_some(account.github_id.clone()),
     };
     if pull_request.from_fork {
-        let fork = crate::routers::github::fork_preview(
-            state,
+        let fork = crate::routers::github::fork_preview_through(
+            &account.client,
             app,
             owner,
             repo,
@@ -607,10 +608,11 @@ fn github_repository_of(app: &ApplicationModel) -> Result<Option<(String, String
 /// the pull request is, and is queued as a webhook queues it: a fork is built
 /// from its head, and one the application gives no preview answers `409`
 /// (PRV-017). An application with a `git` source whose repository is on
-/// github.com is asked the same, through the App installation of a GitHub
-/// account (PRV-022). Any other application builds what the request names,
-/// and the address of its new preview is built from the repository the
-/// application names, or is `pull_request_url` where it names none (PRV-021).
+/// github.com is asked the same, through the App installation of the GitHub
+/// account whose installation may read it (PRV-022, PRV-023). Any other
+/// application builds what the request names, and the address of its new
+/// preview is built from the repository the application names, or is
+/// `pull_request_url` where it names none (PRV-021).
 #[instrument(skip_all)]
 pub async fn preview_deploy(
     auth: AuthUser,
@@ -753,8 +755,9 @@ pub async fn preview_deploy(
 /// the pull request is, and is queued as a webhook queues it: a fork is built
 /// from its head, and one the application gives no preview answers `409`
 /// (PRV-017). An application with a `git` source whose repository is on
-/// github.com is asked the same (PRV-022). Any other application builds the
-/// head of that branch.
+/// github.com is asked the same, through the App installation of the GitHub
+/// account whose installation may read it (PRV-022, PRV-023). Any other
+/// application builds the head of that branch.
 #[instrument(skip_all)]
 pub async fn redeploy_preview_deploy(
     auth: AuthUser,

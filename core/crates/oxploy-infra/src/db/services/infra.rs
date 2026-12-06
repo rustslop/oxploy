@@ -503,8 +503,9 @@ pub struct GitProviderDeletion {
 /// or it finds no provider. Without the lock the account could be stored
 /// between the two deletes and outlive the provider.
 ///
-/// The four account tables have no foreign key to `git_provider`, and the kind
-/// of a provider can be changed under its account, so every account naming the
+/// The four account tables have no foreign key to `git_provider`, and a
+/// provider may still hold an account of another host from before the change
+/// of its kind was refused under an account, so every account naming the
 /// provider goes, whatever its host. The applications and composes that name
 /// an account keep naming it. `None` when there is no such provider.
 #[instrument(skip(db), fields(provider_id = %id))]

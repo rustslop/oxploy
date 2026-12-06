@@ -207,9 +207,36 @@ pub struct UpdateGitProviderRequest {
     pub shared_with_organization: Option<bool>,
 }
 
+/// The kind of a provider as a request names it, by the word the API writes
+/// it with. Any other word is refused, naming the field.
+fn kind_of(name: &str) -> Result<GitProviderType, ApiError> {
+    match name {
+        "github" => Ok(GitProviderType::Github),
+        "gitlab" => Ok(GitProviderType::Gitlab),
+        "bitbucket" => Ok(GitProviderType::Bitbucket),
+        "gitea" => Ok(GitProviderType::Gitea),
+        other => Err(ApiError::Validation {
+            fields: [(
+                "provider_type".to_owned(),
+                vec![format!(
+                    "unknown provider_type '{other}' (accepted: github, gitlab, bitbucket, gitea)"
+                )],
+            )]
+            .into(),
+        }),
+    }
+}
+
 /// Update a git provider (DIV-13: the FE edit dialog needs a PATCH surface
 /// — previously only create/delete existed, so an incorrect name or type
 /// required delete + recreate).
+///
+/// `PATCH /git-providers/{id}`. A change of the kind is refused with `409`
+/// while the provider holds an account, with whichever host (GIT-031), and
+/// nothing is written then, neither the name nor the sharing: the account is
+/// to be taken away first with `DELETE /{host}/{id}/account`. A request that
+/// leaves the kind out, or names the kind the provider has, changes the name
+/// and the sharing.
 #[instrument(skip_all)]
 pub async fn update_git_provider(
     auth: AuthUser,
@@ -225,33 +252,35 @@ pub async fn update_git_provider(
     if body.shared_with_organization.is_some() {
         require_maker(&auth, &existing)?;
     }
+    let kind = body.provider_type.as_deref().map(kind_of).transpose()?;
 
-    let mut active: oxploy_infra::db::entities::git_provider::ActiveModel = existing.into();
+    // One transaction, and the provider's row is locked first, as to make an
+    // account and to delete the provider: whether it holds an account is read
+    // under the lock `POST /{host}/{id}/account` holds while it stores one, so
+    // no account is stored between the reading and the write.
+    use sea_orm::{ActiveModelTrait, EntityTrait, QuerySelect, TransactionTrait};
+    let tx = state.db.begin().await?;
+    let held = oxploy_infra::db::entities::git_provider::Entity::find_by_id(id.clone())
+        .lock_exclusive()
+        .one(&tx)
+        .await?;
+    let Some(held) = held else {
+        return Err(ApiError::NotFound(format!("git provider {id} not found")));
+    };
+    super::git_provider_account::refuse_new_kind(&tx, &held, kind).await?;
+
+    let mut active: oxploy_infra::db::entities::git_provider::ActiveModel = held.into();
     if let Some(name) = body.name {
         active.name = sea_orm::Set(name);
     }
-    if let Some(ref provider_type) = body.provider_type {
-        active.provider_type = sea_orm::Set(match provider_type.as_str() {
-            "github" => GitProviderType::Github,
-            "gitlab" => GitProviderType::Gitlab,
-            "bitbucket" => GitProviderType::Bitbucket,
-            "gitea" => GitProviderType::Gitea,
-            other => {
-                return Err(ApiError::Validation {
-                    fields: [("provider_type".to_owned(), vec![format!(
-                        "unknown provider_type '{other}' (accepted: github, gitlab, bitbucket, gitea)"
-                    )])]
-                    .into(),
-                });
-            }
-        });
+    if let Some(kind) = kind {
+        active.provider_type = sea_orm::Set(kind);
     }
     if let Some(shared) = body.shared_with_organization {
         active.shared_with_organization = sea_orm::Set(shared);
     }
-
-    use sea_orm::ActiveModelTrait;
-    let updated = active.update(&state.db).await?;
+    let updated = active.update(&tx).await?;
+    tx.commit().await?;
     Ok(Json(GitProviderResponse::from(updated)))
 }
 

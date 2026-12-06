@@ -627,8 +627,8 @@ pub async fn test_git_provider(
 
 /// Whether `app` is one of the applications of the repository `owner/repository`
 /// whose branch is `branch`, as [`spawn_matching_deploys`] deploys it on a push
-/// to that branch: the push names the owner, the repository and the branch its
-/// clone reads (GIT-040).
+/// to that branch: the push names the repository and the branch its clone reads
+/// (GIT-040, GIT-044).
 ///
 /// A `gitlab`, `gitea` or `bitbucket` source reads the columns of its host
 /// first, as [`oxploy_jobs::job::HostColumns::of`] reads them for the clone
@@ -636,26 +636,41 @@ pub async fn test_git_provider(
 /// and `gitlab_branch`, `gitea_owner` with `gitea_repository` and `gitea_branch`,
 /// and `bitbucket_owner` with `bitbucket_repository_slug` or
 /// `bitbucket_repository` and `bitbucket_branch`, where each holds something,
-/// and else the shared `owner`, `repository` and `branch`. Any other source,
-/// `github` among them, reads the shared three alone.
+/// and else the shared `owner`, `repository` and `branch`. A `github` source
+/// reads the shared three alone.
+///
+/// A `git` source reads its `custom_git_url` and its `custom_git_branch` alone,
+/// as the manual secret of an application does ([`git_source_of_push`]). No
+/// other source is matched: a `docker`, `dockerfile` or `drop` source clones no
+/// repository, whatever an earlier source left in the shared three.
 pub(crate) fn application_of_push(
     app: &oxploy_infra::db::entities::application::Model,
     owner: Option<&str>,
     repository: Option<&str>,
     branch: Option<&str>,
 ) -> bool {
-    let host = oxploy_jobs::job::HostColumns::of(app);
-    host.owner.as_deref().or(app.owner.as_deref()) == owner
-        && host.repository.as_deref().or(app.repository.as_deref()) == repository
-        && host.branch.as_deref().or(app.branch.as_deref()) == branch
+    use oxploy_infra::db::entities::enums::SourceType;
+    match app.source_type {
+        SourceType::Git => match (repository, branch) {
+            (Some(repository), Some(branch)) => git_source_of_push(app, owner, repository, branch),
+            _ => false,
+        },
+        SourceType::Github | SourceType::Gitlab | SourceType::Gitea | SourceType::Bitbucket => {
+            let host = oxploy_jobs::job::HostColumns::of(app);
+            host.owner.as_deref().or(app.owner.as_deref()) == owner
+                && host.repository.as_deref().or(app.repository.as_deref()) == repository
+                && host.branch.as_deref().or(app.branch.as_deref()) == branch
+        }
+        _ => false,
+    }
 }
 
 /// Find applications matching a pushed repository/branch and spawn background
 /// deploys for each, honoring watch paths
 /// (`oxploy_domain::watch_paths::should_deploy_json`, notifications-git task 3).
 ///
-/// An application is matched as the push names the owner, the repository and
-/// the branch its clone reads ([`application_of_push`], GIT-040).
+/// An application is matched as the push names the repository and the branch
+/// its clone reads ([`application_of_push`], GIT-040, GIT-044).
 ///
 /// Shared by all four git webhook receivers. Returns the app names deployed.
 pub(crate) async fn spawn_matching_deploys(
@@ -1138,6 +1153,45 @@ fn git_source_of_pull_request(
 ) -> bool {
     app.custom_git_branch.as_deref() == Some(base_branch)
         && git_source_of_repository(app, owner, repo)
+}
+
+/// Whether a push is a push to the repository and the branch a `git` source
+/// names (GIT-014, GIT-044): the repository in `custom_git_url`, by the end of
+/// its path ([`path_names`]), and the branch in `custom_git_branch`.
+///
+/// One reading for the receivers of the four hosts ([`application_of_push`])
+/// and for the manual secret of an application (`names` of
+/// [`super::manual_webhook`]), so that both deploy the same applications. The
+/// branch is compared as it is stored, since git tells two apart by case.
+pub(crate) fn git_source_of_push(
+    app: &oxploy_infra::db::entities::application::Model,
+    owner: Option<&str>,
+    repository: &str,
+    branch: &str,
+) -> bool {
+    !branch.is_empty()
+        && app.custom_git_branch.as_deref() == Some(branch)
+        && app
+            .custom_git_url
+            .as_deref()
+            .and_then(super::preview_deployment::git_url_host_and_path)
+            .is_some_and(|(_, path)| path_names(&path, owner, repository))
+}
+
+/// Whether the repository path of a git URL names the repository of a push.
+///
+/// The path is compared with no difference of case, as the hosts compare
+/// their repository names. It is the `owner/repository`, or ends with it: a
+/// self-hosted host can serve its repositories under a sub-path.
+fn path_names(path: &str, owner: Option<&str>, repository: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let wanted = match owner {
+        Some(owner) => {
+            format!("{}/{}", owner.to_ascii_lowercase(), repository.to_ascii_lowercase())
+        }
+        None => repository.to_ascii_lowercase(),
+    };
+    path == wanted || path.ends_with(&format!("/{wanted}"))
 }
 
 #[cfg(test)]

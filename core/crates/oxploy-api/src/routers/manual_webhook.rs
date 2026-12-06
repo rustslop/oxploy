@@ -138,43 +138,28 @@ pub(crate) enum Delivered {
     Answer(Result<Json<serde_json::Value>, ApiError>),
 }
 
-/// Whether the repository path of a git URL names the repository of a push.
-///
-/// The path is compared with no difference of case, as the hosts compare
-/// their repository names. It is the `owner/repository`, or ends with it: a
-/// self-hosted host can serve its repositories under a sub-path.
-fn path_names(path: &str, push: &Push<'_>) -> bool {
-    let path = path.to_ascii_lowercase();
-    let wanted = match push.owner {
-        Some(owner) => {
-            format!("{}/{}", owner.to_ascii_lowercase(), push.repository.to_ascii_lowercase())
-        }
-        None => push.repository.to_ascii_lowercase(),
-    };
-    path == wanted || path.ends_with(&format!("/{wanted}"))
-}
-
 /// Whether a push is a push to the repository and branch of `app`, as an
 /// application that names no account of the host reads them.
 ///
 /// A `git` source names its repository in `custom_git_url` and its branch in
-/// `custom_git_branch`. An application of the host's own source is named by
-/// the owner, the repository and the branch its clone reads
-/// ([`super::git_provider::application_of_push`], GIT-040): the columns of its
-/// host where they hold something, and else `owner`, `repository` and
-/// `branch`. It takes a manual secret only while it names no account: with
+/// `custom_git_branch`, as the receivers of the four hosts read them too
+/// ([`super::git_provider::git_source_of_push`], GIT-044). An application of the
+/// host's own source is named by the owner, the repository and the branch its
+/// clone reads ([`super::git_provider::application_of_push`], GIT-040): the
+/// columns of its host where they hold something, and else `owner`, `repository`
+/// and `branch`. It takes a manual secret only while it names no account: with
 /// one, the account's own webhook secret speaks for it.
 fn names(app: &ApplicationModel, host: ManualWebhookHost, push: &Push<'_>) -> bool {
     if push.branch.is_empty() || push.repository.is_empty() {
         return false;
     }
     if app.source_type == SourceType::Git {
-        let names_repository = app
-            .custom_git_url
-            .as_deref()
-            .and_then(super::preview_deployment::git_url_host_and_path)
-            .is_some_and(|(_, path)| path_names(&path, push));
-        return app.custom_git_branch.as_deref() == Some(push.branch) && names_repository;
+        return super::git_provider::git_source_of_push(
+            app,
+            push.owner,
+            push.repository,
+            push.branch,
+        );
     }
     host.source_type() == Some(app.source_type)
         && !host.names_account(app)

@@ -159,9 +159,11 @@ fn path_names(path: &str, push: &Push<'_>) -> bool {
 ///
 /// A `git` source names its repository in `custom_git_url` and its branch in
 /// `custom_git_branch`. An application of the host's own source is named by
-/// its `owner`, `repository` and `branch`, and takes a manual secret only
-/// while it names no account: with one, the account's own webhook secret
-/// speaks for it.
+/// the owner, the repository and the branch its clone reads
+/// ([`super::git_provider::application_of_push`], GIT-040): the columns of its
+/// host where they hold something, and else `owner`, `repository` and
+/// `branch`. It takes a manual secret only while it names no account: with
+/// one, the account's own webhook secret speaks for it.
 fn names(app: &ApplicationModel, host: ManualWebhookHost, push: &Push<'_>) -> bool {
     if push.branch.is_empty() || push.repository.is_empty() {
         return false;
@@ -176,9 +178,12 @@ fn names(app: &ApplicationModel, host: ManualWebhookHost, push: &Push<'_>) -> bo
     }
     host.source_type() == Some(app.source_type)
         && !host.names_account(app)
-        && app.owner.as_deref() == push.owner
-        && app.repository.as_deref() == Some(push.repository)
-        && app.branch.as_deref() == Some(push.branch)
+        && super::git_provider::application_of_push(
+            app,
+            push.owner,
+            Some(push.repository),
+            Some(push.branch),
+        )
 }
 
 /// Whether the delivery is signed with `secret` as `host` signs its

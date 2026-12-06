@@ -625,9 +625,37 @@ pub async fn test_git_provider(
 // Shared webhook plumbing (notifications-git tasks 2–3)
 // ---------------------------------------------------------------------------
 
+/// Whether `app` is one of the applications of the repository `owner/repository`
+/// whose branch is `branch`, as [`spawn_matching_deploys`] deploys it on a push
+/// to that branch: the push names the owner, the repository and the branch its
+/// clone reads (GIT-040).
+///
+/// A `gitlab`, `gitea` or `bitbucket` source reads the columns of its host
+/// first, as [`oxploy_jobs::job::HostColumns::of`] reads them for the clone
+/// (GIT-030): `gitlab_path_namespace` or `gitlab_owner` with `gitlab_repository`
+/// and `gitlab_branch`, `gitea_owner` with `gitea_repository` and `gitea_branch`,
+/// and `bitbucket_owner` with `bitbucket_repository_slug` or
+/// `bitbucket_repository` and `bitbucket_branch`, where each holds something,
+/// and else the shared `owner`, `repository` and `branch`. Any other source,
+/// `github` among them, reads the shared three alone.
+pub(crate) fn application_of_push(
+    app: &oxploy_infra::db::entities::application::Model,
+    owner: Option<&str>,
+    repository: Option<&str>,
+    branch: Option<&str>,
+) -> bool {
+    let host = oxploy_jobs::job::HostColumns::of(app);
+    host.owner.as_deref().or(app.owner.as_deref()) == owner
+        && host.repository.as_deref().or(app.repository.as_deref()) == repository
+        && host.branch.as_deref().or(app.branch.as_deref()) == branch
+}
+
 /// Find applications matching a pushed repository/branch and spawn background
 /// deploys for each, honoring watch paths
 /// (`oxploy_domain::watch_paths::should_deploy_json`, notifications-git task 3).
+///
+/// An application is matched as the push names the owner, the repository and
+/// the branch its clone reads ([`application_of_push`], GIT-040).
 ///
 /// Shared by all four git webhook receivers. Returns the app names deployed.
 pub(crate) async fn spawn_matching_deploys(
@@ -641,11 +669,7 @@ pub(crate) async fn spawn_matching_deploys(
     let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
     let matching: Vec<_> = apps
         .into_iter()
-        .filter(|app| {
-            app.owner.as_deref() == Some(owner)
-                && app.repository.as_deref() == Some(repo)
-                && app.branch.as_deref() == Some(branch)
-        })
+        .filter(|app| application_of_push(app, Some(owner), Some(repo), Some(branch)))
         .collect();
     spawn_deploys_for_apps(state, provider_label, matching, changed_files).await
 }

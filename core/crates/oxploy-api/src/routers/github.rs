@@ -1078,9 +1078,10 @@ pub(crate) fn private_key_of(
 
 /// The client of a GitHub account's App installation.
 ///
-/// It acts as the App on the repositories the installation can reach. The
-/// API is `github_url` when that is not GitHub's own, as on GitHub
-/// Enterprise. `key` is the data key the private key is stored under.
+/// It acts as the App on the repositories the installation can reach, and
+/// asks the API `github_url` names: GitHub's own when that is empty or names
+/// the pages of GitHub, as on GitHub Enterprise the one it names (P10.S07).
+/// `key` is the data key the private key is stored under.
 pub(crate) fn installation_client(
     key: Option<&Vec<u8>>,
     account: &github::Model,
@@ -1103,13 +1104,9 @@ pub(crate) fn installation_client(
             "the GitHub provider has no GitHub App configured: it needs an App id, a private key and an installation id".to_owned(),
         ));
     };
-    let url = account.github_url.trim();
-    let app = if url.is_empty() || url == "https://github.com" {
-        oxploy_providers::GitHubClient::new_app(i64::from(app_id), &key)
-    } else {
-        oxploy_providers::GitHubClient::new_app_on(i64::from(app_id), &key, url)
-    }
-    .map_err(|e| unusable(e.to_string()))?;
+    let api_base = oxploy_providers::github_app::api_base_of(&account.github_url);
+    let app = oxploy_providers::GitHubClient::new_app_on(i64::from(app_id), &key, api_base)
+        .map_err(|e| unusable(e.to_string()))?;
     app.installation(installation)
         .map_err(|e| unusable(format!("GitHub gave no client for the installation: {e}")))
 }

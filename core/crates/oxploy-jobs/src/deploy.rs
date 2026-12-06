@@ -2641,12 +2641,14 @@ pub(crate) async fn github_app_credentials(
             "the GitHub account {github_id} holds an installation id that is not a number"
         ))
     })?;
-    let token =
-        oxploy_providers::github::installation_access_token(i64::from(app_id), &key, installation)
-            .await
-            .map_err(|e| {
-                JobError::DeployFailed(format!("GitHub gave no installation token: {e}"))
-            })?;
+    let token = oxploy_providers::github::installation_access_token(
+        &account.github_url,
+        i64::from(app_id),
+        &key,
+        installation,
+    )
+    .await
+    .map_err(|e| JobError::DeployFailed(format!("GitHub gave no installation token: {e}")))?;
     Ok(Some(("x-access-token".to_owned(), token)))
 }
 

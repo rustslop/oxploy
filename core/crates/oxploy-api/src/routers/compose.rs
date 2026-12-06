@@ -48,13 +48,21 @@ pub struct ComposeResponse {
     pub only_if_changed: bool,
 }
 
+/// The response of a compose with `repo_url` on github.com: what
+/// [`ComposeResponse::read`] answers for a source that is not `github`.
 impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
     fn from(m: oxploy_infra::db::entities::compose::Model) -> Self {
+        Self::linked_on(m, super::github::GITHUB_PAGES)
+    }
+}
+
+impl ComposeResponse {
+    /// The response of `m` with `repo_url` on the pages `github_pages` of a
+    /// GitHub (GIT-033).
+    fn linked_on(m: oxploy_infra::db::entities::compose::Model, github_pages: &str) -> Self {
         let compose_files = m.extra_compose_files();
-        let repo_url = match (&m.owner, &m.repository) {
-            (Some(owner), Some(repo)) => Some(format!("https://github.com/{owner}/{repo}")),
-            _ => None,
-        };
+        let repo_url =
+            super::github::repo_url_on(github_pages, m.owner.as_deref(), m.repository.as_deref());
         Self {
             id: m.compose_id,
             name: m.name,
@@ -76,6 +84,56 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
             only_if_changed: m.only_if_changed,
         }
     }
+
+    /// The response of `m` as the routes answer it: [`Self::linked_on`] on the
+    /// pages of the GitHub its account is on (GIT-033).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Internal`] when the account could not be read.
+    pub(crate) async fn read(
+        db: &sea_orm::DatabaseConnection,
+        compose: oxploy_infra::db::entities::compose::Model,
+    ) -> Result<Self, ApiError> {
+        let github_source = github_sourced(&compose);
+        let pages =
+            super::github::github_pages_of(db, github_source, compose.github_id.as_deref()).await?;
+        Ok(Self::linked_on(compose, &pages))
+    }
+}
+
+/// Whether a compose is a `github` source, whose links are on the pages of
+/// the GitHub its account is on (GIT-033).
+fn github_sourced(compose: &oxploy_infra::db::entities::compose::Model) -> bool {
+    matches!(compose.source_type, oxploy_infra::db::entities::enums::SourceTypeCompose::Github)
+}
+
+/// The responses of `composes`, each `repo_url` on the pages of the GitHub its
+/// account is on (GIT-033), read in one query for them all.
+///
+/// # Errors
+///
+/// [`ApiError::Internal`] when the accounts could not be read.
+async fn compose_responses(
+    db: &sea_orm::DatabaseConnection,
+    composes: Vec<oxploy_infra::db::entities::compose::Model>,
+) -> Result<Vec<ComposeResponse>, ApiError> {
+    let pages = super::github::GithubPages::read(
+        db,
+        composes
+            .iter()
+            .filter(|compose| github_sourced(compose))
+            .filter_map(|compose| compose.github_id.as_deref()),
+    )
+    .await?;
+    Ok(composes
+        .into_iter()
+        .map(|compose| {
+            let github_source = github_sourced(&compose);
+            let pages = pages.of(github_source, compose.github_id.as_deref());
+            ComposeResponse::linked_on(compose, pages)
+        })
+        .collect())
 }
 
 /// Scoping query for the compose list (J-17, run 6).
@@ -144,7 +202,7 @@ pub async fn list_composes(
         .data
     };
     let total = composes.len();
-    let items: Vec<ComposeResponse> = composes.into_iter().map(ComposeResponse::from).collect();
+    let items = compose_responses(&state.db, composes).await?;
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
@@ -467,7 +525,7 @@ pub async fn create_compose(
     }
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
-    Ok(Json(ComposeResponse::from(updated)))
+    Ok(Json(ComposeResponse::read(&state.db, updated).await?))
 }
 
 /// Validate a user-provided `composePath` (RFC 9457 400 on traversal).
@@ -487,7 +545,7 @@ pub async fn get_compose(
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
-    Ok(Json(ComposeResponse::from(compose)))
+    Ok(Json(ComposeResponse::read(&state.db, compose).await?))
 }
 
 /// Request body for updating a compose service.
@@ -739,7 +797,7 @@ pub async fn update_compose(
     }
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
-    Ok(Json(ComposeResponse::from(updated)))
+    Ok(Json(ComposeResponse::read(&state.db, updated).await?))
 }
 
 /// Query parameters for deleting a compose service.
@@ -2983,7 +3041,7 @@ pub async fn disconnect_git_provider(
     active.compose_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
-    Ok(Json(ComposeResponse::from(updated)))
+    Ok(Json(ComposeResponse::read(&state.db, updated).await?))
 }
 
 /// Query parameters for compose search.
@@ -3019,8 +3077,7 @@ pub async fn search(
     >(&state.db, params.page as u64, per_page as u64)
     .await?;
 
-    let mut items: Vec<ComposeResponse> =
-        result.data.into_iter().map(ComposeResponse::from).collect();
+    let mut items = compose_responses(&state.db, result.data).await?;
 
     // Server-side filtering by query string
     if let Some(ref q) = params.q {
@@ -3230,7 +3287,7 @@ pub async fn move_compose(
     active.environment_id = Set(body.target_environment_id);
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
-    Ok(Json(ComposeResponse::from(updated)))
+    Ok(Json(ComposeResponse::read(&state.db, updated).await?))
 }
 
 /// Load services defined in the compose file.
@@ -3420,7 +3477,7 @@ pub async fn randomize_compose(
     }
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
-    Ok(Json(ComposeResponse::from(updated)))
+    Ok(Json(ComposeResponse::read(&state.db, updated).await?))
 }
 
 /// Update isolated deployment settings for a compose service.
@@ -3462,7 +3519,7 @@ pub async fn isolated_deployment(
     }
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
-    Ok(Json(ComposeResponse::from(updated)))
+    Ok(Json(ComposeResponse::read(&state.db, updated).await?))
 }
 
 /// Get the default command for a compose service.

@@ -545,19 +545,22 @@ pub(crate) fn git_url_host_and_path(url: &str) -> Option<(String, String)> {
 
 /// The address of the pull request `pr_number` of an application that GitHub
 /// was not asked of, for a preview made by hand (PRV-021):
-/// `https://<host>/<owner>/<repository>/pull/<number>`.
+/// `<github_pages>/<owner>/<repository>/pull/<number>`.
 ///
 /// A `git` source names its repository in `custom_git_url` alone, which gives
 /// the host and the path ([`git_url_host_and_path`]). Any other source names it
 /// as `owner` and `repository`, the columns a GitHub webhook matches an
-/// application on, so its host is `github.com`. Where neither names a
-/// repository, the address is `pull_request_url` as the request gives it, and
-/// none when the request gives none: an address with no repository in it is no
-/// address.
+/// application on, on the pages `github_pages` of its GitHub: those of the
+/// GitHub its account is on for a `github` source
+/// ([`super::github::github_pages_of`], GIT-033), and github.com for any
+/// other. Where neither names a repository, the address is `pull_request_url`
+/// as the request gives it, and none when the request gives none: an address
+/// with no repository in it is no address.
 fn manual_pull_request_url(
     app: &ApplicationModel,
     pr_number: u64,
     pull_request_url: Option<&str>,
+    github_pages: &str,
 ) -> String {
     let named = if matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Git) {
         app.custom_git_url
@@ -570,7 +573,7 @@ fn manual_pull_request_url(
             app.repository.as_deref().and_then(repository_segment),
         ) {
             (Some(owner), Some(repository)) => {
-                Some(format!("https://github.com/{owner}/{repository}/pull/{pr_number}"))
+                Some(format!("{github_pages}/{owner}/{repository}/pull/{pr_number}"))
             }
             _ => None,
         }
@@ -700,17 +703,23 @@ pub async fn preview_deploy(
 
     // GitHub gives the address and the title of the pull request where it was
     // asked; the address of any other application is built from the repository
-    // it names, or is the one the request gives (PRV-021).
-    let pull_request_url = pull_request.as_ref().map_or_else(
-        || {
-            manual_pull_request_url(
-                &app,
-                body.pull_request_number,
-                body.pull_request_url.as_deref(),
-            )
-        },
-        |pull_request| pull_request.html_url.clone(),
-    );
+    // it names, on the pages of the GitHub its account is on, or is the one
+    // the request gives (PRV-021, GIT-033).
+    let pull_request_url = if let Some(pull_request) = &pull_request {
+        pull_request.html_url.clone()
+    } else {
+        let github_source =
+            matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Github);
+        let pages =
+            super::github::github_pages_of(&state.db, github_source, app.github_id.as_deref())
+                .await?;
+        manual_pull_request_url(
+            &app,
+            body.pull_request_number,
+            body.pull_request_url.as_deref(),
+            &pages,
+        )
+    };
 
     // The preview record, its deployment record and the job are written in one
     // transaction: a job the queue refuses leaves neither record behind

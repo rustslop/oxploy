@@ -2164,6 +2164,8 @@ export interface ServerSettings {
 	lets_encrypt_email: string | null;
 	enable_docker_cleanup: boolean;
 	traefik_dashboard: boolean | null;
+	/** Answered by PATCH /settings alone: why the proxy could not be made to route the panel as stored. */
+	error?: string;
 }
 
 export const serverSettingsApi = {

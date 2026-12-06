@@ -13,9 +13,11 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::GitProviderType;
 use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
+use oxploy_jobs::git_token::{self, ExchangeError, TokenHost};
+use oxploy_providers::token_refresh::TokenError;
 use oxploy_providers::{ConnectionFailure, Refusal};
 use serde::{Deserialize, Serialize};
-use tracing::instrument;
+use tracing::{instrument, warn};
 
 /// Response for git provider resources.
 #[derive(Debug, Serialize)]
@@ -27,6 +29,10 @@ pub struct GitProviderResponse {
     pub user_id: String,
     pub shared_with_organization: bool,
     pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub broken_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub broken_at: Option<String>,
 }
 
 impl From<GitProviderModel> for GitProviderResponse {
@@ -39,8 +45,83 @@ impl From<GitProviderModel> for GitProviderResponse {
             user_id: m.user_id,
             shared_with_organization: m.shared_with_organization,
             created_at: m.created_at,
+            broken_reason: m.broken_reason,
+            broken_at: m.broken_at,
         }
     }
+}
+
+/// The access token of a GitLab or Gitea account, refreshed first when it is
+/// expired or close to be (P10.S03).
+///
+/// # Errors
+///
+/// [`ApiError::BadRequest`] when the account holds no token,
+/// [`ApiError::Upstream`] when the token expired and its host gave no new one,
+/// the provider then being marked broken, and [`ApiError::Internal`] when the
+/// account could not be read or written.
+pub(crate) async fn usable_token(
+    db: &sea_orm::DatabaseConnection,
+    host: TokenHost,
+    account_id: &str,
+) -> Result<String, ApiError> {
+    git_token::access_token(db, host, account_id).await.map_err(token_error)
+}
+
+/// How a route answers that an account gave no token.
+pub(crate) fn token_error(error: TokenError) -> ApiError {
+    match error {
+        TokenError::NotConfigured { provider } => ApiError::BadRequest(format!(
+            "the {provider} account has no token: authorize it with {provider} first"
+        )),
+        TokenError::Refresh { provider, source, .. } => ApiError::Upstream(format!(
+            "the token of the {provider} account could not be refreshed, and its provider is \
+             marked broken: {source}. Authorize the provider with {provider} again."
+        )),
+        TokenError::Store { provider } => ApiError::Internal(format!(
+            "the tokens of the {provider} account could not be read or stored"
+        )),
+    }
+}
+
+/// What asking the accounts of a host to exchange a code came to.
+pub(crate) enum CodeExchange {
+    /// An account exchanged the code and stored its tokens.
+    Exchanged,
+    /// No account of the host has an OAuth application.
+    NoApplication,
+    /// Every account with an OAuth application was refused. Why the last one
+    /// was is kept.
+    Refused(String),
+}
+
+/// Ask every account of a host that has an OAuth application to exchange
+/// `code`, until one does. The request names no account, and a code is bound
+/// to the application that issued it, so the others refuse it.
+pub(crate) async fn exchange_code(
+    db: &sea_orm::DatabaseConnection,
+    host: TokenHost,
+    code: &str,
+    redirect_uri: &str,
+) -> Result<CodeExchange, ApiError> {
+    let accounts = git_token::oauth_accounts(db, host).await.map_err(token_error)?;
+    let mut refused = String::new();
+    for account_id in &accounts {
+        match git_token::exchange_code(db, host, account_id, code, redirect_uri).await {
+            Ok(()) => return Ok(CodeExchange::Exchanged),
+            Err(ExchangeError::Refused(reason)) => {
+                warn!(host = host.name(), %reason, "OAuth code was not exchanged");
+                refused = reason.to_string();
+            }
+            Err(ExchangeError::Token(error)) => {
+                warn!(host = host.name(), error = %error, "the OAuth tokens could not be stored");
+            }
+        }
+    }
+    if accounts.is_empty() {
+        return Ok(CodeExchange::NoApplication);
+    }
+    Ok(CodeExchange::Refused(refused))
 }
 
 /// List git providers by organization ID.
@@ -339,6 +420,15 @@ pub struct GitProviderTestResponse {
     /// The scope the host asked for. Only a `missing_scope` answer has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_scope: Option<String>,
+    /// Why the provider is marked broken, when it is: its GitLab or Gitea
+    /// account has a token that expired and its host gave no new one
+    /// (P10.S03). It holds no credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub broken: Option<String>,
+    /// What should be changed about the provider though the test did not
+    /// fail on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 impl GitProviderTestResponse {
@@ -351,6 +441,21 @@ impl GitProviderTestResponse {
             message: String::new(),
             repositories_count: None,
             missing_scope: None,
+            broken: provider.broken_reason.clone(),
+            warning: None,
+        }
+    }
+
+    /// The access token expired and the host gave no new one (P10.S03).
+    pub(crate) fn broken(provider: &GitProviderModel, host: &str, reason: &str) -> Self {
+        Self {
+            status: "broken".to_owned(),
+            message: format!(
+                "The access token expired and {host} gave no new one: {reason}. Authorize the \
+                 provider with {host} again."
+            ),
+            broken: Some(reason.to_owned()),
+            ..Self::of(provider)
         }
     }
 
@@ -865,6 +970,8 @@ mod tests {
             user_id: "user-xyz".into(),
             shared_with_organization: true,
             created_at: "2025-06-15T10:00:00Z".into(),
+            broken_reason: None,
+            broken_at: None,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["id"], "gp-123");
@@ -886,6 +993,8 @@ mod tests {
             user_id: "user-1".into(),
             shared_with_organization: false,
             created_at: "2025-01-01T00:00:00Z".into(),
+            broken_reason: None,
+            broken_at: None,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["shared_with_organization"], false);

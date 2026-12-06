@@ -5,6 +5,8 @@ use tracing::instrument;
 
 use crate::connection::ConnectionFailure;
 use crate::error::{ProviderError, reqwest_to_provider_error};
+use crate::gitlab::{http, token_answer};
+use crate::token_refresh::{OAuthToken, RefreshError, percent_encode};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
 use std::fmt::Write as _;
 
@@ -356,6 +358,92 @@ impl GiteaClient {
         Ok(())
     }
 
+    /// The page a member is sent to, to let Oxploy read their Gitea: the
+    /// authorization code grant of Gitea. `state` is what Gitea gives back
+    /// with the code, and is left out when empty.
+    #[must_use]
+    pub fn authorize_url(
+        base_url: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        state: &str,
+    ) -> String {
+        let base = base_url.trim_end_matches('/');
+        let mut url = format!(
+            "{base}/login/oauth/authorize?client_id={}&redirect_uri={}&response_type=code",
+            percent_encode(client_id),
+            percent_encode(redirect_uri),
+        );
+        if !state.is_empty() {
+            let _ = write!(url, "&state={}", percent_encode(state));
+        }
+        url
+    }
+
+    /// Exchange the code Gitea gave a member for an access token and a
+    /// refresh token: `POST {base_url}/login/oauth/access_token` with
+    /// `grant_type=authorization_code`. Gitea answers JSON only to a request
+    /// that asks for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RefreshError`] when Gitea refuses the code, cannot be
+    /// reached, or answers anything but a token.
+    #[instrument(skip_all, fields(provider = PROVIDER))]
+    pub async fn exchange_code(
+        base_url: &str,
+        client_id: &str,
+        client_secret: &str,
+        code: &str,
+        redirect_uri: &str,
+    ) -> Result<OAuthToken, RefreshError> {
+        let url = format!("{}/login/oauth/access_token", base_url.trim_end_matches('/'));
+        let answer = http()
+            .post(&url)
+            .header("Accept", "application/json")
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("client_id", client_id),
+                ("client_secret", client_secret),
+            ])
+            .send()
+            .await;
+        token_answer(PROVIDER, answer, &[client_secret, code]).await
+    }
+
+    /// Ask Gitea for a new access token with a refresh token: `POST
+    /// {base_url}/login/oauth/access_token` with `grant_type=refresh_token`.
+    /// Gitea takes the refresh token with the request: the answer carries the
+    /// next one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RefreshError`] when Gitea refuses the refresh token,
+    /// cannot be reached, or answers anything but a token.
+    #[instrument(skip_all, fields(provider = PROVIDER))]
+    pub async fn refresh_access_token(
+        base_url: &str,
+        client_id: &str,
+        client_secret: &str,
+        refresh_token: &str,
+    ) -> Result<OAuthToken, RefreshError> {
+        let url = format!("{}/login/oauth/access_token", base_url.trim_end_matches('/'));
+        let answer = http()
+            .post(&url)
+            .header("Accept", "application/json")
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+                ("client_id", client_id),
+                ("client_secret", client_secret),
+            ])
+            .send()
+            .await;
+        token_answer(PROVIDER, answer, &[client_secret, refresh_token]).await
+    }
+
     /// Parse an incoming Gitea webhook payload.
     pub fn parse_webhook_payload(
         headers: &reqwest::header::HeaderMap,
@@ -441,7 +529,6 @@ fn check_status(provider: &str, resp: &reqwest::Response) -> Result<(), Provider
     }
     Ok(())
 }
-
 fn classify_status(provider: &str, status: u16, body: &str, resource: &str) -> ProviderError {
     match status {
         401 | 403 => ProviderError::Auth { provider: provider.to_owned(), reason: body.to_owned() },

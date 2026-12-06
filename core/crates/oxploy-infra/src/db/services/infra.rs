@@ -453,6 +453,8 @@ pub async fn create_git_provider(
         organization_id: Set(organization_id),
         user_id: Set(user_id),
         shared_with_organization: Set(false),
+        broken_reason: Set(None),
+        broken_at: Set(None),
     };
     model.insert(db).await
 }

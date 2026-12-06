@@ -12,11 +12,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
-use crate::routers::git_provider::{self, GitProviderTestResponse};
+use crate::routers::git_provider::{self, CodeExchange, GitProviderTestResponse};
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
-use tracing::instrument;
+use oxploy_jobs::git_token::{self, TokenHost};
+use oxploy_providers::token_refresh::TokenError;
+use tracing::{instrument, warn};
 
 // ---------------------------------------------------------------------------
 // Query / body types
@@ -159,10 +161,20 @@ pub async fn list_repositories(
             _ => continue,
         };
 
-        let token = match &gitlab_config.access_token {
-            Some(t) => t.clone(),
-            None => continue,
-        };
+        // Refreshed first when it is expired or close to be (P10.S03). An
+        // account that was never authorized is skipped, as one without a
+        // token was.
+        let token =
+            match git_token::access_token(&state.db, TokenHost::Gitlab, &gitlab_config.gitlab_id)
+                .await
+            {
+                Ok(token) => token,
+                Err(TokenError::NotConfigured { .. }) => continue,
+                Err(e) => {
+                    warn!(provider = %prov.name, error = %e, "GitLab token could not be refreshed");
+                    continue;
+                }
+            };
 
         let client = oxploy_providers::gitlab::GitLabClient::new(&gitlab_config.gitlab_url, &token);
         let search = params.search.as_deref();
@@ -232,9 +244,8 @@ pub async fn list_branches(
             ApiError::NotFound("GitLab OAuth config not found for this provider".into())
         })?;
 
-    let token = gitlab_config
-        .access_token
-        .ok_or_else(|| ApiError::BadRequest("GitLab provider has no access token".into()))?;
+    let token =
+        git_provider::usable_token(&state.db, TokenHost::Gitlab, &gitlab_config.gitlab_id).await?;
 
     let client = oxploy_providers::gitlab::GitLabClient::new(&gitlab_config.gitlab_url, &token);
 
@@ -260,10 +271,13 @@ pub async fn list_branches(
     }
 }
 
-/// Exchange an OAuth authorization code for a GitLab access token.
+/// Exchange an OAuth authorization code for GitLab access and refresh tokens.
 ///
-/// GitLab's OAuth flow uses the standard authorization code grant:
-/// `POST https://gitlab.com/oauth/token` with `grant_type=authorization_code`.
+/// The code is the one GitLab gave at `redirect_uri`. The request names no
+/// account, so every GitLab account with an OAuth application is asked in
+/// turn until one exchanges it: a code is bound to the application that
+/// issued it. Its tokens are stored with their expiry, and the broken mark
+/// comes off its provider.
 #[instrument(skip_all)]
 pub async fn get_access_token(
     auth: AuthUser,
@@ -272,95 +286,29 @@ pub async fn get_access_token(
 ) -> Result<Json<GitlabTokenResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
 
-    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-    let gitlab_providers: Vec<_> = providers
-        .into_iter()
-        .filter(|p| {
-            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitlab)
-        })
-        .collect();
-
-    if gitlab_providers.is_empty() {
-        return Err(ApiError::NotFound("No GitLab providers configured".to_owned()));
-    }
-
-    // Try to find a GitLab config with OAuth credentials to complete the token exchange.
-    for prov in &gitlab_providers {
-        if let Some(config) = oxploy_infra::db::entities::gitlab::Entity::find()
-            .filter(
-                oxploy_infra::db::entities::gitlab::Column::GitProviderId.eq(&prov.git_provider_id),
-            )
-            .one(&state.db)
-            .await?
-        {
-            let client_id = match &config.application_id {
-                Some(id) => id.clone(),
-                None => continue,
-            };
-            let client_secret = match &config.secret {
-                Some(s) => s.clone(),
-                None => continue,
-            };
-
-            // Exchange the authorization code for an access token via HTTP.
-            let token_url = format!("{}/oauth/token", config.gitlab_url.trim_end_matches('/'));
-            let client = reqwest::Client::new();
-            let resp = client
-                .post(&token_url)
-                .form(&[
-                    ("grant_type", "authorization_code"),
-                    ("code", &body.code),
-                    ("redirect_uri", &body.redirect_uri),
-                    ("client_id", &client_id),
-                    ("client_secret", &client_secret),
-                ])
-                .send()
-                .await;
-
-            match resp {
-                Ok(r) if r.status().is_success() => {
-                    if let Ok(data) = r.json::<serde_json::Value>().await {
-                        // Update the GitLab config with the new tokens.
-                        let mut active: oxploy_infra::db::entities::gitlab::ActiveModel =
-                            config.into();
-                        if let Some(access) = data.get("access_token").and_then(|v| v.as_str()) {
-                            active.access_token = sea_orm::Set(Some(access.to_string()));
-                        }
-                        if let Some(refresh) = data.get("refresh_token").and_then(|v| v.as_str()) {
-                            active.refresh_token = sea_orm::Set(Some(refresh.to_string()));
-                        }
-                        use sea_orm::ActiveModelTrait;
-                        active.update(&state.db).await.map_err(|e| {
-                            ApiError::Internal(format!("Failed to save GitLab tokens: {e}"))
-                        })?;
-                        return Ok(Json(GitlabTokenResponse {
-                            status: "ok".to_owned(),
-                            message: "GitLab access token obtained and stored".to_owned(),
-                        }));
-                    }
-                }
-                Ok(r) => {
-                    let status = r.status();
-                    let body_text = r.text().await.unwrap_or_default();
-                    tracing::warn!(%status, %body_text, "GitLab token exchange failed");
-                }
-                Err(e) => {
-                    tracing::warn!(%e, "GitLab token exchange request failed");
-                }
-            }
+    let exchanged =
+        git_provider::exchange_code(&state.db, TokenHost::Gitlab, &body.code, &body.redirect_uri)
+            .await?;
+    match exchanged {
+        CodeExchange::Exchanged => Ok(Json(GitlabTokenResponse {
+            status: "ok".to_owned(),
+            message: "GitLab access token obtained and stored".to_owned(),
+        })),
+        CodeExchange::NoApplication => Err(ApiError::NotFound(
+            "No GitLab provider has an OAuth application: store its application id and secret first".to_owned(),
+        )),
+        CodeExchange::Refused(reason) => {
+            Err(ApiError::Upstream(format!("GitLab did not exchange the code: {reason}")))
         }
     }
-
-    Err(ApiError::Internal(
-        "Could not complete GitLab token exchange — no provider with OAuth credentials found"
-            .to_owned(),
-    ))
 }
 
-/// Refresh an expired GitLab access token.
+/// Refresh the GitLab tokens of the account whose stored refresh token is the
+/// one sent (P10.S03).
 ///
-/// Uses GitLab's refresh token grant:
-/// `POST https://gitlab.com/oauth/token` with `grant_type=refresh_token`.
+/// The refresh waits for one already on its way, so a refresh token that is
+/// good for one use is not spent twice. When GitLab gives no new token the
+/// provider is marked broken and the members are told once.
 #[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
@@ -369,84 +317,24 @@ pub async fn refresh_token(
 ) -> Result<Json<GitlabTokenResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
 
-    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-    let gitlab_providers: Vec<_> = providers
-        .into_iter()
-        .filter(|p| {
-            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitlab)
-        })
-        .collect();
-
-    if gitlab_providers.is_empty() {
-        return Err(ApiError::NotFound("No GitLab providers configured".to_owned()));
-    }
-
-    for prov in &gitlab_providers {
-        if let Some(config) = oxploy_infra::db::entities::gitlab::Entity::find()
-            .filter(
-                oxploy_infra::db::entities::gitlab::Column::GitProviderId.eq(&prov.git_provider_id),
+    let account_id =
+        git_token::account_of_refresh_token(&state.db, TokenHost::Gitlab, &body.refresh_token)
+            .await
+            .map_err(git_provider::token_error)?
+            .ok_or_else(|| {
+                ApiError::NotFound(
+                "No GitLab provider stores this refresh token: an earlier refresh replaced it, or \
+                 it belongs to none"
+                    .to_owned(),
             )
-            .one(&state.db)
-            .await?
-        {
-            let client_id = match &config.application_id {
-                Some(id) => id.clone(),
-                None => continue,
-            };
-            let client_secret = match &config.secret {
-                Some(s) => s.clone(),
-                None => continue,
-            };
-
-            let token_url = format!("{}/oauth/token", config.gitlab_url.trim_end_matches('/'));
-            let client = reqwest::Client::new();
-            let resp = client
-                .post(&token_url)
-                .form(&[
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", &body.refresh_token),
-                    ("client_id", &client_id),
-                    ("client_secret", &client_secret),
-                ])
-                .send()
-                .await;
-
-            match resp {
-                Ok(r) if r.status().is_success() => {
-                    if let Ok(data) = r.json::<serde_json::Value>().await {
-                        let mut active: oxploy_infra::db::entities::gitlab::ActiveModel =
-                            config.into();
-                        if let Some(access) = data.get("access_token").and_then(|v| v.as_str()) {
-                            active.access_token = sea_orm::Set(Some(access.to_string()));
-                        }
-                        if let Some(refresh) = data.get("refresh_token").and_then(|v| v.as_str()) {
-                            active.refresh_token = sea_orm::Set(Some(refresh.to_string()));
-                        }
-                        use sea_orm::ActiveModelTrait;
-                        active.update(&state.db).await.map_err(|e| {
-                            ApiError::Internal(format!("Failed to save GitLab tokens: {e}"))
-                        })?;
-                        return Ok(Json(GitlabTokenResponse {
-                            status: "ok".to_owned(),
-                            message: "GitLab access token refreshed".to_owned(),
-                        }));
-                    }
-                }
-                Ok(r) => {
-                    let status = r.status();
-                    let body_text = r.text().await.unwrap_or_default();
-                    tracing::warn!(%status, %body_text, "GitLab token refresh failed");
-                }
-                Err(e) => {
-                    tracing::warn!(%e, "GitLab token refresh request failed");
-                }
-            }
-        }
+            })?;
+    match git_token::refresh_now(&state.db, TokenHost::Gitlab, &account_id).await {
+        Ok(()) => Ok(Json(GitlabTokenResponse {
+            status: "ok".to_owned(),
+            message: "GitLab access token refreshed".to_owned(),
+        })),
+        Err(error) => Err(git_provider::token_error(error)),
     }
-
-    Err(ApiError::Internal(
-        "Could not refresh GitLab token — no provider with OAuth credentials found".to_owned(),
-    ))
 }
 
 /// Test a GitLab provider (GIT-005).
@@ -470,13 +358,23 @@ pub(crate) async fn test_connection(
             "The provider has no GitLab account",
         ));
     };
-    let Some(token) = config.access_token.as_deref().filter(|t| !t.is_empty()) else {
-        return Ok(GitProviderTestResponse::not_configured(
-            provider,
-            "The provider's GitLab account has no access token: authorize it with GitLab first",
-        ));
+    // The token is refreshed first when it is expired or close to be, and a
+    // host that gives no new one is the result of the test (P10.S03).
+    let token = match git_token::access_token(&state.db, TokenHost::Gitlab, &config.gitlab_id).await
+    {
+        Ok(token) => token,
+        Err(TokenError::NotConfigured { .. }) => {
+            return Ok(GitProviderTestResponse::not_configured(
+                provider,
+                "The provider's GitLab account has no access token: authorize it with GitLab first",
+            ));
+        }
+        Err(TokenError::Refresh { source, .. }) => {
+            return Ok(GitProviderTestResponse::broken(provider, "GitLab", &source.to_string()));
+        }
+        Err(error) => return Err(git_provider::token_error(error)),
     };
-    let client = oxploy_providers::gitlab::GitLabClient::new(&config.gitlab_url, token);
+    let client = oxploy_providers::gitlab::GitLabClient::new(&config.gitlab_url, &token);
     Ok(match client.check_connection().await {
         Ok(count) => GitProviderTestResponse::success(provider, count),
         Err(failure) => GitProviderTestResponse::refused(provider, &failure),

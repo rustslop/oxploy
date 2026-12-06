@@ -272,10 +272,8 @@ pub async fn list_branches(
     }
 }
 
-/// Exchange an OAuth authorization code for a Bitbucket access token.
-///
-/// Bitbucket Cloud uses OAuth 2.0 authorization code grant:
-/// `POST https://bitbucket.org/site/oauth2/access_token`.
+/// Not built: Bitbucket Cloud accounts here authenticate with an API token or
+/// an app password, and no OAuth code is exchanged (P10.S03, GIT-012).
 #[instrument(skip_all)]
 pub async fn get_access_token(
     auth: AuthUser,
@@ -284,18 +282,15 @@ pub async fn get_access_token(
 ) -> Result<Json<BitbucketTokenResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
 
-    // Bitbucket integration uses app password authentication, not OAuth.
-    // The bitbucket entity stores username + app_password/api_token, not OAuth credentials.
-    Ok(Json(BitbucketTokenResponse {
-        status: "not_applicable".to_owned(),
-        message: "Bitbucket integration uses app password authentication, not OAuth. Configure your Bitbucket provider with a username and app password instead.".to_owned(),
-    }))
+    Err(ApiError::NotImplemented(
+        "Bitbucket providers are not authorized with an OAuth code: store an API token, or a \
+         username with an app password, on the provider instead"
+            .to_owned(),
+    ))
 }
 
-/// Refresh an expired Bitbucket access token.
-///
-/// Uses Bitbucket's refresh token grant:
-/// `POST https://bitbucket.org/site/oauth2/access_token` with `grant_type=refresh_token`.
+/// Not built: Bitbucket Cloud API tokens and app passwords do not expire, so
+/// there is no refresh (P10.S03, GIT-012).
 #[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
@@ -304,11 +299,11 @@ pub async fn refresh_token(
 ) -> Result<Json<BitbucketTokenResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
 
-    // Bitbucket uses app password auth — no OAuth tokens to refresh.
-    Ok(Json(BitbucketTokenResponse {
-        status: "not_applicable".to_owned(),
-        message: "Bitbucket integration uses app password authentication. App passwords do not expire — reconfigure with a new app password if needed.".to_owned(),
-    }))
+    Err(ApiError::NotImplemented(
+        "Bitbucket API tokens and app passwords do not expire and are not refreshed: store a new \
+         one on the provider when the old one stops working"
+            .to_owned(),
+    ))
 }
 
 /// Test a Bitbucket provider (GIT-005).
@@ -348,10 +343,17 @@ pub(crate) async fn test_connection(
             }
         }
     };
-    Ok(match client.check_connection().await {
+    let app_password = client.uses_app_password();
+    let mut response = match client.check_connection().await {
         Ok(count) => GitProviderTestResponse::success(provider, count),
         Err(failure) => GitProviderTestResponse::refused(provider, &failure),
-    })
+    };
+    // An app password still works; Bitbucket Cloud is replacing them with
+    // API tokens (P10.S03, GIT-012).
+    if app_password {
+        response.warning = Some(oxploy_providers::APP_PASSWORD_DEPRECATION.to_owned());
+    }
+    Ok(response)
 }
 
 /// Handle incoming Bitbucket webhooks.

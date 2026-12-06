@@ -13,6 +13,17 @@ use std::fmt::Write as _;
 const PROVIDER: &str = "bitbucket";
 const BITBUCKET_API: &str = "https://api.bitbucket.org/2.0";
 
+/// The user a repository is cloned with an API token as, in place of the
+/// Bitbucket username: `https://x-bitbucket-api-token-auth:{token}@...`
+/// (Bitbucket Cloud, "Using API tokens").
+pub const CLONE_TOKEN_USER: &str = "x-bitbucket-api-token-auth";
+
+/// What is said of a provider that still authenticates with an app password.
+/// Bitbucket Cloud is replacing app passwords with API tokens; the ones that
+/// exist keep working.
+pub const APP_PASSWORD_DEPRECATION: &str = "Bitbucket Cloud app passwords are deprecated \
+ upstream and are being replaced by API tokens. This provider keeps working with its app  password; store an API token for it.";
+
 // ---------------------------------------------------------------------------
 // Data types
 // ---------------------------------------------------------------------------
@@ -97,9 +108,12 @@ impl BitbucketClient {
         }
     }
 
-    /// Create a Bitbucket client authenticated with an API token
-    /// (Bearer) — the replacement for the deprecated app-password flow
-    /// (notifications-git task 9, git-provider.ts:73).
+    /// Create a Bitbucket client authenticated with an API token.
+    ///
+    /// An API token goes as `Authorization: Bearer {token}`, as Bitbucket
+    /// Cloud's "Using API tokens" reads, and needs no Atlassian account
+    /// email. It is the replacement for the deprecated app-password flow
+    /// (notifications-git task 9, git-provider.ts:73, P10.S03).
     pub fn with_api_token(api_token: &str) -> Self {
         let client = reqwest::Client::builder().build().unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -108,6 +122,13 @@ impl BitbucketClient {
             api_token: Some(api_token.to_owned()),
             client,
         }
+    }
+
+    /// Whether the client authenticates with an app password, which
+    /// Bitbucket Cloud is replacing with API tokens.
+    #[must_use]
+    pub fn uses_app_password(&self) -> bool {
+        self.api_token.is_none()
     }
 
     fn auth_header(&self) -> String {

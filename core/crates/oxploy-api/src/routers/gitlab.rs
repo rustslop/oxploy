@@ -319,7 +319,10 @@ pub async fn read_file(
 /// account, so every GitLab account with an OAuth application is asked in
 /// turn until one exchanges it: a code is bound to the application that
 /// issued it. Its tokens are stored with their expiry, and the broken mark
-/// comes off its provider.
+/// comes off its provider. Where GitLab exchanged the code and the tokens
+/// were written to no row, because the account was changed meanwhile
+/// (GIT-045), the answer is `409` saying that they were not stored and why,
+/// and not that GitLab refused the code.
 #[instrument(skip_all)]
 pub async fn get_access_token(
     auth: AuthUser,
@@ -344,6 +347,9 @@ pub async fn get_access_token(
         CodeExchange::NoApplication => Err(ApiError::NotFound(
             "No GitLab provider has an OAuth application: store its application id and secret first".to_owned(),
         )),
+        CodeExchange::NotStored(reason) => Err(ApiError::Conflict(format!(
+            "GitLab exchanged the code, but its tokens were not stored: {reason}"
+        ))),
         CodeExchange::Refused(reason) => {
             Err(ApiError::Upstream(format!("GitLab did not exchange the code: {reason}")))
         }

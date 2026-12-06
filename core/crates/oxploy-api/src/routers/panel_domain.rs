@@ -45,7 +45,7 @@ use oxploy_jobs::proxy_routes::{
     write_panel_routes,
 };
 use oxploy_proxy::ProxyType;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::{instrument, warn};
 
@@ -129,7 +129,7 @@ async fn after(
 /// Make the proxy of the local host route the panel at its addresses again,
 /// after they or the panel's domain changed. The panel's container is joined
 /// to the shared network first, where the proxy reaches it.
-async fn sync_panel_routes(state: &AppState) -> Result<(), ApiError> {
+pub(crate) async fn sync_panel_routes(state: &AppState) -> Result<(), ApiError> {
     let ctx = state
         .resolve_server(None)
         .await
@@ -184,19 +184,11 @@ const fn default_true() -> bool {
     true
 }
 
-/// Move the panel to a domain (DOM-017).
-///
-/// The addresses the panel answered at before stay, so it keeps working
-/// while the new domain does not resolve yet; each goes when an admin removes
-/// it. A zone of a configured DNS provider that covers the new host gets the
-/// record that points it at the server. The certificate type and the uploaded
-/// certificate sent are stored with the domain (DOM-020, DOM-021), and the
-/// panel's routes are written again from them.
-pub(crate) async fn move_panel_domain(
-    state: &AppState,
-    body: MovePanelDomainRequest,
-) -> Result<PanelDomain, ApiError> {
-    let host = normalize_host(&body.host);
+/// The domain the panel is given, as [`move_panel_domain`] and `PATCH
+/// /settings` take it (DOM-017): normalized, or `422` on `host` for anything
+/// but one hostname.
+pub(crate) fn checked_host(raw: &str) -> Result<String, ApiError> {
+    let host = normalize_host(raw);
     let invalid = |reason: String| ApiError::Validation {
         fields: HashMap::from([("host".to_owned(), vec![reason])]),
     };
@@ -210,9 +202,61 @@ pub(crate) async fn move_panel_domain(
         };
         return Err(invalid(format!(
             "'{}' is not a domain: {reason}. Give a hostname such as panel.example.com, without a scheme or a port",
-            body.host.trim()
+            raw.trim()
         )));
     }
+    Ok(host)
+}
+
+/// The addresses the panel answers at once it is given `host`: that one
+/// first, then every address it answered at before, which stays until an
+/// admin removes it (DOM-017).
+pub(crate) fn addresses_with_host(previous: Vec<String>, host: &str) -> Vec<String> {
+    let mut addresses = vec![host.to_owned()];
+    addresses.extend(previous.into_iter().filter(|address| address != host));
+    addresses
+}
+
+/// Refuse, with `422` on `field`, a panel that Caddy would serve over HTTPS
+/// with an uploaded certificate that is not named (DOM-021), which its site
+/// blocks cannot do; `fix` says how a client avoids it.
+pub(crate) async fn require_caddy_certificate(
+    db: &DatabaseConnection,
+    https: bool,
+    certificate_type: CertificateType,
+    certificate_id: Option<&str>,
+    field: &str,
+    fix: &str,
+) -> Result<(), ApiError> {
+    if !https || certificate_type != CertificateType::Custom || certificate_id.is_some() {
+        return Ok(());
+    }
+    if proxy_type_for_server(db, None).await != ProxyType::Caddy {
+        return Ok(());
+    }
+    Err(ApiError::Validation {
+        fields: HashMap::from([(
+            field.to_owned(),
+            vec![format!(
+                "caddy serves an uploaded certificate only to a site that names it, and the panel names none: {fix}"
+            )],
+        )]),
+    })
+}
+
+/// Move the panel to a domain (DOM-017).
+///
+/// The addresses the panel answered at before stay, so it keeps working
+/// while the new domain does not resolve yet; each goes when an admin removes
+/// it. A zone of a configured DNS provider that covers the new host gets the
+/// record that points it at the server. The certificate type and the uploaded
+/// certificate sent are stored with the domain (DOM-020, DOM-021), and the
+/// panel's routes are written again from them.
+pub(crate) async fn move_panel_domain(
+    state: &AppState,
+    body: MovePanelDomainRequest,
+) -> Result<PanelDomain, ApiError> {
+    let host = checked_host(&body.host)?;
     let named_type = match &body.certificate_type {
         Some(raw) => Some(parse_certificate_type(raw)?),
         None => None,
@@ -241,21 +285,15 @@ pub(crate) async fn move_panel_domain(
     // Caddy serves an uploaded certificate only to a site that names it
     // (PRX-023). The panel served over plain HTTP is served no certificate,
     // so it names none.
-    if certificate_type == CertificateType::Custom
-        && body.https.unwrap_or_else(|| settings.0.as_ref().is_some_and(|s| s.https))
-        && certificate_id.is_none()
-        && proxy_type_for_server(&state.db, None).await == ProxyType::Caddy
-    {
-        return Err(ApiError::Validation {
-            fields: HashMap::from([(
-                "certificate_id".to_owned(),
-                vec![
-                    "caddy serves an uploaded certificate only to a site that names it, and the panel names none: name one with certificate_id, or use letsencrypt or none"
-                        .to_owned(),
-                ],
-            )]),
-        });
-    }
+    require_caddy_certificate(
+        &state.db,
+        body.https.unwrap_or_else(|| settings.0.as_ref().is_some_and(|s| s.https)),
+        certificate_type,
+        certificate_id.as_deref(),
+        "certificate_id",
+        "name one with certificate_id, or use letsencrypt or none",
+    )
+    .await?;
     let previous = addresses_of(&settings);
     let creating = settings.0.is_none();
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = match settings.0
@@ -266,8 +304,7 @@ pub(crate) async fn move_panel_domain(
             ..Default::default()
         },
     };
-    let mut addresses = vec![host.clone()];
-    addresses.extend(previous.into_iter().filter(|a| *a != host));
+    let addresses = addresses_with_host(previous, &host);
     active.host = Set(Some(host.clone()));
     if let Some(https) = body.https {
         active.https = Set(https);
@@ -297,7 +334,7 @@ pub(crate) async fn move_panel_domain(
 
 /// Why a request failed, as the error says it to the client. `ApiError` has
 /// no `Display`: its details are in its variants.
-fn reason(error: &ApiError) -> String {
+pub(crate) fn reason(error: &ApiError) -> String {
     match error {
         ApiError::Internal(detail)
         | ApiError::BadRequest(detail)

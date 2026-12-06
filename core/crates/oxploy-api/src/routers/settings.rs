@@ -39,6 +39,10 @@ pub struct SettingsResponse {
     pub max_upload_size_mb: i32,
     /// Number of rollback snapshots retained per application (APP-008).
     pub rollback_retention_count: i32,
+    /// Why the proxy does not route the panel as these settings have it, when
+    /// its routes could not be written again. Left out when they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Request body for updating platform settings.
@@ -55,7 +59,7 @@ pub struct UpdateSettingsRequest {
     pub traefik_dashboard: Option<bool>,
     #[garde(skip)]
     pub server_ip: Option<String>,
-    #[garde(url)]
+    #[garde(skip)]
     pub host: Option<String>,
     #[garde(skip)]
     pub https: Option<bool>,
@@ -111,6 +115,7 @@ pub async fn get_settings(
             max_restart_count: m.max_restart_count,
             max_upload_size_mb: m.max_upload_size_mb,
             rollback_retention_count: m.rollback_retention_count,
+            error: None,
         })),
         None => Ok(Json(SettingsResponse {
             server_ip: None,
@@ -124,6 +129,7 @@ pub async fn get_settings(
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
+            error: None,
         })),
     }
 }
@@ -208,12 +214,30 @@ pub async fn update_settings(
         });
     }
 
+    let panel_host = match body.host.as_deref() {
+        Some(raw) => Some(super::panel_domain::checked_host(raw)?),
+        None => None,
+    };
+    let panel_changed = panel_host.is_some() || body.https.is_some();
+
     // Upsert: a fresh instance has no settings row yet, but an admin must be
     // able to save settings without waiting for another flow to create it
     // (same singleton handling as toggle_dashboard).
     let existing =
         oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
     let creating = existing.is_none();
+    let serving = oxploy_jobs::proxy_routes::panel_serving_of(existing.as_ref());
+    if panel_changed {
+        super::panel_domain::require_caddy_certificate(
+            &state.db,
+            body.https.unwrap_or(serving.https),
+            serving.certificate_type,
+            serving.certificate_id.as_deref(),
+            "https",
+            "name one with certificate_id in POST /settings/panel-domain, or serve the panel over plain HTTP (https false)",
+        )
+        .await?;
+    }
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = match existing {
         Some(model) => model.into(),
         None => oxploy_infra::db::entities::web_server_settings::ActiveModel {
@@ -224,8 +248,11 @@ pub async fn update_settings(
     if let Some(server_ip) = body.server_ip {
         active.server_ip = Set(Some(server_ip));
     }
-    if let Some(host) = body.host {
-        active.host = Set(Some(host));
+    if let Some(host) = panel_host {
+        active.host = Set(Some(host.clone()));
+        active.panel_domains = Set(Some(serde_json::json!(
+            super::panel_domain::addresses_with_host(serving.addresses, &host)
+        )));
     }
     if let Some(https) = body.https {
         active.https = Set(https);
@@ -275,6 +302,15 @@ pub async fn update_settings(
         notify_scheduler_refresh(&state).await;
     }
 
+    let error = if panel_changed {
+        super::panel_domain::sync_panel_routes(&state)
+            .await
+            .err()
+            .map(|e| super::panel_domain::reason(&e))
+    } else {
+        None
+    };
+
     Ok(Json(SettingsResponse {
         server_ip: updated.server_ip,
         host: updated.host,
@@ -287,6 +323,7 @@ pub async fn update_settings(
         max_restart_count: updated.max_restart_count,
         max_upload_size_mb: updated.max_upload_size_mb,
         rollback_retention_count: updated.rollback_retention_count,
+        error,
     }))
 }
 
@@ -2125,6 +2162,7 @@ mod tests {
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
+            error: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["server_ip"], "192.168.1.1");
@@ -2149,6 +2187,7 @@ mod tests {
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
+            error: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert!(json["server_ip"].is_null());
@@ -2158,10 +2197,10 @@ mod tests {
 
     #[test]
     fn test_update_settings_request_deserialize() {
-        let json = r#"{"server_ip":"10.0.0.1","host":"https://oxploy.test","https":true}"#;
+        let json = r#"{"server_ip":"10.0.0.1","host":"oxploy.test","https":true}"#;
         let req: UpdateSettingsRequest = serde_json::from_str(json).unwrap();
         assert_eq!(req.server_ip, Some("10.0.0.1".to_string()));
-        assert_eq!(req.host, Some("https://oxploy.test".to_string()));
+        assert_eq!(req.host, Some("oxploy.test".to_string()));
         assert_eq!(req.https, Some(true));
         assert!(req.lets_encrypt_email.is_none());
     }

@@ -269,7 +269,15 @@ pub async fn get_git_provider(
     Ok(Json(GitProviderResponse::from(provider)))
 }
 
-/// Delete a git provider by ID.
+/// Delete a git provider by ID, with the account it holds (GIT-028).
+///
+/// `DELETE /git-providers/{id}`. The account of the provider, with whichever
+/// of the four hosts, goes with it in the same transaction, so no credential
+/// of it outlives the provider: the webhook secret of its GitHub App verifies
+/// no webhook from then on. The applications and composes that name the
+/// account keep naming it and clone without its credentials, as
+/// `DELETE /{host}/{id}/account` leaves them. A provider of another
+/// organization answers `404`, as one that does not, as for its `PATCH`.
 #[instrument(skip_all)]
 pub async fn delete_git_provider(
     auth: AuthUser,
@@ -277,10 +285,19 @@ pub async fn delete_git_provider(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::GitProvider)?;
-    let res = oxploy_infra::db::services::infra::delete_git_provider(&state.db, &id).await?;
-    if res.rows_affected == 0 {
+    load_provider(&state.db, &auth, &id).await?;
+    use sea_orm::TransactionTrait;
+    let tx = state.db.begin().await?;
+    let deleted = oxploy_infra::db::services::infra::delete_git_provider(&tx, &id).await?;
+    tx.commit().await?;
+    let Some(deleted) = deleted else {
         return Err(ApiError::NotFound(format!("git provider {id} not found")));
-    }
+    };
+    tracing::info!(
+        provider = %id,
+        accounts = deleted.accounts,
+        "a git provider was deleted with the accounts it held"
+    );
     Ok(Json(serde_json::json!({"ok": true})))
 }
 

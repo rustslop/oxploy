@@ -15,10 +15,10 @@ use crate::db::entities::enums::{
     ShellType, SqldNode,
 };
 use crate::db::entities::{
-    ai, backup, certificate, custom_notification, deployment, destination, discord, domain,
-    email_notification, engine_database, git_provider, gotify, lark, libsql, mariadb, mattermost,
-    mongo, mount, mysql, notification, ntfy, organization, patch, port, postgres,
-    preview_deployment, project_tag, pushover, redirect, redis, registry, resend,
+    ai, backup, bitbucket, certificate, custom_notification, deployment, destination, discord,
+    domain, email_notification, engine_database, git_provider, gitea, github, gitlab, gotify, lark,
+    libsql, mariadb, mattermost, mongo, mount, mysql, notification, ntfy, organization, patch,
+    port, postgres, preview_deployment, project_tag, pushover, redirect, redis, registry, resend,
     resource_transfer, rollback, schedule, security, slack, ssh_key, tag, teams, telegram,
     volume_backup, web_server_settings,
 };
@@ -486,9 +486,49 @@ pub async fn find_all_git_providers(
     git_provider::Entity::find().all(db).await
 }
 
+/// What deleting a git provider took away with it (GIT-028).
+#[derive(Debug)]
+pub struct GitProviderDeletion {
+    /// How many accounts went with the provider: one for each host it held
+    /// one with.
+    pub accounts: u64,
+}
+
+/// Delete a git provider with every account that names it (GIT-028).
+///
+/// Run it in a transaction the caller commits. The provider's row is locked
+/// first, as the account routes lock it to make an account: a request that
+/// makes an account through them at the same time is held apart from this
+/// one, so either its account is finished first and goes with the provider,
+/// or it finds no provider. Without the lock the account could be stored
+/// between the two deletes and outlive the provider.
+///
+/// The four account tables have no foreign key to `git_provider`, and the kind
+/// of a provider can be changed under its account, so every account naming the
+/// provider goes, whatever its host. The applications and composes that name
+/// an account keep naming it. `None` when there is no such provider.
 #[instrument(skip(db), fields(provider_id = %id))]
-pub async fn delete_git_provider(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
-    git_provider::Entity::delete_by_id(id).exec(db).await
+pub async fn delete_git_provider<C: ConnectionTrait>(
+    db: &C,
+    id: &str,
+) -> Result<Option<GitProviderDeletion>, DbErr> {
+    if git_provider::Entity::find_by_id(id).lock_exclusive().one(db).await?.is_none() {
+        return Ok(None);
+    }
+    let mut accounts = 0;
+    for gone in [
+        github::Entity::delete_many().filter(github::Column::GitProviderId.eq(id)).exec(db).await?,
+        gitlab::Entity::delete_many().filter(gitlab::Column::GitProviderId.eq(id)).exec(db).await?,
+        gitea::Entity::delete_many().filter(gitea::Column::GitProviderId.eq(id)).exec(db).await?,
+        bitbucket::Entity::delete_many()
+            .filter(bitbucket::Column::GitProviderId.eq(id))
+            .exec(db)
+            .await?,
+    ] {
+        accounts += gone.rows_affected;
+    }
+    git_provider::Entity::delete_by_id(id).exec(db).await?;
+    Ok(Some(GitProviderDeletion { accounts }))
 }
 
 // ===========================================================================

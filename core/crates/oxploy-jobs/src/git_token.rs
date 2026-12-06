@@ -9,6 +9,13 @@
 //! broken ([`TokenAccount::mark_broken`]) and the members are told through
 //! the `app_build_error` channels, once per break: a provider that stays
 //! broken fails the builds that clone from it, and needs no second telling.
+//!
+//! The secret of the account's OAuth application is stored encrypted by the
+//! account routes (P10.S06), and read back here with the data key each
+//! function is given: the one the API keeps in its state, or, where none is
+//! given, the one the process runs with (`OXPLOY_DATA_KEY`), as a worker
+//! does. A secret stored before those routes, in the clear, reads back as it
+//! is.
 
 use oxploy_infra::db::entities::{git_provider, gitea, gitlab};
 use oxploy_notifications::{NotificationEvent, NotificationMessage, Severity};
@@ -17,6 +24,10 @@ use oxploy_providers::token_refresh::{
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use tracing::{instrument, warn};
+
+/// The data key the secret of an account's OAuth application is read back
+/// with ([`data_key`](crate::secrets)).
+pub type SecretKey<'a> = Option<&'a [u8]>;
 
 /// Which host an account is with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +56,11 @@ impl TokenHost {
             Self::Gitea => 300,
         }
     }
+}
+
+/// What a column holds, when it holds something.
+fn stored(value: &Option<String>) -> Option<&str> {
+    value.as_deref().filter(|value| !value.is_empty())
 }
 
 /// A row of `gitlab` or of `gitea`.
@@ -107,13 +123,34 @@ impl Row {
         internal.as_deref().filter(|url| !url.is_empty()).unwrap_or(public)
     }
 
-    /// The id and the secret of the OAuth application the tokens are bound to.
-    fn application(&self) -> Option<(&str, &str)> {
+    /// The id and the secret of the OAuth application the tokens are bound
+    /// to, the secret read back under `key`: the account routes store it
+    /// encrypted (P10.S06), and a value stored before them is in the clear.
+    /// `None` when the account stores no whole application.
+    fn application(&self, key: SecretKey<'_>) -> Result<Option<(&str, String)>, RefreshError> {
         let (id, secret) = match self {
             Self::Gitlab(row) => (&row.application_id, &row.secret),
             Self::Gitea(row) => (&row.client_id, &row.client_secret),
         };
-        Some((id.as_deref()?, secret.as_deref()?))
+        let (Some(id), Some(secret)) = (stored(id), stored(secret)) else {
+            return Ok(None);
+        };
+        let read = key.map_or_else(
+            || crate::secrets::decrypt_stored(secret),
+            |key| crate::secrets::decrypt_stored_with(key, secret),
+        );
+        let secret = read.map_err(|error| RefreshError::SecretUnreadable {
+            host: self.host().name().to_owned(),
+            detail: error.to_string(),
+        })?;
+        Ok(Some((id, secret)))
+    }
+
+    fn host(&self) -> TokenHost {
+        match self {
+            Self::Gitlab(_) => TokenHost::Gitlab,
+            Self::Gitea(_) => TokenHost::Gitea,
+        }
     }
 
     async fn ask(
@@ -190,6 +227,7 @@ impl Row {
 /// The account a row names, for [`usable_token`].
 struct StoredAccount<'a> {
     db: &'a DatabaseConnection,
+    key: SecretKey<'a>,
     host: TokenHost,
     account_id: String,
 }
@@ -222,14 +260,14 @@ impl TokenAccount for StoredAccount<'_> {
     async fn refresh(&self, state: &TokenState) -> Result<OAuthToken, RefreshError> {
         let no_application = || RefreshError::NoApplication { host: self.host.name().to_owned() };
         let row = self.row().await.map_err(|_| no_application())?;
-        let Some((application_id, secret)) = row.application() else {
+        let Some((application_id, secret)) = row.application(self.key)? else {
             return Err(no_application());
         };
         let refresh_token = state.refresh_token.as_deref().filter(|t| !t.is_empty());
         let Some(refresh_token) = refresh_token else {
             return Err(RefreshError::NoRefreshToken);
         };
-        row.ask(application_id, secret, refresh_token).await
+        row.ask(application_id, &secret, refresh_token).await
     }
 
     async fn store(&self, token: &OAuthToken, expires_at: Option<i64>) -> Result<(), TokenError> {
@@ -335,11 +373,12 @@ async fn provider_name(db: &DatabaseConnection, host: TokenHost, account_id: &st
 /// failure that comes back is the one that marked the provider broken.
 async fn use_token(
     db: &DatabaseConnection,
+    key: SecretKey<'_>,
     host: TokenHost,
     account_id: &str,
     force: bool,
 ) -> Result<String, TokenError> {
-    let account = StoredAccount { db, host, account_id: account_id.to_owned() };
+    let account = StoredAccount { db, key, host, account_id: account_id.to_owned() };
     let result = usable_token(&account, force).await;
     if let Err(TokenError::Refresh { newly_broken: true, source, provider }) = &result {
         warn!(host = provider, account = account_id, reason = %source, "git provider marked broken");
@@ -363,6 +402,9 @@ async fn use_token(
 /// the host gives none the provider is marked broken and the members are told
 /// once.
 ///
+/// `key` is the data key the secret of the account's OAuth application is
+/// read back with; [`None`] reads it with the one the process runs with.
+///
 /// # Errors
 ///
 /// [`TokenError::NotConfigured`] when the account holds no token at all,
@@ -371,10 +413,11 @@ async fn use_token(
 #[instrument(skip_all, fields(host = host.name()))]
 pub async fn access_token(
     db: &DatabaseConnection,
+    key: SecretKey<'_>,
     host: TokenHost,
     account_id: &str,
 ) -> Result<String, TokenError> {
-    use_token(db, host, account_id, false).await
+    use_token(db, key, host, account_id, false).await
 }
 
 /// Ask the host for new tokens for the account `account_id` now: the
@@ -382,7 +425,7 @@ pub async fn access_token(
 ///
 /// The tokens are renewed whatever the expiry of the one stored. The refresh
 /// waits for one already on its way, and marks the provider broken and tells
-/// the members when the host gives none.
+/// the members when the host gives none. `key` is as for [`access_token`].
 ///
 /// # Errors
 ///
@@ -390,23 +433,29 @@ pub async fn access_token(
 #[instrument(skip_all, fields(host = host.name()))]
 pub async fn refresh_now(
     db: &DatabaseConnection,
+    key: SecretKey<'_>,
     host: TokenHost,
     account_id: &str,
 ) -> Result<(), TokenError> {
-    use_token(db, host, account_id, true).await.map(|_| ())
+    use_token(db, key, host, account_id, true).await.map(|_| ())
 }
 
-/// Exchange `code`, the code a host gave a member, for the tokens of the
-/// account `account_id` and store them.
+/// Exchange a code for the tokens of an account and store them.
+///
+/// `code` is the code a host gave a member, for the account `account_id`.
+/// `key` is the data key the secret of the account's OAuth application is
+/// read back with; [`None`] reads it with the one the process runs with.
 ///
 /// # Errors
 ///
-/// [`ExchangeError::Refused`] when the host refused the code, and
+/// [`ExchangeError::Refused`] when the host refused the code, or the secret
+/// of its OAuth application cannot be read back, and
 /// [`ExchangeError::Token`] when the account has no OAuth application, could
 /// not be read, or the tokens could not be stored.
 #[instrument(skip_all, fields(host = host.name()))]
 pub async fn exchange_code(
     db: &DatabaseConnection,
+    key: SecretKey<'_>,
     host: TokenHost,
     account_id: &str,
     code: &str,
@@ -416,7 +465,7 @@ pub async fn exchange_code(
     let row = Row::find(db, host, account_id)
         .await?
         .ok_or_else(|| TokenError::NotConfigured { provider: host.name() })?;
-    let Some((application_id, secret)) = row.application() else {
+    let Some((application_id, secret)) = row.application(key)? else {
         return Err(TokenError::NotConfigured { provider: host.name() }.into());
     };
     let base = row.token_url_base().to_owned();
@@ -425,7 +474,7 @@ pub async fn exchange_code(
             oxploy_providers::GitLabClient::exchange_code(
                 &base,
                 application_id,
-                secret,
+                &secret,
                 code,
                 redirect_uri,
             )
@@ -435,7 +484,7 @@ pub async fn exchange_code(
             oxploy_providers::GiteaClient::exchange_code(
                 &base,
                 application_id,
-                secret,
+                &secret,
                 code,
                 redirect_uri,
             )

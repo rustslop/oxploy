@@ -1256,7 +1256,12 @@ async fn clone_compose_repository(
 ) -> Result<std::path::PathBuf, ApiError> {
     use oxploy_infra::git::operations as git;
 
-    let spec = super::patch::resolve_compose_clone_spec(&state.db, compose).await?;
+    let spec = super::patch::resolve_compose_clone_spec(
+        &state.db,
+        state.encryption_key.as_deref(),
+        compose,
+    )
+    .await?;
     let dir = std::env::temp_dir().join(format!("oxploy-compose-read-{}", ulid::Ulid::new()));
     let clone_dir = dir.clone();
     let cloned = tokio::task::spawn_blocking(move || {
@@ -2748,7 +2753,12 @@ pub async fn commit(
         .filter(|message| !message.is_empty())
         .unwrap_or_else(|| format!("oxploy: update {path}"));
 
-    let mut spec = super::patch::resolve_compose_clone_spec(&state.db, &compose).await?;
+    let mut spec = super::patch::resolve_compose_clone_spec(
+        &state.db,
+        state.encryption_key.as_deref(),
+        &compose,
+    )
+    .await?;
     // The whole history, so that the push carries every parent the new
     // commit names.
     spec.options.shallow = false;

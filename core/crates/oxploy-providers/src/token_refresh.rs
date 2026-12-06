@@ -110,6 +110,16 @@ pub enum RefreshError {
         /// Which host was to be asked.
         host: String,
     },
+    /// The secret of the account's OAuth application is stored encrypted and
+    /// cannot be read back: the process has no data key, or another one than
+    /// stored it. The detail says which, and holds no credential.
+    #[error("the {host} OAuth application secret of the account cannot be read back: {detail}")]
+    SecretUnreadable {
+        /// Which host was to be asked.
+        host: String,
+        /// Why the secret could not be read.
+        detail: String,
+    },
 }
 
 /// Why an account gave no token to use.

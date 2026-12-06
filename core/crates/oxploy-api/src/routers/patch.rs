@@ -434,6 +434,7 @@ async fn load_ssh_key_content(
 
 async fn resolve_gitlab_auth_and_url(
     db: &sea_orm::DatabaseConnection,
+    key: Option<&Vec<u8>>,
     gitlab_id: Option<&str>,
     owner: Option<&str>,
     repo: Option<&str>,
@@ -459,6 +460,7 @@ async fn resolve_gitlab_auth_and_url(
         Some(ref row) => {
             match crate::routers::git_provider::usable_token(
                 db,
+                key.map(Vec::as_slice),
                 oxploy_jobs::git_token::TokenHost::Gitlab,
                 &row.gitlab_id,
             )
@@ -479,6 +481,7 @@ async fn resolve_gitlab_auth_and_url(
 
 async fn resolve_gitea_auth_and_url(
     db: &sea_orm::DatabaseConnection,
+    key: Option<&Vec<u8>>,
     gitea_id: Option<&str>,
     fallback_base: Option<&str>,
     owner: Option<&str>,
@@ -506,6 +509,7 @@ async fn resolve_gitea_auth_and_url(
         Some(ref row) => {
             match crate::routers::git_provider::usable_token(
                 db,
+                key.map(Vec::as_slice),
                 oxploy_jobs::git_token::TokenHost::Gitea,
                 &row.gitea_id,
             )
@@ -529,6 +533,7 @@ async fn resolve_gitea_auth_and_url(
 
 async fn resolve_bitbucket_auth_and_url(
     db: &sea_orm::DatabaseConnection,
+    key: Option<&Vec<u8>>,
     bitbucket_id: Option<&str>,
     owner: Option<&str>,
     repo: Option<&str>,
@@ -550,11 +555,15 @@ async fn resolve_bitbucket_auth_and_url(
     // An API token clones as `x-bitbucket-api-token-auth`, as Bitbucket Cloud
     // reads it, and is preferred over the app password it is replacing
     // (P10.S03, GIT-012). An app password clones as the Bitbucket username.
-    let (username, password) =
-        match provider.as_ref().and_then(|p| p.api_token.clone()).filter(|t| !t.is_empty()) {
-            Some(token) => (Some(oxploy_providers::CLONE_TOKEN_USER.to_owned()), Some(token)),
-            None => (username, provider.and_then(|p| p.app_password).filter(|t| !t.is_empty())),
-        };
+    // Both are read back under the data key (P10.S06).
+    let credentials = match provider.as_ref() {
+        Some(account) => super::git_provider_account::bitbucket_credentials(key, account)?,
+        None => super::git_provider_account::BitbucketCredentials::default(),
+    };
+    let (username, password) = match credentials.api_token {
+        Some(token) => (Some(oxploy_providers::CLONE_TOKEN_USER.to_owned()), Some(token)),
+        None => (username, credentials.app_password),
+    };
     let auth = GitAuth { ssh_key_path: None, ssh_key_content: None, username, password };
     Ok((format!("https://bitbucket.org/{owner}/{repo}.git"), auth))
 }
@@ -620,6 +629,7 @@ async fn github_app_credentials(
 
 pub(crate) async fn resolve_app_clone_spec(
     db: &sea_orm::DatabaseConnection,
+    key: Option<&Vec<u8>>,
     app: &application::Model,
 ) -> Result<PatchCloneSpec, ApiError> {
     let (repo_url, branch, auth) = match app.source_type {
@@ -670,6 +680,7 @@ pub(crate) async fn resolve_app_clone_spec(
                 .or_else(|| non_empty(app.repository.as_deref()));
             let (url, auth) = resolve_gitlab_auth_and_url(
                 db,
+                key,
                 app.gitlab_id.as_deref(),
                 owner,
                 repo,
@@ -688,6 +699,7 @@ pub(crate) async fn resolve_app_clone_spec(
                 .or_else(|| non_empty(app.repository.as_deref()));
             let (url, auth) = resolve_gitea_auth_and_url(
                 db,
+                key,
                 app.gitea_id.as_deref(),
                 app.custom_git_url.as_deref(),
                 owner,
@@ -708,6 +720,7 @@ pub(crate) async fn resolve_app_clone_spec(
                 .or_else(|| non_empty(app.repository.as_deref()));
             let (url, auth) = resolve_bitbucket_auth_and_url(
                 db,
+                key,
                 app.bitbucket_id.as_deref(),
                 owner,
                 repo,
@@ -741,6 +754,7 @@ pub(crate) async fn resolve_app_clone_spec(
 
 pub(crate) async fn resolve_compose_clone_spec(
     db: &sea_orm::DatabaseConnection,
+    key: Option<&Vec<u8>>,
     comp: &compose::Model,
 ) -> Result<PatchCloneSpec, ApiError> {
     let (repo_url, branch, auth) = match comp.source_type {
@@ -788,9 +802,15 @@ pub(crate) async fn resolve_compose_clone_spec(
                 .or_else(|| non_empty(comp.owner.as_deref()));
             let repo = non_empty(comp.gitlab_repository.as_deref())
                 .or_else(|| non_empty(comp.repository.as_deref()));
-            let (url, auth) =
-                resolve_gitlab_auth_and_url(db, comp.gitlab_id.as_deref(), owner, repo, "compose")
-                    .await?;
+            let (url, auth) = resolve_gitlab_auth_and_url(
+                db,
+                key,
+                comp.gitlab_id.as_deref(),
+                owner,
+                repo,
+                "compose",
+            )
+            .await?;
             let branch = non_empty(comp.gitlab_branch.as_deref())
                 .or_else(|| non_empty(comp.branch.as_deref()))
                 .map(str::to_owned);
@@ -803,6 +823,7 @@ pub(crate) async fn resolve_compose_clone_spec(
                 .or_else(|| non_empty(comp.repository.as_deref()));
             let (url, auth) = resolve_gitea_auth_and_url(
                 db,
+                key,
                 comp.gitea_id.as_deref(),
                 comp.custom_git_url.as_deref(),
                 owner,
@@ -823,6 +844,7 @@ pub(crate) async fn resolve_compose_clone_spec(
                 .or_else(|| non_empty(comp.repository.as_deref()));
             let (url, auth) = resolve_bitbucket_auth_and_url(
                 db,
+                key,
                 comp.bitbucket_id.as_deref(),
                 owner,
                 repo,
@@ -989,8 +1011,12 @@ async fn ensure_repo_for_target(
     target: PatchTarget,
 ) -> Result<Json<EnsureRepoResponse>, ApiError> {
     let spec = match &target {
-        PatchTarget::Application(app) => resolve_app_clone_spec(&state.db, app).await?,
-        PatchTarget::Compose(comp) => resolve_compose_clone_spec(&state.db, comp).await?,
+        PatchTarget::Application(app) => {
+            resolve_app_clone_spec(&state.db, state.encryption_key.as_deref(), app).await?
+        }
+        PatchTarget::Compose(comp) => {
+            resolve_compose_clone_spec(&state.db, state.encryption_key.as_deref(), comp).await?
+        }
     };
     let entity_dir = target.entity_dir(&state.config.data_dir)?;
     let code_dir = target.code_dir(&state.config.data_dir)?;

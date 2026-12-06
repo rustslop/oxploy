@@ -13,7 +13,7 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::GitProviderType;
 use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
-use oxploy_jobs::git_token::{self, ExchangeError, TokenHost};
+use oxploy_jobs::git_token::{self, ExchangeError, SecretKey, TokenHost};
 use oxploy_providers::token_refresh::TokenError;
 use oxploy_providers::{ConnectionFailure, Refusal};
 use serde::{Deserialize, Serialize};
@@ -51,8 +51,16 @@ impl From<GitProviderModel> for GitProviderResponse {
     }
 }
 
+/// The data key of the state, as the token functions of
+/// [`oxploy_jobs::git_token`] take it: the secret of an account's OAuth
+/// application, which the account routes store encrypted (P10.S06), is read
+/// back with it.
+pub(crate) fn data_key(state: &AppState) -> SecretKey<'_> {
+    state.encryption_key.as_deref().map(Vec::as_slice)
+}
+
 /// The access token of a GitLab or Gitea account, refreshed first when it is
-/// expired or close to be (P10.S03).
+/// expired or close to be (P10.S03). `key` is [`data_key`].
 ///
 /// # Errors
 ///
@@ -62,10 +70,11 @@ impl From<GitProviderModel> for GitProviderResponse {
 /// account could not be read or written.
 pub(crate) async fn usable_token(
     db: &sea_orm::DatabaseConnection,
+    key: SecretKey<'_>,
     host: TokenHost,
     account_id: &str,
 ) -> Result<String, ApiError> {
-    git_token::access_token(db, host, account_id).await.map_err(token_error)
+    git_token::access_token(db, key, host, account_id).await.map_err(token_error)
 }
 
 /// How a route answers that an account gave no token.
@@ -100,6 +109,7 @@ pub(crate) enum CodeExchange {
 /// to the application that issued it, so the others refuse it.
 pub(crate) async fn exchange_code(
     db: &sea_orm::DatabaseConnection,
+    key: SecretKey<'_>,
     host: TokenHost,
     code: &str,
     redirect_uri: &str,
@@ -107,7 +117,7 @@ pub(crate) async fn exchange_code(
     let accounts = git_token::oauth_accounts(db, host).await.map_err(token_error)?;
     let mut refused = String::new();
     for account_id in &accounts {
-        match git_token::exchange_code(db, host, account_id, code, redirect_uri).await {
+        match git_token::exchange_code(db, key, host, account_id, code, redirect_uri).await {
             Ok(()) => return Ok(CodeExchange::Exchanged),
             Err(ExchangeError::Refused(reason)) => {
                 warn!(host = host.name(), %reason, "OAuth code was not exchanged");

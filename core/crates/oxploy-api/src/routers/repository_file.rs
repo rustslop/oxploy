@@ -18,7 +18,8 @@ use tracing::{instrument, warn};
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
-use crate::routers::git_provider::{self, usable_token};
+use crate::routers::git_provider::{self, data_key, usable_token};
+use crate::routers::git_provider_account::bitbucket_credentials;
 use crate::routers::github;
 use crate::state::AppState;
 
@@ -258,7 +259,8 @@ async fn through_gitlab(
         .ok_or_else(|| {
             ApiError::NotFound("GitLab OAuth config not found for this provider".into())
         })?;
-    let token = usable_token(&state.db, TokenHost::Gitlab, &config.gitlab_id).await?;
+    let token =
+        usable_token(&state.db, data_key(state), TokenHost::Gitlab, &config.gitlab_id).await?;
     let client = oxploy_providers::GitLabClient::new(&config.gitlab_url, &token);
     let branch = match branch {
         Some(branch) => branch.to_owned(),
@@ -287,7 +289,8 @@ async fn through_gitea(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound("Gitea config not found for this provider".into()))?;
-    let token = usable_token(&state.db, TokenHost::Gitea, &config.gitea_id).await?;
+    let token =
+        usable_token(&state.db, data_key(state), TokenHost::Gitea, &config.gitea_id).await?;
     let client = oxploy_providers::GiteaClient::new(&config.gitea_url, &token);
     let branch = match branch {
         Some(branch) => branch.to_owned(),
@@ -317,20 +320,17 @@ async fn through_bitbucket(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound("Bitbucket config not found for this provider".into()))?;
-    let client = if let Some(token) = config.api_token.as_deref().filter(|t| !t.is_empty()) {
-        oxploy_providers::BitbucketClient::with_api_token(token)
-    } else {
-        let (Some(username), Some(app_password)) =
-            (config.bitbucket_username.as_deref(), config.app_password.as_deref())
-        else {
-            return Err(ApiError::BadRequest(
+    // The API token and the app password are read back under the data key
+    // (P10.S06).
+    let client = bitbucket_credentials(state.encryption_key.as_deref(), &config)?
+        .client()
+        .ok_or_else(|| {
+            ApiError::BadRequest(
                 "the provider's Bitbucket account has neither an API token nor a username with \
                  an app password"
                     .to_owned(),
-            ));
-        };
-        oxploy_providers::BitbucketClient::new(username, app_password)
-    };
+            )
+        })?;
     let slug = format!("{workspace}/{repo}");
     let branch = match branch {
         Some(branch) => branch.to_owned(),

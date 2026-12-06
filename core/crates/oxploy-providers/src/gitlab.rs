@@ -5,6 +5,7 @@ use tracing::instrument;
 
 use crate::connection::ConnectionFailure;
 use crate::error::{ProviderError, reqwest_to_provider_error};
+use crate::file::RepositoryFile;
 use crate::token_refresh::{OAuthToken, RefreshError, percent_encode};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
 use std::fmt::Write as _;
@@ -300,6 +301,52 @@ impl GitLabClient {
                 .unwrap_or_default()
                 .to_owned(),
         })
+    }
+
+    /// Read a file of a project at `reference`, a branch, a tag or a commit
+    /// (GIT-020): `GET /projects/:id/repository/files/:file_path?ref=:ref`.
+    ///
+    /// `project` is the path with its namespace, as `group/project`. A file
+    /// that is not there is [`ProviderError::NotFound`].
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError`] when GitLab could not be reached or answered
+    /// anything but a file.
+    #[instrument(skip_all)]
+    pub async fn read_file(
+        &self,
+        project: &str,
+        path: &str,
+        reference: &str,
+    ) -> Result<RepositoryFile, ProviderError> {
+        let url = format!(
+            "{}/api/v4/projects/{}/repository/files/{}?ref={}",
+            self.base_url,
+            percent_encode(project),
+            percent_encode(path),
+            percent_encode(reference)
+        );
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("PRIVATE-TOKEN", &self.token)
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_status(PROVIDER, status, &body, path));
+        }
+
+        let answer: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+        crate::file::from_base64(PROVIDER, path, &answer)
     }
 
     /// List deployments of a project.

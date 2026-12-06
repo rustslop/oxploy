@@ -5,6 +5,7 @@ use tracing::instrument;
 
 use crate::connection::ConnectionFailure;
 use crate::error::{ProviderError, reqwest_to_provider_error};
+use crate::file::RepositoryFile;
 use crate::gitlab::{http, token_answer};
 use crate::token_refresh::{OAuthToken, RefreshError, percent_encode};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
@@ -276,6 +277,53 @@ impl GiteaClient {
                 .unwrap_or_default()
                 .to_owned(),
         })
+    }
+
+    /// Read a file of a repository at `reference`, a branch, a tag or a
+    /// commit (GIT-020): `GET /repos/{owner}/{repo}/contents/{path}?ref=`.
+    ///
+    /// `owner` and `repo` are the two path segments Gitea is asked for. A
+    /// file that is not there, or a path that is a directory, is
+    /// [`ProviderError::NotFound`].
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError`] when Gitea could not be reached or answered
+    /// anything but a file.
+    #[instrument(skip_all)]
+    pub async fn read_file(
+        &self,
+        owner: &str,
+        repo: &str,
+        path: &str,
+        reference: &str,
+    ) -> Result<RepositoryFile, ProviderError> {
+        let url = format!(
+            "{}/api/v1/repos/{owner}/{repo}/contents/{}?ref={}",
+            self.base_url,
+            crate::file::path_of(path),
+            percent_encode(reference)
+        );
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", format!("token {}", self.token))
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_status(PROVIDER, status, &body, path));
+        }
+
+        let answer: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+        crate::file::from_base64(PROVIDER, path, &answer)
     }
 
     /// List deployments.

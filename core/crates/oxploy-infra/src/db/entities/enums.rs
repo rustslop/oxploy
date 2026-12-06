@@ -1152,3 +1152,110 @@ pub enum VaultProviderType {
     #[sea_orm(string_value = "phase")]
     Phase,
 }
+
+/// How Oxploy took a webhook delivery (GIT-019).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "webhook_delivery_status")]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookDeliveryStatus {
+    /// Carried out: Oxploy answered with a success.
+    #[sea_orm(string_value = "success")]
+    Success,
+    /// Not trusted: no configured secret signed it, or none is configured to check it.
+    #[sea_orm(string_value = "rejected")]
+    Rejected,
+    /// Could not be read: no event header, or a body that is not what the host sends.
+    #[sea_orm(string_value = "invalid")]
+    Invalid,
+    /// An error on the side of Oxploy while it was carried out.
+    #[sea_orm(string_value = "failed")]
+    Failed,
+}
+
+impl WebhookDeliveryStatus {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Rejected => "rejected",
+            Self::Invalid => "invalid",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl fmt::Display for WebhookDeliveryStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a webhook delivery did (GIT-019). Nothing at all for one that was
+/// not carried out.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "webhook_delivery_outcome")]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookDeliveryOutcome {
+    /// Deploys or previews were queued for it.
+    #[sea_orm(string_value = "triggered")]
+    Triggered,
+    /// Its commit message asks to skip, or no changed file is in the watch paths.
+    #[sea_orm(string_value = "skipped")]
+    Skipped,
+    /// Nothing is deployed from it: another event, or no application for what it names.
+    #[sea_orm(string_value = "ignored")]
+    Ignored,
+    /// The previews of a pull request it closed were taken down.
+    #[sea_orm(string_value = "closed")]
+    Closed,
+    /// A ping, which was answered and nothing more.
+    #[sea_orm(string_value = "pong")]
+    Pong,
+    /// It was not carried out.
+    #[sea_orm(string_value = "none")]
+    None,
+}
+
+impl WebhookDeliveryOutcome {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Triggered => "triggered",
+            Self::Skipped => "skipped",
+            Self::Ignored => "ignored",
+            Self::Closed => "closed",
+            Self::Pong => "pong",
+            Self::None => "none",
+        }
+    }
+}
+
+impl fmt::Display for WebhookDeliveryOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}

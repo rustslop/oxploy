@@ -5,6 +5,7 @@
 pub mod bitbucket;
 pub mod connection;
 pub mod error;
+pub mod file;
 pub mod gitea;
 pub mod github;
 pub mod github_app;

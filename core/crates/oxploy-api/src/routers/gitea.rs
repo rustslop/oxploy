@@ -271,6 +271,32 @@ pub async fn list_branches(
     }
 }
 
+/// Read a file of a Gitea repository (GIT-020).
+///
+/// `GET /gitea/{id}/file?repo=owner/repo&path=docker-compose.yml&branch=main`:
+/// the file is read through the provider's Gitea account, at `branch` or
+/// else at the default branch of the repository. A file that is not there is
+/// `404`; the caller may ask only for a provider they may use, as for
+/// [`list_branches`].
+#[instrument(skip_all)]
+pub async fn read_file(
+    auth: AuthUser,
+    Path(provider_id): Path<String>,
+    Query(params): Query<super::repository_file::ReadFileParams>,
+    State(state): State<AppState>,
+) -> Result<Json<super::repository_file::RepositoryFileResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let provider = super::repository_file::provider_of(
+        &state,
+        &auth,
+        &provider_id,
+        oxploy_infra::db::entities::enums::GitProviderType::Gitea,
+        "Gitea",
+    )
+    .await?;
+    super::repository_file::read(&state, &provider, &params).await.map(Json)
+}
+
 /// Exchange an OAuth authorization code for Gitea access and refresh tokens.
 ///
 /// The code is the one Gitea gave at `redirect_uri`. The request names no
@@ -394,11 +420,30 @@ pub(crate) async fn test_connection(
 /// explicitly opts back into warn-and-accept (a warning is logged whenever
 /// the opt-in is active). Ping events, `[skip ci]` commit messages, and
 /// watch-path gating are honored.
+///
+/// The delivery is recorded with what this answered
+/// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
 pub async fn gitea_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let incoming = super::webhook_delivery::Incoming::read(
+        super::manual_webhook::ManualWebhookHost::Gitea,
+        &headers,
+        &body,
+    );
+    let answer = gitea_webhook_received(&state, &headers, &body).await;
+    super::webhook_delivery::record(&state, incoming, &answer).await;
+    answer
+}
+
+/// Carry a Gitea webhook out, as [`gitea_webhook`] does without recording.
+async fn gitea_webhook_received(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let event_header = headers
         .get("x-gitea-event")
@@ -416,7 +461,7 @@ pub async fn gitea_webhook(
     }
 
     let event =
-        match oxploy_providers::gitea::GiteaClient::parse_webhook_payload(&headers, &body, None) {
+        match oxploy_providers::gitea::GiteaClient::parse_webhook_payload(headers, body, None) {
             Ok(event) => event,
             Err(e) => {
                 return Err(super::git_provider::unsigned_or(
@@ -480,10 +525,10 @@ pub async fn gitea_webhook(
     // A push signed with the manual secret of an application that names no
     // connected account deploys that application (GIT-014).
     let delivered = super::manual_webhook::deliver(
-        &state,
+        state,
         super::manual_webhook::ManualWebhookHost::Gitea,
-        &headers,
-        &body,
+        headers,
+        body,
         super::manual_webhook::Push {
             owner: Some(payload_owner),
             repository: payload_repo,
@@ -502,7 +547,7 @@ pub async fn gitea_webhook(
     }
 
     let triggered = super::git_provider::spawn_matching_deploys(
-        &state,
+        state,
         "Gitea",
         payload_owner,
         payload_repo,

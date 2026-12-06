@@ -289,6 +289,7 @@ pub async fn run_application_deploy(
     let application_id = job.application_id.clone();
     let log_path = job.log_path.clone();
     let app_name = job.app_name.clone();
+    let is_preview = job.is_preview;
 
     // A job that is one server's part of a deploy to several servers
     // (RUN-025) says in the log they share what became of it here.
@@ -313,14 +314,18 @@ pub async fn run_application_deploy(
 
     // Asked to stop before it replaced anything: nothing failed and nothing
     // was deployed. The job ends as `cancelled` and the deployment row
-    // follows it, so this is not the failure path.
+    // follows it, so this is not the failure path. The status of the
+    // application is that of its own deploys: a preview deploy, which names
+    // the application but deploys the preview, leaves it alone (PRV-019).
     if matches!(result, Err(JobError::Cancelled)) {
-        update_application_status(
-            db,
-            &application_id,
-            oxploy_infra::db::entities::enums::ApplicationStatus::Idle,
-        )
-        .await;
+        if !is_preview {
+            update_application_status(
+                db,
+                &application_id,
+                oxploy_infra::db::entities::enums::ApplicationStatus::Idle,
+            )
+            .await;
+        }
         append_log(&Some(log_path), "Deployment cancelled").await;
         return result;
     }
@@ -352,12 +357,16 @@ pub async fn run_application_deploy(
         // Reconcile the application status (run-2 finding 12): upstream
         // dokploy sets applicationStatus to "error" when the deploy fails
         // (dokploy services/application.ts updateApplicationStatus(..., "error")).
-        update_application_status(
-            db,
-            &application_id,
-            oxploy_infra::db::entities::enums::ApplicationStatus::Error,
-        )
-        .await;
+        // A failed preview deploy is no failure of the application's own
+        // deploy: its status stays as it is (PRV-019).
+        if !is_preview {
+            update_application_status(
+                db,
+                &application_id,
+                oxploy_infra::db::entities::enums::ApplicationStatus::Error,
+            )
+            .await;
+        }
     }
 
     result
@@ -923,17 +932,28 @@ async fn run_application_deploy_with_contexts(
 
     // 5. Deploy to the server's configured runtime target (D-07: Swarm vs Standalone).
     let service_name = swarm_service_name(&job.app_name);
-    let mounts = match snapshot_mounts {
-        Some(ref recorded) => {
-            crate::rollback::mounts_from_snapshot(
-                &job.app_name,
-                &job.data_dir,
-                server_ctx,
-                recorded,
-            )
-            .await?
+    let mounts = if job.is_public_pull_request {
+        // The container runs code of anyone's: it gets none of the
+        // application's file, bind and volume mounts (PRV-018).
+        append_log(
+            &Some(job.log_path.clone()),
+            "A public pull request: the container gets none of the application's mounts",
+        )
+        .await;
+        Vec::new()
+    } else {
+        match snapshot_mounts {
+            Some(ref recorded) => {
+                crate::rollback::mounts_from_snapshot(
+                    &job.app_name,
+                    &job.data_dir,
+                    server_ctx,
+                    recorded,
+                )
+                .await?
+            }
+            None => resolve_app_mounts(db, app, &job.data_dir, server_ctx).await?,
         }
-        None => resolve_app_mounts(db, app, &job.data_dir, server_ctx).await?,
     };
     let published_ports = match snapshot_ports {
         Some(ref recorded) => crate::rollback::endpoint_ports_from_snapshot(recorded),
@@ -2274,6 +2294,10 @@ async fn update_compose_status(
 ///   domain-table routing;
 /// - a clone pinned to the head of a pull request from a fork fetches that
 ///   head where GitHub keeps it (PRV-014);
+/// - a preview of a public pull request gets none of the application's mounts
+///   (PRV-018);
+/// - the status of the application is left alone, whether the deploy fails or
+///   is stopped (PRV-019);
 /// - a preview whose row is gone once the deploy has written its service,
 ///   routes and image has them removed again (PRV-016);
 /// - the preview deployment record's status is updated on completion.
@@ -3017,6 +3041,10 @@ fn parse_env_string(env_str: &str) -> Vec<(String, String)> {
 }
 
 /// Copy the `custom_git_*` settings onto a job for a `git` source.
+///
+/// The repository and the build path are the application's for every deploy.
+/// The configured branch is for the application's own deploys alone: a
+/// preview builds the branch of its pull request (PRV-020).
 fn apply_custom_git(
     mut job: DeployJob,
     url: Option<&str>,
@@ -3029,7 +3057,9 @@ fn apply_custom_git(
     if let Some(url) = url.filter(|u| !u.is_empty()) {
         job.repository = Some(url.to_owned());
     }
-    if let Some(branch) = branch.filter(|b| !b.is_empty()) {
+    if !job.is_preview
+        && let Some(branch) = branch.filter(|b| !b.is_empty())
+    {
         job.branch = Some(branch.to_owned());
     }
     if let Some(path) = build_path.filter(|p| !p.is_empty()) {

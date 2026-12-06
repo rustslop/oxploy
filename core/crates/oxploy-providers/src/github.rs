@@ -45,6 +45,24 @@ pub struct Branch {
     pub commit_sha: String,
 }
 
+/// A pull request of a GitHub repository, as GitHub's API answers of it.
+#[derive(Debug, Clone)]
+pub struct PullRequest {
+    /// The title of the pull request.
+    pub title: String,
+    /// Where the pull request is on GitHub.
+    pub html_url: String,
+    /// The branch the head of the pull request is on, in the repository that
+    /// has it.
+    pub head_branch: Option<String>,
+    /// SHA of the head commit.
+    pub head_sha: Option<String>,
+    /// The login of who opened the pull request.
+    pub author: Option<String>,
+    /// Whether the head is another repository than the base: one from a fork.
+    pub from_fork: bool,
+}
+
 /// A deployment on a GitHub repository.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Deployment {
@@ -238,6 +256,56 @@ impl GitHubClient {
                 .map(str::to_owned)),
             Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
                 Ok(None)
+            }
+            Err(e) => Err(map_octo_err("github", &e)),
+        }
+    }
+
+    /// What GitHub says of pull request `number` of `owner/repo`: the commit
+    /// and the branch of its head, who opened it, and whether it comes from a
+    /// fork, which is read as the head being another repository than the base
+    /// ([`crate::webhook::github_pull_request_from_fork`]).
+    ///
+    /// `owner`, `repo` and `number` go into the path of the request as they
+    /// are.
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError::NotFound`] when GitHub answered `404`, which it does
+    /// as well for a repository the caller may not read; [`ProviderError`]
+    /// when GitHub could not be reached or answered anything but a pull
+    /// request.
+    #[instrument(skip_all)]
+    pub async fn pull_request(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+    ) -> Result<PullRequest, ProviderError> {
+        let url = format!("/repos/{owner}/{repo}/pulls/{number}");
+        match self.inner.get::<serde_json::Value, _, ()>(&url, None::<&()>).await {
+            Ok(answer) => {
+                let text = |keys: &[&str]| {
+                    keys.iter()
+                        .try_fold(&answer, |value, key| value.get(key))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                };
+                Ok(PullRequest {
+                    title: text(&["title"]).unwrap_or_default(),
+                    html_url: text(&["html_url"]).unwrap_or_default(),
+                    head_branch: text(&["head", "ref"]),
+                    head_sha: text(&["head", "sha"]),
+                    author: text(&["user", "login"]),
+                    from_fork: crate::webhook::github_pull_request_from_fork(&answer),
+                })
+            }
+            Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
+                Err(ProviderError::NotFound {
+                    provider: "github".to_owned(),
+                    resource: format!("pull request {number} of {owner}/{repo}"),
+                })
             }
             Err(e) => Err(map_octo_err("github", &e)),
         }

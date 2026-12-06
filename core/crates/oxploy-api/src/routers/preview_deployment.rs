@@ -1112,6 +1112,13 @@ pub(crate) struct ClosedPreviews {
 /// applications of `owner/repo` (P05.S06, PRV-004): what GitHub says when a
 /// pull request is closed. An application whose previews are off is included:
 /// a preview that stands is torn down whatever its application does today.
+///
+/// The applications are those whose `owner` and `repository` name the
+/// repository, and those with a `git` source whose `custom_git_url` names it on
+/// github.com (PRV-027), as a `pull_request` webhook finds them for its
+/// previews (PRV-026), whatever their `custom_git_branch`: a preview made by
+/// hand of such an application goes with the pull request as one a webhook
+/// queued.
 pub(crate) async fn close_pull_request_previews(
     state: &AppState,
     owner: &str,
@@ -1122,7 +1129,8 @@ pub(crate) async fn close_pull_request_previews(
     let ids: Vec<String> = apps
         .iter()
         .filter(|app| {
-            app.owner.as_deref() == Some(owner) && app.repository.as_deref() == Some(repo)
+            (app.owner.as_deref() == Some(owner) && app.repository.as_deref() == Some(repo))
+                || super::git_provider::git_source_of_repository(app, owner, repo)
         })
         .map(|app| app.application_id.clone())
         .collect();

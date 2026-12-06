@@ -1308,7 +1308,8 @@ impl SourceHosts {
     }
 
     /// The host the links of `source` stand on, and `None` where its source
-    /// clones no repository or names no host ([`Self`]).
+    /// clones no repository or names no host of these ([`Self`]): a `git`
+    /// source names its URL alone (GIT-042).
     pub(crate) fn pages_of(&self, source: RepositorySource<'_>) -> Option<&str> {
         match source {
             RepositorySource::Github(id) => {
@@ -1319,8 +1320,7 @@ impl SourceHosts {
             }
             RepositorySource::Gitea(id) => id.and_then(|id| self.gitea.get(id)).map(String::as_str),
             RepositorySource::Bitbucket => Some(BITBUCKET_PAGES),
-            RepositorySource::Git => Some(GITHUB_PAGES),
-            RepositorySource::NoRepository => None,
+            RepositorySource::Git | RepositorySource::NoRepository => None,
         }
     }
 }
@@ -1367,7 +1367,8 @@ pub(crate) async fn hosts_of(
 }
 
 /// The address of the repository `app` names, on the host its clone goes to,
-/// and `None` where its source clones none (GIT-033, GIT-038).
+/// and `None` where its source clones none (GIT-033, GIT-038), or as its `git`
+/// source names it ([`git_repo_url`], GIT-042).
 ///
 /// The owner and the repository are read as its clone reads them
 /// ([`oxploy_jobs::job::HostColumns::of`], GIT-030): the columns of its host
@@ -1379,11 +1380,13 @@ pub(crate) fn application_repo_url(app: &ApplicationModel, hosts: &SourceHosts) 
         app.into(),
         columns.owner.as_deref().or(app.owner.as_deref()),
         columns.repository.as_deref().or(app.repository.as_deref()),
+        app.custom_git_url.as_deref(),
     )
 }
 
 /// The address of the repository `compose` names, on the host its clone goes
-/// to, and `None` where its source clones none (GIT-033, GIT-038).
+/// to, and `None` where its source clones none (GIT-033, GIT-038), or as its
+/// `git` source names it ([`git_repo_url`], GIT-042).
 ///
 /// The owner and the repository are read as its clone reads them
 /// ([`oxploy_jobs::deploy::compose_source_columns`], GIT-034).
@@ -1392,18 +1395,45 @@ pub(crate) fn compose_repo_url(
     hosts: &SourceHosts,
 ) -> Option<String> {
     let columns = oxploy_jobs::deploy::compose_source_columns(compose);
-    repo_url_of(hosts, compose.into(), columns.owner, columns.repository)
+    repo_url_of(
+        hosts,
+        compose.into(),
+        columns.owner,
+        columns.repository,
+        compose.custom_git_url.as_deref(),
+    )
 }
 
-/// [`repo_url_on`] the host the links of `source` stand on
-/// ([`SourceHosts::pages_of`]).
+/// [`git_repo_url`] for a `git` source, and else [`repo_url_on`] the host the
+/// links of `source` stand on ([`SourceHosts::pages_of`]).
 fn repo_url_of(
     hosts: &SourceHosts,
     source: RepositorySource<'_>,
     owner: Option<&str>,
     repository: Option<&str>,
+    custom_git_url: Option<&str>,
 ) -> Option<String> {
-    hosts.pages_of(source).and_then(|pages| repo_url_on(pages, owner, repository))
+    match source {
+        RepositorySource::Git => git_repo_url(custom_git_url, repository),
+        source => hosts.pages_of(source).and_then(|pages| repo_url_on(pages, owner, repository)),
+    }
+}
+
+/// The address of the repository a `git` source names (GIT-042): the URL it
+/// holds in `custom_git_url` where that is not empty, and else the URL its
+/// shared `repository` holds where it is one of its own
+/// ([`oxploy_jobs::deploy::is_own_url`]), the two as the clone of a `git`
+/// application reads them (`apply_custom_git` and `build_git_url`), and `None`
+/// where neither names one. No link is built of the shared `owner` and
+/// `repository`.
+pub(crate) fn git_repo_url(
+    custom_git_url: Option<&str>,
+    repository: Option<&str>,
+) -> Option<String> {
+    custom_git_url
+        .filter(|url| !url.is_empty())
+        .or_else(|| repository.filter(|url| oxploy_jobs::deploy::is_own_url(url)))
+        .map(str::to_owned)
 }
 
 /// The address of the repository an application or a compose names as

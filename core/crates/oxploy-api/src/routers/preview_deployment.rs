@@ -1113,6 +1113,23 @@ pub(crate) struct ClosedPreviews {
     pub failed: Vec<serde_json::Value>,
 }
 
+impl ClosedPreviews {
+    /// What the receiver answers for it. `authenticated_by` names the manual
+    /// secret where one signed the webhook (GIT-026).
+    pub(crate) fn answered(&self, authenticated_by: Option<&str>) -> Json<serde_json::Value> {
+        let mut answer = serde_json::json!({
+            "status": "closed",
+            "previews": self.closed,
+            "failed": self.failed,
+            "count": self.closed.len(),
+        });
+        if let Some(by) = authenticated_by {
+            answer["authenticated_by"] = serde_json::json!(by);
+        }
+        Json(answer)
+    }
+}
+
 /// Tear down every preview of the pull request `pr_number` of the
 /// applications of `owner/repo` (P05.S06, PRV-004): what GitHub says when a
 /// pull request is closed. An application whose previews are off is included:
@@ -1120,10 +1137,11 @@ pub(crate) struct ClosedPreviews {
 ///
 /// The applications are those whose `owner` and `repository` name the
 /// repository, and those with a `git` source whose `custom_git_url` names it on
-/// github.com (PRV-027), as a `pull_request` webhook finds them for its
-/// previews (PRV-026), whatever their `custom_git_branch`: a preview made by
-/// hand of such an application goes with the pull request as one a webhook
-/// queued.
+/// github.com (PRV-027)
+/// ([`super::git_provider::application_of_repository`]), as a `pull_request`
+/// webhook finds them for its previews (PRV-026), whatever their
+/// `custom_git_branch`: a preview made by hand of such an application goes
+/// with the pull request as one a webhook queued.
 pub(crate) async fn close_pull_request_previews(
     state: &AppState,
     owner: &str,
@@ -1131,14 +1149,24 @@ pub(crate) async fn close_pull_request_previews(
     pr_number: u64,
 ) -> Result<ClosedPreviews, ApiError> {
     let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
-    let ids: Vec<String> = apps
-        .iter()
-        .filter(|app| {
-            (app.owner.as_deref() == Some(owner) && app.repository.as_deref() == Some(repo))
-                || super::git_provider::git_source_of_repository(app, owner, repo)
-        })
-        .map(|app| app.application_id.clone())
+    let apps: Vec<ApplicationModel> = apps
+        .into_iter()
+        .filter(|app| super::git_provider::application_of_repository(app, owner, repo))
         .collect();
+    close_previews_of(state, &apps, pr_number).await
+}
+
+/// Tear down the previews of the pull request `pr_number` that belong to
+/// `apps`: what [`close_pull_request_previews`] does once its applications are
+/// chosen, and what a closed pull request signed with the manual secret of
+/// applications with no connected account does for those whose secret signed
+/// it, and no other (GIT-026).
+pub(crate) async fn close_previews_of(
+    state: &AppState,
+    apps: &[ApplicationModel],
+    pr_number: u64,
+) -> Result<ClosedPreviews, ApiError> {
+    let ids: Vec<String> = apps.iter().map(|app| app.application_id.clone()).collect();
     let mut outcome = ClosedPreviews::default();
     if ids.is_empty() {
         return Ok(outcome);

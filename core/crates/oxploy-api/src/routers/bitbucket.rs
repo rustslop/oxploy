@@ -359,28 +359,33 @@ pub(crate) async fn test_connection(
 /// Handle incoming Bitbucket webhooks.
 ///
 /// Public endpoint (no session auth — git servers cannot authenticate;
-/// notifications-git task 2). Bitbucket signs payloads with a request-
-/// body HMAC, but the oxploy `bitbucket` entity has no column to store
-/// that secret yet — so this endpoint FAILS CLOSED (decider round 6
-/// stopgap): it returns 503 unless `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true`
-/// explicitly opts back into warn-and-accept (a warning is logged whenever
-/// the opt-in is active). Full signature verification lands with a future
-/// per-provider secret-column migration (defer #13). `[skip ci]` commit
-/// messages and watch-path gating are honored.
+/// notifications-git task 2). A push is authenticated by the manual secret
+/// of the applications it names, those that name no connected Bitbucket
+/// account: the `X-Hub-Signature` header must be the HMAC of the body under
+/// the secret of an application, with SHA-1 or SHA-256 as its prefix says
+/// (GIT-014, [`super::manual_webhook`]), and one that is none of theirs is
+/// `401` with no deploy. Where no application it names keeps one, the
+/// endpoint FAILS CLOSED (decider round 6 stopgap): it returns 503 unless
+/// `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true` explicitly opts back into
+/// warn-and-accept (a warning is logged whenever the opt-in is active).
+/// `[skip ci]` commit messages and watch-path gating are honored.
 #[instrument(skip_all)]
 pub async fn bitbucket_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Fail-closed stopgap (decider round 6): no secret column exists yet.
-    if !super::git_provider::webhook_unsigned_allowed() {
-        return Err(super::git_provider::webhook_unsigned_rejected("Bitbucket"));
-    }
-
-    let event =
-        oxploy_providers::bitbucket::BitbucketClient::parse_webhook_payload(&headers, &body, None)
-            .map_err(|e| ApiError::BadRequest(format!("Invalid Bitbucket webhook: {e}")))?;
+    let event = match oxploy_providers::bitbucket::BitbucketClient::parse_webhook_payload(
+        &headers, &body, None,
+    ) {
+        Ok(event) => event,
+        Err(e) => {
+            return Err(super::git_provider::unsigned_or(
+                "Bitbucket",
+                ApiError::BadRequest(format!("Invalid Bitbucket webhook: {e}")),
+            ));
+        }
+    };
 
     tracing::info!(
         kind = ?event.kind,
@@ -431,6 +436,30 @@ pub async fn bitbucket_webhook(
         oxploy_providers::webhook::GitProvider::Bitbucket,
         &event.raw_body,
     );
+
+    // A push signed with the manual secret of an application that names no
+    // connected account deploys that application (GIT-014).
+    let delivered = super::manual_webhook::deliver(
+        &state,
+        super::manual_webhook::ManualWebhookHost::Bitbucket,
+        &headers,
+        &body,
+        super::manual_webhook::Push {
+            owner: Some(payload_owner),
+            repository: payload_repo,
+            branch,
+        },
+        &commit_message,
+        &changed_files,
+    )
+    .await?;
+    if let super::manual_webhook::Delivered::Answer(answer) = delivered {
+        return answer;
+    }
+    // Fail-closed stopgap: no manual secret is set for this repository.
+    if !super::git_provider::webhook_unsigned_allowed() {
+        return Err(super::git_provider::webhook_unsigned_rejected("Bitbucket"));
+    }
 
     let triggered = super::git_provider::spawn_matching_deploys(
         &state,

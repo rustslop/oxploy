@@ -646,8 +646,15 @@ pub(crate) fn webhook_unsigned_rejected(provider: &str) -> ApiError {
     ))
 }
 
+/// What a receiver that could verify nothing answers: `unsigned` when
+/// `OXPLOY_WEBHOOK_ALLOW_UNSIGNED` lets an unsigned webhook through, and the
+/// fail-closed `503` naming `provider` otherwise.
+pub(crate) fn unsigned_or(provider: &str, unsigned: ApiError) -> ApiError {
+    if webhook_unsigned_allowed() { unsigned } else { webhook_unsigned_rejected(provider) }
+}
+
 /// Spawn deploys for the given applications with watch-path gating.
-async fn spawn_deploys_for_apps(
+pub(crate) async fn spawn_deploys_for_apps(
     state: &AppState,
     provider_label: &str,
     matching: Vec<oxploy_infra::db::entities::application::Model>,

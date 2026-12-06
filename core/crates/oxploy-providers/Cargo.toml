@@ -16,6 +16,9 @@ tracing = { workspace = true }
 base64 = { workspace = true }
 hex = { workspace = true }
 hmac = "0.12"
+# HMAC-SHA1 is what Bitbucket writes in `X-Hub-Signature`
+# (src/webhook.rs, P10.S04).
+sha1 = "0.10"
 sha2 = "0.10"
 # v10 (not the workspace "9") because octocrab 0.50's app-auth API takes a
 # jsonwebtoken 10.x EncodingKey (notifications-git task 5).

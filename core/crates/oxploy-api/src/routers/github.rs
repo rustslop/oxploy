@@ -104,7 +104,11 @@ pub struct GithubWebhookRequest {
 ///
 /// Public endpoint (no session auth — git servers cannot authenticate);
 /// integrity is enforced via the `X-Hub-Signature-256` HMAC when a webhook
-/// secret is configured on any GitHub provider (wiring-fixes task 12).
+/// secret is configured on any GitHub provider (wiring-fixes task 12). A
+/// push that no secret of a GitHub App signed may be signed with the manual
+/// secret of an application with no connected account, which deploys that
+/// application alone (GIT-014, [`super::manual_webhook`]); one signed with
+/// none of theirs is `401` with no deploy.
 ///
 /// Accepts either GitHub's native delivery format (raw event payload +
 /// `X-GitHub-Event` header) or the oxploy envelope `{event, payload}`.
@@ -154,7 +158,54 @@ pub async fn github_webhook(
     // endpoint is disabled (503) unless OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true
     // explicitly opts back into the legacy warn-and-accept behavior.
     let secrets = load_github_webhook_secrets(&state).await?;
-    if secrets.is_empty() {
+    let app_signed = if secrets.is_empty() {
+        false
+    } else if body.is_empty() {
+        // GitHub always signs non-empty bodies; an empty body with secrets
+        // configured cannot be verified.
+        return Err(ApiError::BadRequest("empty webhook body".to_owned()));
+    } else {
+        secrets.iter().any(|secret| verify_github_signature(signature, secret, &body).is_ok())
+    };
+
+    if !app_signed {
+        // A push that no secret of a GitHub App signed may be signed with
+        // the manual secret of an application with no connected account,
+        // which deploys that application alone (GIT-014).
+        let push = manual_push_of(&payload);
+        if event == "push"
+            && let Some(push) = push
+        {
+            let commit_message = oxploy_providers::webhook::push_commit_message(
+                oxploy_providers::webhook::GitProvider::Github,
+                &payload,
+            );
+            let changed_files = oxploy_providers::webhook::push_changed_files(
+                oxploy_providers::webhook::GitProvider::Github,
+                &payload,
+            );
+            let delivered = super::manual_webhook::deliver(
+                &state,
+                super::manual_webhook::ManualWebhookHost::Github,
+                &headers,
+                &body,
+                super::manual_webhook::Push {
+                    owner: Some(push.0),
+                    repository: push.1,
+                    branch: push.2,
+                },
+                &commit_message,
+                &changed_files,
+            )
+            .await?;
+            if let super::manual_webhook::Delivered::Answer(answer) = delivered {
+                return answer;
+            }
+        }
+        if !secrets.is_empty() {
+            tracing::warn!("GitHub webhook signature verification failed");
+            return Err(ApiError::BadRequest("webhook signature verification failed".to_owned()));
+        }
         if !super::git_provider::webhook_unsigned_allowed() {
             tracing::warn!(
                 "no GitHub webhook secret configured — rejecting webhook (fail-closed stopgap)"
@@ -165,17 +216,6 @@ pub async fn github_webhook(
             "no GitHub webhook secret configured — accepting unsigned webhook (configure a \
              GitHub provider webhook secret to enforce HMAC verification)"
         );
-    } else if body.is_empty() {
-        // GitHub always signs non-empty bodies; an empty body with secrets
-        // configured cannot be verified.
-        return Err(ApiError::BadRequest("empty webhook body".to_owned()));
-    } else {
-        let valid =
-            secrets.iter().any(|secret| verify_github_signature(signature, secret, &body).is_ok());
-        if !valid {
-            tracing::warn!("GitHub webhook signature verification failed");
-            return Err(ApiError::BadRequest("webhook signature verification failed".to_owned()));
-        }
     }
 
     // 3. Ping handshake (notifications-git task 2).
@@ -372,6 +412,17 @@ pub async fn github_webhook(
         "triggered_applications": triggered,
         "count": triggered.len(),
     })))
+}
+
+/// The owner, the repository and the branch a push payload names, for
+/// [`super::manual_webhook::deliver`]: `None` where the payload names no
+/// repository as `owner/repository`.
+fn manual_push_of(payload: &serde_json::Value) -> Option<(&str, &str, &str)> {
+    let full_name =
+        payload.get("repository").and_then(|r| r.get("full_name")).and_then(|v| v.as_str())?;
+    let (owner, repo) = full_name.split_once('/')?;
+    let r#ref = payload.get("ref").and_then(|v| v.as_str()).unwrap_or("");
+    Some((owner, repo, r#ref.strip_prefix("refs/heads/").unwrap_or(r#ref)))
 }
 
 /// The GitHub account whose App installation speaks for a repository of an

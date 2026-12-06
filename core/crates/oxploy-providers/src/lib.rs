@@ -10,6 +10,7 @@ pub mod github;
 pub mod github_app;
 pub mod gitlab;
 pub mod registry;
+pub mod soft_serve;
 pub mod token_refresh;
 pub mod webhook;
 
@@ -21,5 +22,8 @@ pub use github::GitHubClient;
 pub use github_app::{AppPermissions, ManifestApp, REQUIRED_PERMISSIONS};
 pub use gitlab::GitLabClient;
 pub use registry::RegistryClient;
+pub use soft_serve::SoftServeWebhookPayload;
 pub use token_refresh::{OAuthToken, RefreshError, TokenAccount, TokenError, TokenState};
-pub use webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
+pub use webhook::{
+    GitProvider, RegistryPush, SignatureHash, Webhook, WebhookEvent, WebhookEventKind,
+};

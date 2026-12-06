@@ -213,6 +213,23 @@ pub struct Model {
     /// A prefix added to the path of every request before it reaches the
     /// application (PRX-022).
     pub add_path_prefix: Option<String>,
+    /// The secret GitHub signs a push webhook with that deploys this
+    /// application when it names no GitHub account (GIT-014). Encrypted
+    /// under `OXPLOY_DATA_KEY` where one is set.
+    #[sea_orm(column_name = "manualWebhookSecretGithub")]
+    pub manual_webhook_secret_github: Option<String>,
+    /// The token GitLab sends in `X-Gitlab-Token` (GIT-014).
+    #[sea_orm(column_name = "manualWebhookSecretGitlab")]
+    pub manual_webhook_secret_gitlab: Option<String>,
+    /// The secret Gitea signs a push webhook with (GIT-014).
+    #[sea_orm(column_name = "manualWebhookSecretGitea")]
+    pub manual_webhook_secret_gitea: Option<String>,
+    /// The secret Bitbucket signs a push webhook with (GIT-014).
+    #[sea_orm(column_name = "manualWebhookSecretBitbucket")]
+    pub manual_webhook_secret_bitbucket: Option<String>,
+    /// The secret a Soft Serve server signs a push webhook with (GIT-021).
+    #[sea_orm(column_name = "manualWebhookSecretSoftServe")]
+    pub manual_webhook_secret_soft_serve: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

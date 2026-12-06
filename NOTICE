@@ -100,3 +100,22 @@ crates/temps-traefik-discovery), Copyright Temps Contributors, licensed under
 the MIT or the Apache License, Version 2.0: a listing of the routes found in a
 Traefik that Oxploy did not make, each with the reason it cannot be taken
 over. No code was taken; the behaviour was read and rebuilt.
+
+The match of a push webhook to the applications with no connected account
+that a manual webhook secret signs for (core/crates/oxploy-api/src/routers/manual_webhook.rs)
+follows the behaviour of Coolify (https://github.com/coollabsio/coolify,
+app/Http/Controllers/Webhook/Concerns/MatchesManualWebhookApplications.php
+and app/Http/Controllers/Webhook/Github.php `manual`: a repository is the
+end of the path of a git URL, compared with no difference of case, and a
+push deploys only the applications whose own secret signed it), Copyright
+Coolify Contributors, licensed under the Apache License, Version 2.0. No
+code was taken; the behaviour was read and rebuilt.
+
+The reading of a Docker Hub push and of a Soft Serve push
+(core/crates/oxploy-providers/src/webhook.rs `registry_push` and
+core/crates/oxploy-providers/src/soft_serve.rs) follows the behaviour of
+Dokploy (https://github.com/Dokploy/dokploy,
+apps/dokploy/pages/api/deploy/[refreshToken].ts: the `push_data.tag` and
+`repository.repo_name` of a Docker Hub webhook, and the `ref`, `after` and
+`commits` of a push with `x-softserve-event`), Copyright Dokploy Technology,
+Inc., licensed under the Apache License, Version 2.0.

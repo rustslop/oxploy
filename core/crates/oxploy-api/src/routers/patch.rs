@@ -667,9 +667,10 @@ pub(crate) async fn resolve_app_clone_spec(
                 .to_owned();
             let ssh_key_content =
                 load_ssh_key_content(db, app.custom_git_ssh_key_id.as_deref()).await?;
-            let branch = non_empty(app.custom_git_branch.as_deref())
-                .or_else(|| non_empty(app.branch.as_deref()))
-                .map(str::to_owned);
+            let branch = oxploy_jobs::deploy::git_clone_branch(
+                app.custom_git_branch.as_deref(),
+                app.branch.as_deref(),
+            );
             let auth = GitAuth {
                 ssh_key_path: None,
                 ssh_key_content,
@@ -796,9 +797,10 @@ pub(crate) async fn resolve_compose_clone_spec(
             })?;
             let ssh_key_content =
                 load_ssh_key_content(db, comp.custom_git_ssh_key_id.as_deref()).await?;
-            let branch = non_empty(comp.custom_git_branch.as_deref())
-                .or_else(|| non_empty(comp.branch.as_deref()))
-                .map(str::to_owned);
+            let branch = oxploy_jobs::deploy::git_clone_branch(
+                comp.custom_git_branch.as_deref(),
+                comp.branch.as_deref(),
+            );
             let auth = GitAuth {
                 ssh_key_path: None,
                 ssh_key_content,

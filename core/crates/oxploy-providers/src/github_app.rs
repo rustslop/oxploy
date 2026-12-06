@@ -2,10 +2,10 @@
 //! GIT-016).
 //!
 //! These calls go to the API of GitHub, GitHub's own or another one that the
-//! `github_url` of an account names, with plain `reqwest` requests and not
-//! through [`crate::GitHubClient`]: octocrab 0.50 attaches an Authorization
-//! header only to a request for `api.github.com`, so a client of another
-//! base sends none.
+//! `github_url` of an account names, with plain `reqwest` requests of Oxploy's
+//! own, as the installation client of [`crate::GitHubClient`] does since
+//! P10.S07: octocrab attaches an Authorization header only to a request it
+//! sees as going to GitHub.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};

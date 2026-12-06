@@ -1,8 +1,9 @@
 //! GitHub API client.
 
-#![allow(clippy::map_unwrap_or)]
+use std::fmt;
 
 use octocrab::Octocrab;
+use reqwest::header::{ACCEPT, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -85,11 +86,70 @@ pub struct Deployment {
 // Client
 // ---------------------------------------------------------------------------
 
-/// GitHub API client backed by [octocrab].
+/// A client of the API of GitHub.
+///
+/// It asks as a personal access token, as a GitHub App itself or as the
+/// installation of a GitHub App ([`GitHubClient::installation`]). A client of
+/// an installation sends requests of its own, each carrying an installation
+/// access token of the App, to the API the account is on: GitHub's own, or
+/// another, as on GitHub Enterprise (P10.S07). The other two ask through
+/// octocrab.
 #[derive(Debug)]
 pub struct GitHubClient {
-    inner: Octocrab,
+    auth: Auth,
 }
+
+/// What a [`GitHubClient`] asks GitHub as.
+#[derive(Debug)]
+enum Auth {
+    /// A personal access token, through octocrab.
+    Token(Octocrab),
+    /// A GitHub App itself, through octocrab, with what the client of one of
+    /// its installations is made of.
+    App { inner: Octocrab, app_id: i64, private_key_pem: Secret, api_base: String },
+    /// The installation of a GitHub App, which sends requests of its own.
+    Installation(Box<Installation>),
+}
+
+/// The client of the installation of a GitHub App, on the API at `api_base`.
+///
+/// Each request carries an installation access token of the App, which the
+/// first request mints and the ones after it keep, until GitHub answers one
+/// with `401`: GitHub no longer knows that token, so the request after it
+/// mints another.
+#[derive(Debug)]
+struct Installation {
+    http: reqwest::Client,
+    api_base: String,
+    app_id: i64,
+    private_key_pem: Secret,
+    id: u64,
+    token: tokio::sync::Mutex<Option<Secret>>,
+}
+
+/// A private key or a token, which `Debug` does not show.
+#[derive(Clone)]
+struct Secret(String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+/// Why a request to GitHub gave nothing usable.
+#[derive(Debug)]
+enum RequestError {
+    /// GitHub answered and refused: with what status, and what it said.
+    Refused { status: u16, message: String },
+    /// GitHub answered, but not what the request asked for.
+    BadAnswer(String),
+    /// GitHub was not reached, or the client has nothing to ask with.
+    Unreachable(String),
+}
+
+/// The most of GitHub's refusal that is read back.
+const REFUSAL_MAX_CHARS: usize = 500;
 
 impl GitHubClient {
     /// Create a new GitHub client authenticated with a personal access token.
@@ -97,63 +157,125 @@ impl GitHubClient {
         let inner = Octocrab::builder().personal_token(token.to_owned()).build().map_err(|e| {
             ProviderError::Auth { provider: "github".to_owned(), reason: e.to_string() }
         })?;
-        Ok(Self { inner })
+        Ok(Self { auth: Auth::Token(inner) })
     }
 
     /// Create a GitHub App client (notifications-git task 5).
     ///
     /// Authenticates as the GitHub App itself (JWT RS256 signed with the app's
-    /// private key). App-level clients can list installations and mint
-    /// per-installation clients via [`Self::installation`].
+    /// private key). A client of one of its installations is made from it with
+    /// [`Self::installation`].
     ///
     /// `private_key_pem` is the PEM body stored on the `github` entity
     /// (`github_private_key`).
     pub fn new_app(app_id: i64, private_key_pem: &str) -> Result<Self, ProviderError> {
-        Self::app_client(app_id, private_key_pem, None)
+        Self::app_client(app_id, private_key_pem, crate::github_app::GITHUB_API_BASE)
     }
 
     /// Create a GitHub App client for an API other than GitHub's own.
     ///
-    /// It talks to the API at `api_base`, which is the `github_url` of an
-    /// account on GitHub Enterprise.
+    /// The clients of the App's installations ask the API at `api_base`,
+    /// which is the `github_url` of an account on GitHub Enterprise.
     pub fn new_app_on(
         app_id: i64,
         private_key_pem: &str,
         api_base: &str,
     ) -> Result<Self, ProviderError> {
-        Self::app_client(app_id, private_key_pem, Some(api_base))
+        Self::app_client(app_id, private_key_pem, api_base)
     }
 
     fn app_client(
         app_id: i64,
         private_key_pem: &str,
-        api_base: Option<&str>,
+        api_base: &str,
     ) -> Result<Self, ProviderError> {
         let auth = |reason: String| ProviderError::Auth { provider: "github".to_owned(), reason };
         let key = jsonwebtoken::EncodingKey::from_rsa_pem(private_key_pem.as_bytes())
             .map_err(|e| auth(format!("invalid GitHub App private key: {e}")))?;
         let builder =
             octocrab::Octocrab::builder().app(octocrab::models::AppId(app_id.unsigned_abs()), key);
-        let builder = match api_base {
-            Some(base) => builder
-                .base_uri(base)
-                .map_err(|e| auth(format!("invalid GitHub API base URL: {e}")))?,
-            None => builder,
-        };
-        let inner = builder.build().map_err(|e| auth(e.to_string()))?;
-        Ok(Self { inner })
+        let inner = builder
+            .base_uri(api_base)
+            .map_err(|e| auth(format!("invalid GitHub API base URL: {e}")))?
+            .build()
+            .map_err(|e| auth(e.to_string()))?;
+        Ok(Self {
+            auth: Auth::App {
+                inner,
+                app_id,
+                private_key_pem: Secret(private_key_pem.to_owned()),
+                api_base: api_base.trim_end_matches('/').to_owned(),
+            },
+        })
     }
 
     /// Return a client authenticated as the given installation (task 5).
     ///
-    /// octocrab mints and caches the installation token
-    /// (`POST /app/installations/{id}/access_tokens`) on each request.
+    /// Its requests are sent to the API the App is on, each with an
+    /// installation access token of the App ([`installation_access_token`]).
+    /// The first request mints the token and the ones after it keep it.
     pub fn installation(&self, installation_id: u64) -> Result<Self, ProviderError> {
-        let inner = self
-            .inner
-            .installation(octocrab::models::InstallationId(installation_id))
-            .map_err(|e| map_octo_err("github", &e))?;
-        Ok(Self { inner })
+        let Auth::App { app_id, private_key_pem, api_base, .. } = &self.auth else {
+            return Err(ProviderError::Auth {
+                provider: "github".to_owned(),
+                reason: "Github App authorization is required to target an installation".to_owned(),
+            });
+        };
+        Ok(Self {
+            auth: Auth::Installation(Box::new(Installation {
+                http: reqwest::Client::new(),
+                api_base: api_base.clone(),
+                app_id: *app_id,
+                private_key_pem: private_key_pem.clone(),
+                id: installation_id,
+                token: tokio::sync::Mutex::new(None),
+            })),
+        })
+    }
+
+    /// `GET path` on the API the client is of, and what GitHub answered.
+    async fn get(&self, path: &str) -> Result<serde_json::Value, RequestError> {
+        match &self.auth {
+            Auth::Token(inner) | Auth::App { inner, .. } => {
+                inner.get(path, None::<&()>).await.map_err(|error| octo_error(&error))
+            }
+            Auth::Installation(installation) => {
+                installation.json(reqwest::Method::GET, path, None).await
+            }
+        }
+    }
+
+    /// `POST path` with `body`, and what GitHub answered.
+    async fn post(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, RequestError> {
+        match &self.auth {
+            Auth::Token(inner) | Auth::App { inner, .. } => {
+                inner.post(path, Some(body)).await.map_err(|error| octo_error(&error))
+            }
+            Auth::Installation(installation) => {
+                installation.json(reqwest::Method::POST, path, Some(body)).await
+            }
+        }
+    }
+
+    /// `DELETE path` on the API the client is of.
+    async fn delete(&self, path: &str) -> Result<(), RequestError> {
+        match &self.auth {
+            Auth::Token(inner) | Auth::App { inner, .. } => {
+                let response =
+                    inner._delete(path, None::<&()>).await.map_err(|error| octo_error(&error))?;
+                octocrab::map_github_error(response)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| octo_error(&error))
+            }
+            Auth::Installation(installation) => {
+                installation.send(reqwest::Method::DELETE, path, None).await.map(|_| ())
+            }
+        }
     }
 
     /// List repositories visible to the authenticated identity (task 4).
@@ -164,36 +286,19 @@ impl GitHubClient {
     /// `getUserRepositories`.
     #[instrument(skip_all)]
     pub async fn list_repositories(&self, per_page: u32) -> Result<Vec<RepoInfo>, ProviderError> {
-        self.fetch_repositories(per_page).await.map_err(|e| map_octo_err("github", &e))
+        Ok(self.repositories(per_page).await?)
     }
 
-    async fn fetch_repositories(&self, per_page: u32) -> Result<Vec<RepoInfo>, octocrab::Error> {
-        let url = format!("/user/repos?per_page={per_page}&sort=updated");
-        let repos: Vec<serde_json::Value> = self.inner.get(url, None::<&()>).await?;
-
-        Ok(repos
-            .into_iter()
-            .map(|r| RepoInfo {
-                full_name: r
-                    .get("full_name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-                private: r.get("private").and_then(|v| v.as_bool()).unwrap_or(false),
-                default_branch: r
-                    .get("default_branch")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("main")
-                    .to_owned(),
-                description: r.get("description").and_then(|v| v.as_str()).map(str::to_owned),
-                clone_url: r
-                    .get("clone_url")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-                ssh_url: r.get("ssh_url").and_then(|v| v.as_str()).unwrap_or_default().to_owned(),
-            })
-            .collect())
+    /// The repositories the authenticated identity may see, the first
+    /// `per_page` of them, the newest changed first.
+    async fn repositories(&self, per_page: u32) -> Result<Vec<RepoInfo>, RequestError> {
+        let answer = self.get(&format!("/user/repos?per_page={per_page}&sort=updated")).await?;
+        let Some(repositories) = answer.as_array() else {
+            return Err(RequestError::BadAnswer(
+                "GitHub did not answer a list of repositories".to_owned(),
+            ));
+        };
+        Ok(repositories.iter().map(repository_info).collect())
     }
 
     /// Post a comment on an issue or pull request (task 6 preview comments).
@@ -205,30 +310,24 @@ impl GitHubClient {
         issue_number: u64,
         body: &str,
     ) -> Result<(), ProviderError> {
-        let url = format!("/repos/{owner}/{repo}/issues/{issue_number}/comments");
-        let payload = serde_json::json!({ "body": body });
-        let _: serde_json::Value =
-            self.inner.post(url, Some(&payload)).await.map_err(|e| map_octo_err("github", &e))?;
-        Ok(())
+        let path = format!("/repos/{owner}/{repo}/issues/{issue_number}/comments");
+        let comment = serde_json::json!({ "body": body });
+        Ok(self.post(&path, &comment).await.map(|_| ())?)
     }
 
     /// Get information about a repository.
     #[instrument(skip_all)]
     pub async fn get_repo(&self, owner: &str, repo: &str) -> Result<RepoInfo, ProviderError> {
-        let repo_handler = self.inner.repos(owner, repo);
-        let r = repo_handler.get().await.map_err(|e| map_octo_err("github", &e))?;
-
+        let found: RepositoryAnswer = read_as(self.get(&format!("/repos/{owner}/{repo}")).await?)?;
         Ok(RepoInfo {
-            full_name: r.full_name.clone().unwrap_or_else(|| format!("{owner}/{repo}")),
-            private: r.private.unwrap_or(false),
-            default_branch: r.default_branch.clone().unwrap_or_else(|| "main".to_owned()),
-            description: r.description.clone(),
-            clone_url: r
+            full_name: found.full_name.unwrap_or_else(|| format!("{owner}/{repo}")),
+            private: found.private.unwrap_or(false),
+            default_branch: found.default_branch.unwrap_or_else(|| "main".to_owned()),
+            description: found.description,
+            clone_url: found
                 .clone_url
-                .as_ref()
-                .map(|u| u.to_string())
                 .unwrap_or_else(|| format!("https://github.com/{owner}/{repo}.git")),
-            ssh_url: r.ssh_url.unwrap_or_else(|| format!("git@github.com:{owner}/{repo}.git")),
+            ssh_url: found.ssh_url.unwrap_or_else(|| format!("git@github.com:{owner}/{repo}.git")),
         })
     }
 
@@ -248,17 +347,15 @@ impl GitHubClient {
         repo: &str,
         username: &str,
     ) -> Result<Option<String>, ProviderError> {
-        let url = format!("/repos/{owner}/{repo}/collaborators/{username}/permission");
-        match self.inner.get::<serde_json::Value, _, ()>(&url, None::<&()>).await {
+        let path = format!("/repos/{owner}/{repo}/collaborators/{username}/permission");
+        match self.get(&path).await {
             Ok(answer) => Ok(answer
                 .get("permission")
                 .and_then(|p| p.as_str())
                 .filter(|p| !p.is_empty() && *p != "none")
                 .map(str::to_owned)),
-            Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
-                Ok(None)
-            }
-            Err(e) => Err(map_octo_err("github", &e)),
+            Err(RequestError::Refused { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -283,8 +380,8 @@ impl GitHubClient {
         repo: &str,
         number: u64,
     ) -> Result<PullRequest, ProviderError> {
-        let url = format!("/repos/{owner}/{repo}/pulls/{number}");
-        match self.inner.get::<serde_json::Value, _, ()>(&url, None::<&()>).await {
+        let path = format!("/repos/{owner}/{repo}/pulls/{number}");
+        match self.get(&path).await {
             Ok(answer) => {
                 let text = |keys: &[&str]| {
                     keys.iter()
@@ -302,13 +399,11 @@ impl GitHubClient {
                     from_fork: crate::webhook::github_pull_request_from_fork(&answer),
                 })
             }
-            Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
-                Err(ProviderError::NotFound {
-                    provider: "github".to_owned(),
-                    resource: format!("pull request {number} of {owner}/{repo}"),
-                })
-            }
-            Err(e) => Err(map_octo_err("github", &e)),
+            Err(RequestError::Refused { status: 404, .. }) => Err(ProviderError::NotFound {
+                provider: "github".to_owned(),
+                resource: format!("pull request {number} of {owner}/{repo}"),
+            }),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -324,21 +419,15 @@ impl GitHubClient {
     ) -> Result<Vec<Branch>, ProviderError> {
         let mut result = Vec::new();
         for page in 1..=BRANCH_PAGES {
-            let branches = self
-                .inner
-                .repos(owner, repo)
-                .list_branches()
-                .per_page(BRANCHES_PER_PAGE)
-                .page(page)
-                .send()
-                .await
-                .map_err(|e| map_octo_err("github", &e))?;
-
-            let count = branches.items.len();
-            result.extend(branches.into_iter().map(|b| {
-                let sha = b.commit.sha.clone();
-                Branch { name: b.name, commit_sha: sha }
-            }));
+            let path =
+                format!("/repos/{owner}/{repo}/branches?per_page={BRANCHES_PER_PAGE}&page={page}");
+            let branches: Vec<BranchAnswer> = read_as(self.get(&path).await?)?;
+            let count = branches.len();
+            result.extend(
+                branches
+                    .into_iter()
+                    .map(|branch| Branch { name: branch.name, commit_sha: branch.commit.sha }),
+            );
 
             if count < usize::from(BRANCHES_PER_PAGE) {
                 break;
@@ -356,14 +445,18 @@ impl GitHubClient {
     /// App id or an installation that GitHub no longer knows.
     #[instrument(skip_all)]
     pub async fn check_connection(&self) -> Result<usize, ConnectionFailure> {
-        self.fetch_repositories(100).await.map(|repos| repos.len()).map_err(|error| match error {
-            octocrab::Error::GitHub { source, .. } => {
-                crate::connection::refusal(source.status_code.as_u16(), &source.message)
+        self.repositories(100).await.map(|repositories| repositories.len()).map_err(|error| {
+            match error {
+                RequestError::Refused { status, message } => {
+                    crate::connection::refusal(status, &message)
+                }
+                RequestError::BadAnswer(detail) => {
+                    ConnectionFailure::other(Refusal::BadAnswer, detail)
+                }
+                RequestError::Unreachable(detail) => {
+                    ConnectionFailure::other(Refusal::Unreachable, detail)
+                }
             }
-            octocrab::Error::Serde { .. } | octocrab::Error::InvalidUtf8 { .. } => {
-                ConnectionFailure::other(Refusal::BadAnswer, error.to_string())
-            }
-            _ => ConnectionFailure::other(Refusal::Unreachable, error.to_string()),
         })
     }
 
@@ -375,13 +468,10 @@ impl GitHubClient {
         repo: &str,
         branch: &str,
     ) -> Result<Branch, ProviderError> {
-        let url = format!("/repos/{owner}/{repo}/branches/{branch}");
-        let b: octocrab::models::repos::Branch =
-            self.inner.get(url, None::<&()>).await.map_err(|e| map_octo_err("github", &e))?;
+        let found: BranchAnswer =
+            read_as(self.get(&format!("/repos/{owner}/{repo}/branches/{branch}")).await?)?;
 
-        let sha = b.commit.sha.clone();
-
-        Ok(Branch { name: b.name, commit_sha: sha })
+        Ok(Branch { name: found.name, commit_sha: found.commit.sha })
     }
 
     /// Read a file of a repository at `reference`, a branch, a tag or a
@@ -409,15 +499,13 @@ impl GitHubClient {
             crate::file::path_of(path),
             crate::token_refresh::percent_encode(reference)
         );
-        match self.inner.get::<serde_json::Value, _, ()>(&url, None::<&()>).await {
+        match self.get(&url).await {
             Ok(answer) => crate::file::from_base64("github", path, &answer),
-            Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
-                Err(ProviderError::NotFound {
-                    provider: "github".to_owned(),
-                    resource: path.to_owned(),
-                })
-            }
-            Err(e) => Err(map_octo_err("github", &e)),
+            Err(RequestError::Refused { status: 404, .. }) => Err(ProviderError::NotFound {
+                provider: "github".to_owned(),
+                resource: path.to_owned(),
+            }),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -428,13 +516,16 @@ impl GitHubClient {
         owner: &str,
         repo: &str,
     ) -> Result<Vec<Deployment>, ProviderError> {
-        // octocrab doesn't have a first-class deployments API, use raw request
-        let url = format!("/repos/{owner}/{repo}/deployments");
-        let response: Vec<serde_json::Value> =
-            self.inner.get(url, None::<&()>).await.map_err(|e| map_octo_err("github", &e))?;
+        let answer = self.get(&format!("/repos/{owner}/{repo}/deployments")).await?;
+        let Some(response) = answer.as_array() else {
+            return Err(RequestError::BadAnswer(
+                "GitHub did not answer a list of deployments".to_owned(),
+            )
+            .into());
+        };
 
         let deployments = response
-            .into_iter()
+            .iter()
             .filter_map(|v| {
                 let id = v.get("id")?.as_i64()?;
                 let r#ref = v.get("ref")?.as_str()?.to_owned();
@@ -478,11 +569,7 @@ impl GitHubClient {
             "active": true,
         });
 
-        let response: serde_json::Value = self
-            .inner
-            .post(format!("/repos/{owner}/{repo}/hooks"), Some(&body))
-            .await
-            .map_err(|e| map_octo_err("github", &e))?;
+        let response = self.post(&format!("/repos/{owner}/{repo}/hooks"), &body).await?;
 
         let id = response.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
 
@@ -490,6 +577,10 @@ impl GitHubClient {
     }
 
     /// Delete a webhook from a repository.
+    ///
+    /// It is deleted on the API the client is of: GitHub's own, or for the
+    /// installation of an account on GitHub Enterprise the API its
+    /// `github_url` names (P10.S07).
     #[instrument(skip_all)]
     pub async fn delete_webhook(
         &self,
@@ -497,12 +588,7 @@ impl GitHubClient {
         repo: &str,
         hook_id: i64,
     ) -> Result<(), ProviderError> {
-        let url = format!("https://api.github.com/repos/{owner}/{repo}/hooks/{hook_id}");
-        let response =
-            self.inner._delete(&url, None::<&()>).await.map_err(|e| map_octo_err("github", &e))?;
-        octocrab::map_github_error(response).await.map_err(|e| map_octo_err("github", &e))?;
-
-        Ok(())
+        Ok(self.delete(&format!("/repos/{owner}/{repo}/hooks/{hook_id}")).await?)
     }
 
     /// Parse an incoming GitHub webhook payload.
@@ -593,20 +679,172 @@ impl GitHubClient {
     }
 }
 
+impl Installation {
+    /// Send the request and read what GitHub answered as JSON.
+    ///
+    /// A refusal is the status GitHub answered with and what it said.
+    async fn json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, RequestError> {
+        let response = self.send(method, path, body).await?;
+        let status = response.status().as_u16();
+        let text =
+            response.text().await.map_err(|error| RequestError::Unreachable(error.to_string()))?;
+        if !(200..300).contains(&status) {
+            return Err(RequestError::Refused {
+                status,
+                message: text.chars().take(REFUSAL_MAX_CHARS).collect(),
+            });
+        }
+        serde_json::from_str(&text).map_err(|error| {
+            RequestError::BadAnswer(format!("GitHub did not answer JSON: {error}"))
+        })
+    }
+
+    /// Send the request with the installation token.
+    ///
+    /// GitHub answering `401` means it no longer knows that token, which is
+    /// then forgotten, so that the request after it mints another.
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<reqwest::Response, RequestError> {
+        let token = self.token().await?;
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.api_base))
+            .bearer_auth(token)
+            .header(ACCEPT, "application/vnd.github+json")
+            .header(USER_AGENT, "oxploy");
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response =
+            request.send().await.map_err(|error| RequestError::Unreachable(error.to_string()))?;
+        if response.status().as_u16() == 401 {
+            *self.token.lock().await = None;
+        }
+        Ok(response)
+    }
+
+    /// The token the requests carry: the one kept from an earlier request,
+    /// else one minted now.
+    async fn token(&self) -> Result<String, RequestError> {
+        let mut kept = self.token.lock().await;
+        if let Some(token) = kept.as_ref() {
+            return Ok(token.0.clone());
+        }
+        let minted = installation_access_token(
+            &self.api_base,
+            self.app_id,
+            &self.private_key_pem.0,
+            self.id,
+        )
+        .await
+        .map_err(token_error)?;
+        *kept = Some(Secret(minted.clone()));
+        drop(kept);
+        Ok(minted)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn map_octo_err(provider: &str, err: &octocrab::Error) -> ProviderError {
-    let msg = err.to_string();
-    if msg.contains("401") || msg.contains("403") {
-        ProviderError::Auth { provider: provider.to_owned(), reason: msg }
-    } else if msg.contains("404") {
-        ProviderError::NotFound { provider: provider.to_owned(), resource: msg }
-    } else if msg.contains("rate limit") || msg.contains("429") {
-        ProviderError::RateLimit { provider: provider.to_owned(), details: msg }
-    } else {
-        ProviderError::Api { provider: provider.to_owned(), status: 0, message: msg }
+/// A repository, as GitHub's API answers of one: what [`RepoInfo`] is read
+/// of.
+#[derive(Debug, Deserialize)]
+struct RepositoryAnswer {
+    full_name: Option<String>,
+    private: Option<bool>,
+    default_branch: Option<String>,
+    description: Option<String>,
+    clone_url: Option<String>,
+    ssh_url: Option<String>,
+}
+
+/// A branch, as GitHub's API answers of one: what [`Branch`] is read of.
+#[derive(Debug, Deserialize)]
+struct BranchAnswer {
+    name: String,
+    commit: CommitAnswer,
+}
+
+/// The commit a branch is at, as GitHub's API answers of it.
+#[derive(Debug, Deserialize)]
+struct CommitAnswer {
+    sha: String,
+}
+
+/// The repositories of one page, as GitHub answered them.
+fn repository_info(repository: &serde_json::Value) -> RepoInfo {
+    let text = |name: &str| repository.get(name).and_then(|value| value.as_str());
+    RepoInfo {
+        full_name: text("full_name").unwrap_or_default().to_owned(),
+        private: repository.get("private").and_then(|value| value.as_bool()).unwrap_or(false),
+        default_branch: text("default_branch").unwrap_or("main").to_owned(),
+        description: text("description").map(str::to_owned),
+        clone_url: text("clone_url").unwrap_or_default().to_owned(),
+        ssh_url: text("ssh_url").unwrap_or_default().to_owned(),
+    }
+}
+
+/// Read GitHub's answer as what it should hold, or say that it held no such
+/// thing.
+fn read_as<T: serde::de::DeserializeOwned>(answer: serde_json::Value) -> Result<T, RequestError> {
+    serde_json::from_value(answer).map_err(|error| {
+        RequestError::BadAnswer(format!("GitHub's answer could not be read: {error}"))
+    })
+}
+
+/// Why a request through octocrab gave nothing usable.
+fn octo_error(error: &octocrab::Error) -> RequestError {
+    match error {
+        octocrab::Error::GitHub { source, .. } => RequestError::Refused {
+            status: source.status_code.as_u16(),
+            message: source.message.clone(),
+        },
+        octocrab::Error::Serde { .. }
+        | octocrab::Error::Json { .. }
+        | octocrab::Error::InvalidUtf8 { .. } => RequestError::BadAnswer(error.to_string()),
+        _ => RequestError::Unreachable(error.to_string()),
+    }
+}
+
+impl From<RequestError> for ProviderError {
+    fn from(error: RequestError) -> Self {
+        let provider = "github".to_owned();
+        match error {
+            RequestError::Refused { status: 401 | 403, message } => {
+                Self::Auth { provider, reason: message }
+            }
+            RequestError::Refused { status: 404, message } => {
+                Self::NotFound { provider, resource: message }
+            }
+            RequestError::Refused { status: 429, message } => {
+                Self::RateLimit { provider, details: message }
+            }
+            RequestError::Refused { status, message } => Self::Api { provider, status, message },
+            RequestError::BadAnswer(message) | RequestError::Unreachable(message) => {
+                Self::Api { provider, status: 0, message }
+            }
+        }
+    }
+}
+
+/// Why no installation token came back, as the failure of the request that
+/// needed it.
+fn token_error(error: ProviderError) -> RequestError {
+    match error {
+        ProviderError::Api { status, message, .. } => RequestError::Refused { status, message },
+        ProviderError::Parse { reason, .. } => RequestError::BadAnswer(reason),
+        error => RequestError::Unreachable(error.to_string()),
     }
 }
 
@@ -660,11 +898,14 @@ fn verify_github_signature(
 /// Mint an installation access token of a GitHub App, which lets git push to
 /// the repositories the installation can reach.
 ///
-/// The token is asked for with a request signed as the App itself, and lives
-/// for the hour GitHub gives it. `private_key_pem` is the PEM body stored on
-/// the `github` entity.
-#[instrument(skip_all, fields(app_id, installation_id))]
+/// It is asked for at the API `github_url` names, which is the account's:
+/// GitHub's own when that is empty or names the pages of GitHub, and on
+/// GitHub Enterprise the one it names (P10.S07). The request is signed as the
+/// App itself, and the token lives for the hour GitHub gives it.
+/// `private_key_pem` is the PEM body stored on the `github` entity.
+#[instrument(skip_all, fields(github_url, app_id, installation_id))]
 pub async fn installation_access_token(
+    github_url: &str,
     app_id: i64,
     private_key_pem: &str,
     installation_id: u64,
@@ -675,8 +916,9 @@ pub async fn installation_access_token(
     }
 
     let signed = super::github_app::app_jwt(app_id, private_key_pem)?;
+    let api_base = super::github_app::api_base_of(github_url);
 
-    let url = format!("https://api.github.com/app/installations/{installation_id}/access_tokens");
+    let url = format!("{api_base}/app/installations/{installation_id}/access_tokens");
     let response = reqwest::Client::new()
         .post(&url)
         .bearer_auth(signed)

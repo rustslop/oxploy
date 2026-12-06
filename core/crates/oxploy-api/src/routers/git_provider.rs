@@ -710,6 +710,11 @@ pub(crate) fn unsigned_or(provider: &str, unsigned: ApiError) -> ApiError {
 }
 
 /// Spawn deploys for the given applications with watch-path gating.
+///
+/// The title of each deploy names the branch its clone reads
+/// ([`super::application::application_branch`], GIT-039): the one of the
+/// column of its host where a `gitlab`, `gitea` or `bitbucket` source holds
+/// one, and else the shared `branch`.
 pub(crate) async fn spawn_deploys_for_apps(
     state: &AppState,
     provider_label: &str,
@@ -739,7 +744,9 @@ pub(crate) async fn spawn_deploys_for_apps(
             crate::routers::application::DeployStart {
                 title: format!(
                     "{provider_label} push to {}",
-                    app.branch.as_deref().unwrap_or("default")
+                    crate::routers::application::application_branch(&app)
+                        .as_deref()
+                        .unwrap_or("default")
                 ),
                 log_path: format!("{}/logs/{}/deploy.log", state.config.data_dir, app_name),
                 actor: oxploy_jobs::queue::Actor::Webhook(provider_label.to_owned()),

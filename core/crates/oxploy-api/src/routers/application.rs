@@ -210,14 +210,27 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
     }
 }
 
+/// The branch the clone of `app` reads (GIT-039): the one of the column of
+/// its host where a `gitlab`, `gitea` or `bitbucket` source holds one, and
+/// else the shared `branch`. The columns of the host are read as
+/// [`oxploy_jobs::job::HostColumns::of`] reads them for the clone, which takes
+/// them before the shared four (GIT-030).
+pub(crate) fn application_branch(
+    app: &oxploy_infra::db::entities::application::Model,
+) -> Option<String> {
+    oxploy_jobs::job::HostColumns::of(app).branch.or_else(|| app.branch.clone())
+}
+
 impl ApplicationResponse {
     /// The response of `app` with `repo_url` on the host its clone goes to,
-    /// as `hosts` knows the accounts (GIT-033, GIT-038).
+    /// as `hosts` knows the accounts (GIT-033, GIT-038), and with the `branch`
+    /// its clone reads ([`application_branch`], GIT-039).
     pub(crate) fn linked_on(
         m: oxploy_infra::db::entities::application::Model,
         hosts: &super::github::SourceHosts,
     ) -> Self {
         let repo_url = super::github::application_repo_url(&m, hosts);
+        let branch = application_branch(&m);
         // The primary server needs no read; the others are attached by
         // `attach_servers`, which also gives the primary its name.
         let servers = vec![ApplicationServerResponse {
@@ -241,7 +254,7 @@ impl ApplicationResponse {
             source_type: format!("{:?}", m.source_type).to_lowercase(),
             application_status: format!("{:?}", m.application_status).to_lowercase(),
             repo_url,
-            branch: m.branch,
+            branch,
             docker_image: m.docker_image,
             registry_url: m.registry_url,
             registry_id: m.registry_id,
@@ -2562,7 +2575,8 @@ fn parse_trigger_type(
 /// columns of its host before the shared `branch`, `owner` and `repository`
 /// where they hold something but blanks (GIT-030), so a value written to a
 /// shared column alone is cloned by none. Each value is written to the column
-/// that is read first.
+/// that is read first. The `repository` a `repo_url` names goes to the column
+/// `repository` goes to (GIT-039).
 #[derive(Debug, Clone, Copy)]
 struct SourceColumns {
     branch: oxploy_infra::db::entities::application::Column,
@@ -2634,7 +2648,8 @@ impl SourceColumns {
 /// A `branch`, an `owner` and a `repository` go to the columns the clone of
 /// the application reads first ([`SourceColumns`], GIT-035): those of the host
 /// of a `gitlab`, `gitea` or `bitbucket` source where they hold something, and
-/// else the shared `branch`, `owner` and `repository`.
+/// else the shared `branch`, `owner` and `repository`. A `repo_url` goes where
+/// a `repository` goes (GIT-039).
 #[instrument(skip_all)]
 pub async fn update_application(
     auth: AuthUser,
@@ -2882,8 +2897,8 @@ pub async fn update_application(
     if let Some(ref build_type) = body.build_type {
         active.build_type = Set(parse_build_type(build_type)?);
     }
-    if let Some(ref repo_url) = body.repo_url {
-        active.repository = Set(Some(repo_url.clone()));
+    if let Some(repo_url) = body.repo_url {
+        active.set(source_columns.repository, Some(repo_url).into());
     }
     if let Some(env_vars) = body.env_vars {
         active.env = Set(Some(super::normalized_env(&env_vars)?));

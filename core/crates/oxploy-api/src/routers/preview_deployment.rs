@@ -588,16 +588,18 @@ fn hosted_pull_request_url(
 /// The address of the pull request `pr_number` of an application that GitHub
 /// was not asked of, for a preview made by hand (PRV-021).
 ///
-/// A `git` source names its repository in `custom_git_url` alone, which gives
-/// the host and the path ([`git_url_host_and_path`]). A `github` source names
-/// it as the shared `owner` and `repository`, the columns a GitHub webhook
-/// matches an application on. A `gitlab`, `gitea` or `bitbucket` source names
-/// it as its clone reads it ([`oxploy_jobs::job::HostColumns::of`], GIT-030):
-/// the owner and the repository of its host where they hold something, and
-/// else the shared two. The address stands on the host the clone goes to,
-/// which `hosts` knows from the account the application names (GIT-033,
-/// GIT-038), on the path that host keeps its pull requests under
-/// ([`hosted_pull_request_url`]).
+/// A `git` source names its repository as its clone reads it
+/// ([`super::github::git_repo_url`], GIT-060): the URL its `custom_git_url`
+/// holds where that is not empty, and else the one its shared `repository`
+/// holds where it is one of its own. It gives the host and the path
+/// ([`git_url_host_and_path`]). A `github` source names it as the shared
+/// `owner` and `repository`, the columns a GitHub webhook matches an
+/// application on. A `gitlab`, `gitea` or `bitbucket` source names it as its
+/// clone reads it ([`oxploy_jobs::job::HostColumns::of`], GIT-030): the owner
+/// and the repository of its host where they hold something, and else the
+/// shared two. The address stands on the host the clone goes to, which `hosts`
+/// knows from the account the application names (GIT-033, GIT-038), on the path
+/// that host keeps its pull requests under ([`hosted_pull_request_url`]).
 ///
 /// A source that clones no repository names none. Where none is named, or the
 /// owner or the repository is no path to a repository, the address is
@@ -611,11 +613,12 @@ fn manual_pull_request_url(
 ) -> String {
     use super::github::RepositorySource;
     let named = match RepositorySource::from(app) {
-        RepositorySource::Git => app
-            .custom_git_url
-            .as_deref()
-            .and_then(git_url_host_and_path)
-            .map(|(host, path)| format!("https://{host}/{path}/pull/{pr_number}")),
+        RepositorySource::Git => {
+            super::github::git_repo_url(app.custom_git_url.as_deref(), app.repository.as_deref())
+                .as_deref()
+                .and_then(git_url_host_and_path)
+                .map(|(host, path)| format!("https://{host}/{path}/pull/{pr_number}"))
+        }
         RepositorySource::NoRepository => None,
         source => {
             let columns = oxploy_jobs::job::HostColumns::of(app);

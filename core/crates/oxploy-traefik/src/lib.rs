@@ -89,11 +89,14 @@ impl TraefikProxy {
             ],
         }
     }
-    /// Build the container spec with explicit HOST-side entry ports (DIV-22).
+    /// Build the container spec with host-side entry ports (DIV-22) in front
+    /// of the entrypoints `entry` names (PRX-028).
     ///
-    /// The container-internal entryPoints stay `:80`/`:443` (the static
-    /// config is untouched); only the host bindings move, so custom host
-    /// ports keep working after container recreation.
+    /// `oxploy setup` binds the container on the ports of its entrypoints,
+    /// which it moves to `TRAEFIK_PORT`, `TRAEFIK_SSL_PORT` and
+    /// `TRAEFIK_HTTP3_PORT`. The first host port is bound in front of `web`,
+    /// the second in front of `websecure` and of its HTTP/3 port, so a
+    /// container made again is reached where Traefik listens inside it.
     #[allow(clippy::similar_names)] // http/https entry ports — the names ARE the semantics
     pub fn container_spec_with_ports(
         &self,
@@ -102,12 +105,13 @@ impl TraefikProxy {
         extra_env: HashMap<String, String>,
         http_port: u16,
         https_port: u16,
+        entry: setup::EntryPointPorts,
     ) -> ProxyContainerSpec {
         let mut spec = self.container_spec_with_env(base_path, network_name, extra_env);
         spec.port_bindings = vec![
-            (http_port, 80, "tcp".to_owned()),
-            (https_port, 443, "tcp".to_owned()),
-            (https_port, 443, "udp".to_owned()),
+            (http_port, entry.web, "tcp".to_owned()),
+            (https_port, entry.websecure, "tcp".to_owned()),
+            (https_port, entry.http3, "udp".to_owned()),
             (8080, 8080, "tcp".to_owned()),
         ];
         spec

@@ -919,8 +919,9 @@ pub(crate) enum Vouched<'a> {
 /// The source of the application is asked first, as [`application_of_push`]
 /// asks it (GIT-044, GIT-050). A `github` source is matched by the shared
 /// `owner`, `repository` and `branch`. A `git` source is matched by the
-/// repository its `custom_git_url` names on github.com and by its
-/// `custom_git_branch` ([`git_source_of_pull_request`]). No other source is
+/// repository on github.com its clone goes to and by the branch it checks out,
+/// read as [`application_of_push`] reads them (GIT-051, GIT-059)
+/// ([`git_source_of_pull_request`]). No other source is
 /// matched: a `docker`, `dockerfile` or `drop` source clones no repository, and
 /// a `gitlab`, `gitea` or `bitbucket` source clones one of another host,
 /// whatever an earlier source left in the shared three.
@@ -946,8 +947,8 @@ pub(crate) fn application_of_pull_request(
 /// a closed pull request takes their previews down
 /// ([`super::preview_deployment::close_pull_request_previews`]): a `github`
 /// source by the shared `owner` and `repository`, and a `git` source by the
-/// repository its `custom_git_url` names on github.com, whatever its branch
-/// (PRV-027).
+/// repository on github.com its clone goes to, read as [`git_source_of_push`]
+/// reads it (GIT-051, GIT-059), whatever its branch (PRV-027).
 ///
 /// The source of the application is asked first, as [`application_of_pull_request`]
 /// asks it (GIT-044, GIT-050): no other source is matched, whatever an earlier
@@ -979,8 +980,8 @@ pub(crate) fn application_of_repository(
 ///
 /// The applications are those with a `github` source whose `owner`, `repository`
 /// and `branch` name the repository of the pull request and its base branch,
-/// and those with a `git` source whose `custom_git_url` names the repository on
-/// github.com and whose `custom_git_branch` is the base branch (PRV-026), as
+/// and those with a `git` source that is cloned from the repository on github.com
+/// and from the base branch, as its clone reads the two (PRV-026, GIT-059), as
 /// [`application_of_pull_request`] asks first what the source of each is: no
 /// other source is matched, whatever an earlier source left in the shared three
 /// (GIT-050). The latter name no GitHub account, so their preview is queued
@@ -1199,11 +1200,17 @@ pub(crate) async fn spawn_matching_previews(
     Ok(spawn)
 }
 
-/// Whether an application has a `git` source whose `custom_git_url` names
-/// `owner/repo` on github.com (PRV-026), whatever its `custom_git_branch`.
+/// Whether an application has a `git` source that is cloned from `owner/repo`
+/// on github.com (PRV-026), whatever its branch.
 ///
-/// GitHub knows a repository by its names whatever their case, and a `git` URL
-/// is written by hand, so the owner and the repository are read as GitHub reads
+/// The repository is read as its clone reads it, as [`git_source_of_push`] reads
+/// it (GIT-051, GIT-059): what its `custom_git_url` names on github.com where
+/// that is not empty, and else what the URL its shared `repository` holds names
+/// there where it is one of its own
+/// ([`super::preview_deployment::cloned_github_repository`]).
+///
+/// GitHub knows a repository by its names whatever their case, and a `git`
+/// URL is written by hand, so the owner and the repository are read as GitHub reads
 /// them.
 pub(crate) fn git_source_of_repository(
     app: &oxploy_infra::db::entities::application::Model,
@@ -1212,28 +1219,31 @@ pub(crate) fn git_source_of_repository(
 ) -> bool {
     use oxploy_infra::db::entities::enums::SourceType;
     app.source_type == SourceType::Git
-        && app
-            .custom_git_url
-            .as_deref()
-            .and_then(super::preview_deployment::github_url_repository)
-            .is_some_and(|(url_owner, url_repo)| {
-                url_owner.eq_ignore_ascii_case(owner) && url_repo.eq_ignore_ascii_case(repo)
-            })
+        && super::preview_deployment::cloned_github_repository(
+            app.custom_git_url.as_deref(),
+            app.repository.as_deref(),
+        )
+        .is_some_and(|(url_owner, url_repo)| {
+            url_owner.eq_ignore_ascii_case(owner) && url_repo.eq_ignore_ascii_case(repo)
+        })
 }
 
-/// Whether an application has a `git` source whose `custom_git_url` names
-/// `owner/repo` on github.com and whose `custom_git_branch` is `base_branch`
-/// (PRV-026).
+/// Whether an application has a `git` source that is cloned from `owner/repo`
+/// on github.com and from `base_branch` (PRV-026).
 ///
-/// The repository is read as GitHub reads it ([`git_source_of_repository`]).
-/// The branch is compared as it is, since git tells two apart by case.
+/// The repository is read as its clone reads it ([`git_source_of_repository`]).
+/// So is the branch, through
+/// [`oxploy_jobs::deploy::git_clone_branch`]: the one its `custom_git_branch`
+/// holds where that is not empty, and else the shared `branch` (GIT-059). It
+/// is compared as it is stored, since git tells two apart by case.
 fn git_source_of_pull_request(
     app: &oxploy_infra::db::entities::application::Model,
     owner: &str,
     repo: &str,
     base_branch: &str,
 ) -> bool {
-    app.custom_git_branch.as_deref() == Some(base_branch)
+    oxploy_jobs::deploy::git_clone_branch(app.custom_git_branch.as_deref(), app.branch.as_deref())
+        .is_some_and(|branch| branch == base_branch)
         && git_source_of_repository(app, owner, repo)
 }
 

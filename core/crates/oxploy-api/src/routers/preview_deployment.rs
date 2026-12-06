@@ -260,8 +260,8 @@ impl PreviewBuild {
 /// GitHub keeps it (PRV-014), and is built as a public one when its author is
 /// no collaborator (PRV-015).
 ///
-/// `owner/repo` is what the columns of a GitHub application name, and what the
-/// `custom_git_url` of a `git` source names on github.com
+/// `owner/repo` is what the columns of a GitHub application name, and what a
+/// `git` source is cloned from on github.com, as its clone reads the repository
 /// ([`github_repository_of`]); an application that names neither is not asked.
 ///
 /// Returns what GitHub said of the pull request, and what is built.
@@ -650,9 +650,26 @@ pub(crate) fn github_url_repository(url: &str) -> Option<(String, String)> {
         .map(|(owner, repository)| (owner.to_owned(), repository.to_owned()))
 }
 
+/// The `owner/repository` on github.com that a `git` source is cloned from
+/// (PRV-026, GIT-059), read as its clone reads the repository: what its
+/// `custom_git_url` names where that is not empty, and else what the URL its
+/// shared `repository` holds names where it is one of its own
+/// ([`super::github::git_repo_url`], GIT-042), which is what a push is matched
+/// by ([`super::git_provider::git_source_of_push`], GIT-051).
+///
+/// `None` where it is cloned from anywhere but github.com: a `custom_git_url`
+/// that is not empty is the repository, whatever the shared column holds.
+pub(crate) fn cloned_github_repository(
+    custom_git_url: Option<&str>,
+    repository: Option<&str>,
+) -> Option<(String, String)> {
+    github_url_repository(&super::github::git_repo_url(custom_git_url, repository)?)
+}
+
 /// The `owner/repository` GitHub is asked of the pull request of an
 /// application (PRV-017, PRV-022): what the columns of a GitHub application
-/// name, and what the `custom_git_url` of a `git` source names on github.com.
+/// name, and what a `git` source is cloned from on github.com, as its clone
+/// reads the repository ([`cloned_github_repository`], GIT-059).
 ///
 /// An application with any other source names no GitHub repository, and is
 /// asked of none. The error says that a GitHub application names no
@@ -662,7 +679,9 @@ fn github_repository_of(app: &ApplicationModel) -> Result<Option<(String, String
     match app.source_type {
         SourceType::Github => crate::routers::github::application_repository(app)
             .map(|(owner, repo)| Some((owner.to_owned(), repo.to_owned()))),
-        SourceType::Git => Ok(app.custom_git_url.as_deref().and_then(github_url_repository)),
+        SourceType::Git => {
+            Ok(cloned_github_repository(app.custom_git_url.as_deref(), app.repository.as_deref()))
+        }
         _ => Ok(None),
     }
 }
@@ -1205,11 +1224,11 @@ impl ClosedPreviews {
 /// a preview that stands is torn down whatever its application does today.
 ///
 /// The applications are those with a `github` source whose `owner` and
-/// `repository` name the repository, and those with a `git` source whose
-/// `custom_git_url` names it on github.com (PRV-027)
-/// ([`super::git_provider::application_of_repository`]), as a `pull_request`
-/// webhook finds them for its previews (PRV-026), whatever their
-/// `custom_git_branch`: a preview made by hand of such an application goes
+/// `repository` name the repository, and those with a `git` source that is
+/// cloned from it on github.com, as its clone reads the repository (PRV-027,
+/// GIT-059) ([`super::git_provider::application_of_repository`]), as a
+/// `pull_request` webhook finds them for its previews (PRV-026), whatever the
+/// branch its clone reads: a preview made by hand of such an application goes
 /// with the pull request as one a webhook queued. No other source is matched,
 /// whatever an earlier source left in the shared two (GIT-050).
 pub(crate) async fn close_pull_request_previews(

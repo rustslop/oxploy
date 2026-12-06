@@ -34,6 +34,14 @@ pub struct Model {
     pub preview_limit: Option<i32>,
     pub is_preview_deployments_active: Option<bool>,
     pub preview_require_collaborator_permissions: Option<bool>,
+    /// The template a preview's address is made from, with `{{pr_id}}` and
+    /// `{{domain}}` (P05.S06, PRV-008); empty for the default.
+    #[sea_orm(column_name = "previewUrlTemplate")]
+    pub preview_url_template: Option<String>,
+    /// Whether a pull request from anyone's fork gets a preview (P05.S06,
+    /// PRV-009).
+    #[sea_orm(column_name = "isPrDeploymentsPublicEnabled")]
+    pub is_pr_deployments_public_enabled: Option<bool>,
     pub rollback_active: Option<bool>,
     pub build_args: Option<String>,
     pub build_secrets: Option<String>,

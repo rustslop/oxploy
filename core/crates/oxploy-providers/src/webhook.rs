@@ -175,6 +175,33 @@ pub fn push_changed_files(provider: GitProvider, payload: &serde_json::Value) ->
     })
 }
 
+/// Whether a GitHub `pull_request` payload is for a pull request whose head
+/// is another repository than its base: one from a fork.
+///
+/// The ids of the two repositories decide. A payload without them is read
+/// through the `fork` flag of the head repository, then through the two names;
+/// and a head the payload names no repository of counts as a fork.
+#[must_use]
+pub fn github_pull_request_from_fork(payload: &serde_json::Value) -> bool {
+    let pr = payload.get("pull_request").unwrap_or(payload);
+    let at = |keys: &[&str]| keys.iter().try_fold(pr, |value, key| value.get(key));
+    let head_id = at(&["head", "repo", "id"]).and_then(|v| v.as_i64());
+    let base_id = at(&["base", "repo", "id"])
+        .or_else(|| payload.get("repository").and_then(|r| r.get("id")))
+        .and_then(|v| v.as_i64());
+    if let (Some(head_id), Some(base_id)) = (head_id, base_id) {
+        return head_id != base_id;
+    }
+    if at(&["head", "repo", "fork"]).and_then(|v| v.as_bool()) == Some(true) {
+        return true;
+    }
+    let name = |keys: &[&str]| at(keys).and_then(|v| v.as_str()).map(str::to_ascii_lowercase);
+    match (name(&["head", "repo", "full_name"]), name(&["base", "repo", "full_name"])) {
+        (Some(head), Some(base)) => head != base,
+        _ => true,
+    }
+}
+
 /// Extract the head commit message from a push webhook payload.
 #[must_use]
 pub fn push_commit_message(provider: GitProvider, payload: &serde_json::Value) -> String {

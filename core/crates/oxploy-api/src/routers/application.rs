@@ -147,8 +147,58 @@ pub struct ApplicationResponse {
     /// A prefix put on the path of every request before it reaches the app.
     pub add_path_prefix: Option<String>,
     pub cancel_superseded: String,
+    /// The preview deployment settings (P05.S06).
+    pub preview: PreviewSettingsResponse,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// The preview deployment settings of an application (P05.S06).
+#[derive(Debug, Clone, Serialize)]
+pub struct PreviewSettingsResponse {
+    /// Whether pull requests get a preview.
+    pub enabled: bool,
+    /// How many previews the application keeps; `None` for no limit.
+    pub limit: Option<i32>,
+    /// Whether a pull request from a fork is built only for a collaborator of
+    /// the repository. An application that never set it behaves as if on.
+    pub require_collaborator_permissions: bool,
+    /// Whether a pull request from anyone's fork is built.
+    pub public_pull_requests: bool,
+    /// The template a preview's address is made from, with `{{pr_id}}` and
+    /// `{{domain}}`; the default one when the application names none.
+    pub url_template: String,
+}
+
+impl Default for PreviewSettingsResponse {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            limit: None,
+            require_collaborator_permissions: true,
+            public_pull_requests: false,
+            url_template: oxploy_domain::preview::DEFAULT_PREVIEW_URL_TEMPLATE.to_owned(),
+        }
+    }
+}
+
+impl From<&oxploy_infra::db::entities::application::Model> for PreviewSettingsResponse {
+    fn from(m: &oxploy_infra::db::entities::application::Model) -> Self {
+        let template = m.preview_url_template.as_deref().unwrap_or_default().trim();
+        Self {
+            enabled: m.is_preview_deployments_active.unwrap_or(false),
+            limit: m.preview_limit,
+            require_collaborator_permissions: m
+                .preview_require_collaborator_permissions
+                .unwrap_or(true),
+            public_pull_requests: m.is_pr_deployments_public_enabled.unwrap_or(false),
+            url_template: if template.is_empty() {
+                oxploy_domain::preview::DEFAULT_PREVIEW_URL_TEMPLATE.to_owned()
+            } else {
+                template.to_owned()
+            },
+        }
+    }
 }
 
 impl From<oxploy_infra::db::entities::application::Model> for ApplicationResponse {
@@ -165,6 +215,7 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             network_id: m.network_id.clone(),
             primary: true,
         }];
+        let preview = PreviewSettingsResponse::from(&m);
         Self {
             id: m.application_id,
             name: m.name,
@@ -257,6 +308,7 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             gzip: m.gzip,
             add_path_prefix: m.add_path_prefix,
             cancel_superseded: m.cancel_superseded.to_string(),
+            preview,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -586,6 +638,20 @@ pub struct CreateApplicationRequest {
     pub git_shallow_clone_enabled: Option<bool>,
     #[garde(skip)]
     pub git_commit_sha: Option<String>,
+    /// Preview deployments (P05.S06): whether pull requests get a preview, how
+    /// many the application keeps, whether a pull request from a fork is built
+    /// only for a collaborator of the repository, whether one from anyone's
+    /// fork is built, and the template a preview's address is made from.
+    #[garde(skip)]
+    pub is_preview_deployments_active: Option<bool>,
+    #[garde(skip)]
+    pub preview_limit: Option<i32>,
+    #[garde(skip)]
+    pub preview_require_collaborator_permissions: Option<bool>,
+    #[garde(skip)]
+    pub is_pr_deployments_public_enabled: Option<bool>,
+    #[garde(skip)]
+    pub preview_url_template: Option<String>,
     /// Pre-deploy and post-deploy command hooks (APP-010): each a shell
     /// command and the container it runs in.
     #[garde(skip)]
@@ -1882,6 +1948,13 @@ pub async fn create_application(
     .await?;
     let has_inline_dockerfile =
         matches!(&validated_build_options.dockerfile_content, NullablePatch::Set(Some(_)));
+    let preview_options = PreviewOptionsPatch::parse(
+        body.is_preview_deployments_active,
+        body.preview_limit.map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+        body.preview_require_collaborator_permissions,
+        body.is_pr_deployments_public_enabled,
+        body.preview_url_template.map_or(NullablePatch::Unchanged, |v| NullablePatch::Set(Some(v))),
+    )?;
     // Find the default environment for the project.
     let envs =
         oxploy_infra::db::services::core::find_environments_by_project(&state.db, &body.project_id)
@@ -2010,6 +2083,7 @@ pub async fn create_application(
         body.git_commit_sha.as_deref(),
     )?;
     apply_routing_options(&mut active, routing);
+    preview_options.apply(&mut active);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     Ok(Json(application_with_servers(&state.db, updated).await?))
@@ -2232,6 +2306,24 @@ pub struct UpdateApplicationRequest {
     #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
     #[garde(skip)]
     pub git_commit_sha: Option<Option<String>>,
+    /// Preview deployments (P05.S06): whether pull requests get a preview, how
+    /// many the application keeps (`null` for no limit; `0` keeps none),
+    /// whether a pull request from a fork is built only for a collaborator of
+    /// the repository, whether one from anyone's fork is built, and the
+    /// template a preview's address is made from (`null` or `""` for the
+    /// default `{{pr_id}}.{{domain}}`).
+    #[garde(skip)]
+    pub is_preview_deployments_active: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_nullable_i32")]
+    #[garde(skip)]
+    pub preview_limit: Option<Option<i32>>,
+    #[garde(skip)]
+    pub preview_require_collaborator_permissions: Option<bool>,
+    #[garde(skip)]
+    pub is_pr_deployments_public_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub preview_url_template: Option<Option<String>>,
     /// Pre-deploy and post-deploy command hooks (APP-010): each a shell
     /// command and the container it runs in. `null` or `""` clears a column.
     #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
@@ -2266,6 +2358,80 @@ pub struct UpdateApplicationRequest {
     #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
     #[garde(skip)]
     pub add_path_prefix: Option<Option<String>>,
+}
+
+/// The preview settings a request names (P05.S06). A field left empty keeps
+/// what the application has.
+struct PreviewOptionsPatch {
+    active: Option<bool>,
+    limit: NullablePatch<i32>,
+    require_collaborator: Option<bool>,
+    public: Option<bool>,
+    url_template: NullablePatch<String>,
+}
+
+/// The template a preview's address is made from, as a request names it:
+/// `None` when it names none or a blank one (the default template stands),
+/// with its whitespace taken out as Coolify does on save.
+fn preview_url_template_of(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let template: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if template.is_empty() {
+        return Ok(None);
+    }
+    if template.chars().count() > 255 {
+        return Err(super::field_validation_error(
+            "preview_url_template",
+            "preview_url_template must be 255 characters at most".to_owned(),
+        ));
+    }
+    Ok(Some(template))
+}
+
+impl PreviewOptionsPatch {
+    /// Check what a request names before anything is written.
+    fn parse(
+        active: Option<bool>,
+        limit: NullablePatch<i32>,
+        require_collaborator: Option<bool>,
+        public: Option<bool>,
+        url_template: NullablePatch<String>,
+    ) -> Result<Self, ApiError> {
+        if let NullablePatch::Set(Some(limit)) = limit
+            && limit < 0
+        {
+            return Err(super::field_validation_error(
+                "preview_limit",
+                "preview_limit must be 0 or more: no pull request gets a preview at 0".to_owned(),
+            ));
+        }
+        let url_template = match url_template {
+            NullablePatch::Unchanged => NullablePatch::Unchanged,
+            NullablePatch::Set(raw) => NullablePatch::Set(preview_url_template_of(raw.as_deref())?),
+        };
+        Ok(Self { active, limit, require_collaborator, public, url_template })
+    }
+
+    /// Write what the request named into the row.
+    fn apply(&self, active: &mut oxploy_infra::db::entities::application::ActiveModel) {
+        if let Some(v) = self.active {
+            active.is_preview_deployments_active = Set(Some(v));
+        }
+        if let NullablePatch::Set(v) = self.limit {
+            active.preview_limit = Set(v);
+        }
+        if let Some(v) = self.require_collaborator {
+            active.preview_require_collaborator_permissions = Set(Some(v));
+        }
+        if let Some(v) = self.public {
+            active.is_pr_deployments_public_enabled = Set(Some(v));
+        }
+        if let NullablePatch::Set(v) = &self.url_template {
+            active.preview_url_template = Set(v.clone());
+        }
+    }
 }
 
 /// Map a request `cancel_superseded` string to the entity enum. Unknown
@@ -2377,6 +2543,13 @@ pub async fn update_application(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    let preview_options = PreviewOptionsPatch::parse(
+        body.is_preview_deployments_active,
+        body.preview_limit.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+        body.preview_require_collaborator_permissions,
+        body.is_pr_deployments_public_enabled,
+        body.preview_url_template.map_or(NullablePatch::Unchanged, NullablePatch::Set),
+    )?;
     let requested_network_id = match body.network_id.as_ref() {
         Some(opt) => opt.as_deref(),
         None => existing.network_id.as_deref(),
@@ -2762,6 +2935,7 @@ pub async fn update_application(
         nullable_commit_sha(body.git_commit_sha.as_ref()),
     )?;
     apply_routing_options(&mut active, routing);
+    preview_options.apply(&mut active);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     // The routes are written from the rows, so a changed option applies to
@@ -3866,7 +4040,7 @@ async fn scale_once(
 }
 
 /// List container IDs belonging to a standalone application deployment.
-async fn list_standalone_app_containers(
+pub(crate) async fn list_standalone_app_containers(
     docker: &oxploy_infra::docker::DockerClient,
     app_name: &str,
 ) -> Result<Vec<String>, oxploy_infra::error::InfraError> {
@@ -5677,6 +5851,7 @@ mod tests {
             gzip: false,
             add_path_prefix: None,
             cancel_superseded: "never".to_string(),
+            preview: PreviewSettingsResponse::default(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
         let json = serde_json::to_value(&resp).unwrap();
@@ -5790,6 +5965,7 @@ mod tests {
             gzip: false,
             add_path_prefix: None,
             cancel_superseded: "never".to_string(),
+            preview: PreviewSettingsResponse::default(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
         let json = serde_json::to_value(&resp).unwrap();
@@ -5894,6 +6070,7 @@ mod tests {
             gzip: false,
             add_path_prefix: None,
             cancel_superseded: "never".to_string(),
+            preview: PreviewSettingsResponse::default(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
         // Serialize to JSON value, then verify every field matches
@@ -6006,6 +6183,7 @@ mod tests {
             gzip: false,
             add_path_prefix: None,
             cancel_superseded: "never".to_string(),
+            preview: PreviewSettingsResponse::default(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
         let s = serde_json::to_string(&resp).unwrap();
@@ -6745,6 +6923,7 @@ mod tests {
             gzip: false,
             add_path_prefix: None,
             cancel_superseded: "never".to_string(),
+            preview: PreviewSettingsResponse::default(),
             updated_at: String::new(),
         };
         let json = serde_json::to_value(&resp).unwrap();
@@ -6854,6 +7033,7 @@ mod tests {
             gzip: false,
             add_path_prefix: None,
             cancel_superseded: "never".to_string(),
+            preview: PreviewSettingsResponse::default(),
             updated_at: "2025-01-02T00:00:00Z".to_string(),
         };
         // Verify serialization produces valid JSON that roundtrips as a Value

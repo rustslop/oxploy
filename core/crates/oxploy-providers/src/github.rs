@@ -213,6 +213,36 @@ impl GitHubClient {
         })
     }
 
+    /// What a user may do in a repository, as GitHub says of a collaborator:
+    /// `admin`, `write`, `read` or `none`.
+    ///
+    /// `None` when GitHub says the user is no collaborator of it. `owner`,
+    /// `repo` and `username` go into the path of the request as they are.
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError`] when GitHub answered anything but a permission or
+    /// that the user is no collaborator, or could not be reached.
+    pub async fn collaborator_permission(
+        &self,
+        owner: &str,
+        repo: &str,
+        username: &str,
+    ) -> Result<Option<String>, ProviderError> {
+        let url = format!("/repos/{owner}/{repo}/collaborators/{username}/permission");
+        match self.inner.get::<serde_json::Value, _, ()>(&url, None::<&()>).await {
+            Ok(answer) => Ok(answer
+                .get("permission")
+                .and_then(|p| p.as_str())
+                .filter(|p| !p.is_empty() && *p != "none")
+                .map(str::to_owned)),
+            Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
+                Ok(None)
+            }
+            Err(e) => Err(map_octo_err("github", &e)),
+        }
+    }
+
     /// List the branches of a repository.
     ///
     /// They are read a hundred at a time and at most [`BRANCH_PAGES`] pages

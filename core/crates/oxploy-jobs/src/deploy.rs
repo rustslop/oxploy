@@ -1005,12 +1005,15 @@ async fn run_application_deploy_with_contexts(
                         proxy_routes::default_wildcard_for_server(db, server_ctx.server_id()).await
                     }
                 };
-                let routes = proxy_routes::preview_routes(
+                let routes = proxy_routes::preview_routes_of(
+                    db,
+                    app,
                     &job.app_name,
-                    &service_name,
+                    preview_number_of(db, &job).await,
                     internal_port,
                     &wildcard,
-                );
+                )
+                .await;
                 let proxy = proxy_routes::proxy_of(
                     proxy_routes::proxy_type_for_server(db, server_ctx.server_id()).await,
                 );
@@ -3064,6 +3067,41 @@ pub(crate) const DOCKERFILE_DIR_PREFIX: &str = "oxploy-dockerfile-";
 /// directory of its own under the temp dir, outside the build context.
 pub(crate) fn dockerfile_dir_for(deployment_id: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{DOCKERFILE_DIR_PREFIX}{deployment_id}"))
+}
+
+/// Everything the deploy `deployment_id` may have left under the temp dir.
+///
+/// That is its build directory, its git key, its registry login, its Railpack
+/// plan and its Dockerfile copy. A preview that is torn down removes them
+/// (P05.S06), so a deploy no worker finished leaves nothing of its preview
+/// behind. An id that is not plain letters and digits names nothing.
+#[must_use]
+pub fn deployment_temp_paths(deployment_id: &str) -> Vec<PathBuf> {
+    if deployment_id.is_empty() || !deployment_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Vec::new();
+    }
+    vec![
+        build_dir_for(deployment_id),
+        git_key_path_for(deployment_id),
+        registry_dir_for(deployment_id),
+        railpack_dir_for(deployment_id),
+        dockerfile_dir_for(deployment_id),
+    ]
+}
+
+/// The preview a deploy job deploys, when its row is still there.
+async fn preview_row_of(
+    db: &DatabaseConnection,
+    job: &DeployJob,
+) -> Option<oxploy_infra::db::entities::preview_deployment::Model> {
+    let id = job.preview_deployment_id.as_deref()?;
+    oxploy_infra::db::services::infra::find_preview_deployment_by_id(db, id).await.ok().flatten()
+}
+
+/// The number of the pull request of the preview a deploy job deploys, when
+/// the preview and its number are there.
+async fn preview_number_of(db: &DatabaseConnection, job: &DeployJob) -> Option<u64> {
+    preview_row_of(db, job).await?.pull_request_number.parse().ok()
 }
 
 /// Output of cloning a repository before building.
@@ -5447,8 +5485,15 @@ async fn deploy_standalone_container(
             Some(own) => own.to_owned(),
             None => proxy_routes::default_wildcard_for_server(db, server_ctx.server_id()).await,
         };
-        let routes =
-            proxy_routes::preview_routes(&job.app_name, service_name, internal_port, &wildcard);
+        let routes = proxy_routes::preview_routes_of(
+            db,
+            app,
+            &job.app_name,
+            preview_number_of(db, job).await,
+            internal_port,
+            &wildcard,
+        )
+        .await;
         let proxy = proxy_routes::proxy_of(
             proxy_routes::proxy_type_for_server(db, server_ctx.server_id()).await,
         );

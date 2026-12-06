@@ -587,12 +587,32 @@ async fn spawn_deploys_for_apps(
     Ok(triggered)
 }
 
+/// What a pull-request webhook did for the previews of a repository
+/// (P05.S06).
+#[derive(Debug, Default)]
+pub(crate) struct PreviewSpawn {
+    /// The subdomains of the previews whose deploy was queued.
+    pub previews: Vec<String>,
+    /// The applications that got none, each with the reason the pull request
+    /// was told.
+    pub skipped: Vec<(&'static str, String, String)>,
+    /// What is left on the pull request: the preview that started and where it
+    /// answers, and each preview that was skipped or blocked.
+    pub comments: Vec<String>,
+}
+
 /// Spawn a preview deployment for a pull-request webhook
 /// (notifications-git task 6).
 ///
-/// Mirrors the authed `preview_deploy` flow: creates the preview record +
-/// deployment and builds the PR branch as the generated preview subdomain.
-/// Only fires for applications with preview deployments enabled.
+/// Mirrors the authed `preview_deploy` flow: creates the preview record and
+/// queues its deploy, which builds the PR branch as the generated preview
+/// subdomain. Only fires for applications with preview deployments enabled.
+///
+/// A pull request from a fork is built only for a collaborator of the
+/// repository, or when public pull request deployments are on (PRV-007,
+/// PRV-009); `author` is who opened it. The limit of previews of each
+/// application stands (PRV-006). What is not built is said in a comment for
+/// the pull request, in [`PreviewSpawn::comments`].
 // Webhook fan-out context; grouping the params would churn all callers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn spawn_matching_previews(
@@ -605,7 +625,9 @@ pub(crate) async fn spawn_matching_previews(
     pr_branch: &str,
     pr_title: &str,
     pr_url: &str,
-) -> Result<Vec<String>, ApiError> {
+    from_fork: bool,
+    author: Option<&str>,
+) -> Result<PreviewSpawn, ApiError> {
     use sea_orm::TransactionTrait;
 
     let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
@@ -619,8 +641,49 @@ pub(crate) async fn spawn_matching_previews(
         })
         .collect();
 
-    let mut triggered = Vec::new();
+    let mut spawn = PreviewSpawn::default();
+    let mut started = Vec::new();
     for app in matching {
+        if from_fork
+            && let Some(reason) =
+                super::github::fork_preview_blocked(state, &app, owner, repo, author).await
+        {
+            tracing::info!(
+                application_id = %app.application_id,
+                pull_request_number = pr_number,
+                reason = %reason,
+                "pull request from a fork gets no preview"
+            );
+            spawn
+                .comments
+                .push(oxploy_domain::preview::preview_blocked_comment(&app.name, &reason));
+            spawn.skipped.push(("blocked", app.name.clone(), reason));
+            continue;
+        }
+
+        let others = super::preview_deployment::other_previews_of(state, &app, pr_number).await?;
+        if let Some(limit) =
+            oxploy_domain::preview::preview_limit_reached(app.preview_limit, others)
+        {
+            tracing::info!(
+                application_id = %app.application_id,
+                pull_request_number = pr_number,
+                limit,
+                "pull request gets no preview: the preview limit is reached"
+            );
+            spawn
+                .comments
+                .push(oxploy_domain::preview::preview_limit_comment(&app.name, limit, others));
+            spawn.skipped.push((
+                "preview_limit",
+                app.name.clone(),
+                format!(
+                    "the application keeps at most {limit} preview(s) and {others} already stand"
+                ),
+            ));
+            continue;
+        }
+
         let subdomain =
             oxploy_domain::preview::generate_preview_subdomain(&app.app_name, pr_number);
 
@@ -641,91 +704,27 @@ pub(crate) async fn spawn_matching_previews(
             app.application_id.clone(),
         )
         .await?;
-
-        let deployment = oxploy_infra::db::services::core::create_deployment(
+        super::preview_deployment::queue_preview_deploy(
             &tx,
-            format!("preview-deploy-{subdomain}"),
-            format!(
-                "{}/deployments/{}/log",
-                state.config.data_dir.trim_end_matches('/'),
-                preview.preview_deployment_id
-            ),
-            Some(app.application_id.clone()),
+            &state.config.data_dir,
+            &app,
+            &preview,
+            pr_branch,
             None,
-        )
-        .await?;
-
-        let job = oxploy_jobs::job::DeployJob {
-            deployment_id: deployment.deployment_id.clone(),
-            application_id: app.application_id.clone(),
-            environment_id: app.environment_id.clone(),
-            build_type: app.build_type.into(),
-            source_type: format!("{:?}", app.source_type).to_lowercase(),
-            docker_image: app.docker_image.clone(),
-            registry_url: app.registry_url.clone(),
-            registry_id: app
-                .build_registry_id
-                .clone()
-                .filter(|id| !id.is_empty())
-                .or_else(|| app.registry_id.clone()),
-            repository: app.repository.clone(),
-            owner: app.owner.clone(),
-            branch: Some(pr_branch.to_owned()),
-            build_path: app.build_path.clone(),
-            dockerfile: app.dockerfile.clone(),
-            docker_build_stage: app.docker_build_stage.clone(),
-            build_args: app.preview_build_args.clone().or_else(|| app.build_args.clone()),
-            build_secrets: app.preview_build_secrets.clone().or_else(|| app.build_secrets.clone()),
-            command: app.command.clone(),
-            args: app.args.as_ref().map(|v| v.to_string()),
-            replicas: 1,
-            enable_submodules: app.enable_submodules,
-            clean_cache: app.clean_cache,
-            git_lfs_enabled: app.git_lfs_enabled,
-            git_shallow_clone_enabled: app.git_shallow_clone_enabled,
-            // A preview builds the head of the pull request branch, not the
-            // commit the application is pinned to.
-            git_commit_sha: None,
-            app_name: subdomain.clone(),
-            server_id: app.server_id.clone(),
-            network_id: None,
-            group_log_path: None,
-            internal_port: app.preview_port,
-            is_preview: true,
-            preview_deployment_id: Some(preview.preview_deployment_id.clone()),
-            log_path: deployment.log_path,
-            ssh_key_path: None,
-            git_token: None,
-            gitea_url: None,
-            data_dir: state.config.data_dir.clone(),
-            rollback_id: None,
-        };
-
-        let mut job = job;
-        job.build_secrets = None;
-        // A preview supersedes the earlier deployments of that same preview
-        // only, and before the new job is queued (JOB-008).
-        oxploy_jobs::cancel::supersede(
-            &tx,
-            &app.application_id,
-            Some(&preview.preview_deployment_id),
-            app.cancel_superseded,
-        )
-        .await?;
-        let new_job = oxploy_jobs::queue::NewJob::new(
-            oxploy_infra::db::entities::enums::JobKind::Deploy,
-            &job,
-            job.server_id.as_deref(),
             oxploy_jobs::queue::Actor::Webhook(provider_label.to_owned()),
         )
-        .map_err(ApiError::from)?;
-        oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+        .await?;
         tx.commit().await?;
 
-        triggered.push(subdomain);
+        let addresses =
+            super::preview_deployment::preview_addresses(state, &app, &subdomain, pr_number).await;
+        started.push((app.name.clone(), addresses));
+        spawn.previews.push(subdomain);
     }
-
-    Ok(triggered)
+    if !started.is_empty() {
+        spawn.comments.push(oxploy_domain::preview::preview_started_comment(&started));
+    }
+    Ok(spawn)
 }
 
 #[cfg(test)]

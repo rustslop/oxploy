@@ -507,6 +507,100 @@ pub fn preview_routes(
     }
 }
 
+/// Whether what a template rendered can be the host of a route.
+fn is_route_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.contains('.')
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// The routes of a preview deployment, as its application gives them
+/// (P05.S06, PRV-008).
+///
+/// The application's URL template makes one host of each of its enabled
+/// domains: `{{pr_id}}` is the number of the pull request and `{{domain}}` the
+/// domain. A template naming `https://` serves its host over HTTPS with a
+/// certificate from Let's Encrypt; one naming `http://`, or no scheme, over
+/// plain HTTP.
+///
+/// The host it always had, the preview under `wildcard` over plain HTTP
+/// ([`preview_routes`]), stands for an application with no enabled domain
+/// whose template renders to a host, for a preview whose number is not known
+/// (`pr_number` is `None`), and when its domains cannot be read.
+pub async fn preview_routes_of(
+    db: &DatabaseConnection,
+    app: &application::Model,
+    preview_app_name: &str,
+    pr_number: Option<u64>,
+    internal_port: Option<i32>,
+    wildcard: &str,
+) -> ProxyAppRoutes {
+    let mut routes = preview_routes(
+        preview_app_name,
+        &oxploy_infra::docker::swarm_service_name(preview_app_name),
+        internal_port,
+        wildcard,
+    );
+    let Some(pr_number) = pr_number else {
+        return routes;
+    };
+    let domains = match oxploy_infra::db::services::infra::find_domains_by_application(
+        db,
+        &app.application_id,
+    )
+    .await
+    {
+        Ok(domains) => domains,
+        Err(e) => {
+            warn!(
+                application_id = %app.application_id,
+                error = %e,
+                "failed to read the domains of an application for the routes of its preview"
+            );
+            return routes;
+        }
+    };
+    let template = app.preview_url_template.as_deref().unwrap_or_default();
+    let base = routes.routes[0].clone();
+    let hosts: Vec<ProxyRoute> = domains
+        .iter()
+        .filter(|domain| domain.enabled)
+        .filter_map(|domain| {
+            let address = oxploy_domain::preview::render_preview_url_template(
+                template,
+                pr_number,
+                &domain.host,
+            );
+            let (host, https) = oxploy_domain::preview::split_preview_address(&address);
+            is_route_host(&host).then(|| ProxyRoute {
+                host,
+                https,
+                certificate: if https {
+                    ProxyCertificate::LetsEncrypt
+                } else {
+                    ProxyCertificate::None
+                },
+                ..base.clone()
+            })
+        })
+        .collect();
+    if !hosts.is_empty() {
+        routes.routes = hosts;
+    }
+    routes
+}
+
+/// Where the routes of an application, a preview or the panel are served at:
+/// `http://` or `https://` and the host of each route.
+#[must_use]
+pub fn route_addresses(routes: &ProxyAppRoutes) -> Vec<String> {
+    routes
+        .routes
+        .iter()
+        .map(|route| format!("{}://{}", if route.https { "https" } else { "http" }, route.host))
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // The panel's own routes (DOM-015, DOM-017, DOM-020, DOM-021)
 // ---------------------------------------------------------------------------

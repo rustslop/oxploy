@@ -4,6 +4,7 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::routers::git_provider::detail_of;
 use crate::state::AppState;
 use axum::{
     Json,
@@ -11,6 +12,10 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::application::Model as ApplicationModel;
+use oxploy_infra::db::entities::preview_deployment::Model as PreviewModel;
+use oxploy_infra::server::ServerContext;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -177,14 +182,171 @@ pub struct PreviewDeployResponse {
     pub preview_id: String,
     /// The generated subdomain for the preview.
     pub subdomain: String,
+    /// Where the preview answers once its deploy is done: one address for
+    /// each of the application's domains through its URL template, else the
+    /// subdomain under the wildcard domain.
+    pub addresses: Vec<String>,
     /// The lifecycle state of the preview.
     pub status: String,
+}
+
+/// Queue the deploy of a preview (P05.S06).
+///
+/// Its deployment record, the deployments of the same preview it supersedes
+/// and its job are written in one transaction, so a job the queue refuses
+/// leaves neither record behind (JOB-022). `branch` is what is built, from
+/// `commit_sha` when a commit is named, else from its head. The PR branch is
+/// built with the application's build pipeline and served as the
+/// `oxploy-{subdomain}` service behind the preview's routes; the build secrets
+/// are read back from the application by the worker.
+///
+/// Returns the ids of the deployment and of the job.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn queue_preview_deploy(
+    db: &sea_orm::DatabaseTransaction,
+    data_dir: &str,
+    app: &ApplicationModel,
+    preview: &PreviewModel,
+    branch: &str,
+    commit_sha: Option<String>,
+    actor: oxploy_jobs::queue::Actor,
+) -> Result<(String, String), ApiError> {
+    let subdomain = preview.app_name.clone();
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        db,
+        format!("preview-deploy-{subdomain}"),
+        format!(
+            "{}/deployments/{}/log",
+            data_dir.trim_end_matches('/'),
+            preview.preview_deployment_id
+        ),
+        Some(app.application_id.clone()),
+        None,
+    )
+    .await?;
+
+    let job = oxploy_jobs::job::DeployJob {
+        deployment_id: deployment.deployment_id.clone(),
+        application_id: app.application_id.clone(),
+        environment_id: app.environment_id.clone(),
+        build_type: app.build_type.into(),
+        source_type: format!("{:?}", app.source_type).to_lowercase(),
+        docker_image: app.docker_image.clone(),
+        registry_url: app.registry_url.clone(),
+        registry_id: app
+            .build_registry_id
+            .clone()
+            .filter(|id| !id.is_empty())
+            .or_else(|| app.registry_id.clone()),
+        repository: app.repository.clone(),
+        owner: app.owner.clone(),
+        // The PR branch is built, not the branch the application deploys.
+        branch: Some(branch.to_owned()),
+        build_path: app.build_path.clone(),
+        dockerfile: app.dockerfile.clone(),
+        docker_build_stage: app.docker_build_stage.clone(),
+        // Preview-specific build inputs (build_secrets rehydrated by worker from DB).
+        build_args: app.preview_build_args.clone().or_else(|| app.build_args.clone()),
+        build_secrets: None,
+        command: app.command.clone(),
+        args: app.args.as_ref().map(|v| v.to_string()),
+        replicas: 1,
+        enable_submodules: app.enable_submodules,
+        clean_cache: app.clean_cache,
+        git_lfs_enabled: app.git_lfs_enabled,
+        git_shallow_clone_enabled: app.git_shallow_clone_enabled,
+        git_commit_sha: commit_sha,
+        // The preview subdomain is the service app_name.
+        app_name: subdomain,
+        server_id: app.server_id.clone(),
+        network_id: None,
+        group_log_path: None,
+        internal_port: app.preview_port,
+        is_preview: true,
+        preview_deployment_id: Some(preview.preview_deployment_id.clone()),
+        log_path: deployment.log_path,
+        ssh_key_path: None, // resolved from custom_git_ssh_key_id by the job
+        git_token: None,
+        gitea_url: None,
+        data_dir: data_dir.to_owned(),
+        rollback_id: None,
+    };
+
+    // A preview supersedes the earlier deployments of that same preview
+    // only, and before the new job is queued (JOB-008).
+    oxploy_jobs::cancel::supersede(
+        db,
+        &app.application_id,
+        Some(&preview.preview_deployment_id),
+        app.cancel_superseded,
+    )
+    .await?;
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::Deploy,
+        &job,
+        job.server_id.as_deref(),
+        actor,
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue_in(db, new_job).await.map_err(ApiError::from)?;
+    Ok((deployment.deployment_id, queued.id))
+}
+
+/// Where a preview of pull request `pr_number` answers, as the worker writes
+/// its routes: the application's URL template over each of its enabled
+/// domains, else the subdomain under the wildcard domain.
+pub(crate) async fn preview_addresses(
+    state: &AppState,
+    app: &ApplicationModel,
+    subdomain: &str,
+    pr_number: u64,
+) -> Vec<String> {
+    let wildcard = match app.preview_wildcard.as_deref().filter(|w| !w.is_empty()) {
+        Some(own) => own.to_owned(),
+        None => {
+            oxploy_jobs::proxy_routes::default_wildcard_for_server(
+                &state.db,
+                app.server_id.as_deref(),
+            )
+            .await
+        }
+    };
+    let routes = oxploy_jobs::proxy_routes::preview_routes_of(
+        &state.db,
+        app,
+        subdomain,
+        Some(pr_number),
+        app.preview_port,
+        &wildcard,
+    )
+    .await;
+    oxploy_jobs::proxy_routes::route_addresses(&routes)
+}
+
+/// How many previews of the application stand for other pull requests. The
+/// limit is asked of them: a preview of this same pull request is not another.
+pub(crate) async fn other_previews_of(
+    state: &AppState,
+    app: &ApplicationModel,
+    pr_number: u64,
+) -> Result<usize, ApiError> {
+    let pr_number = pr_number.to_string();
+    Ok(oxploy_infra::db::services::infra::find_preview_deployments_by_application(
+        &state.db,
+        &app.application_id,
+    )
+    .await?
+    .iter()
+    .filter(|preview| preview.pull_request_number != pr_number)
+    .count())
 }
 
 /// `POST /applications/{id}/preview-deploy`
 ///
 /// Creates a preview deployment for the given application from pull request
 /// information. The subdomain is auto-generated and the deployment is queued.
+/// The preview limit of the application is enforced (PRV-006): over it, the
+/// request is refused and nothing is queued.
 #[instrument(skip_all)]
 pub async fn preview_deploy(
     auth: AuthUser,
@@ -211,6 +373,15 @@ pub async fn preview_deploy(
         ));
     }
 
+    // The limit of previews the application keeps (PRV-006).
+    let others = other_previews_of(&state, &app, body.pull_request_number).await?;
+    if let Some(limit) = oxploy_domain::preview::preview_limit_reached(app.preview_limit, others) {
+        return Err(ApiError::Conflict(format!(
+            "the preview limit of {} is reached: it keeps at most {} preview(s) and {others} already stand",
+            app.name, limit
+        )));
+    }
+
     // Generate the preview subdomain using the domain logic.
     let subdomain =
         oxploy_domain::preview::generate_preview_subdomain(&app.app_name, body.pull_request_number);
@@ -218,7 +389,6 @@ pub async fn preview_deploy(
     // The preview record, its deployment record and the job are written in one
     // transaction: a job the queue refuses leaves neither record behind
     // (JOB-022).
-    use sea_orm::TransactionTrait;
     let tx = state.db.begin().await?;
     let preview = oxploy_infra::db::services::infra::create_preview_deployment(
         &tx,
@@ -237,102 +407,398 @@ pub async fn preview_deploy(
     )
     .await?;
 
-    // Spawn the real preview deployment in the background: the PR branch is
-    // cloned, built with the application's build pipeline, and served as the
-    // `oxploy-{subdomain}` Swarm service behind a preview Traefik router
-    // (apps-builds task 2 — this route used to serve a bare nginx:alpine
-    // image before that landed).
-    let preview_id = preview.preview_deployment_id.clone();
-    let deployment = oxploy_infra::db::services::core::create_deployment(
+    // Spawn the real preview deployment: the PR branch is cloned, built with
+    // the application's build pipeline, and served behind the preview's routes.
+    let (deployment_id, job_id) = queue_preview_deploy(
         &tx,
-        format!("preview-deploy-{subdomain}"),
-        format!("{}/deployments/{preview_id}/log", state.config.data_dir.trim_end_matches('/')),
-        Some(application_id.clone()),
-        None,
-    )
-    .await?;
-
-    let job = oxploy_jobs::job::DeployJob {
-        deployment_id: deployment.deployment_id.clone(),
-        application_id: app.application_id.clone(),
-        environment_id: app.environment_id.clone(),
-        build_type: app.build_type.into(),
-        source_type: format!("{:?}", app.source_type).to_lowercase(),
-        docker_image: app.docker_image.clone(),
-        registry_url: app.registry_url.clone(),
-        registry_id: app
-            .build_registry_id
-            .clone()
-            .filter(|id| !id.is_empty())
-            .or_else(|| app.registry_id.clone()),
-        repository: app.repository.clone(),
-        owner: app.owner.clone(),
-        // Build the PR branch, not the default branch.
-        branch: Some(body.branch.clone()),
-        build_path: app.build_path.clone(),
-        dockerfile: app.dockerfile.clone(),
-        docker_build_stage: app.docker_build_stage.clone(),
-        // Preview-specific build inputs (build_secrets rehydrated by worker from DB).
-        build_args: app.preview_build_args.clone().or_else(|| app.build_args.clone()),
-        build_secrets: None,
-        command: app.command.clone(),
-        args: app.args.as_ref().map(|v| v.to_string()),
-        replicas: 1,
-        enable_submodules: app.enable_submodules,
-        clean_cache: app.clean_cache,
-        git_lfs_enabled: app.git_lfs_enabled,
-        git_shallow_clone_enabled: app.git_shallow_clone_enabled,
-        git_commit_sha: pinned_commit_sha.clone(),
-        // The preview subdomain is the service app_name.
-        app_name: subdomain.clone(),
-        server_id: app.server_id.clone(),
-        network_id: None,
-        group_log_path: None,
-        internal_port: app.preview_port,
-        is_preview: true,
-        preview_deployment_id: Some(preview.preview_deployment_id.clone()),
-        log_path: deployment.log_path,
-        ssh_key_path: None, // resolved from custom_git_ssh_key_id by the job
-        git_token: None,
-        gitea_url: None,
-        data_dir: state.config.data_dir.clone(),
-        rollback_id: None,
-    };
-
-    // A preview supersedes the earlier deployments of that same preview
-    // only, and before the new job is queued (JOB-008).
-    oxploy_jobs::cancel::supersede(
-        &tx,
-        &app.application_id,
-        Some(&preview.preview_deployment_id),
-        app.cancel_superseded,
-    )
-    .await?;
-    let new_job = oxploy_jobs::queue::NewJob::new(
-        oxploy_infra::db::entities::enums::JobKind::Deploy,
-        &job,
-        job.server_id.as_deref(),
+        &state.config.data_dir,
+        &app,
+        &preview,
+        &body.branch,
+        pinned_commit_sha.clone(),
         crate::routers::actor_of(&auth),
     )
-    .map_err(ApiError::from)?;
-    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+    .await?;
     tx.commit().await?;
+
+    let addresses = preview_addresses(&state, &app, &subdomain, body.pull_request_number).await;
+    tracing::info!(
+        preview_id = %preview.preview_deployment_id,
+        deployment_id = %deployment_id,
+        job_id = %job_id,
+        "preview deployment queued"
+    );
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
         Json(PreviewDeployResponse {
-            job_id: queued.id,
+            job_id,
             preview_id: preview.preview_deployment_id,
             subdomain,
+            addresses,
             status: oxploy_domain::preview::PreviewLifecycle::Deploying.to_string(),
         }),
     ))
 }
 
+/// `POST /applications/{id}/preview-deploy/{preview_id}/redeploy`
+///
+/// Builds a preview again from the head of the branch it was made from
+/// (PRV-005), superseding the deploy of that preview that may still run. The
+/// preview keeps its id and its subdomain.
+#[instrument(skip_all)]
+pub async fn redeploy_preview_deploy(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((application_id, preview_id)): Path<(String, String)>,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
+    let (app, preview) = preview_of_application(&state, &application_id, &preview_id).await?;
+
+    let tx = state.db.begin().await?;
+    let (deployment_id, job_id) = queue_preview_deploy(
+        &tx,
+        &state.config.data_dir,
+        &app,
+        &preview,
+        &preview.branch,
+        None,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "job_id": job_id,
+            "deployment_id": deployment_id,
+            "preview_id": preview.preview_deployment_id,
+            "subdomain": preview.app_name,
+        })),
+    ))
+}
+
+/// The preview `preview_id` of the application `application_id`.
+async fn preview_of_application(
+    state: &AppState,
+    application_id: &str,
+    preview_id: &str,
+) -> Result<(ApplicationModel, PreviewModel), ApiError> {
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, application_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
+    let preview =
+        oxploy_infra::db::services::infra::find_preview_deployment_by_id(&state.db, preview_id)
+            .await?
+            .ok_or_else(|| {
+                ApiError::NotFound(format!("preview deployment {preview_id} not found"))
+            })?;
+    if preview.application_id != application_id {
+        return Err(ApiError::NotFound(format!(
+            "preview deployment {preview_id} does not belong to application {application_id}"
+        )));
+    }
+    Ok((app, preview))
+}
+
+/// Whether `tag` is an image built for the preview `preview_app_name`: the
+/// repository it is tagged under ends with that name, whatever the registry,
+/// the prefix or the tag it was built under. A preview is named after no
+/// application, so nothing else is named so.
+fn names_preview_image(tag: &str, preview_app_name: &str) -> bool {
+    tag.rsplit_once(':')
+        .map_or(tag, |(repository, _)| repository)
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| name == preview_app_name)
+}
+
+/// Remove, on `ctx`, the images built for the preview.
+///
+/// An image a container still uses is left for the cleanup that removes the
+/// images nothing uses, and said in the log: it is no reason to keep the row.
+async fn remove_preview_images(ctx: &ServerContext, preview_app_name: &str) {
+    let tags: Vec<String> = match ctx.docker().list_images().await {
+        Ok(images) => images
+            .iter()
+            .flat_map(|image| image.repo_tags.iter())
+            .filter(|tag| names_preview_image(tag, preview_app_name))
+            .cloned()
+            .collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "failed to list the images of a preview");
+            return;
+        }
+    };
+    for tag in tags {
+        if let Err(e) = ctx.docker().remove_image(&tag).await {
+            tracing::warn!(image = %tag, error = %e, "failed to remove the image of a preview");
+        }
+    }
+}
+
+/// What a preview has on its application's server.
+enum PreviewWorkload {
+    /// There was one, and it was removed.
+    Removed,
+    /// There was none to remove.
+    Absent,
+}
+
+/// Remove from the server `ctx` what the preview runs as: its Swarm service,
+/// or its standalone containers, which carry the preview's name in their
+/// `com.oxploy.app-name` label.
+async fn remove_preview_workload(
+    ctx: &ServerContext,
+    preview_app_name: &str,
+) -> Result<PreviewWorkload, String> {
+    let docker = ctx.docker();
+    match ctx.runtime_target() {
+        oxploy_domain::RuntimeTarget::Swarm => {
+            let service = oxploy_infra::docker::swarm_service_name(preview_app_name);
+            match docker.remove_service(&service).await {
+                Ok(()) => Ok(PreviewWorkload::Removed),
+                Err(oxploy_infra::error::InfraError::Docker(
+                    bollard::errors::Error::DockerResponseServerError {
+                        status_code: 404 | 503,
+                        ..
+                    },
+                )) => Ok(PreviewWorkload::Absent),
+                Err(e) => Err(format!("failed to remove the Swarm service {service}: {e}")),
+            }
+        }
+        oxploy_domain::RuntimeTarget::Standalone => {
+            let ids = crate::routers::application::list_standalone_app_containers(
+                docker,
+                preview_app_name,
+            )
+            .await
+            .map_err(|e| format!("failed to list the standalone containers of the preview: {e}"))?;
+            if ids.is_empty() {
+                return Ok(PreviewWorkload::Absent);
+            }
+            let mut failed = None;
+            for cid in ids {
+                if let Err(e) = docker.remove_container(&cid, true).await
+                    && failed.is_none()
+                {
+                    failed = Some(format!("failed to remove the standalone container {cid}: {e}"));
+                }
+            }
+            failed.map_or(Ok(PreviewWorkload::Removed), Err)
+        }
+    }
+}
+
+/// Tear a preview down (P05.S06, PRV-004): a closed pull request, or a delete
+/// through the API.
+///
+/// The deploys of the preview still queued or running are asked to stop. Then,
+/// on the application's server, what the preview runs as goes, with its routes
+/// and the images built for it, and on the build server the images too; then
+/// the build directories its deploys left in the temp dir, its domain rows and
+/// its own row.
+///
+/// The row stays, and the error says why, when the server could not be rid of
+/// what the preview runs as or of its routes: a request can then be made
+/// again, and nothing running is left behind with no row naming it.
+pub(crate) async fn tear_down_preview(
+    state: &AppState,
+    app: &ApplicationModel,
+    preview: &PreviewModel,
+) -> Result<(), String> {
+    let preview_id = preview.preview_deployment_id.as_str();
+    let jobs = oxploy_jobs::queue::list_jobs(
+        &state.db,
+        oxploy_jobs::queue::JobFilter {
+            application_id: Some(app.application_id.as_str()),
+            preview: oxploy_jobs::queue::PreviewScope::Preview(preview_id),
+            kinds: &[oxploy_infra::db::entities::enums::JobKind::Deploy],
+            statuses: &[],
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|e| format!("failed to read the deploys of the preview: {e}"))?;
+    let deployment_ids: Vec<String> = jobs
+        .iter()
+        .filter_map(|job| job.payload.get("deployment_id").and_then(|v| v.as_str()))
+        .map(str::to_owned)
+        .collect();
+    let in_queue: Vec<_> = jobs
+        .iter()
+        .filter(|job| oxploy_jobs::queue::IN_QUEUE.contains(&job.status))
+        .cloned()
+        .collect();
+    match oxploy_jobs::queue::cancel_jobs(&state.db, in_queue).await {
+        Ok(cancelled) if !cancelled.cancelled.is_empty() || !cancelled.stopping.is_empty() => {
+            tracing::info!(
+                preview_id,
+                cancelled = cancelled.cancelled.len(),
+                stopping = cancelled.stopping.len(),
+                "stopped the deploys of a preview being torn down"
+            );
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(preview_id, error = %e, "failed to stop the deploys of a preview"),
+    }
+
+    let ctx = state
+        .resolve_server(app.server_id.as_deref())
+        .await
+        .map_err(|e| format!("failed to reach the server of the application: {e}"))?;
+    let outcome = async {
+        let workload = remove_preview_workload(&ctx, &preview.app_name).await?;
+        // Swarm ends the tasks of a removed service on its own time: wait
+        // for them to go, so the images they use can go too.
+        if matches!(workload, PreviewWorkload::Removed)
+            && ctx.runtime_target() == oxploy_domain::RuntimeTarget::Swarm
+        {
+            wait_for_preview_containers(&ctx, &preview.app_name).await;
+        }
+        crate::routers::proxy_sync::remove_proxy_config(
+            &state.db,
+            app.server_id.as_deref(),
+            &preview.app_name,
+            &state.config.data_dir,
+        )
+        .await
+        .map_err(|e| detail_of(&e))?;
+        remove_preview_images(&ctx, &preview.app_name).await;
+        Ok::<(), String>(())
+    }
+    .await;
+    ctx.close().await;
+    outcome?;
+
+    let build_server = app
+        .build_server_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && Some(*id) != app.server_id.as_deref());
+    if let Some(build_server_id) = build_server
+        && let Ok(build_ctx) = state.resolve_server(Some(build_server_id)).await
+    {
+        remove_preview_images(&build_ctx, &preview.app_name).await;
+        build_ctx.close().await;
+    }
+
+    for deployment_id in &deployment_ids {
+        for path in oxploy_jobs::deploy::deployment_temp_paths(deployment_id) {
+            if let Err(e) = tokio::fs::remove_dir_all(&path).await
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "failed to remove what a deploy of a preview left in the temp dir"
+                );
+            }
+        }
+    }
+
+    let domains = oxploy_infra::db::entities::domain::Entity::delete_many()
+        .filter(oxploy_infra::db::entities::domain::Column::PreviewDeploymentId.eq(preview_id))
+        .exec(&state.db)
+        .await;
+    if let Err(e) = domains {
+        tracing::warn!(preview_id, error = %e, "failed to remove the domains of a preview");
+    }
+
+    oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, preview_id)
+        .await
+        .map_err(|e| format!("failed to delete the preview deployment: {e}"))?;
+    tracing::info!(preview_id, "preview deployment torn down");
+    Ok(())
+}
+
+/// Wait for the containers of a removed Swarm service to go, so that no task
+/// of the preview holds its image. At most [`PREVIEW_TASKS_GONE_TRIES`] tries
+/// of a second: what still stands after them is left to the cleanup.
+const PREVIEW_TASKS_GONE_TRIES: usize = 10;
+
+async fn wait_for_preview_containers(ctx: &ServerContext, preview_app_name: &str) {
+    let label = format!("com.oxploy.app-name={preview_app_name}");
+    for _ in 0..PREVIEW_TASKS_GONE_TRIES {
+        match ctx.docker().list_containers_by_label(&label).await {
+            Ok(containers) if containers.is_empty() => return,
+            Ok(_) => {}
+            Err(e) => {
+                tracing::debug!(error = %e, "failed to list the containers of a preview being torn down");
+                return;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+/// What tearing the previews of a closed pull request did.
+#[derive(Debug, Default)]
+pub(crate) struct ClosedPreviews {
+    /// The ids of the previews that are gone.
+    pub closed: Vec<String>,
+    /// Each preview that is still there, with why.
+    pub failed: Vec<serde_json::Value>,
+}
+
+/// Tear down every preview of the pull request `pr_number` of the
+/// applications of `owner/repo` (P05.S06, PRV-004): what GitHub says when a
+/// pull request is closed. An application whose previews are off is included:
+/// a preview that stands is torn down whatever its application does today.
+pub(crate) async fn close_pull_request_previews(
+    state: &AppState,
+    owner: &str,
+    repo: &str,
+    pr_number: u64,
+) -> Result<ClosedPreviews, ApiError> {
+    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let ids: Vec<String> = apps
+        .iter()
+        .filter(|app| {
+            app.owner.as_deref() == Some(owner) && app.repository.as_deref() == Some(repo)
+        })
+        .map(|app| app.application_id.clone())
+        .collect();
+    let mut outcome = ClosedPreviews::default();
+    if ids.is_empty() {
+        return Ok(outcome);
+    }
+    let previews = oxploy_infra::db::entities::preview_deployment::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::preview_deployment::Column::PullRequestNumber
+                .eq(pr_number.to_string()),
+        )
+        .filter(oxploy_infra::db::entities::preview_deployment::Column::ApplicationId.is_in(ids))
+        .all(&state.db)
+        .await?;
+    for preview in previews {
+        let Some(app) = apps.iter().find(|app| app.application_id == preview.application_id) else {
+            continue;
+        };
+        match tear_down_preview(state, app, &preview).await {
+            Ok(()) => outcome.closed.push(preview.preview_deployment_id),
+            Err(error) => {
+                tracing::warn!(
+                    preview_id = %preview.preview_deployment_id,
+                    application_id = %app.application_id,
+                    error = %error,
+                    "a preview of a closed pull request is still there"
+                );
+                outcome.failed.push(serde_json::json!({
+                    "preview_id": preview.preview_deployment_id,
+                    "application": app.name,
+                    "error": error,
+                }));
+            }
+        }
+    }
+    Ok(outcome)
+}
+
 /// `DELETE /applications/{id}/preview-deploy/{preview_id}`
 ///
-/// Destroys a preview deployment, removing the ephemeral environment,
-/// Traefik config, and cleaning up the deployment record.
+/// Tears a preview deployment down through [`tear_down_preview`]: what it
+/// runs as, its routes, its images, its build directories and its rows.
 #[instrument(skip_all)]
 pub async fn destroy_preview_deploy(
     auth: AuthUser,
@@ -340,61 +806,13 @@ pub async fn destroy_preview_deploy(
     Path((application_id, preview_id)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::PreviewDeployment)?;
-
-    // Verify the parent application exists.
-    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &application_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
-
-    // Verify the preview deployment exists and belongs to this application.
-    let preview =
-        oxploy_infra::db::services::infra::find_preview_deployment_by_id(&state.db, &preview_id)
-            .await?
-            .ok_or_else(|| {
-                ApiError::NotFound(format!("preview deployment {preview_id} not found"))
-            })?;
-
-    if preview.application_id != application_id {
-        return Err(ApiError::NotFound(format!(
-            "preview deployment {preview_id} does not belong to application {application_id}"
-        )));
-    }
-
-    // Teardown: remove the preview Swarm service (real preview deploys),
-    // plus any legacy preview container, and the preview Traefik config on the
-    // owning server.
-    let service_name = oxploy_infra::docker::swarm_service_name(&preview.app_name);
-    let container_name =
-        format!("{}-preview-{}", app.app_name, &preview_id[..8.min(preview_id.len())]);
-    let preview_config = std::path::Path::new(&state.config.data_dir)
-        .join("traefik")
-        .join("dynamic")
-        .join(format!("{}.yml", preview.app_name));
-    match state.resolve_server(app.server_id.as_deref()).await {
-        Ok(ctx) => {
-            let _ = ctx.docker().remove_service(&service_name).await;
-            let _ = ctx.docker().stop_container(&container_name, Some(5)).await;
-            let _ = ctx.docker().remove_container(&container_name, true).await;
-            let _ = ctx.remove_file_if_exists(&preview_config).await;
-            ctx.close().await;
-        }
-        Err(e) => {
-            tracing::warn!(
-                preview_id = %preview_id,
-                server_id = ?app.server_id,
-                error = %e,
-                "failed to resolve server during preview deployment teardown (continuing)"
-            );
-        }
-    }
-
-    // Delete the preview deployment record.
-    oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, &preview_id).await?;
-
+    let (app, preview) = preview_of_application(&state, &application_id, &preview_id).await?;
+    tear_down_preview(&state, &app, &preview).await.map_err(ApiError::Upstream)?;
     Ok(Json(serde_json::json!({"ok": true, "preview_id": preview_id})))
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -422,6 +840,7 @@ mod tests {
             job_id: "job-1".into(),
             preview_id: "preview-123".to_string(),
             subdomain: "pr-42-myapp".to_string(),
+            addresses: vec!["http://42.example.com".to_owned()],
             status: "created".to_string(),
         };
         let json = serde_json::to_value(&resp).unwrap();

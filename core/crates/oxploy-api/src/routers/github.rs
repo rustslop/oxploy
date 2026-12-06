@@ -11,6 +11,8 @@ use axum::{
     extract::{Path, Query, State},
 };
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_domain::preview::ForkVerdict;
+use oxploy_infra::db::entities::application::Model as ApplicationModel;
 use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
 use oxploy_infra::db::entities::github;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -114,7 +116,8 @@ pub struct GithubWebhookRequest {
 /// - `registry_package` → deploy matching docker-source applications
 ///   (GHCR image pushed)
 /// - `pull_request` (opened/synchronize) → preview deployment on the PR
-///   branch for applications with previews enabled
+///   branch for applications with previews enabled; a closed pull request
+///   takes its previews with it
 #[instrument(skip_all)]
 pub async fn github_webhook(
     State(state): State<AppState>,
@@ -243,13 +246,6 @@ pub async fn github_webhook(
     // 7. Pull-request previews (task 6).
     if event == "pull_request" {
         let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
-        if action != "opened" && action != "synchronize" {
-            return Ok(Json(serde_json::json!({
-                "status": "ignored",
-                "action": action,
-                "message": "Only opened/synchronize pull requests trigger preview deploys",
-            })));
-        }
         let pr = payload.get("pull_request").cloned().unwrap_or_default();
         let pr_number = pr
             .get("number")
@@ -263,7 +259,35 @@ pub async fn github_webhook(
         let pr_title = pr.get("title").and_then(|v| v.as_str()).unwrap_or_default();
         let pr_url = pr.get("html_url").and_then(|v| v.as_str()).unwrap_or_default();
 
-        let previews = super::git_provider::spawn_matching_previews(
+        // A closed pull request takes its previews with it (P05.S06, PRV-004).
+        if action == "closed" || action == "close" {
+            let outcome = super::preview_deployment::close_pull_request_previews(
+                &state,
+                payload_owner,
+                payload_repo,
+                pr_number,
+            )
+            .await?;
+            let count = outcome.closed.len();
+            return Ok(Json(serde_json::json!({
+                "status": "closed",
+                "previews": outcome.closed,
+                "failed": outcome.failed,
+                "count": count,
+            })));
+        }
+        if action != "opened" && action != "synchronize" {
+            return Ok(Json(serde_json::json!({
+                "status": "ignored",
+                "action": action,
+                "message": "Only opened/synchronize pull requests trigger preview deploys, and closed ones remove them",
+            })));
+        }
+
+        let author = pr.get("user").and_then(|u| u.get("login")).and_then(|v| v.as_str());
+        let from_fork = oxploy_providers::webhook::github_pull_request_from_fork(&payload);
+
+        let spawn = super::git_provider::spawn_matching_previews(
             &state,
             "github",
             payload_owner,
@@ -273,34 +297,53 @@ pub async fn github_webhook(
             pr_branch,
             pr_title,
             pr_url,
+            from_fork,
+            author,
         )
         .await?;
 
-        // Best-effort PR status comment via the GitHub App installation
-        // token when one is configured (task 5/6); never blocks the deploy.
-        if !previews.is_empty() {
+        // What the pull request is told: the previews that started and where
+        // they answer, and each one skipped or blocked. Best-effort through
+        // the GitHub App installation; it never blocks the answer.
+        if !spawn.comments.is_empty() {
             let db = state.db.clone();
             let key = state.encryption_key.clone();
-            let owner_owned = payload_owner.to_owned();
-            let repo_owned = payload_repo.to_owned();
-            let previews_for_comment = previews.clone();
+            let owner = payload_owner.to_owned();
+            let repo = payload_repo.to_owned();
+            let comments = spawn.comments.clone();
             tokio::spawn(async move {
-                post_pr_start_comment(
-                    key.as_deref(),
-                    &db,
-                    &owner_owned,
-                    &repo_owned,
-                    pr_number,
-                    &previews_for_comment,
-                )
-                .await;
+                for body in &comments {
+                    if let Err(e) =
+                        post_pr_comment(key.as_deref(), &db, &owner, &repo, pr_number, body).await
+                    {
+                        tracing::warn!(
+                            owner,
+                            repo,
+                            pr_number,
+                            error = %e,
+                            "failed to post a comment on a pull request"
+                        );
+                    }
+                }
             });
         }
 
+        let status = if spawn.previews.is_empty() { "skipped" } else { "triggered" };
+        let count = spawn.previews.len();
         return Ok(Json(serde_json::json!({
-            "status": "triggered",
-            "previews": previews,
-            "count": previews.len(),
+            "status": status,
+            "previews": spawn.previews,
+            "count": count,
+            "skipped": spawn
+                .skipped
+                .iter()
+                .map(|(reason, application, detail)| serde_json::json!({
+                    "reason": reason,
+                    "application": application,
+                    "detail": detail,
+                }))
+                .collect::<Vec<_>>(),
+            "comments": spawn.comments,
         })));
     }
 
@@ -339,36 +382,123 @@ pub async fn github_webhook(
     })))
 }
 
-/// Post the "preview building" comment on a PR using a GitHub App
-/// installation token (best-effort — logged and skipped when no app is
-/// configured). `key` is the data key the private key of an account is
-/// stored under.
-async fn post_pr_start_comment(
+/// The client of the GitHub App installation that speaks for a repository
+/// of an application.
+///
+/// It is the installation of the account the application names by `github_id`,
+/// else that of the first account whose client can be built. `key` is the
+/// data key the private key of an account is stored under.
+pub(crate) async fn repository_client(
+    key: Option<&Vec<u8>>,
+    db: &sea_orm::DatabaseConnection,
+    app: Option<&ApplicationModel>,
+) -> Result<oxploy_providers::GitHubClient, String> {
+    use sea_orm::EntityTrait;
+    let accounts = github::Entity::find()
+        .all(db)
+        .await
+        .map_err(|e| format!("failed to load the GitHub accounts: {e}"))?;
+    let own = |account: &github::Model| {
+        app.is_some_and(|app| Some(account.github_id.as_str()) == app.github_id.as_deref())
+    };
+    let mut ordered: Vec<&github::Model> = accounts.iter().filter(|a| own(a)).collect();
+    ordered.extend(accounts.iter().filter(|a| !own(a)));
+    let mut last = "no GitHub App is configured".to_owned();
+    for account in ordered {
+        match installation_client(key, account) {
+            Ok(client) => return Ok(client),
+            Err(e) => last = detail_of(&e),
+        }
+    }
+    Err(last)
+}
+
+/// Leave a comment on pull request `pr_number` of `owner/repo`, through an
+/// App installation. What went wrong is returned, for the log: a comment is
+/// never the reason a deploy fails.
+pub(crate) async fn post_pr_comment(
     key: Option<&Vec<u8>>,
     db: &sea_orm::DatabaseConnection,
     owner: &str,
     repo: &str,
     pr_number: u64,
-    previews: &[String],
-) {
-    use sea_orm::EntityTrait;
-    let Ok(providers) = oxploy_infra::db::entities::github::Entity::find().all(db).await else {
-        return;
-    };
-    for p in providers {
-        let Ok(client) = installation_client(key, &p) else {
-            continue;
-        };
-        let body = format!(
-            "Oxploy preview deployment started for {} preview(s): {}",
-            previews.len(),
-            previews.join(", ")
-        );
-        if let Err(e) = client.post_issue_comment(owner, repo, pr_number, &body).await {
-            tracing::warn!(owner, repo, pr_number, error = %e, "failed to post PR preview comment");
-        }
-        return;
+    body: &str,
+) -> Result<(), String> {
+    let full_name = format!("{owner}/{repo}");
+    let (owner, repo) = split_repo(&full_name).map_err(|e| detail_of(&e))?;
+    let client = repository_client(key, db, None).await?;
+    client.post_issue_comment(owner, repo, pr_number, body).await.map_err(|e| e.to_string())
+}
+
+/// A login, an owner or a repository name that can go into the path of a
+/// request to GitHub.
+fn plain_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 100
+        && segment.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// Why a pull request from a fork gets no preview of the application, when
+/// it gets none (P05.S06, PRV-007 and PRV-009).
+///
+/// `author` is who opened it. The application's
+/// `previewRequireCollaboratorPermissions` off builds every fork, as Dokploy
+/// does without it. Otherwise GitHub is asked, through the App installation
+/// that speaks for the repository, what the author may do there; when it
+/// cannot be asked the author counts as no collaborator, because the preview
+/// would be built with the application's environment. What stands then is in
+/// the words of [`oxploy_domain::preview::fork_pull_request_verdict`].
+pub(crate) async fn fork_preview_blocked(
+    state: &AppState,
+    app: &ApplicationModel,
+    owner: &str,
+    repo: &str,
+    author: Option<&str>,
+) -> Option<String> {
+    if app.preview_require_collaborator_permissions == Some(false) {
+        return None;
     }
+    let repository = format!("{owner}/{repo}");
+    let author = author.filter(|login| plain_segment(login)).unwrap_or("unknown");
+    let permission = match collaborator_permission(state, app, owner, repo, author).await {
+        Ok(permission) => permission,
+        Err(e) => {
+            tracing::warn!(
+                application_id = %app.application_id,
+                error = %e,
+                "GitHub could not say what the author of a pull request may do in the repository"
+            );
+            return Some(format!(
+                "GitHub could not say whether its author @{author} is a collaborator of \
+                 {repository} ({e}), so the pull request is treated as one from outside"
+            ));
+        }
+    };
+    match oxploy_domain::preview::fork_pull_request_verdict(
+        &repository,
+        author,
+        app.preview_require_collaborator_permissions,
+        app.is_pr_deployments_public_enabled == Some(true),
+        permission.as_deref(),
+    ) {
+        ForkVerdict::Build => None,
+        ForkVerdict::Blocked(reason) => Some(reason),
+    }
+}
+
+/// What GitHub says `username` may do in `owner/repo`: `admin`, `write` or
+/// `read`; `None` when the user is no collaborator of it.
+async fn collaborator_permission(
+    state: &AppState,
+    app: &ApplicationModel,
+    owner: &str,
+    repo: &str,
+    username: &str,
+) -> Result<Option<String>, String> {
+    let full_name = format!("{owner}/{repo}");
+    let (owner, repo) = split_repo(&full_name).map_err(|e| detail_of(&e))?;
+    let client = repository_client(state.encryption_key.as_deref(), &state.db, Some(app)).await?;
+    client.collaborator_permission(owner, repo, username).await.map_err(|e| e.to_string())
 }
 
 /// Load all configured GitHub webhook secrets for HMAC verification.

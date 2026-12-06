@@ -1048,6 +1048,11 @@ pub(crate) fn persisted_proxy_image(data_dir: &str) -> String {
 /// The config directory is bind-mounted, so recreation preserves all
 /// dynamic config; the dynamic configs also survive because they live on
 /// the host filesystem.
+///
+/// The container is bound as `oxploy setup` bound it (PRX-028): the host
+/// ports saved through `POST /settings/traefik-ports` in front of the
+/// entrypoints of `traefik.yml`, else the ports of the entrypoints
+/// themselves.
 #[instrument(skip(state, extra_env), fields(container = oxploy_traefik::TRAEFIK_CONTAINER_NAME))]
 pub(crate) async fn recreate_traefik_container(
     state: &AppState,
@@ -1056,26 +1061,26 @@ pub(crate) async fn recreate_traefik_container(
     let proxy =
         oxploy_traefik::TraefikProxy { image: persisted_proxy_image(&state.config.data_dir) };
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
-    // Host-side entry ports from the persisted ports file (DIV-22) — the
-    // container-internal entryPoints stay :80/:443, only bindings move.
+    // `oxploy setup` moves the entrypoints to TRAEFIK_PORT, TRAEFIK_SSL_PORT
+    // and TRAEFIK_HTTP3_PORT, and Traefik listens only there inside the
+    // container.
+    let entry = oxploy_traefik::setup::EntryPointPorts::read(&traefik_dir);
+    // Host-side entry ports from the persisted ports file (DIV-22), else the
+    // entrypoints' own ports, as `oxploy setup` binds them.
+    let (http_port, https_port) =
+        persisted_proxy_ports(&state.config.data_dir).unwrap_or((entry.web, entry.websecure));
     // OQ1 fix (run 6): the Traefik container must sit on the same overlay as
     // the application containers it routes to (`oxploy-network`) — the
     // previous `oxploy-network` literal either does not exist or cannot reach
     // any app backend.
-    let spec = match persisted_proxy_ports(&state.config.data_dir) {
-        Some((http_port, https_port)) => proxy.container_spec_with_ports(
-            &traefik_dir,
-            oxploy_domain::compose::OXPLOY_NETWORK,
-            extra_env,
-            http_port,
-            https_port,
-        ),
-        None => proxy.container_spec_with_env(
-            &traefik_dir,
-            oxploy_domain::compose::OXPLOY_NETWORK,
-            extra_env,
-        ),
-    };
+    let spec = proxy.container_spec_with_ports(
+        &traefik_dir,
+        oxploy_domain::compose::OXPLOY_NETWORK,
+        extra_env,
+        http_port,
+        https_port,
+        entry,
+    );
     let ctx = state
         .resolve_server(None)
         .await

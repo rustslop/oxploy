@@ -1163,15 +1163,18 @@ OXPLOY_HTTPS_PORT={https_port}
     })))
 }
 
-/// Get the currently configured Traefik ports.
+/// Get the host ports the proxy answers on: those bound in front of the HTTP
+/// and HTTPS entrypoints of its container, else the saved pair (DIV-22), else
+/// the ports of the entrypoints themselves (PRX-028).
 #[instrument(skip_all)]
 pub async fn get_traefik_ports(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let mut ports = vec![80, 443];
-    let inspect_res = match state.resolve_server(None).await {
+    let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
+    let entry = oxploy_traefik::setup::EntryPointPorts::read(&traefik_dir);
+    let inspect = match state.resolve_server(None).await {
         Ok(ctx) => {
             let res = ctx.docker().inspect_container(managed_proxy_container_name()).await;
             ctx.close().await;
@@ -1179,30 +1182,40 @@ pub async fn get_traefik_ports(
         }
         Err(_) => None,
     };
-    if let Some(inspect) = inspect_res {
-        let published = inspect
-            .host_config
-            .as_ref()
-            .and_then(|hc| hc.port_bindings.as_ref())
-            .and_then(published_entry_ports);
-        if let Some((http_port, https_port)) = published {
-            ports = vec![http_port, https_port];
-        }
-    } else if let Some((http_port, https_port)) =
-        crate::routers::proxy_sync::persisted_proxy_ports(&state.config.data_dir)
-    {
-        // No container yet (DIV-22): report the persisted preference instead
-        // of the default, so the editor round-trips before first creation.
-        ports = vec![u32::from(http_port), u32::from(https_port)];
-    }
-    Ok(Json(serde_json::json!({ "ports": ports })))
+    let published = inspect
+        .as_ref()
+        .and_then(|inspect| inspect.host_config.as_ref())
+        .and_then(|hc| hc.port_bindings.as_ref())
+        .and_then(|bindings| published_entry_ports(bindings, entry));
+    // No container is bound on the entrypoints yet: the saved pair round-trips
+    // through the editor until one is (DIV-22).
+    let (http_port, https_port) = published
+        .or_else(|| crate::routers::proxy_sync::persisted_proxy_ports(&state.config.data_dir))
+        .unwrap_or((entry.web, entry.websecure));
+    Ok(Json(serde_json::json!({
+        "ports": [u32::from(http_port), u32::from(https_port)],
+    })))
 }
 
-fn published_entry_ports(bindings: &bollard::service::PortMap) -> Option<(u32, u32)> {
-    let host_port = |entry: &str| -> Option<u32> {
-        bindings.get(entry)?.as_ref()?.first()?.host_port.as_deref()?.parse::<u32>().ok()
+/// The host ports bound in front of the `web` and `websecure` entrypoints of
+/// a container. Docker keys the bindings by container port, so a container
+/// bound in front of other ports, as one made before they moved, gives
+/// `None`.
+fn published_entry_ports(
+    bindings: &bollard::service::PortMap,
+    entry: oxploy_traefik::setup::EntryPointPorts,
+) -> Option<(u16, u16)> {
+    let host_port = |container_port: u16| -> Option<u16> {
+        bindings
+            .get(format!("{container_port}/tcp").as_str())?
+            .as_ref()?
+            .first()?
+            .host_port
+            .as_deref()?
+            .parse::<u16>()
+            .ok()
     };
-    Some((host_port("80/tcp")?, host_port("443/tcp")?))
+    Some((host_port(entry.web)?, host_port(entry.websecure)?))
 }
 
 // ---------------------------------------------------------------------------

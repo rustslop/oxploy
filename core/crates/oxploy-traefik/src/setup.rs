@@ -34,6 +34,89 @@ pub mod ports {
 }
 
 // ---------------------------------------------------------------------------
+// Entrypoint ports
+// ---------------------------------------------------------------------------
+
+/// The ports Traefik listens on inside its container: those of the
+/// entrypoints of `traefik.yml`.
+///
+/// `oxploy setup` moves them to `TRAEFIK_PORT`, `TRAEFIK_SSL_PORT` and
+/// `TRAEFIK_HTTP3_PORT` and binds the container on them, so a container made
+/// again is bound on them too (PRX-028).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryPointPorts {
+    /// The port `entryPoints.web.address` names.
+    pub web: u16,
+    /// The port `entryPoints.websecure.address` names.
+    pub websecure: u16,
+    /// The port `entryPoints.websecure.http3.advertisedPort` names, the one
+    /// `oxploy setup` binds for HTTP/3.
+    pub http3: u16,
+}
+
+impl EntryPointPorts {
+    /// Those of the config [`default_main_config_yaml`] writes.
+    pub const DEFAULT: Self =
+        Self { web: ports::HTTP, websecure: ports::HTTPS, http3: ports::HTTP3 };
+
+    /// Those of the `traefik.yml` under `traefik_dir`.
+    #[must_use]
+    pub fn read(traefik_dir: &Path) -> Self {
+        std::fs::read_to_string(traefik_dir.join("traefik.yml"))
+            .map_or(Self::DEFAULT, |yaml| Self::from_yaml(&yaml))
+    }
+
+    /// Those of the text of a `traefik.yml`. A file that does not parse, or a
+    /// node that names no port, leaves the default of that entrypoint.
+    #[must_use]
+    pub fn from_yaml(yaml: &str) -> Self {
+        let defaults = Self::DEFAULT;
+        let Ok(root) = serde_yaml::from_str::<serde_yaml::Value>(yaml) else {
+            return defaults;
+        };
+        let entry_points = root.get("entryPoints");
+        let point = |name: &str| entry_points.and_then(|points| points.get(name));
+        let address = |name: &str| {
+            point(name)
+                .and_then(|entry| entry.get("address"))
+                .and_then(serde_yaml::Value::as_str)
+                .and_then(port_of_address)
+        };
+        let websecure = address("websecure").unwrap_or(defaults.websecure);
+        Self {
+            web: address("web").unwrap_or(defaults.web),
+            websecure,
+            // Traefik advertises the port of `websecure` where `advertisedPort` names none.
+            http3: point("websecure")
+                .and_then(|entry| entry.get("http3"))
+                .and_then(|http3| http3.get("advertisedPort"))
+                .and_then(yaml_port)
+                .unwrap_or(websecure),
+        }
+    }
+}
+
+/// The port an entrypoint address names: `:8080`, `0.0.0.0:8443` or
+/// `[::]:443/udp`.
+fn port_of_address(address: &str) -> Option<u16> {
+    let address =
+        address.strip_suffix("/tcp").or_else(|| address.strip_suffix("/udp")).unwrap_or(address);
+    address
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.trim().parse::<u16>().ok())
+        .filter(|port| *port > 0)
+}
+
+/// The port a YAML node names, as a number or as text.
+fn yaml_port(value: &serde_yaml::Value) -> Option<u16> {
+    value
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse::<u16>().ok()))
+        .filter(|port| *port > 0)
+}
+
+// ---------------------------------------------------------------------------
 // Static (main) Traefik config
 // ---------------------------------------------------------------------------
 

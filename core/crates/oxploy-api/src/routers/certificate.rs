@@ -107,8 +107,9 @@ pub async fn delete_certificate(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("certificate {id} not found")))?;
     // A domain that names the certificate is served with its files (PRX-023),
-    // and so is the auth service of a server that names it (PRX-027): gone,
-    // they would leave the proxy pointing at nothing.
+    // and so are the auth service of a server that names it (PRX-027) and the
+    // panel of these settings (DOM-021): gone, they would leave the proxy
+    // pointing at nothing.
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
     let named_by = oxploy_infra::db::entities::domain::Entity::find()
         .filter(oxploy_infra::db::entities::domain::Column::CertificateId.eq(&id))
@@ -124,13 +125,29 @@ pub async fn delete_certificate(
         .into_iter()
         .map(|settings| settings.auth_domain)
         .collect::<Vec<_>>();
-    if !named_by.is_empty() || !auth_of.is_empty() {
+    let panel_of = oxploy_infra::db::entities::web_server_settings::Entity::find()
+        .filter(oxploy_infra::db::entities::web_server_settings::Column::CertificateId.eq(&id))
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|settings| settings.host)
+        .collect::<Vec<_>>();
+    if !named_by.is_empty() || !auth_of.is_empty() || !panel_of.is_empty() {
         let mut namers = Vec::new();
         if !named_by.is_empty() {
             namers.push(format!("the domain(s) {}", named_by.join(", ")));
         }
         if !auth_of.is_empty() {
             namers.push(format!("the auth service(s) of {}", auth_of.join(", ")));
+        }
+        if !panel_of.is_empty() {
+            let hosts =
+                panel_of.iter().flatten().map(String::as_str).collect::<Vec<_>>().join(", ");
+            namers.push(if hosts.is_empty() {
+                "the panel".to_owned()
+            } else {
+                format!("the panel at {hosts}")
+            });
         }
         return Err(ApiError::Conflict(format!(
             "certificate {} is named by {}: point them at another certificate first",

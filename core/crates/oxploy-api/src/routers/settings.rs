@@ -1927,6 +1927,10 @@ pub struct AssignDomainRequest {
     /// served with over HTTPS (DOM-020). Stored with the domain; `none`
     /// names no certificate, so the panel is served over plain HTTP.
     pub certificate_type: Option<String>,
+    /// The uploaded certificate an address of the panel is served with over
+    /// HTTPS, by the id of its row (DOM-021). It goes with certificate type
+    /// `custom`, which Caddy serves only to a site that names one.
+    pub certificate_id: Option<String>,
     pub https: Option<bool>,
 }
 
@@ -1935,7 +1939,8 @@ pub struct AssignDomainRequest {
 /// This is the path [`super::panel_domain::set_panel_domain`] takes (DOM-017):
 /// the proxy routes the panel there and at the addresses it answered at
 /// before, and a DNS provider whose zone covers the host gets its record. The
-/// certificate type the request names is stored and served (DOM-020).
+/// certificate type and the uploaded certificate the request names are stored
+/// and served (DOM-020, DOM-021).
 #[instrument(skip_all)]
 pub async fn assign_domain_server(
     auth: AuthUser,
@@ -1949,6 +1954,7 @@ pub async fn assign_domain_server(
             host: body.host,
             https: body.https,
             certificate_type: body.certificate_type,
+            certificate_id: body.certificate_id,
             create_dns_record: true,
         },
     )

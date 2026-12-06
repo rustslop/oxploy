@@ -508,7 +508,7 @@ pub fn preview_routes(
 }
 
 // ---------------------------------------------------------------------------
-// The panel's own routes (DOM-015, DOM-017, DOM-020)
+// The panel's own routes (DOM-015, DOM-017, DOM-020, DOM-021)
 // ---------------------------------------------------------------------------
 
 /// Where the settings of the local host have the panel answer, and how its
@@ -522,6 +522,9 @@ pub struct PanelServing {
     pub https: bool,
     /// The certificate type the settings name.
     pub certificate_type: CertificateType,
+    /// The uploaded certificate the settings name, by the id of its row, when
+    /// they name one (DOM-021).
+    pub certificate_id: Option<String>,
 }
 
 impl PanelServing {
@@ -540,18 +543,35 @@ impl PanelServing {
             CertificateType::None => None,
         }
     }
+
+    /// The uploaded certificate each address of the panel is served with, by
+    /// the id of its row, when [`Self::certificate`] is `Custom` and the
+    /// settings name one (DOM-021). Another certificate type names none,
+    /// whatever the settings hold: Traefik chooses an uploaded certificate by
+    /// the names it covers, and a Caddy site block has to name the files.
+    #[must_use]
+    pub fn uploaded_certificate(&self) -> Option<&str> {
+        (self.certificate() == Some(ProxyCertificate::Custom))
+            .then_some(self.certificate_id.as_deref())
+            .flatten()
+    }
 }
 
 /// The routes of the panel: one per address it answers at (DOM-015,
-/// DOM-017), each served over HTTPS with `certificate`, or over plain HTTP
-/// without one (DOM-020).
+/// DOM-017).
+///
+/// Each address is served over HTTPS with the certificate the settings name,
+/// the uploaded one by its id (DOM-021), or over plain HTTP without one
+/// (DOM-020).
 #[must_use]
-pub fn panel_routes(addresses: &[String], certificate: Option<ProxyCertificate>) -> ProxyAppRoutes {
+pub fn panel_routes(serving: &PanelServing) -> ProxyAppRoutes {
+    let certificate = serving.certificate();
     ProxyAppRoutes {
         app_name: PANEL_UPSTREAM.to_owned(),
         upstream: PANEL_UPSTREAM.to_owned(),
         base_port: PANEL_PORT,
-        routes: addresses
+        routes: serving
+            .addresses
             .iter()
             .map(|host| ProxyRoute {
                 host: host.clone(),
@@ -563,7 +583,7 @@ pub fn panel_routes(addresses: &[String], certificate: Option<ProxyCertificate>)
                 port: PANEL_PORT,
                 custom_entrypoint: None,
                 certificate: certificate.unwrap_or(ProxyCertificate::None),
-                certificate_id: None,
+                certificate_id: serving.uploaded_certificate().map(str::to_owned),
                 custom_cert_resolver: None,
                 extra_middlewares: Vec::new(),
                 forward_auth: false,
@@ -594,6 +614,7 @@ pub fn panel_serving_of(settings: Option<&web_server_settings::Model>) -> PanelS
         ),
         https: settings.is_some_and(|s| s.https),
         certificate_type: settings.map_or(CertificateType::None, |s| s.certificate_type),
+        certificate_id: settings.and_then(|s| s.certificate_id.clone()).filter(|id| !id.is_empty()),
     }
 }
 
@@ -662,7 +683,7 @@ async fn write_panel_route_files_as(
         remove_panel_route_files(ctx, proxy.as_ref(), data_dir).await?;
         return Ok(false);
     }
-    let routes = panel_routes(&serving.addresses, serving.certificate());
+    let routes = panel_routes(&serving);
     write_route_files(ctx, proxy.as_ref(), &routes, data_dir).await?;
     Ok(true)
 }

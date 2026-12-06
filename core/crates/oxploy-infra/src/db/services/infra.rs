@@ -1300,6 +1300,7 @@ pub async fn create_web_server_settings(
         id: Set(generate_id()),
         server_ip: Set(None),
         certificate_type: Set(certificate_type),
+        certificate_id: Set(None),
         https: Set(https),
         host: Set(None),
         lets_encrypt_email: Set(None),

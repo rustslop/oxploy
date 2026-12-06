@@ -10,7 +10,10 @@
 //!
 //! The certificate type the settings name says with which certificate an
 //! address is served over HTTPS (DOM-020). `none` names none, so the panel is
-//! then served over plain HTTP.
+//! then served over plain HTTP. An uploaded certificate is served as a
+//! domain's is (DOM-021): the settings name it by the id of its row, which a
+//! Caddy site block needs, and Traefik chooses by the names the certificate
+//! covers.
 //!
 //! On-demand TLS is Caddy's: a proxy that gets a certificate at the handshake
 //! asks `GET /tls/ask?domain=<host>` first, and gets a certificate only for a
@@ -22,8 +25,10 @@ use std::collections::HashMap;
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
-use crate::routers::domain::{certificate_name, parse_certificate_type};
-use crate::routers::proxy_sync::validate_host;
+use crate::routers::domain::{
+    certificate_name, parse_certificate_type, require_certificate_on_server,
+};
+use crate::routers::proxy_sync::{non_empty, validate_host};
 use crate::state::AppState;
 use axum::{
     Json,
@@ -64,6 +69,10 @@ pub struct PanelDomain {
     /// The certificate type the panel is served with: `letsencrypt`, `none`
     /// or `custom` (DOM-020).
     pub certificate_type: String,
+    /// The uploaded certificate the panel is served with, by the id of its
+    /// row, when `certificate_type` is `custom` and the settings name one
+    /// (DOM-021).
+    pub certificate_id: Option<String>,
     /// Why the proxy does not route the panel, when it could not be made to.
     pub error: Option<String>,
     /// What became of the DNS record of the host at the DNS provider whose
@@ -111,6 +120,7 @@ async fn after(
         nip_io: server_ip.and_then(nip_io_host),
         proxy_type: proxy_type_for_server(&state.db, None).await,
         certificate_type: certificate_name(serving.certificate_type),
+        certificate_id: serving.certificate_id.clone(),
         error,
         managed_dns,
     })
@@ -159,6 +169,11 @@ pub struct MovePanelDomainRequest {
     /// `letsencrypt`, `none` or `custom`. `none` names none, so the panel is
     /// served over plain HTTP. Unchanged when left out.
     pub certificate_type: Option<String>,
+    /// The uploaded certificate an address is served with over HTTPS, by the
+    /// id of its row (DOM-021). It goes with certificate type `custom`, which
+    /// Caddy serves only to a site that names one. Unchanged when left out;
+    /// empty removes it.
+    pub certificate_id: Option<String>,
     /// Whether to make the DNS record of the host at a DNS provider whose
     /// zone covers it (DOM-017). On unless `false`.
     #[serde(default = "default_true")]
@@ -174,9 +189,9 @@ const fn default_true() -> bool {
 /// The addresses the panel answered at before stay, so it keeps working
 /// while the new domain does not resolve yet; each goes when an admin removes
 /// it. A zone of a configured DNS provider that covers the new host gets the
-/// record that points it at the server. The certificate type sent is stored
-/// with the domain (DOM-020), and the panel's routes are written again from
-/// both.
+/// record that points it at the server. The certificate type and the uploaded
+/// certificate sent are stored with the domain (DOM-020, DOM-021), and the
+/// panel's routes are written again from them.
 pub(crate) async fn move_panel_domain(
     state: &AppState,
     body: MovePanelDomainRequest,
@@ -198,27 +213,49 @@ pub(crate) async fn move_panel_domain(
             body.host.trim()
         )));
     }
-    let certificate_type = match &body.certificate_type {
+    let named_type = match &body.certificate_type {
         Some(raw) => Some(parse_certificate_type(raw)?),
         None => None,
     };
-    // Caddy serves an uploaded certificate only to a domain that names it,
-    // and the settings of the panel cannot name one (DOM-021).
-    if certificate_type == Some(CertificateType::Custom)
+
+    let settings = stored(state).await?;
+    // What the panel is left with: the certificate type and the uploaded
+    // certificate the request names, else the ones the settings hold.
+    let certificate_type = named_type.unwrap_or_else(|| {
+        settings.0.as_ref().map_or(CertificateType::None, |s| s.certificate_type)
+    });
+    let named_certificate = body.certificate_id.is_some();
+    let certificate_id = match body.certificate_id {
+        Some(raw) => non_empty(raw),
+        None => {
+            settings.0.as_ref().and_then(|s| s.certificate_id.clone()).filter(|id| !id.is_empty())
+        }
+    };
+    // The uploaded certificate the panel names is checked as a domain's is
+    // (PRX-023): it goes with certificate type `custom`, the row exists, and
+    // its files are on the local host, where the proxy reads them.
+    if let Some(id) = certificate_id.as_deref() {
+        require_certificate_on_server(&state.db, None, &certificate_name(certificate_type), id)
+            .await?;
+    }
+    // Caddy serves an uploaded certificate only to a site that names it
+    // (PRX-023). The panel served over plain HTTP is served no certificate,
+    // so it names none.
+    if certificate_type == CertificateType::Custom
+        && body.https.unwrap_or_else(|| settings.0.as_ref().is_some_and(|s| s.https))
+        && certificate_id.is_none()
         && proxy_type_for_server(&state.db, None).await == ProxyType::Caddy
     {
         return Err(ApiError::Validation {
             fields: HashMap::from([(
-                "certificate_type".to_owned(),
+                "certificate_id".to_owned(),
                 vec![
-                    "the panel cannot name an uploaded certificate, and caddy serves one only to a domain that does: use letsencrypt or none"
+                    "caddy serves an uploaded certificate only to a site that names it, and the panel names none: name one with certificate_id, or use letsencrypt or none"
                         .to_owned(),
                 ],
             )]),
         });
     }
-
-    let settings = stored(state).await?;
     let previous = addresses_of(&settings);
     let creating = settings.0.is_none();
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = match settings.0
@@ -235,8 +272,11 @@ pub(crate) async fn move_panel_domain(
     if let Some(https) = body.https {
         active.https = Set(https);
     }
-    if let Some(certificate_type) = certificate_type {
+    if let Some(certificate_type) = named_type {
         active.certificate_type = Set(certificate_type);
+    }
+    if named_certificate {
+        active.certificate_id = Set(certificate_id);
     }
     active.panel_domains = Set(Some(serde_json::json!(addresses)));
     if creating {

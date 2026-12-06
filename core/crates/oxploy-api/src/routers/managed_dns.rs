@@ -14,6 +14,8 @@
 //! within the request while they are few, outside it and logged when there are many.
 //! When the first public address of the server is of another family than it was, the record
 //! Oxploy made of that family goes once the host has the one it needs now (DNS-012).
+//! The server's address is read under the lock on the host (DNS-013): a pass that waited for
+//! another brings the record to the address the server has when it runs, never back to one it had.
 //!
 //! The create and the release of one host run under a per-host lock inside a
 //! transaction (`pg_advisory_xact_lock`), so a release cannot delete a record
@@ -806,18 +808,6 @@ async fn ensure_inner(
             )));
         }
     };
-    let Some(content) =
-        public_addresses(&server_addresses(&state.db, server_id.as_deref()).await.addresses)
-            .into_iter()
-            .next()
-    else {
-        return Ok(Some(ManagedDns::skipped(
-            host,
-            "the server has no public address, so no record was made",
-        )));
-    };
-    let content = content.to_string();
-    let record_type = record_type(&content);
     let at = At { provider_name, zone_name: &zone.name };
     let provider = dns_provider::Entity::find_by_id(&zone.provider_id)
         .one(&state.db)
@@ -830,6 +820,19 @@ async fn ensure_inner(
 
     let txn = state.db.begin().await?;
     lock_host(&txn, host).await?;
+    let Some(content) =
+        public_addresses(&server_addresses(&state.db, server_id.as_deref()).await.addresses)
+            .into_iter()
+            .next()
+    else {
+        txn.rollback().await?;
+        return Ok(Some(ManagedDns::skipped(
+            host,
+            "the server has no public address, so no record was made",
+        )));
+    };
+    let content = content.to_string();
+    let record_type = record_type(&content);
     let remote = api.records(&zone.provider_zone_id, host, Some(record_type.as_str())).await?;
     let mut matching: Option<RemoteRecord> = None;
     let mut others: Vec<RemoteRecord> = Vec::new();

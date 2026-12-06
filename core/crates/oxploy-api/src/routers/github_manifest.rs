@@ -14,6 +14,10 @@
 //! (`oxploy_auth::sign_state`). It names the provider and the member who
 //! started the step, so a state issued for another provider, for another
 //! member or for the other step is refused.
+//!
+//! The account is written in one transaction that locks the row of the
+//! provider first, as `POST /{host}/{id}/account` locks it (GIT-032): a
+//! provider deleted meanwhile gets no account, and the callback answers `404`.
 
 #![allow(missing_docs)]
 
@@ -34,7 +38,10 @@ use oxploy_infra::db::entities::enums::GitProviderType;
 use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
 use oxploy_infra::db::entities::github;
 use oxploy_providers::github_app::{self, ManifestApp, REQUIRED_PERMISSIONS};
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect, Set,
+    TransactionTrait,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tracing::instrument;
@@ -68,17 +75,10 @@ fn verify_step(token: &str, step: &str, auth: &AuthUser) -> Result<(), ApiError>
     Ok(())
 }
 
-/// The provider `id` as one the caller may give a GitHub App to.
-///
-/// One of another organization answers `404`, as [`git_provider::load_provider`]
-/// does. Only the member who made the provider or an admin may write its
-/// GitHub account, as `P10.S06` lets them write any account of it.
-async fn github_provider_of(
-    state: &AppState,
-    auth: &AuthUser,
-    id: &str,
-) -> Result<GitProviderModel, ApiError> {
-    let provider = git_provider::load_provider(&state.db, auth, id).await?;
+/// Refuse a provider the caller may not give a GitHub App to: one of another
+/// kind than GitHub, and one only the member who made it or an admin may
+/// write, as `P10.S06` lets them write any account of it.
+fn require_github_provider(provider: &GitProviderModel, auth: &AuthUser) -> Result<(), ApiError> {
     if !matches!(provider.provider_type, GitProviderType::Github) {
         return Err(ApiError::BadRequest("Provider is not a GitHub provider".to_owned()));
     }
@@ -88,7 +88,41 @@ async fn github_provider_of(
                 .to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// The provider `id` as one the caller may give a GitHub App to.
+///
+/// One of another organization answers `404`, as [`git_provider::load_provider`]
+/// does.
+async fn github_provider_of(
+    state: &AppState,
+    auth: &AuthUser,
+    id: &str,
+) -> Result<GitProviderModel, ApiError> {
+    let provider = git_provider::load_provider(&state.db, auth, id).await?;
+    require_github_provider(&provider, auth)?;
     Ok(provider)
+}
+
+/// Begin the transaction that writes the GitHub account of the provider `id`
+/// and lock the provider's row in it first, as `POST /{host}/{id}/account`
+/// does to make an account (GIT-032).
+///
+/// A `DELETE /git-providers/{id}` that holds the row takes the accounts of
+/// the provider with it, and one that finds it held waits for this
+/// transaction: either way the account is written for a provider that exists,
+/// or not at all. `None` when there is no such provider by then, and nothing
+/// is written: the caller answers `404`. GitHub is never asked while the row
+/// is held.
+async fn held_provider(
+    tx: &DatabaseTransaction,
+    id: &str,
+) -> Result<Option<GitProviderModel>, ApiError> {
+    Ok(oxploy_infra::db::entities::git_provider::Entity::find_by_id(id)
+        .lock_exclusive()
+        .one(tx)
+        .await?)
 }
 
 /// Refuse to make a new App for an account that already holds one: the
@@ -111,8 +145,12 @@ fn api_base_of(account: &Option<github::Model>) -> String {
     github_app::api_base_of(url).to_owned()
 }
 
+/// Put the GitHub the App is made on (`github_url`) on the account of a
+/// provider, making the account when it has none.
+///
+/// `tx` is the transaction that holds the row of the provider.
 async fn account_on_github(
-    db: &DatabaseConnection,
+    tx: &DatabaseTransaction,
     provider: &GitProviderModel,
     account: Option<github::Model>,
     github_url: Option<&str>,
@@ -128,7 +166,7 @@ async fn account_on_github(
         Some(account) => {
             let mut active: github::ActiveModel = account.into();
             active.github_url = Set(github_url);
-            active.update(db).await?
+            active.update(tx).await?
         }
         None => {
             github::ActiveModel {
@@ -137,7 +175,7 @@ async fn account_on_github(
                 github_url: Set(github_url),
                 ..Default::default()
             }
-            .insert(db)
+            .insert(tx)
             .await?
         }
     };
@@ -212,6 +250,46 @@ fn set_app(active: &mut github::ActiveModel, app: &ManifestApp, app_id: i32, sea
     active.github_webhook_secret = Set(Some(webhook_secret));
 }
 
+/// Store the App GitHub made of a manifest on the account of a provider
+/// (`set_app`), making the account when the provider has none. Answers the id
+/// of the account.
+///
+/// `tx` is the transaction that holds the row of the provider.
+async fn store_app(
+    tx: &DatabaseTransaction,
+    provider: &GitProviderModel,
+    account: Option<github::Model>,
+    app: &ManifestApp,
+    app_id: i32,
+    sealed: [String; 3],
+) -> Result<String, ApiError> {
+    if let Some(account) = account {
+        let mut active: github::ActiveModel = account.into();
+        set_app(&mut active, app, app_id, sealed);
+        Ok(active.update(tx).await?.github_id)
+    } else {
+        let mut active = github::ActiveModel {
+            github_id: Set(GithubId::new().to_string()),
+            git_provider_id: Set(provider.git_provider_id.clone()),
+            github_url: Set(String::new()),
+            ..Default::default()
+        };
+        set_app(&mut active, app, app_id, sealed);
+        Ok(active.insert(tx).await?.github_id)
+    }
+}
+
+/// The answer of the callback when its provider is gone by the time the App
+/// is stored (GIT-032): GitHub made the App already, and nothing here holds
+/// its private key or the secret of its webhook.
+fn app_stored_nowhere(id: &str) -> ApiError {
+    ApiError::NotFound(format!(
+        "git provider {id} not found: it was deleted while GitHub made the App. The App was made \
+         on GitHub and is stored nowhere, so nothing deploys with it here; make another provider \
+         for a new App"
+    ))
+}
+
 /// Request body of `POST /github/{id}/manifest`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
@@ -245,6 +323,10 @@ pub struct ManifestStart {
 /// App is made with the permissions Oxploy needs, is told of pushes and pull
 /// requests at the panel's webhook, and sends the browser back to the
 /// callback and then to the installation page of this panel.
+///
+/// The `github_url` given is written to the provider's account in one
+/// transaction that locks the provider's row first (GIT-032). A provider
+/// deleted by then answers `404`, and nothing is written.
 #[instrument(skip_all)]
 pub async fn start_manifest(
     auth: AuthUser,
@@ -254,18 +336,33 @@ pub async fn start_manifest(
 ) -> Result<Json<ManifestStart>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
     body.validate()?;
-    let provider = github_provider_of(&state, &auth, &id).await?;
+    github_provider_of(&state, &auth, &id).await?;
     require_data_key(&state)?;
-    let account = account_of(&state.db, &provider.git_provider_id).await?;
+
+    // One transaction, and the provider's row is locked first: no account is
+    // made for a provider that was deleted since it was read, whose delete
+    // took the accounts it held with it.
+    let tx = state.db.begin().await?;
+    let Some(held) = held_provider(&tx, &id).await? else {
+        return Err(ApiError::NotFound(format!(
+            "git provider {id} not found: it was deleted while this request was answered, so \
+             nothing was written and no App was made"
+        )));
+    };
+    // The kind was read before the lock was taken, and it changes while the
+    // request waits for it where the provider holds no account, so it is read
+    // again under the lock, as to make an account.
+    require_github_provider(&held, &auth)?;
+    let account = account_of(&tx, &held.git_provider_id).await?;
     refuse_app_already_held(&account)?;
-    let account =
-        account_on_github(&state.db, &provider, account, body.github_url.as_deref()).await?;
+    let account = account_on_github(&tx, &held, account, body.github_url.as_deref()).await?;
+    tx.commit().await?;
     let api_base = api_base_of(&account);
 
     let panel = state.config.admin_url().trim_end_matches('/');
     let default_permissions: BTreeMap<&str, &str> = REQUIRED_PERMISSIONS.into_iter().collect();
     let manifest = serde_json::json!({
-        "name": body.name.unwrap_or(provider.name),
+        "name": body.name.unwrap_or(held.name),
         "url": panel,
         "hook_attributes": {
             "url": format!("{panel}/api/v1/github/webhook"),
@@ -326,6 +423,12 @@ pub struct ManifestMade {
 /// App, and its id, its private key and the secret of its webhook are stored,
 /// the secrets encrypted under the data key. The answer leads to the page
 /// where the App is installed.
+///
+/// GitHub is asked with the row of the provider unlocked, and the App is
+/// stored in one transaction that locks it first (GIT-032). A provider
+/// deleted while GitHub was asked answers `404`: its delete took the
+/// accounts it held, and nothing is written, so the App is made on GitHub
+/// and stored nowhere.
 #[instrument(skip_all)]
 pub async fn manifest_callback(
     auth: AuthUser,
@@ -362,20 +465,28 @@ pub async fn manifest_callback(
     let sealed =
         [seal(&state, &app.client_secret)?, seal(&state, &app.pem)?, seal(&state, webhook_secret)?];
 
-    let github_id = if let Some(account) = account {
-        let mut active: github::ActiveModel = account.into();
-        set_app(&mut active, &app, app_id, sealed);
-        active.update(&state.db).await?.github_id
-    } else {
-        let mut active = github::ActiveModel {
-            github_id: Set(GithubId::new().to_string()),
-            git_provider_id: Set(provider.git_provider_id.clone()),
-            github_url: Set(String::new()),
-            ..Default::default()
-        };
-        set_app(&mut active, &app, app_id, sealed);
-        active.insert(&state.db).await?.github_id
+    // One transaction, and the provider's row is locked first: the provider
+    // may have been deleted while GitHub was asked, and the account it held
+    // went with it. The account is read again under the lock, so an App
+    // stored meanwhile, by a callback sent twice, is not overwritten.
+    let tx = state.db.begin().await?;
+    let Some(held) = held_provider(&tx, &id).await? else {
+        tracing::warn!(
+            provider = %id,
+            app_id,
+            "a GitHub App was made from a manifest, but its provider is gone: the App is stored \
+             nowhere"
+        );
+        return Err(app_stored_nowhere(&id));
     };
+    // The kind was read before the lock was taken, and it changes while the
+    // request waits for it where the provider holds no account, so it is read
+    // again under the lock, as to make an account.
+    require_github_provider(&held, &auth)?;
+    let account = account_of(&tx, &held.git_provider_id).await?;
+    refuse_app_already_held(&account)?;
+    let github_id = store_app(&tx, &held, account, &app, app_id, sealed).await?;
+    tx.commit().await?;
 
     let install_state = oxploy_auth::sign_state(&oxploy_auth::SsoStatePayload::new(
         install_step(&id),

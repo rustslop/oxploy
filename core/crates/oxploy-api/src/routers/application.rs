@@ -3752,7 +3752,8 @@ pub(crate) async fn enqueue_application_deploy_titled(
         rollback_id: start.rollback_id,
         pull_request_head: None,
         is_public_pull_request: false,
-        github_id: None, // the application's own account clones a `github` source
+        github_id: None,   // the application's own account clones a `github` source
+        github_host: None, // resolved below
     };
 
     // Resolve Gitea URL from the linked Gitea provider if applicable.
@@ -3765,6 +3766,14 @@ pub(crate) async fn enqueue_application_deploy_titled(
         {
             job.gitea_url = Some(gitea.gitea_url);
         }
+    }
+
+    // Where a `github` source is cloned from: the pages of the GitHub whose
+    // API the application's account names, github.com when it names no
+    // account or its account is on GitHub's own (GIT-029).
+    if job.source_type == "github" {
+        job.github_host =
+            oxploy_jobs::deploy::github_clone_host(&state.db, app.github_id.as_deref()).await?;
     }
 
     // Never persist plaintext secrets in `job.payload`; the worker rehydrates

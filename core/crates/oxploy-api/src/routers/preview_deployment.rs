@@ -354,6 +354,16 @@ pub(crate) async fn queue_preview_deploy(
     )
     .await?;
 
+    // Where a `github` source is cloned from: the pages of the GitHub its
+    // account is on, github.com when it names none or its account is on
+    // GitHub's own (GIT-029).
+    let github_host =
+        if matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Github) {
+            oxploy_jobs::deploy::github_clone_host(db, app.github_id.as_deref()).await?
+        } else {
+            None
+        };
+
     let job = oxploy_jobs::job::DeployJob {
         deployment_id: deployment.deployment_id.clone(),
         application_id: app.application_id.clone(),
@@ -372,6 +382,7 @@ pub(crate) async fn queue_preview_deploy(
         // The GitHub account whose App's token clones the repository where the
         // application names none of its own (PRV-022).
         github_id: build.github_id.clone(),
+        github_host,
         // The PR branch is built, not the branch the application deploys.
         branch: Some(branch.to_owned()),
         build_path: app.build_path.clone(),

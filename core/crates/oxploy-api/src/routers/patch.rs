@@ -568,7 +568,15 @@ async fn resolve_bitbucket_auth_and_url(
     Ok((format!("https://bitbucket.org/{owner}/{repo}.git"), auth))
 }
 
-fn resolve_github_auth_and_url(
+/// Where a `github` application or compose is cloned from, and pushed to
+/// (GIT-029).
+///
+/// The repository on the pages of the GitHub whose API the `github_url` of the
+/// account `github_id` names, and github.com when no account is named or its
+/// account is on GitHub's own.
+async fn resolve_github_auth_and_url(
+    db: &sea_orm::DatabaseConnection,
+    github_id: Option<&str>,
     owner: Option<&str>,
     repo: Option<&str>,
     entity_label: &str,
@@ -577,22 +585,30 @@ fn resolve_github_auth_and_url(
         owner.ok_or_else(|| ApiError::BadRequest(format!("github {entity_label} has no owner")))?;
     let repo = repo
         .ok_or_else(|| ApiError::BadRequest(format!("github {entity_label} has no repository")))?;
+    let host = oxploy_jobs::deploy::github_clone_host(db, github_id).await?;
+    let base = host.as_deref().unwrap_or("https://github.com");
     let auth = GitAuth {
         ssh_key_path: None,
         ssh_key_content: None,
         username: Some(owner.to_owned()),
         password: None,
     };
-    Ok((format!("https://github.com/{owner}/{repo}.git"), auth))
+    Ok((format!("{base}/{owner}/{repo}.git"), auth))
 }
 
 /// The credentials a GitHub compose or application is cloned with, and a
 /// compose is pushed with: the username git takes for a GitHub App, and an
 /// installation access token of the App its provider account is for. `None`
 /// when the entity has no such account, and the repository is read without one.
+///
+/// `repo_url` is the URL about to be cloned. The token is asked for on the API
+/// the account's `github_url` names, and is given only to a clone on the pages
+/// of that GitHub (`oxploy_jobs::deploy::github_token_good_on`), so one on
+/// github.com is given none minted on another API (GIT-029).
 async fn github_app_credentials(
     db: &sea_orm::DatabaseConnection,
     github_id: Option<&str>,
+    repo_url: &str,
 ) -> Result<Option<(String, String)>, ApiError> {
     let Some(github_id) = github_id.filter(|id| !id.is_empty()) else {
         return Ok(None);
@@ -609,6 +625,9 @@ async fn github_app_credentials(
     else {
         return Ok(None);
     };
+    if !oxploy_jobs::deploy::github_token_good_on(repo_url, &account.github_url) {
+        return Ok(None);
+    }
     // The manifest flow stores the key encrypted; one stored before it is in the clear.
     let key = oxploy_jobs::secrets::decrypt_stored(&stored_key).map_err(|e| {
         ApiError::Upstream(format!(
@@ -661,15 +680,18 @@ pub(crate) async fn resolve_app_clone_spec(
         }
         SourceType::Github => {
             let (url, mut auth) = resolve_github_auth_and_url(
+                db,
+                app.github_id.as_deref(),
                 non_empty(app.owner.as_deref()),
                 non_empty(app.repository.as_deref()),
                 "application",
-            )?;
+            )
+            .await?;
             // An application of a GitHub App is cloned with an installation
             // token of that App, as a compose is, so a private repository is
             // read. Without an account the clone goes unauthenticated.
             if let Some((username, token)) =
-                github_app_credentials(db, app.github_id.as_deref()).await?
+                github_app_credentials(db, app.github_id.as_deref(), &url).await?
             {
                 auth.username = Some(username);
                 auth.password = Some(token);
@@ -785,15 +807,18 @@ pub(crate) async fn resolve_compose_clone_spec(
         }
         SourceTypeCompose::Github => {
             let (url, mut auth) = resolve_github_auth_and_url(
+                db,
+                comp.github_id.as_deref(),
                 non_empty(comp.owner.as_deref()),
                 non_empty(comp.repository.as_deref()),
                 "compose",
-            )?;
+            )
+            .await?;
             // A compose of a GitHub App is cloned with an installation token
             // of that App, as its commit is pushed, so a private repository is
             // read. Without an account the clone goes unauthenticated.
             if let Some((username, token)) =
-                github_app_credentials(db, comp.github_id.as_deref()).await?
+                github_app_credentials(db, comp.github_id.as_deref(), &url).await?
             {
                 auth.username = Some(username);
                 auth.password = Some(token);

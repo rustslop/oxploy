@@ -624,6 +624,7 @@ fn clone_job(run: &Run<'_>) -> DeployJob {
         pull_request_head: None,
         is_public_pull_request: false,
         github_id: None,
+        github_host: None,
     }
 }
 

@@ -144,6 +144,17 @@ pub struct DeployJob {
     /// field existed has it missing, which reads as `None`.
     #[serde(default)]
     pub github_id: Option<String>,
+    /// Where a `github` source is cloned from: the pages of the GitHub whose
+    /// API the `github_url` of the application's account names, when that is
+    /// not GitHub's own (GIT-029).
+    ///
+    /// The installation token of the App is asked for on that API, and is
+    /// given to that host alone. A job that names no host, one of an
+    /// application with no account or with one on GitHub's own, clones
+    /// github.com. A job saved before this field existed has it missing,
+    /// which reads as `None`.
+    #[serde(default)]
+    pub github_host: Option<String>,
 }
 
 /// Job payload for a Docker Compose deployment.
@@ -703,6 +714,7 @@ mod tests {
             pull_request_head: None,
             is_public_pull_request: false,
             github_id: None,
+            github_host: None,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: DeployJob = serde_json::from_str(&json).unwrap();
@@ -924,6 +936,7 @@ mod tests {
             pull_request_head: None,
             is_public_pull_request: false,
             github_id: None,
+            github_host: None,
         };
         assert!(job.is_preview);
         assert_eq!(job.preview_deployment_id.as_deref(), Some("preview_42"));

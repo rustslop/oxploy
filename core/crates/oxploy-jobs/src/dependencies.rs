@@ -237,7 +237,8 @@ async fn queue_application(
         app.server_id.clone(),
         data_dir.to_owned(),
     )
-    .await;
+    .await
+    .map_err(|e| queued_message(service, e))?;
     deploy_job.registry_id = app
         .build_registry_id
         .clone()

@@ -1151,7 +1151,7 @@ async fn start_target_workload(
                 target_server_arg,
                 data_dir.to_owned(),
             )
-            .await;
+            .await?;
             // Rehydrate secrets at execution time, matching QueueDispatcher.
             deploy_job.build_secrets = app.build_secrets.clone();
             Box::pin(crate::deploy::run_application_deploy(db, deploy_job, cancel)).await?;
@@ -1769,6 +1769,13 @@ async fn set_resource_status(
     Ok(())
 }
 
+/// The job of a deploy of `app`, as a cascade queues it and as a move to
+/// another server runs it.
+///
+/// # Errors
+///
+/// [`JobError::Database`] when the GitHub account of a `github` application
+/// cannot be read, as its clone would not know which GitHub to go to.
 pub(crate) async fn build_application_deploy_job(
     db: &DatabaseConnection,
     app: &application::Model,
@@ -1776,7 +1783,7 @@ pub(crate) async fn build_application_deploy_job(
     log_path: String,
     target_server_arg: Option<String>,
     data_dir: String,
-) -> DeployJob {
+) -> JobResult<DeployJob> {
     use oxploy_infra::db::entities::enums::SourceType;
 
     let (source_type, repository, owner, branch, build_path) = match app.source_type {
@@ -1829,7 +1836,16 @@ pub(crate) async fn build_application_deploy_job(
         None
     };
 
-    DeployJob {
+    // Where a `github` source is cloned from: the pages of the GitHub its
+    // account is on, github.com when it names no account or its account is
+    // on GitHub's own (GIT-029).
+    let github_host = if source_type == "github" {
+        crate::deploy::github_clone_host(db, app.github_id.as_deref()).await?
+    } else {
+        None
+    };
+
+    Ok(DeployJob {
         deployment_id,
         application_id: app.application_id.clone(),
         environment_id: app.environment_id.clone(),
@@ -1870,7 +1886,8 @@ pub(crate) async fn build_application_deploy_job(
         pull_request_head: None,
         is_public_pull_request: false,
         github_id: None,
-    }
+        github_host,
+    })
 }
 
 async fn filter_network_id_for_server(

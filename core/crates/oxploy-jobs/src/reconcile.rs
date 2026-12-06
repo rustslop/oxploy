@@ -62,8 +62,8 @@ use oxploy_notifications::{NotificationEvent, NotificationMessage, Severity};
 use sea_orm::entity::prelude::TimeDateTimeWithTimeZone;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, JoinType,
-    QueryFilter, QuerySelect, RelationTrait, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, EntityTrait, FromQueryResult,
+    JoinType, QueryFilter, QuerySelect, RelationTrait, TransactionTrait,
 };
 use tokio::sync::Mutex;
 use tracing::{debug, info, instrument, warn};
@@ -367,11 +367,19 @@ impl Busy {
     /// moment early is better than a poll that updates nothing.
     async fn load(db: &DatabaseConnection) -> Self {
         let running = deployment::Column::Status.eq(DeploymentStatus::Running);
+        // A preview's deployment names the application it belongs to as well,
+        // and says so (`isPreviewDeployment`, PRV-012): it is the preview's
+        // deploy, not the application's.
         let applications = deployment::Entity::find()
             .select_only()
             .column_as(deployment::Column::ApplicationId, "id")
             .filter(deployment::Column::ApplicationId.is_not_null())
             .filter(running.clone())
+            .filter(
+                Condition::any()
+                    .add(deployment::Column::IsPreviewDeployment.is_null())
+                    .add(deployment::Column::IsPreviewDeployment.ne(true)),
+            )
             .into_model::<IdRow>()
             .all(db)
             .await
@@ -391,7 +399,7 @@ impl Busy {
             .into_iter()
             .filter_map(|row| row.id)
             .collect();
-        // The deployment row of a preview names the application only, so the
+        // A preview's row does not say that a deploy of it is queued, so the
         // jobs say which previews are being deployed: a deploy job in the
         // queue whose payload names one, scoped as `cancel::supersede` scopes
         // a preview's deployments.

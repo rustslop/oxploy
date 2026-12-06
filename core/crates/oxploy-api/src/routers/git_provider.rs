@@ -606,7 +606,10 @@ pub(crate) struct PreviewSpawn {
 ///
 /// Mirrors the authed `preview_deploy` flow: creates the preview record and
 /// queues its deploy, which builds the PR branch as the generated preview
-/// subdomain. Only fires for applications with preview deployments enabled.
+/// subdomain. Only fires for applications with preview deployments enabled. A
+/// pull request pushed to again has its preview deployed again: the row it
+/// already has, with the branch and the title of the push, under the same id
+/// and subdomain (PRV-011).
 ///
 /// A pull request from a fork is built only for a collaborator of the
 /// repository, or when public pull request deployments are on (PRV-007,
@@ -690,20 +693,22 @@ pub(crate) async fn spawn_matching_previews(
         // One transaction per application: the preview record, its deployment
         // record, the deployments this one supersedes and its job are written
         // together, so a job the queue refuses leaves no record behind
-        // (JOB-022).
+        // (JOB-022). A preview the application already keeps for that pull
+        // request is the one deployed again, under its id and its subdomain,
+        // with the branch and the title of the push (PRV-011).
         let tx = state.db.begin().await?;
-        let preview = oxploy_infra::db::services::infra::create_preview_deployment(
+        let preview = oxploy_infra::db::services::infra::upsert_preview_deployment(
             &tx,
             pr_branch.to_owned(),
             pr_number.to_string(),
             pr_number.to_string(),
             pr_url.to_owned(),
-            String::new(),
-            pr_title.to_owned(),
-            subdomain.clone(),
+            Some(pr_title.to_owned()),
+            subdomain,
             app.application_id.clone(),
         )
         .await?;
+        let subdomain = preview.app_name.clone();
         super::preview_deployment::queue_preview_deploy(
             &tx,
             &state.config.data_dir,

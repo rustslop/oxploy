@@ -12,6 +12,7 @@ use axum::{
     extract::{Query, State},
 };
 use garde::Validate;
+use oxploy_domain::managed_dns::ManagedDns;
 use sea_orm::{ConnectionTrait, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -43,6 +44,12 @@ pub struct SettingsResponse {
     /// its routes could not be written again. Left out when they were.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What became of the DNS record of the panel's host at the DNS provider
+    /// whose zone covers it, when a request named `host` (DOM-022): made,
+    /// used, left alone, or not made and why. Left out when no zone covers it
+    /// and on `GET /settings`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_dns: Option<ManagedDns>,
 }
 
 /// Request body for updating platform settings.
@@ -116,6 +123,7 @@ pub async fn get_settings(
             max_upload_size_mb: m.max_upload_size_mb,
             rollback_retention_count: m.rollback_retention_count,
             error: None,
+            managed_dns: None,
         })),
         None => Ok(Json(SettingsResponse {
             server_ip: None,
@@ -130,6 +138,7 @@ pub async fn get_settings(
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             error: None,
+            managed_dns: None,
         })),
     }
 }
@@ -248,10 +257,10 @@ pub async fn update_settings(
     if let Some(server_ip) = body.server_ip {
         active.server_ip = Set(Some(server_ip));
     }
-    if let Some(host) = panel_host {
-        active.host = Set(Some(host.clone()));
+    if let Some(host) = panel_host.as_deref() {
+        active.host = Set(Some(host.to_owned()));
         active.panel_domains = Set(Some(serde_json::json!(
-            super::panel_domain::addresses_with_host(serving.addresses, &host)
+            super::panel_domain::addresses_with_host(serving.addresses, host)
         )));
     }
     if let Some(https) = body.https {
@@ -302,6 +311,15 @@ pub async fn update_settings(
         notify_scheduler_refresh(&state).await;
     }
 
+    // The record is made once the row is written, so that a request naming
+    // `server_ip` with the host has the record made point at the new address,
+    // and before the routes are, which make the proxy ask for a certificate
+    // for the host (DOM-022). As for a saved domain, the outcome is reported
+    // and never fails the request.
+    let managed_dns = match panel_host {
+        Some(host) => super::managed_dns::ensure_panel_record(&state, &host).await,
+        None => None,
+    };
     let error = if panel_changed {
         super::panel_domain::sync_panel_routes(&state)
             .await
@@ -324,6 +342,7 @@ pub async fn update_settings(
         max_upload_size_mb: updated.max_upload_size_mb,
         rollback_retention_count: updated.rollback_retention_count,
         error,
+        managed_dns,
     }))
 }
 
@@ -2176,6 +2195,7 @@ mod tests {
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             error: None,
+            managed_dns: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["server_ip"], "192.168.1.1");
@@ -2201,6 +2221,7 @@ mod tests {
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             error: None,
+            managed_dns: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert!(json["server_ip"].is_null());

@@ -838,16 +838,25 @@ async fn ensure_inner(
             if let Some(domain) = domain {
                 reference(&txn, &row.record_id, &domain.domain_id).await?;
             }
-            let (status, message) = if known {
+            let (status, message) = if !known {
+                (
+                    ManagedDnsStatus::Adopted,
+                    format!(
+                        "a record for {host} already pointed at {content}; it is used and was not changed"
+                    ),
+                )
+            } else if domain.is_some() {
                 (
                     ManagedDnsStatus::Referenced,
                     format!("the domain was added to the record for {host}"),
                 )
             } else {
+                // The panel links no row, so nothing was added: a host it was
+                // given before has a record that is tracked still.
                 (
-                    ManagedDnsStatus::Adopted,
+                    ManagedDnsStatus::Referenced,
                     format!(
-                        "a record for {host} already pointed at {content}; it is used and was not changed"
+                        "a record for {host} that Oxploy tracks already points at {content}; it was left as it is"
                     ),
                 )
             };

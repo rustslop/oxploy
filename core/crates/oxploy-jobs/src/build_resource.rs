@@ -623,6 +623,7 @@ fn clone_job(run: &Run<'_>) -> DeployJob {
         rollback_id: None,
         pull_request_head: None,
         is_public_pull_request: false,
+        github_id: None,
     }
 }
 

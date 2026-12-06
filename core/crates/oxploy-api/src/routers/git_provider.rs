@@ -731,6 +731,7 @@ pub(crate) async fn spawn_matching_previews(
             commit_sha: fork_head.clone(),
             pull_request_head: fork_head.as_ref().map(|_| pr_number),
             is_public_pull_request: from_fork && !fork.author_is_collaborator,
+            github_id: None,
         };
         super::preview_deployment::queue_preview_deploy(
             &tx,

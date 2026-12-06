@@ -216,30 +216,38 @@ pub(crate) struct PreviewBuild {
     /// `previewEnv` overlay alone, and none of the production build args and
     /// build secrets.
     pub is_public_pull_request: bool,
+    /// The GitHub account whose App installation GitHub was asked of the pull
+    /// request through, where the clone takes a token of it (PRV-022).
+    ///
+    /// It is set for an application with a `git` source on github.com alone:
+    /// the application names no account, so the job carries the one whose
+    /// installation may read the repository. A `github` source takes the
+    /// account of its application, as every deploy of it does.
+    pub github_id: Option<String>,
 }
 
 impl PreviewBuild {
     /// What a request or a preview row names alone: `branch`, pinned to
     /// `commit_sha` when one is named, with nothing asked of GitHub. It is
-    /// what an application whose source is not GitHub builds, since it names
-    /// no GitHub repository to ask.
+    /// what an application that names no GitHub repository builds, since
+    /// there is none to ask.
     fn unpinned(branch: impl Into<String>, commit_sha: Option<String>) -> Self {
         Self {
             branch: branch.into(),
             commit_sha,
             pull_request_head: None,
             is_public_pull_request: false,
+            github_id: None,
         }
     }
 }
 
-/// What the preview of pull request `pr_number` of a GitHub application
-/// builds when it is made by hand or deployed again: what a webhook builds
-/// for it (PRV-017).
+/// What the preview of pull request `pr_number` of `owner/repo` builds when it
+/// is made by hand or deployed again: what a webhook builds for it (PRV-017).
 ///
-/// GitHub is asked, through the App installation of the application
-/// (`pull_request_of` in [`super::github`]), what the head of the pull
-/// request is and whether it comes from a fork. The branch built is the one
+/// GitHub is asked, through the App installation that speaks for the
+/// repository (`pull_request_of` in [`super::github`]), what the head of the
+/// pull request is and whether it comes from a fork. The branch built is the one
 /// GitHub names the head of the pull request on, else `branch`.
 ///
 /// A pull request of the repository itself is built as before: from
@@ -251,22 +259,32 @@ impl PreviewBuild {
 /// GitHub keeps it (PRV-014), and is built as a public one when its author is
 /// no collaborator (PRV-015).
 ///
+/// `owner/repo` is what the columns of a GitHub application name, and what the
+/// `custom_git_url` of a `git` source names on github.com
+/// ([`github_repository_of`]); an application that names neither is not asked.
+///
 /// Returns what GitHub said of the pull request, and what is built.
 async fn github_preview_build(
     state: &AppState,
     app: &ApplicationModel,
+    owner: &str,
+    repo: &str,
     pr_number: u64,
     branch: &str,
     commit_sha: Option<String>,
 ) -> Result<(oxploy_providers::github::PullRequest, PreviewBuild), ApiError> {
-    let (owner, repo) = crate::routers::github::application_repository(app)?;
-    let pull_request =
+    let (pull_request, github_id) =
         crate::routers::github::pull_request_of(state, app, owner, repo, pr_number).await?;
     let mut build = PreviewBuild {
         branch: pull_request.head_branch.clone().unwrap_or_else(|| branch.to_owned()),
         commit_sha: commit_sha.clone(),
         pull_request_head: None,
         is_public_pull_request: false,
+        // A `git` source names no GitHub account of its own: the clone of its
+        // preview takes a token of the one GitHub was asked through, whose
+        // installation may then read the repository (PRV-022).
+        github_id: matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Git)
+            .then_some(github_id),
     };
     if pull_request.from_fork {
         let fork = crate::routers::github::fork_preview(
@@ -350,6 +368,9 @@ pub(crate) async fn queue_preview_deploy(
             .or_else(|| app.registry_id.clone()),
         repository: app.repository.clone(),
         owner: app.owner.clone(),
+        // The GitHub account whose App's token clones the repository where the
+        // application names none of its own (PRV-022).
+        github_id: build.github_id.clone(),
         // The PR branch is built, not the branch the application deploys.
         branch: Some(branch.to_owned()),
         build_path: app.build_path.clone(),
@@ -507,8 +528,8 @@ fn git_url_host_and_path(url: &str) -> Option<(String, String)> {
     (!host.is_empty() && !path.is_empty()).then(|| (host, path.to_owned()))
 }
 
-/// The address of the pull request `pr_number` of an application whose source
-/// is not GitHub, for a preview made by hand (PRV-021):
+/// The address of the pull request `pr_number` of an application that GitHub
+/// was not asked of, for a preview made by hand (PRV-021):
 /// `https://<host>/<owner>/<repository>/pull/<number>`.
 ///
 /// A `git` source names its repository in `custom_git_url` alone, which gives
@@ -542,6 +563,37 @@ fn manual_pull_request_url(
     named.or_else(|| pull_request_url.map(str::to_owned)).unwrap_or_default()
 }
 
+/// The `owner/repository` that a git URL names on github.com (PRV-022):
+/// `acme/api` for `https://github.com/acme/api.git` and for
+/// `git@github.com:acme/api.git`.
+///
+/// A URL of another host names none, and so does one whose path is not an
+/// owner and a repository GitHub takes in the path of a request.
+fn github_url_repository(url: &str) -> Option<(String, String)> {
+    let (host, path) = git_url_host_and_path(url)?;
+    (host == "github.com")
+        .then(|| crate::routers::github::split_repo(&path).ok())
+        .flatten()
+        .map(|(owner, repository)| (owner.to_owned(), repository.to_owned()))
+}
+
+/// The `owner/repository` GitHub is asked of the pull request of an
+/// application (PRV-017, PRV-022): what the columns of a GitHub application
+/// name, and what the `custom_git_url` of a `git` source names on github.com.
+///
+/// An application with any other source names no GitHub repository, and is
+/// asked of none. The error says that a GitHub application names no
+/// repository, or one GitHub would not take in the path of a request.
+fn github_repository_of(app: &ApplicationModel) -> Result<Option<(String, String)>, ApiError> {
+    use oxploy_infra::db::entities::enums::SourceType;
+    match app.source_type {
+        SourceType::Github => crate::routers::github::application_repository(app)
+            .map(|(owner, repo)| Some((owner.to_owned(), repo.to_owned()))),
+        SourceType::Git => Ok(app.custom_git_url.as_deref().and_then(github_url_repository)),
+        _ => Ok(None),
+    }
+}
+
 /// `POST /applications/{id}/preview-deploy`
 ///
 /// Creates a preview deployment for the given application from pull request
@@ -554,9 +606,11 @@ fn manual_pull_request_url(
 /// An application whose source is GitHub is asked of GitHub what the head of
 /// the pull request is, and is queued as a webhook queues it: a fork is built
 /// from its head, and one the application gives no preview answers `409`
-/// (PRV-017). Any other application builds what the request names, and the
-/// address of its new preview is built from the repository the application
-/// names, or is `pull_request_url` where it names none (PRV-021).
+/// (PRV-017). An application with a `git` source whose repository is on
+/// github.com is asked the same, through the App installation of a GitHub
+/// account (PRV-022). Any other application builds what the request names,
+/// and the address of its new preview is built from the repository the
+/// application names, or is `pull_request_url` where it names none (PRV-021).
 #[instrument(skip_all)]
 pub async fn preview_deploy(
     auth: AuthUser,
@@ -594,22 +648,25 @@ pub async fn preview_deploy(
     // The request names the commit to build: the clone is pinned to it.
     let pinned_commit_sha = crate::routers::application::validated_commit_sha(&body.commit_sha)?;
 
-    // What is built (PRV-017): what GitHub says of the pull request for an
-    // application whose source is GitHub, else what the request names.
-    let (pull_request, build) =
-        if matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Github) {
+    // What is built (PRV-017, PRV-022): what GitHub says of the pull request
+    // for an application whose repository GitHub can be asked of, else what
+    // the request names.
+    let (pull_request, build) = match github_repository_of(&app)? {
+        Some((owner, repo)) => {
             let (pull_request, build) = github_preview_build(
                 &state,
                 &app,
+                &owner,
+                &repo,
                 body.pull_request_number,
                 &body.branch,
                 pinned_commit_sha,
             )
             .await?;
             (Some(pull_request), build)
-        } else {
-            (None, PreviewBuild::unpinned(body.branch, pinned_commit_sha))
-        };
+        }
+        None => (None, PreviewBuild::unpinned(body.branch, pinned_commit_sha)),
+    };
 
     // The limit of previews the application keeps (PRV-006).
     let others = other_previews_of(&state, &app, body.pull_request_number).await?;
@@ -695,7 +752,9 @@ pub async fn preview_deploy(
 /// An application whose source is GitHub is asked of GitHub what the head of
 /// the pull request is, and is queued as a webhook queues it: a fork is built
 /// from its head, and one the application gives no preview answers `409`
-/// (PRV-017). Any other application builds the head of that branch.
+/// (PRV-017). An application with a `git` source whose repository is on
+/// github.com is asked the same (PRV-022). Any other application builds the
+/// head of that branch.
 #[instrument(skip_all)]
 pub async fn redeploy_preview_deploy(
     auth: AuthUser,
@@ -705,18 +764,20 @@ pub async fn redeploy_preview_deploy(
     auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
     let (app, preview) = preview_of_application(&state, &application_id, &preview_id).await?;
 
-    // What is built (PRV-017).
-    let build = if matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Github)
-    {
-        let pr_number = preview.pull_request_number.parse::<u64>().map_err(|_| {
-            ApiError::Conflict(format!(
-                "the preview {preview_id} names no pull request number, so GitHub cannot be \
-                 asked what the head of its pull request is"
-            ))
-        })?;
-        github_preview_build(&state, &app, pr_number, &preview.branch, None).await?.1
-    } else {
-        PreviewBuild::unpinned(preview.branch.clone(), None)
+    // What is built (PRV-017, PRV-022).
+    let build = match github_repository_of(&app)? {
+        Some((owner, repo)) => {
+            let pr_number = preview.pull_request_number.parse::<u64>().map_err(|_| {
+                ApiError::Conflict(format!(
+                    "the preview {preview_id} names no pull request number, so GitHub cannot be \
+                     asked what the head of its pull request is"
+                ))
+            })?;
+            github_preview_build(&state, &app, &owner, &repo, pr_number, &preview.branch, None)
+                .await?
+                .1
+        }
+        None => PreviewBuild::unpinned(preview.branch.clone(), None),
     };
 
     let tx = state.db.begin().await?;

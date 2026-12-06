@@ -817,9 +817,14 @@ async fn run_application_deploy_with_contexts(
                     )
                 } else {
                     // For git/github/gitlab/bitbucket/gitea sources: clone + build
-                    let prepared =
-                        clone_and_prepare(db, &job, ssh_key_path, app.github_id.as_deref(), cancel)
-                            .await?;
+                    let prepared = clone_and_prepare(
+                        db,
+                        &job,
+                        ssh_key_path,
+                        job.github_id.as_deref().or(app.github_id.as_deref()),
+                        cancel,
+                    )
+                    .await?;
                     // A clone in a blocking thread cannot be interrupted; it is
                     // waited for, so the directory it writes is complete when it is
                     // removed.
@@ -3341,11 +3346,13 @@ async fn prepare_uploaded_source(
 /// and checked-out commit SHA. A run of a build resource clones through it
 /// too.
 ///
-/// `github_id` is the GitHub account of what is cloned, when it has one. A
-/// `github` clone of github.com over HTTPS is then given an installation
-/// token of that account's App, minted as the job runs
+/// `github_id` is the GitHub account whose App's token clones the repository,
+/// when it has one. A clone of github.com over HTTPS is then given an
+/// installation token of that account's App, minted as the job runs
 /// ([`github_app_credentials`]), so a private repository is read and no token
-/// is stored in the job's payload.
+/// is stored in the job's payload. The account is the application's own for a
+/// `github` source, and for a `git` source the one its job names: the account
+/// GitHub was asked of the pull request of its preview through (PRV-022).
 #[instrument(skip(db, job, ssh_key_path, github_id, cancel), fields(app_name = %job.app_name, repo = ?job.repository))]
 pub(crate) async fn clone_and_prepare(
     db: &DatabaseConnection,
@@ -3356,10 +3363,15 @@ pub(crate) async fn clone_and_prepare(
 ) -> JobResult<PreparedSource> {
     let repo_url = build_git_url(job)?;
 
-    // An installation token of a GitHub App goes to github.com alone: a
-    // `github` source whose repository is a URL of another host clones
-    // without one.
-    let app_credentials = if job.source_type == "github" && is_github_https_url(&repo_url) {
+    // An installation token of a GitHub App goes to github.com alone, with
+    // nothing before the host: the only place it is sent to. A `github`
+    // source is given one of its application's account. A `git` source is
+    // given one when its job names an account, which a preview of a
+    // repository on github.com does where GitHub was asked of its pull
+    // request (PRV-022); any other clones without one.
+    let app_credentials = if is_github_https_url(&repo_url)
+        && (job.source_type == "github" || job.github_id.is_some())
+    {
         github_app_credentials(db, github_id).await?
     } else {
         None
@@ -5912,6 +5924,7 @@ mod tests {
             rollback_id: None,
             pull_request_head: None,
             is_public_pull_request: false,
+            github_id: None,
         }
     }
 

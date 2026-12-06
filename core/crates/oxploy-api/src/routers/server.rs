@@ -264,6 +264,11 @@ pub struct UpdateServerRequest {
 }
 
 /// Update a server by ID.
+///
+/// A request naming `ip_address` has the records of the enabled domains on
+/// the server whose host a zone of a DNS provider covers follow the new
+/// address (DNS-011): within this request while they are few, and logged and
+/// not answered when there are many.
 #[instrument(skip_all)]
 pub async fn update_server(
     auth: AuthUser,
@@ -329,6 +334,7 @@ pub async fn update_server(
         }
     }
 
+    let address_named = body.ip_address.is_some();
     let mut active: oxploy_infra::db::entities::server::ActiveModel = existing.into();
     if let Some(name) = body.name {
         active.name = Set(name);
@@ -354,6 +360,11 @@ pub async fn update_server(
 
     let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
     oxploy_infra::ssh::SshPool::global().evict(&id).await;
+    // The records are seen to once the row is written, so that they point at
+    // the address just stored.
+    if address_named {
+        super::managed_dns::follow_server_address(&state, Some(&id)).await;
+    }
     Ok(Json(ServerResponse::from(updated)))
 }
 

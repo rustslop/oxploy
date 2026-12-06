@@ -87,8 +87,10 @@
 | DNS-008 | Cloudflare Tunnel per server | C | ❌ | Coolify `ConfigureCloudflared`, `CloudflareTunnelService` | P09.S09 |
 | DNS-009 | Internal CA for servers | C | ❌ | Coolify `Server/CaCertificate` | P09.S10 |
 | DNS-010 | A record Oxploy made follows a change of the server's address | O | 🟡 | Implemented in the commit of P09.S25 on 2026-12-06: `ensure_inner` (`core/crates/oxploy-api/src/routers/managed_dns.rs`) changes the one record of the wanted type a host has, when Oxploy made it, still tracks it and it still carries its comment, to the first public address of the server with a `PATCH` at the provider and in the tracked row (`bring_record`), for a saved domain and for the panel, and answers the new status `updated` where it answered `conflict`; a record made by hand, one whose comment went, and several records are a conflict left alone as before. `PATCH /settings` and `POST /settings/server-ip` with `server_ip` have that done for the host the panel has once the row is written, and each says what became of it in `managed_dns`, left out when the panel has no host. Not yet verified: that is the final pass (D-21). | P09.S25 |
-| DNS-011 | The records of the saved domains of a server follow a change of its address | O | ❌ | `ensure_domain_record` runs only when a domain is created (`core/crates/oxploy-api/src/routers/domain.rs:524`) or its host changes (`core/crates/oxploy-api/src/routers/domain.rs:815`): `PATCH /settings` and `POST /settings/server-ip` with `server_ip`, and `PATCH /servers/{id}` with `ip_address`, ask nothing for the saved domains of that server, so records Oxploy made for them keep pointing at the old address until one of them is saved again. | P09.S26 |
+| DNS-011 | The records of the saved domains of a server follow a change of its address | O | 🟡 | Implemented in the commit of P09.S26 on 2026-12-06: `PATCH /settings` and `POST /settings/server-ip` with `server_ip`, and `PATCH /servers/{id}` with `ip_address`, call `follow_server_address` (`core/crates/oxploy-api/src/routers/managed_dns.rs`) once the row is written, which takes the enabled domains on that server whose host a zone of a Cloudflare provider covers, one for each host, and sees to each as when it is saved (`ensure_domain_record`), so that a record Oxploy made points at the new address while one made by hand is left alone. At most four are seen to within the request; with more the pass goes on outside it, and each outcome is logged as a release logs a failure. Not yet verified: that is the final pass (D-21): no provider has been asked for the record of a saved domain by a change of an address. | P09.S26 |
 | DNS-012 | A record Oxploy made of the other address family goes when the server's changes family | O | ❌ | `ensure_inner` lists only the records of the type the server's first public address needs (`core/crates/oxploy-api/src/routers/managed_dns.rs:818`): when the server goes from an IPv4 address to an IPv6 one it makes an `AAAA` record and leaves the `A` record it made at the old address, tracked and owned, so the host still gives IPv4 clients the old address. | P09.S27 |
+| DNS-013 | A pass begun for an address the server no longer has never puts a record back at it | O | ❌ | `ensure_inner` reads the addresses of the server before it takes the lock on the host (`core/crates/oxploy-api/src/routers/managed_dns.rs:808`, the lock at `:830`) and writes the one it read: a pass begun for an address the server no longer has can wait behind a later pass that brought the record to the new one, and then put it back at the old one, which the pass outside the request of DNS-011 makes reachable; the host of the panel (DNS-010) has the same window. | P09.S28 |
+| DNS-014 | The records of the domains of an application or a compose follow its move to another server | O | ❌ | A move sets the server of the application or the compose (`core/crates/oxploy-api/src/routers/application.rs:2576`, and `routers/transfer.rs` for `POST /applications/{id}/move-server`, `POST /compose/{id}/move-server` and `POST /compose/{id}/move-stateless`) and nothing sees to its domains, since `ensure_domain_record` and `follow_server_address` run only when a domain is saved and when the address of a server changes: a record Oxploy made for them keeps pointing at the address of the old server until one of them is saved again. | P09.S29 |
 
 ## Steps
 
@@ -329,11 +331,28 @@
 - **Acceptance:** With records Oxploy made for two saved domains on the local host, `POST /settings/server-ip` with a new address has both point at the new address within a minute, with no request naming either domain.
 - **Verify:** `just e2e domain_options`
 - **Size:** M
+- **Implemented:** 2026-12-06. Verification is deferred to the final pass (D-21). The `domain_options` scenario the Verify line names is not in the E2E runner; check first that with a Cloudflare provider whose zone covers both hosts, a stand-in at `OXPLOY_DNS_API_BASE` that answers a `PATCH` of `content`, and `A` records Oxploy made at the old address for two enabled saved domains on the local host, `POST /settings/server-ip` with a new public address has both at the stand-in point at the new address before the answer, then that a fifth such domain has the request answer at once and its record follow within a minute, and that `PATCH /servers/{id}` with `ip_address` does the same for the enabled domains of that server alone.
 
 ### P09.S27 — A record Oxploy made of the other address family goes when the server's changes family
 - **Features:** DNS-012
 - **Depends on:** P09.S25
 - **Do:** Make `ensure_inner` (`core/crates/oxploy-api/src/routers/managed_dns.rs`), when it makes a record of a type the host had none of, delete the record it made for the host of the other type, which it still tracks and which still carries its comment, once the new one is made, and stop tracking it, as `release_one` deletes one nobody uses.
 - **Acceptance:** With an `A` record Oxploy made for the host of the panel, `PATCH /settings` with an IPv6 `server_ip` leaves only an `AAAA` record for the host, pointing at the new address, and the answer says so.
+- **Verify:** `just e2e domain_options`
+- **Size:** S
+
+### P09.S28 — A pass begun for an address the server no longer has never puts a record back at it
+- **Features:** DNS-013
+- **Depends on:** P09.S26
+- **Do:** Make `ensure_inner` (`core/crates/oxploy-api/src/routers/managed_dns.rs`) read the addresses of the server once it holds the lock on the host, ending its transaction as it must when the server has no public address, so that a pass that waited brings the record to the address the server has when it runs and never back to one it had.
+- **Acceptance:** With a stand-in that holds the listing of the records for the first of two changes of the address until the second has brought the record to its address, the first change leaves the record at the second address.
+- **Verify:** `just e2e domain_options`
+- **Size:** S
+
+### P09.S29 — The records of the domains of an application follow its move to another server
+- **Features:** DNS-014
+- **Depends on:** P09.S26
+- **Do:** Make a move of an application or a compose to another server (`POST /applications/{id}/move-server`, `POST /compose/{id}/move-server`, `POST /compose/{id}/move-stateless`, and `server_id` in `PATCH /applications/{id}`) see to the records of its enabled domains whose host a zone of a configured DNS provider covers once its rows are written, as a change of the address of a server does (DNS-011), outside the request when there are many.
+- **Acceptance:** With a record Oxploy made for a domain of an application on one server, moving the application to another has the record point at the address of the other server within a minute, with no request naming the domain.
 - **Verify:** `just e2e domain_options`
 - **Size:** S

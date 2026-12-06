@@ -7,7 +7,7 @@ pub mod patch;
 pub use operations::{
     CloneOptions, CloneResult, GitAuth, clone_repo, clone_repo_with_branch,
     clone_repo_with_options, clone_repository, commit, current_branch_name, list_branches,
-    open_repo, pull, push, update_submodules,
+    open_repo, pull, push, same_http_host, update_submodules,
 };
 pub use patch::{
     PatchEntityKind, RepoDirectoryEntry, apply_patches, apply_patches_for_compose,

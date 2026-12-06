@@ -3746,8 +3746,8 @@ pub(crate) async fn enqueue_application_deploy_titled(
         preview_deployment_id: None,
         log_path: deployment.log_path.clone(),
         ssh_key_path: None, // resolved from custom_git_ssh_key_id by the job
-        git_token: None,    // minted by the job for a GitHub App (SRC-012), never stored here
-        gitea_url: None,    // resolved below
+        git_token: None, // read by the job for the account of a GitHub App, GitLab, Gitea or Bitbucket (SRC-012, GIT-025), never stored here
+        gitea_url: None, // resolved below
         data_dir: state.config.data_dir.clone(),
         rollback_id: start.rollback_id,
         pull_request_head: None,

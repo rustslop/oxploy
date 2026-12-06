@@ -155,6 +155,81 @@ pub struct DeployJob {
     /// which reads as `None`.
     #[serde(default)]
     pub github_host: Option<String>,
+    /// The columns of the host of a `gitlab`, `gitea` or `bitbucket` source
+    /// ([`HostColumns`], GIT-030).
+    ///
+    /// Its clone reads them before `owner`, `repository`, `branch` and
+    /// `build_path`, since `save-gitlab-provider`, `save-gitea-provider` and
+    /// `save-bitbucket-provider` write the owner, the repository, the branch
+    /// and the build path of an application in the columns of its host alone. A
+    /// job saved before this field existed has it missing, which reads as no
+    /// column of the host.
+    #[serde(default)]
+    pub host_columns: HostColumns,
+}
+
+/// The columns of the host of a `gitlab`, `gitea` or `bitbucket` source
+/// (GIT-030).
+///
+/// They are where `save-gitlab-provider`, `save-gitea-provider` and
+/// `save-bitbucket-provider` write the owner, the repository, the branch and
+/// the build path of an application, leaving `owner`, `repository`, `branch`
+/// and `build_path` as they were.
+///
+/// A deploy job carries them ([`DeployJob::host_columns`]), and its clone reads
+/// them before the four shared columns, so that an application saved through
+/// one of those routes alone is cloned from its own repository and branch. The
+/// clone of the patch editor reads the same columns in the same order.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostColumns {
+    /// The owner: `gitlab_path_namespace`, or else `gitlab_owner`, for GitLab,
+    /// `gitea_owner` for Gitea and `bitbucket_owner` for Bitbucket.
+    pub owner: Option<String>,
+    /// The repository: `gitlab_repository`, `gitea_repository`, and
+    /// `bitbucket_repository_slug` or else `bitbucket_repository` for
+    /// Bitbucket.
+    pub repository: Option<String>,
+    /// The branch: `gitlab_branch`, `gitea_branch` or `bitbucket_branch`.
+    pub branch: Option<String>,
+    /// The build path: `gitlab_build_path`, `gitea_build_path` or
+    /// `bitbucket_build_path`.
+    pub build_path: Option<String>,
+}
+
+impl HostColumns {
+    /// The columns of the host of the source of `app`, as the clone of the
+    /// patch editor reads them: a column that holds nothing but blanks counts
+    /// as empty. A source of another kind has none.
+    #[must_use]
+    pub fn of(app: &oxploy_infra::db::entities::application::Model) -> Self {
+        use oxploy_infra::db::entities::enums::SourceType;
+
+        let column = |value: &Option<String>| {
+            value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
+        };
+        match app.source_type {
+            SourceType::Gitlab => Self {
+                owner: column(&app.gitlab_path_namespace).or_else(|| column(&app.gitlab_owner)),
+                repository: column(&app.gitlab_repository),
+                branch: column(&app.gitlab_branch),
+                build_path: column(&app.gitlab_build_path),
+            },
+            SourceType::Gitea => Self {
+                owner: column(&app.gitea_owner),
+                repository: column(&app.gitea_repository),
+                branch: column(&app.gitea_branch),
+                build_path: column(&app.gitea_build_path),
+            },
+            SourceType::Bitbucket => Self {
+                owner: column(&app.bitbucket_owner),
+                repository: column(&app.bitbucket_repository_slug)
+                    .or_else(|| column(&app.bitbucket_repository)),
+                branch: column(&app.bitbucket_branch),
+                build_path: column(&app.bitbucket_build_path),
+            },
+            _ => Self::default(),
+        }
+    }
 }
 
 /// Job payload for a Docker Compose deployment.
@@ -715,6 +790,7 @@ mod tests {
             is_public_pull_request: false,
             github_id: None,
             github_host: None,
+            host_columns: HostColumns::default(),
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: DeployJob = serde_json::from_str(&json).unwrap();
@@ -937,6 +1013,7 @@ mod tests {
             is_public_pull_request: false,
             github_id: None,
             github_host: None,
+            host_columns: HostColumns::default(),
         };
         assert!(job.is_preview);
         assert_eq!(job.preview_deployment_id.as_deref(), Some("preview_42"));

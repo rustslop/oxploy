@@ -66,8 +66,8 @@ use tracing::{info, instrument, warn};
 use crate::cancel::CancelScope;
 use crate::deploy::append_log;
 use crate::job::{
-    ComposeDeployJob, DatabaseDeployJob, DatabaseDeployType, DeployJob, ResourceTransferJob,
-    ResourceTransferResult,
+    ComposeDeployJob, DatabaseDeployJob, DatabaseDeployType, DeployJob, HostColumns,
+    ResourceTransferJob, ResourceTransferResult,
 };
 use crate::{JobError, JobResult};
 
@@ -1772,6 +1772,10 @@ async fn set_resource_status(
 /// The job of a deploy of `app`, as a cascade queues it and as a move to
 /// another server runs it.
 ///
+/// It carries what the job of a deploy the API queues does: the four shared
+/// columns, and the columns of the host of a `gitlab`, `gitea` or `bitbucket`
+/// source ([`HostColumns`]), which its clone reads before them (GIT-030).
+///
 /// # Errors
 ///
 /// [`JobError::Database`] when the GitHub account of a `github` application
@@ -1786,45 +1790,30 @@ pub(crate) async fn build_application_deploy_job(
 ) -> JobResult<DeployJob> {
     use oxploy_infra::db::entities::enums::SourceType;
 
-    let (source_type, repository, owner, branch, build_path) = match app.source_type {
-        SourceType::Github => (
-            "github",
-            app.repository.clone(),
-            app.owner.clone(),
-            app.branch.clone(),
-            app.build_path.clone(),
-        ),
-        SourceType::Gitlab => (
-            "gitlab",
-            app.gitlab_repository.clone(),
-            app.gitlab_owner.clone(),
-            app.gitlab_branch.clone(),
-            app.gitlab_build_path.clone(),
-        ),
-        SourceType::Bitbucket => (
-            "bitbucket",
-            app.bitbucket_repository.clone(),
-            app.bitbucket_owner.clone(),
-            app.bitbucket_branch.clone(),
-            app.bitbucket_build_path.clone(),
-        ),
-        SourceType::Gitea => (
-            "gitea",
-            app.gitea_repository.clone(),
-            app.gitea_owner.clone(),
-            app.gitea_branch.clone(),
-            app.gitea_build_path.clone(),
-        ),
+    let source_type = match app.source_type {
+        SourceType::Github => "github",
+        SourceType::Gitlab => "gitlab",
+        SourceType::Bitbucket => "bitbucket",
+        SourceType::Gitea => "gitea",
+        SourceType::Git => "git",
+        SourceType::Docker => "docker",
+        SourceType::Drop => "drop",
+        SourceType::Dockerfile => "dockerfile",
+    };
+    let (repository, owner, branch, build_path) = match app.source_type {
         SourceType::Git => (
-            "git",
             app.custom_git_url.clone(),
             None,
             app.custom_git_branch.clone(),
             app.custom_git_build_path.clone(),
         ),
-        SourceType::Docker => ("docker", None, None, None, None),
-        SourceType::Drop => ("drop", None, None, None, app.drop_build_path.clone()),
-        SourceType::Dockerfile => ("dockerfile", None, None, None, app.build_path.clone()),
+        SourceType::Docker => (None, None, None, None),
+        SourceType::Drop => (None, None, None, app.drop_build_path.clone()),
+        SourceType::Dockerfile => (None, None, None, app.build_path.clone()),
+        // The four shared columns, as the API's job carries them.
+        SourceType::Github | SourceType::Gitlab | SourceType::Bitbucket | SourceType::Gitea => {
+            (app.repository.clone(), app.owner.clone(), app.branch.clone(), app.build_path.clone())
+        }
     };
 
     let gitea_url = if source_type == "gitea"
@@ -1887,6 +1876,7 @@ pub(crate) async fn build_application_deploy_job(
         is_public_pull_request: false,
         github_id: None,
         github_host,
+        host_columns: HostColumns::of(app),
     })
 }
 

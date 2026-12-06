@@ -421,6 +421,9 @@ pub(crate) async fn queue_preview_deploy(
         rollback_id: None,
         pull_request_head: build.pull_request_head,
         is_public_pull_request: build.is_public_pull_request,
+        // The columns of the host of a `gitlab`, `gitea` or `bitbucket` source,
+        // which the clone reads before the four columns above (GIT-030).
+        host_columns: oxploy_jobs::job::HostColumns::of(app),
     };
 
     // A preview supersedes the earlier deployments of that same preview

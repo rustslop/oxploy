@@ -46,7 +46,7 @@ use crate::deploy::{
     BuildContext, RegistryAuth, append_log, clone_and_prepare, prepare_inline_dockerfile,
     push_image_on_server, resolve_git_ssh_key, resolve_registry_auth,
 };
-use crate::job::{BuildJob, BuildRunResult, DeployJob};
+use crate::job::{BuildJob, BuildRunResult, DeployJob, HostColumns};
 use crate::queue::IN_QUEUE;
 
 /// The builder options of a build row, or an error naming the build when its
@@ -625,6 +625,7 @@ fn clone_job(run: &Run<'_>) -> DeployJob {
         is_public_pull_request: false,
         github_id: None,
         github_host: None,
+        host_columns: HostColumns::default(),
     }
 }
 

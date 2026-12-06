@@ -3754,6 +3754,9 @@ pub(crate) async fn enqueue_application_deploy_titled(
         is_public_pull_request: false,
         github_id: None,   // the application's own account clones a `github` source
         github_host: None, // resolved below
+        // The columns of the host of a `gitlab`, `gitea` or `bitbucket` source,
+        // which the clone reads before the four columns above (GIT-030).
+        host_columns: oxploy_jobs::job::HostColumns::of(app),
     };
 
     // Resolve Gitea URL from the linked Gitea provider if applicable.

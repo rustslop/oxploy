@@ -3690,6 +3690,12 @@ async fn prepare_uploaded_source(
 /// GitHub was asked of the pull request of its preview through (PRV-022). A
 /// clone of a `gitlab`, `gitea` or `bitbucket` source is given the token of
 /// the account of that host, through [`clone_through_account`] (GIT-025).
+///
+/// The owner, the repository, the branch and the build path are read as
+/// [`source_columns`] reads them: for a `gitlab`, `gitea` or `bitbucket` source
+/// the columns of its host come before the shared four, so an application
+/// saved through `save-{host}-provider` alone is cloned from its own
+/// repository and branch (GIT-030).
 #[instrument(skip(db, job, ssh_key_path, accounts, cancel), fields(app_name = %job.app_name, repo = ?job.repository))]
 pub(crate) async fn clone_and_prepare(
     db: &DatabaseConnection,
@@ -3698,14 +3704,15 @@ pub(crate) async fn clone_and_prepare(
     accounts: &CloneAccounts<'_>,
     cancel: &crate::cancel::CancelScope,
 ) -> JobResult<PreparedSource> {
+    let columns = source_columns(job);
     let built_url = build_git_url(job)?;
     let host_clone = clone_through_account(
         db,
         &job.source_type,
         accounts.of(&job.source_type),
         &built_url,
-        job.owner.as_deref(),
-        job.repository.as_deref(),
+        columns.owner,
+        columns.repository,
     )
     .await?;
     let repo_url = host_clone.repo_url;
@@ -3753,7 +3760,7 @@ pub(crate) async fn clone_and_prepare(
     // What the clone does beyond a plain one, for the deploy log (P05.S05).
     let clone_notes = clone_notes(job);
     let clone_options = CloneOptions {
-        branch: job.branch.clone(),
+        branch: columns.branch.map(str::to_owned),
         enable_submodules: job.enable_submodules,
         shallow: job.git_shallow_clone_enabled,
         git_lfs_enabled: job.git_lfs_enabled,
@@ -3803,7 +3810,7 @@ pub(crate) async fn clone_and_prepare(
     }
 
     // If a build path is specified, use that subdirectory
-    let resolved_dir = resolve_build_dir(&build_dir, job.build_path.as_deref())?;
+    let resolved_dir = resolve_build_dir(&build_dir, columns.build_path)?;
     Ok(PreparedSource { build_dir: resolved_dir, commit_sha: clone_result.commit_sha })
 }
 
@@ -3836,21 +3843,70 @@ fn pull_request_head_ref(number: u64) -> String {
     format!("refs/pull/{number}/head")
 }
 
+/// The owner, the repository, the branch and the build path of the job's
+/// source, as its clone reads them (GIT-030).
+///
+/// A `gitlab`, `gitea` or `bitbucket` source reads the columns of its host
+/// first, which [`DeployJob::host_columns`] carries and which
+/// `save-{host}-provider` writes, and then the shared `owner`, `repository`,
+/// `branch` and `build_path` where those are empty: the order the clone of the
+/// patch editor reads them in. Any other source reads the shared four alone.
+///
+/// A preview builds the branch of its pull request, which is its job's
+/// `branch`, and never the one its application deploys (PRV-020).
+struct SourceColumns<'a> {
+    owner: Option<&'a str>,
+    repository: Option<&'a str>,
+    branch: Option<&'a str>,
+    build_path: Option<&'a str>,
+}
+
+fn source_columns(job: &DeployJob) -> SourceColumns<'_> {
+    let source = job.source_type.as_str();
+    SourceColumns {
+        owner: of_host(source, job.host_columns.owner.as_deref()).or(job.owner.as_deref()),
+        repository: of_host(source, job.host_columns.repository.as_deref())
+            .or(job.repository.as_deref()),
+        branch: of_host(source, job.host_columns.branch.as_deref())
+            .filter(|_| !job.is_preview)
+            .or(job.branch.as_deref()),
+        build_path: of_host(source, job.host_columns.build_path.as_deref())
+            .or(job.build_path.as_deref()),
+    }
+}
+
+/// A column of the host, for a source whose host has columns: `gitlab`, `gitea`
+/// and `bitbucket`. `None` for any other source, which reads the shared
+/// columns alone.
+fn of_host<'a>(source: &str, value: Option<&'a str>) -> Option<&'a str> {
+    matches!(source, "gitlab" | "gitea" | "bitbucket").then(|| non_empty(value)).flatten()
+}
+
+/// A value that holds something, with the blanks around it taken off.
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
 /// Build a git URL from the job's repository, owner, and source type.
 ///
 /// A `github` source is built on the pages of the GitHub the job carries as
 /// `github_host`, the host of its application's account, and on github.com
 /// when it carries none ([`github_clone_host`], GIT-029).
+///
+/// The owner and the repository are read as [`source_columns`] reads them: for
+/// a `gitlab`, `gitea` or `bitbucket` source those of its host come before the
+/// shared `owner` and `repository` (GIT-030).
 fn build_git_url(job: &DeployJob) -> JobResult<String> {
+    let columns = source_columns(job);
     // For custom git URLs. The scheme is read with no difference of case, as
     // it is where GitHub is asked of a repository on github.com (PRV-024).
-    if let Some(url) = job.repository.as_deref().filter(|url| is_own_url(url)) {
+    if let Some(url) = columns.repository.filter(|url| is_own_url(url)) {
         return Ok(url.to_owned());
     }
 
     // For GitHub/GitLab/Bitbucket/Gitea
-    let owner = job.owner.as_deref().unwrap_or("");
-    let repo = job.repository.as_deref().unwrap_or("");
+    let owner = columns.owner.unwrap_or("");
+    let repo = columns.repository.unwrap_or("");
     let source = job.source_type.as_str();
 
     let url = match source {
@@ -6256,6 +6312,7 @@ async fn sync_dir_to_remote(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::job::HostColumns;
     use oxploy_domain::traefik::{TraefikDynamicConfig, TraefikHttpConfig, TraefikRouter};
     use oxploy_domain::types::BuildType;
     use oxploy_traefik::routes::to_file_provider_yaml;
@@ -6306,6 +6363,7 @@ mod tests {
             is_public_pull_request: false,
             github_id: None,
             github_host: None,
+            host_columns: HostColumns::default(),
         }
     }
 

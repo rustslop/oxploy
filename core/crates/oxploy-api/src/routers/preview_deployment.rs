@@ -201,6 +201,10 @@ pub struct PreviewDeployResponse {
 /// are read back from the application by the worker.
 ///
 /// Returns the ids of the deployment and of the job.
+///
+/// The deployment row names the preview it deploys (`isPreviewDeployment`,
+/// `previewDeploymentId`), so `GET /deployments/type/preview` lists it and the
+/// status poller does not take the application to be deploying (PRV-012).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn queue_preview_deploy(
     db: &sea_orm::DatabaseTransaction,
@@ -212,7 +216,7 @@ pub(crate) async fn queue_preview_deploy(
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<(String, String), ApiError> {
     let subdomain = preview.app_name.clone();
-    let deployment = oxploy_infra::db::services::core::create_deployment(
+    let deployment = oxploy_infra::db::services::core::create_deployment_of_preview(
         db,
         format!("preview-deploy-{subdomain}"),
         format!(
@@ -220,8 +224,8 @@ pub(crate) async fn queue_preview_deploy(
             data_dir.trim_end_matches('/'),
             preview.preview_deployment_id
         ),
-        Some(app.application_id.clone()),
-        None,
+        app.application_id.clone(),
+        preview.preview_deployment_id.clone(),
     )
     .await?;
 
@@ -345,6 +349,8 @@ pub(crate) async fn other_previews_of(
 ///
 /// Creates a preview deployment for the given application from pull request
 /// information. The subdomain is auto-generated and the deployment is queued.
+/// A preview the application already keeps for that pull request is deployed
+/// again under its id and its subdomain, its status back to `idle` (PRV-011).
 /// The preview limit of the application is enforced (PRV-006): over it, the
 /// request is refused and nothing is queued.
 #[instrument(skip_all)]
@@ -382,15 +388,13 @@ pub async fn preview_deploy(
         )));
     }
 
-    // Generate the preview subdomain using the domain logic.
-    let subdomain =
-        oxploy_domain::preview::generate_preview_subdomain(&app.app_name, body.pull_request_number);
-
     // The preview record, its deployment record and the job are written in one
     // transaction: a job the queue refuses leaves neither record behind
-    // (JOB-022).
+    // (JOB-022). A preview the application already keeps for that pull request
+    // is the one deployed again, under its id and its subdomain (PRV-011). The
+    // request carries no title to write on it.
     let tx = state.db.begin().await?;
-    let preview = oxploy_infra::db::services::infra::create_preview_deployment(
+    let preview = oxploy_infra::db::services::infra::upsert_preview_deployment(
         &tx,
         body.branch.clone(),
         body.pull_request_number.to_string(),
@@ -400,12 +404,12 @@ pub async fn preview_deploy(
             app.owner.as_deref().unwrap_or(""),
             body.pull_request_number
         ),
-        String::new(),
-        String::new(),
-        subdomain.clone(),
+        None,
+        oxploy_domain::preview::generate_preview_subdomain(&app.app_name, body.pull_request_number),
         application_id.clone(),
     )
     .await?;
+    let subdomain = preview.app_name.clone();
 
     // Spawn the real preview deployment: the PR branch is cloned, built with
     // the application's build pipeline, and served behind the preview's routes.

@@ -1034,6 +1034,27 @@ pub async fn create_volume_backup_deployment<C: ConnectionTrait>(
     model.insert(db).await
 }
 
+/// Create the deployment of a preview deploy (P05.S17, PRV-012).
+///
+/// The row is one of [`create_deployment`] for the application the preview
+/// belongs to, and names the preview: `isPreviewDeployment` is set and
+/// `previewDeploymentId` is its id, so the row is one of the preview's
+/// deployments. It is written in the caller's transaction with the job that
+/// runs it.
+#[instrument(skip(db), fields(deployment_title = %title, preview_deployment_id = %preview_deployment_id))]
+pub async fn create_deployment_of_preview<C: ConnectionTrait>(
+    db: &C,
+    title: String,
+    log_path: String,
+    application_id: String,
+    preview_deployment_id: String,
+) -> Result<deployment::Model, DbErr> {
+    let mut model = new_deployment(title, log_path, Some(application_id), None);
+    model.is_preview_deployment = Set(Some(true));
+    model.preview_deployment_id = Set(Some(preview_deployment_id));
+    model.insert(db).await
+}
+
 /// The row of a new deployment, not saved yet.
 fn new_deployment(
     title: String,

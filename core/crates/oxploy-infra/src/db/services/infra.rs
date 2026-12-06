@@ -1090,6 +1090,62 @@ pub async fn create_preview_deployment<C: ConnectionTrait>(
     model.insert(db).await
 }
 
+/// Bring the preview of the pull request `pull_request_number` of the
+/// application `application_id` to a new deploy, making it where the
+/// application has none (P05.S17, PRV-011).
+///
+/// An application that keeps a preview of that pull request keeps its row, under
+/// the id and the name it has: its branch is written again, its title too where
+/// `pull_request_title` gives one, and its status goes back to `Idle`. So a
+/// pull request pushed to again never asks for a second row under the name the
+/// first one has, which the table refuses (`app_name` is unique). An
+/// application that has none gets a new row, as [`create_preview_deployment`]
+/// makes one, under `app_name`, with no comment id. What a kept row says of the
+/// pull request besides its branch and its title is left as it is.
+///
+/// A caller that gives a transaction gets the write inside it.
+#[instrument(
+    skip(db),
+    fields(application_id = %application_id, pull_request_number = %pull_request_number)
+)]
+pub async fn upsert_preview_deployment<C: ConnectionTrait>(
+    db: &C,
+    branch: String,
+    pull_request_id: String,
+    pull_request_number: String,
+    pull_request_url: String,
+    pull_request_title: Option<String>,
+    app_name: String,
+    application_id: String,
+) -> Result<preview_deployment::Model, DbErr> {
+    let existing = preview_deployment::Entity::find()
+        .filter(preview_deployment::Column::ApplicationId.eq(application_id.as_str()))
+        .filter(preview_deployment::Column::PullRequestNumber.eq(pull_request_number.as_str()))
+        .one(db)
+        .await?;
+    let Some(existing) = existing else {
+        return create_preview_deployment(
+            db,
+            branch,
+            pull_request_id,
+            pull_request_number,
+            pull_request_url,
+            pull_request_title.unwrap_or_default(),
+            String::new(),
+            app_name,
+            application_id,
+        )
+        .await;
+    };
+    let mut active: preview_deployment::ActiveModel = existing.into();
+    active.branch = Set(branch);
+    if let Some(title) = pull_request_title {
+        active.pull_request_title = Set(title);
+    }
+    active.preview_status = Set(ApplicationStatus::Idle);
+    active.update(db).await
+}
+
 #[instrument(skip(db), fields(preview_deployment_id = %id))]
 pub async fn find_preview_deployment_by_id(
     db: &DatabaseConnection,

@@ -516,6 +516,60 @@ pub(crate) async fn fork_preview(
     }
 }
 
+/// The repository of a GitHub application, as the two segments GitHub is
+/// asked for.
+///
+/// The error says that the application names none, or one GitHub would not
+/// take in the path of a request.
+pub(crate) fn application_repository(app: &ApplicationModel) -> Result<(&str, &str), ApiError> {
+    let (owner, repo) =
+        (app.owner.as_deref().unwrap_or(""), app.repository.as_deref().unwrap_or(""));
+    split_repo(&format!("{owner}/{repo}")).map_err(|_| {
+        ApiError::Conflict(format!(
+            "the application {} names no GitHub repository as owner/repository, so GitHub \
+             cannot be asked what the head of its pull request is",
+            app.name
+        ))
+    })?;
+    Ok((owner, repo))
+}
+
+/// What GitHub says of the pull request `pr_number` of `owner/repo`, for a
+/// preview made by hand or deployed again (PRV-017).
+///
+/// GitHub is asked through the App installation that speaks for the
+/// repository ([`repository_client`]): the one the webhook asks what the
+/// author of a fork may do. The error says why GitHub could not be asked, or
+/// that it knows no such pull request, which it says as well of a repository
+/// the installation may not read.
+pub(crate) async fn pull_request_of(
+    state: &AppState,
+    app: &ApplicationModel,
+    owner: &str,
+    repo: &str,
+    pr_number: u64,
+) -> Result<oxploy_providers::github::PullRequest, ApiError> {
+    let repository = format!("{owner}/{repo}");
+    let client = repository_client(state.encryption_key.as_deref(), &state.db, Some(app))
+        .await
+        .map_err(|e| {
+            ApiError::Upstream(format!(
+                "GitHub could not be asked what the head of pull request {pr_number} of \
+                 {repository} is: {e}"
+            ))
+        })?;
+    client.pull_request(owner, repo, pr_number).await.map_err(|e| match e {
+        oxploy_providers::ProviderError::NotFound { .. } => ApiError::NotFound(format!(
+            "GitHub knows no pull request {pr_number} of {repository} that its App \
+             installation may read"
+        )),
+        e => ApiError::Upstream(format!(
+            "GitHub could not say what the head of pull request {pr_number} of {repository} \
+             is: {e}"
+        )),
+    })
+}
+
 /// What GitHub says `username` may do in `owner/repo`: `admin`, `write` or
 /// `read`; `None` when the user is no collaborator of it.
 async fn collaborator_permission(

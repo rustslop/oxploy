@@ -192,12 +192,12 @@ pub struct PreviewDeployResponse {
 
 /// What a preview deploy builds, and what the build may be given.
 #[derive(Debug)]
-pub(crate) struct PreviewBuild<'a> {
+pub(crate) struct PreviewBuild {
     /// The branch of the pull request the preview was made from.
-    pub branch: &'a str,
+    pub branch: String,
     /// The commit to build, when one is named: the clone is pinned to it, else
     /// it builds the head of `branch`.
-    pub commit_sha: Option<&'a str>,
+    pub commit_sha: Option<String>,
     /// The pull request whose head `commit_sha` is, when that head is on no
     /// branch of the repository (PRV-014).
     ///
@@ -213,13 +213,90 @@ pub(crate) struct PreviewBuild<'a> {
     pub is_public_pull_request: bool,
 }
 
+impl PreviewBuild {
+    /// What a request or a preview row names alone: `branch`, pinned to
+    /// `commit_sha` when one is named, with nothing asked of GitHub. It is
+    /// what an application whose source is not GitHub builds, since it names
+    /// no GitHub repository to ask.
+    fn unpinned(branch: impl Into<String>, commit_sha: Option<String>) -> Self {
+        Self {
+            branch: branch.into(),
+            commit_sha,
+            pull_request_head: None,
+            is_public_pull_request: false,
+        }
+    }
+}
+
+/// What the preview of pull request `pr_number` of a GitHub application
+/// builds when it is made by hand or deployed again: what a webhook builds
+/// for it (PRV-017).
+///
+/// GitHub is asked, through the App installation of the application
+/// (`pull_request_of` in [`super::github`]), what the head of the pull
+/// request is and whether it comes from a fork. The branch built is the one
+/// GitHub names the head of the pull request on, else `branch`.
+///
+/// A pull request of the repository itself is built as before: from
+/// `commit_sha` where one is named, else from the head of its branch. One
+/// from a fork gets the verdict a webhook gives it (`fork_preview` in
+/// [`super::github`]): one the application gives no preview answers
+/// [`ApiError::Conflict`] with the reason, and nothing is queued; one that is
+/// built is pinned to the head GitHub names, which the clone fetches where
+/// GitHub keeps it (PRV-014), and is built as a public one when its author is
+/// no collaborator (PRV-015).
+///
+/// Returns what GitHub said of the pull request, and what is built.
+async fn github_preview_build(
+    state: &AppState,
+    app: &ApplicationModel,
+    pr_number: u64,
+    branch: &str,
+    commit_sha: Option<String>,
+) -> Result<(oxploy_providers::github::PullRequest, PreviewBuild), ApiError> {
+    let (owner, repo) = crate::routers::github::application_repository(app)?;
+    let pull_request =
+        crate::routers::github::pull_request_of(state, app, owner, repo, pr_number).await?;
+    let mut build = PreviewBuild {
+        branch: pull_request.head_branch.clone().unwrap_or_else(|| branch.to_owned()),
+        commit_sha: commit_sha.clone(),
+        pull_request_head: None,
+        is_public_pull_request: false,
+    };
+    if pull_request.from_fork {
+        let fork = crate::routers::github::fork_preview(
+            state,
+            app,
+            owner,
+            repo,
+            pull_request.author.as_deref(),
+        )
+        .await;
+        if let Some(reason) = fork.blocked {
+            return Err(ApiError::Conflict(format!(
+                "the preview of this pull request is not built: {reason}"
+            )));
+        }
+        // The clone fetches one commit of where GitHub keeps the head of a
+        // fork, so the preview is built from that head; from the commit named
+        // where GitHub gives none that is a commit.
+        build.commit_sha = pull_request
+            .head_sha
+            .as_deref()
+            .and_then(|sha| oxploy_domain::git_branch::validate_commit_sha(sha).ok())
+            .or(commit_sha);
+        build.pull_request_head = build.commit_sha.as_ref().map(|_| pr_number);
+        build.is_public_pull_request = !fork.author_is_collaborator;
+    }
+    Ok((pull_request, build))
+}
+
 /// Queue the deploy of a preview (P05.S06).
 ///
 /// Its deployment record, the deployments of the same preview it supersedes
 /// and its job are written in one transaction, so a job the queue refuses
-/// leaves neither record behind (JOB-022). What is built is [`PreviewBuild`]:
-/// `commit_sha` when a commit is named, else the head of `branch`. The PR is
-/// built with the application's build pipeline and served as the
+/// leaves neither record behind (JOB-022). What is built is [`PreviewBuild`].
+/// The PR is built with the application's build pipeline and served as the
 /// `oxploy-{subdomain}` service behind the preview's routes; the build secrets
 /// are read back from the application by the worker, unless the pull request
 /// is a public one.
@@ -235,11 +312,11 @@ pub(crate) async fn queue_preview_deploy(
     data_dir: &str,
     app: &ApplicationModel,
     preview: &PreviewModel,
-    build: &PreviewBuild<'_>,
+    build: &PreviewBuild,
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<(String, String), ApiError> {
     let subdomain = preview.app_name.clone();
-    let branch = build.branch;
+    let branch = build.branch.as_str();
     let deployment = oxploy_infra::db::services::core::create_deployment_of_preview(
         db,
         format!("preview-deploy-{subdomain}"),
@@ -289,7 +366,7 @@ pub(crate) async fn queue_preview_deploy(
         clean_cache: app.clean_cache,
         git_lfs_enabled: app.git_lfs_enabled,
         git_shallow_clone_enabled: app.git_shallow_clone_enabled,
-        git_commit_sha: build.commit_sha.map(str::to_owned),
+        git_commit_sha: build.commit_sha.clone(),
         // The preview subdomain is the service app_name.
         app_name: subdomain,
         server_id: app.server_id.clone(),
@@ -385,6 +462,11 @@ pub(crate) async fn other_previews_of(
 /// again under its id and its subdomain, its status back to `idle` (PRV-011).
 /// The preview limit of the application is enforced (PRV-006): over it, the
 /// request is refused and nothing is queued.
+///
+/// An application whose source is GitHub is asked of GitHub what the head of
+/// the pull request is, and is queued as a webhook queues it: a fork is built
+/// from its head, and one the application gives no preview answers `409`
+/// (PRV-017). Any other application builds what the request names.
 #[instrument(skip_all)]
 pub async fn preview_deploy(
     auth: AuthUser,
@@ -395,9 +477,6 @@ pub async fn preview_deploy(
     auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
 
     body.validate()?;
-
-    // The request names the commit to build: the clone is pinned to it.
-    let pinned_commit_sha = crate::routers::application::validated_commit_sha(&body.commit_sha)?;
 
     // Verify the parent application exists.
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &application_id)
@@ -411,6 +490,26 @@ pub async fn preview_deploy(
         ));
     }
 
+    // The request names the commit to build: the clone is pinned to it.
+    let pinned_commit_sha = crate::routers::application::validated_commit_sha(&body.commit_sha)?;
+
+    // What is built (PRV-017): what GitHub says of the pull request for an
+    // application whose source is GitHub, else what the request names.
+    let (pull_request, build) =
+        if matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Github) {
+            let (pull_request, build) = github_preview_build(
+                &state,
+                &app,
+                body.pull_request_number,
+                &body.branch,
+                pinned_commit_sha,
+            )
+            .await?;
+            (Some(pull_request), build)
+        } else {
+            (None, PreviewBuild::unpinned(body.branch, pinned_commit_sha))
+        };
+
     // The limit of previews the application keeps (PRV-006).
     let others = other_previews_of(&state, &app, body.pull_request_number).await?;
     if let Some(limit) = oxploy_domain::preview::preview_limit_reached(app.preview_limit, others) {
@@ -423,20 +522,26 @@ pub async fn preview_deploy(
     // The preview record, its deployment record and the job are written in one
     // transaction: a job the queue refuses leaves neither record behind
     // (JOB-022). A preview the application already keeps for that pull request
-    // is the one deployed again, under its id and its subdomain (PRV-011). The
-    // request carries no title to write on it.
+    // is the one deployed again, under its id and its subdomain (PRV-011).
+    // GitHub gives the address and the title of the pull request where it was
+    // asked; a request alone gives neither.
     let tx = state.db.begin().await?;
     let preview = oxploy_infra::db::services::infra::upsert_preview_deployment(
         &tx,
-        body.branch.clone(),
+        build.branch.clone(),
         body.pull_request_number.to_string(),
         body.pull_request_number.to_string(),
-        format!(
-            "https://github.com/{}/pull/{}",
-            app.owner.as_deref().unwrap_or(""),
-            body.pull_request_number
+        pull_request.as_ref().map_or_else(
+            || {
+                format!(
+                    "https://github.com/{}/pull/{}",
+                    app.owner.as_deref().unwrap_or(""),
+                    body.pull_request_number
+                )
+            },
+            |pull_request| pull_request.html_url.clone(),
         ),
-        None,
+        pull_request.map(|pull_request| pull_request.title),
         oxploy_domain::preview::generate_preview_subdomain(&app.app_name, body.pull_request_number),
         application_id.clone(),
     )
@@ -450,12 +555,7 @@ pub async fn preview_deploy(
         &state.config.data_dir,
         &app,
         &preview,
-        &PreviewBuild {
-            branch: &body.branch,
-            commit_sha: pinned_commit_sha.as_deref(),
-            pull_request_head: None,
-            is_public_pull_request: false,
-        },
+        &build,
         crate::routers::actor_of(&auth),
     )
     .await?;
@@ -486,6 +586,11 @@ pub async fn preview_deploy(
 /// Builds a preview again from the head of the branch it was made from
 /// (PRV-005), superseding the deploy of that preview that may still run. The
 /// preview keeps its id and its subdomain.
+///
+/// An application whose source is GitHub is asked of GitHub what the head of
+/// the pull request is, and is queued as a webhook queues it: a fork is built
+/// from its head, and one the application gives no preview answers `409`
+/// (PRV-017). Any other application builds the head of that branch.
 #[instrument(skip_all)]
 pub async fn redeploy_preview_deploy(
     auth: AuthUser,
@@ -495,18 +600,27 @@ pub async fn redeploy_preview_deploy(
     auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
     let (app, preview) = preview_of_application(&state, &application_id, &preview_id).await?;
 
+    // What is built (PRV-017).
+    let build = if matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Github)
+    {
+        let pr_number = preview.pull_request_number.parse::<u64>().map_err(|_| {
+            ApiError::Conflict(format!(
+                "the preview {preview_id} names no pull request number, so GitHub cannot be \
+                 asked what the head of its pull request is"
+            ))
+        })?;
+        github_preview_build(&state, &app, pr_number, &preview.branch, None).await?.1
+    } else {
+        PreviewBuild::unpinned(preview.branch.clone(), None)
+    };
+
     let tx = state.db.begin().await?;
     let (deployment_id, job_id) = queue_preview_deploy(
         &tx,
         &state.config.data_dir,
         &app,
         &preview,
-        &PreviewBuild {
-            branch: &preview.branch,
-            commit_sha: None,
-            pull_request_head: None,
-            is_public_pull_request: false,
-        },
+        &build,
         crate::routers::actor_of(&auth),
     )
     .await?;

@@ -727,8 +727,8 @@ pub(crate) async fn spawn_matching_previews(
         .await?;
         let subdomain = preview.app_name.clone();
         let build = super::preview_deployment::PreviewBuild {
-            branch: pr_branch,
-            commit_sha: fork_head.as_deref(),
+            branch: pr_branch.to_owned(),
+            commit_sha: fork_head.clone(),
             pull_request_head: fork_head.as_ref().map(|_| pr_number),
             is_public_pull_request: from_fork && !fork.author_is_collaborator,
         };

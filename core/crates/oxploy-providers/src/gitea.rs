@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use crate::connection::ConnectionFailure;
 use crate::error::{ProviderError, reqwest_to_provider_error};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
 use std::fmt::Write as _;
@@ -182,6 +183,21 @@ impl GiteaClient {
             .collect();
 
         Ok(repos)
+    }
+
+    /// Ask for the repositories the token may read, as a connection check.
+    ///
+    /// The first page is asked for (P10.S01): how many there are when Gitea
+    /// answered, and its refusal in its own words when it did not.
+    #[instrument(skip_all)]
+    pub async fn check_connection(&self) -> Result<usize, ConnectionFailure> {
+        let url = format!("{}/api/v1/user/repos?page=1&limit=50", self.base_url);
+        let response = crate::connection::send(
+            self.client.get(&url).header("Authorization", format!("token {}", self.token)),
+            &self.token,
+        )
+        .await?;
+        crate::connection::count(response, None).await
     }
 
     /// List branches of a repository.

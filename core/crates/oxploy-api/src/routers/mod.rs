@@ -966,9 +966,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .patch(git_provider::update_git_provider)
                 .delete(git_provider::delete_git_provider),
         )
+        .route("/git-providers/{id}/test", post(git_provider::test_git_provider))
+        .route("/git-providers/{id}/toggle-share", post(git_provider::toggle_share))
         // GitHub
         .route("/github/installations", get(github::list_github_installations))
         .route("/github/repositories", get(github::list_repositories))
+        .route("/github/{id}/branches", get(github::list_branches))
         .route("/github/refresh-token", post(github::refresh_github_token))
         // GitLab
         .route("/gitlab/repositories", get(gitlab::list_repositories))

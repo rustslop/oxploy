@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use crate::connection::ConnectionFailure;
 use crate::error::{ProviderError, reqwest_to_provider_error};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
 use std::fmt::Write as _;
@@ -248,6 +249,23 @@ impl BitbucketClient {
             .collect();
 
         Ok(repos)
+    }
+
+    /// Ask for the repositories the credentials may read, as a check.
+    ///
+    /// The first page is asked for, as a connection check (P10.S01): how
+    /// many there are when Bitbucket answered, and its refusal in its own
+    /// words when it did not.
+    #[instrument(skip_all)]
+    pub async fn check_connection(&self) -> Result<usize, ConnectionFailure> {
+        let url = format!("{BITBUCKET_API}/repositories?role=member&page=1&pagelen=100");
+        let secret = self.api_token.as_deref().unwrap_or(&self.app_password);
+        let response = crate::connection::send(
+            self.client.get(&url).header("Authorization", self.auth_header()),
+            secret,
+        )
+        .await?;
+        crate::connection::count(response, Some("values")).await
     }
 
     /// List branches of a repository.

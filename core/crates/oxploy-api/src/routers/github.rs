@@ -4,12 +4,16 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::routers::git_provider::{self, GitProviderTestResponse, detail_of};
 use crate::state::AppState;
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::{Path, Query, State},
 };
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
+use oxploy_infra::db::entities::github;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::Serialize;
 use tracing::instrument;
 
@@ -455,6 +459,171 @@ pub async fn list_repositories(
         "repositories": all_repos,
         "total": total,
     })))
+}
+
+/// The GitHub account of a git provider, by the provider's id.
+async fn account_of(
+    db: &sea_orm::DatabaseConnection,
+    provider_id: &str,
+) -> Result<Option<github::Model>, ApiError> {
+    github::Entity::find()
+        .filter(github::Column::GitProviderId.eq(provider_id))
+        .one(db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load the GitHub account: {e}")))
+}
+
+/// The client of a GitHub account's App installation.
+///
+/// It acts as the App on the repositories the installation can reach. The
+/// API is `github_url` when that is not GitHub's own, as on GitHub
+/// Enterprise.
+fn installation_client(
+    account: &github::Model,
+) -> Result<oxploy_providers::GitHubClient, ApiError> {
+    let unusable = |reason: String| {
+        ApiError::Upstream(format!("the GitHub App credentials cannot be used: {reason}"))
+    };
+    let (Some(app_id), Some(key), Some(installation)) = (
+        account.github_app_id,
+        account.github_private_key.as_deref(),
+        account.github_installation_id.as_deref(),
+    ) else {
+        return Err(ApiError::BadRequest(
+            "the GitHub provider has no GitHub App configured: it needs an App id, a private key and an installation id".to_owned(),
+        ));
+    };
+    let installation = installation
+        .parse::<u64>()
+        .map_err(|_| unusable("the installation id is not a number".to_owned()))?;
+    let url = account.github_url.trim();
+    let app = if url.is_empty() || url == "https://github.com" {
+        oxploy_providers::GitHubClient::new_app(i64::from(app_id), key)
+    } else {
+        oxploy_providers::GitHubClient::new_app_on(i64::from(app_id), key, url)
+    }
+    .map_err(|e| unusable(e.to_string()))?;
+    app.installation(installation)
+        .map_err(|e| unusable(format!("GitHub gave no client for the installation: {e}")))
+}
+
+/// Query parameters for listing the branches of a GitHub repository.
+#[derive(Debug, serde::Deserialize)]
+pub struct ListGithubBranchesParams {
+    /// Repository in `owner/repo` form.
+    pub repo: String,
+}
+
+/// A GitHub branch item.
+#[derive(Debug, Serialize)]
+pub struct GithubBranchItem {
+    /// Branch name.
+    pub name: String,
+    /// SHA of the tip commit.
+    pub commit_sha: String,
+}
+
+/// Split `owner/repo` into the two path segments GitHub is asked for.
+///
+/// Each may hold letters, digits, `.`, `-` and `_` and nothing else, because
+/// the client puts them into the request's path as they are.
+fn split_repo(repo: &str) -> Result<(&str, &str), ApiError> {
+    let bad = || {
+        ApiError::BadRequest(
+            "repo must be an owner and a repository name, as owner/repo".to_owned(),
+        )
+    };
+    let (owner, name) = repo.split_once('/').ok_or_else(bad)?;
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 100
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    };
+    if plain(owner) && plain(name) { Ok((owner, name)) } else { Err(bad()) }
+}
+
+/// List the branches of a GitHub repository (GIT-004).
+///
+/// The branches are read through a provider's GitHub App installation.
+/// `{id}` is the git provider, as for the other three hosts, and the caller
+/// may ask only for a provider they may use: one they made, or one shared
+/// with their organization.
+#[instrument(skip_all)]
+pub async fn list_branches(
+    auth: AuthUser,
+    Path(provider_id): Path<String>,
+    Query(params): Query<ListGithubBranchesParams>,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let provider = git_provider::provider_for_use(&state.db, &auth, &provider_id).await?;
+    if !matches!(provider.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Github)
+    {
+        return Err(ApiError::BadRequest("Provider is not a GitHub provider".to_owned()));
+    }
+    let (owner, repo) = split_repo(&params.repo)?;
+    let Some(account) = account_of(&state.db, &provider.git_provider_id).await? else {
+        return Err(ApiError::NotFound(
+            "GitHub App configuration not found for this provider".to_owned(),
+        ));
+    };
+    let client = installation_client(&account)?;
+
+    let branches = client.list_branches(owner, repo).await.map_err(|e| {
+        tracing::warn!(provider = %provider.git_provider_id, error = %e, "GitHub branch listing failed");
+        ApiError::Upstream(format!("GitHub listed no branches of {}: {e}", params.repo))
+    })?;
+    let items: Vec<GithubBranchItem> = branches
+        .into_iter()
+        .map(|b| GithubBranchItem { name: b.name, commit_sha: b.commit_sha })
+        .collect();
+
+    Ok(Json(serde_json::json!({
+        "branches": items,
+        "total": items.len(),
+        "provider_id": provider_id,
+        "repo": params.repo,
+    })))
+}
+
+/// Test a GitHub provider (GIT-005).
+///
+/// GitHub is asked, as the provider's App installation, for the repositories
+/// the installation may read. A GitHub App has no token that expires, so
+/// what fails here is a private key, an App id or an installation that
+/// GitHub no longer knows. The permissions the installation was given are
+/// not read by this: metadata is enough to list repositories.
+pub(crate) async fn test_connection(
+    state: &AppState,
+    provider: &GitProviderModel,
+) -> Result<GitProviderTestResponse, ApiError> {
+    let configured = |account: &github::Model| {
+        account.github_app_id.is_some()
+            && account.github_private_key.is_some()
+            && account.github_installation_id.is_some()
+    };
+    let Some(account) = account_of(&state.db, &provider.git_provider_id).await? else {
+        return Ok(GitProviderTestResponse::not_configured(
+            provider,
+            "The provider has no GitHub account",
+        ));
+    };
+    if !configured(&account) {
+        return Ok(GitProviderTestResponse::not_configured(
+            provider,
+            "The provider's GitHub account has no complete GitHub App: it needs an App id, a private key and an installation id",
+        ));
+    }
+    let client = match installation_client(&account) {
+        Ok(client) => client,
+        Err(error) => {
+            return Ok(GitProviderTestResponse::not_configured(provider, &detail_of(&error)));
+        }
+    };
+    Ok(match client.check_connection().await {
+        Ok(count) => GitProviderTestResponse::success(provider, count),
+        Err(failure) => GitProviderTestResponse::refused(provider, &failure),
+    })
 }
 
 /// Refresh a GitHub installation token.

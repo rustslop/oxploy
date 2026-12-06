@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use crate::connection::ConnectionFailure;
 use crate::error::{ProviderError, reqwest_to_provider_error};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
 use std::fmt::Write as _;
@@ -156,6 +157,21 @@ impl GitLabClient {
             .collect();
 
         Ok(repos)
+    }
+
+    /// Ask for the projects the token may read, as a connection check.
+    ///
+    /// The first page is asked for (P10.S01): how many there are when GitLab
+    /// answered, and its refusal in its own words when it did not.
+    #[instrument(skip_all)]
+    pub async fn check_connection(&self) -> Result<usize, ConnectionFailure> {
+        let url = format!("{}/api/v4/projects?membership=true&page=1&per_page=100", self.base_url);
+        let response = crate::connection::send(
+            self.client.get(&url).header("PRIVATE-TOKEN", &self.token),
+            &self.token,
+        )
+        .await?;
+        crate::connection::count(response, None).await
     }
 
     /// Get a single project's info.

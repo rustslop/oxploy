@@ -11,6 +11,9 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::enums::GitProviderType;
+use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
+use oxploy_providers::{ConnectionFailure, Refusal};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -26,8 +29,8 @@ pub struct GitProviderResponse {
     pub created_at: String,
 }
 
-impl From<oxploy_infra::db::entities::git_provider::Model> for GitProviderResponse {
-    fn from(m: oxploy_infra::db::entities::git_provider::Model) -> Self {
+impl From<GitProviderModel> for GitProviderResponse {
+    fn from(m: GitProviderModel) -> Self {
         Self {
             id: m.git_provider_id,
             name: m.name,
@@ -80,7 +83,6 @@ pub async fn create_git_provider(
 ) -> Result<Json<GitProviderResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
     body.validate()?;
-    use oxploy_infra::db::entities::enums::GitProviderType;
 
     let provider_type = match body.provider_type.as_str() {
         "gitlab" => GitProviderType::Gitlab,
@@ -126,11 +128,12 @@ pub async fn update_git_provider(
 ) -> Result<Json<GitProviderResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::GitProvider)?;
     body.validate()?;
-    use oxploy_infra::db::entities::enums::GitProviderType;
 
-    let existing = oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("git provider {id} not found")))?;
+    let existing = load_provider(&state.db, &auth, &id).await?;
+    // Sharing is the maker's alone, whichever route asks for it (GIT-006).
+    if body.shared_with_organization.is_some() {
+        require_maker(&auth, &existing)?;
+    }
 
     let mut active: oxploy_infra::db::entities::git_provider::ActiveModel = existing.into();
     if let Some(name) = body.name {
@@ -188,6 +191,273 @@ pub async fn delete_git_provider(
         return Err(ApiError::NotFound(format!("git provider {id} not found")));
     }
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+// ---------------------------------------------------------------------------
+// Sharing and access (P10.S01, GIT-005 and GIT-006)
+// ---------------------------------------------------------------------------
+
+/// The organization the caller acts in.
+pub(crate) async fn caller_organization(
+    db: &sea_orm::DatabaseConnection,
+    auth: &AuthUser,
+) -> String {
+    auth.resolve_organization_id(db).await
+}
+
+/// Whether the caller may use a provider.
+///
+/// Using a provider is to act at the Git host with its credentials. The
+/// caller may when they made it, when it is shared with the organization, or
+/// when they are an admin, who runs the organization. A provider of another
+/// organization is never usable.
+pub(crate) fn may_use(auth: &AuthUser, provider: &GitProviderModel, organization_id: &str) -> bool {
+    provider.organization_id == organization_id
+        && (auth.is_admin()
+            || provider.user_id == auth.user_id()
+            || provider.shared_with_organization)
+}
+
+/// A git provider by id, as the caller may know it.
+///
+/// One of another organization answers `404`, the same as one that does not
+/// exist, so an id tells nothing about other organizations.
+pub(crate) async fn load_provider(
+    db: &sea_orm::DatabaseConnection,
+    auth: &AuthUser,
+    id: &str,
+) -> Result<GitProviderModel, ApiError> {
+    let missing = || ApiError::NotFound(format!("git provider {id} not found"));
+    let provider = oxploy_infra::db::services::infra::find_git_provider_by_id(db, id)
+        .await?
+        .ok_or_else(missing)?;
+    if provider.organization_id != caller_organization(db, auth).await {
+        return Err(missing());
+    }
+    Ok(provider)
+}
+
+/// A git provider the caller may use: [`load_provider`] with [`may_use`].
+pub(crate) async fn provider_for_use(
+    db: &sea_orm::DatabaseConnection,
+    auth: &AuthUser,
+    id: &str,
+) -> Result<GitProviderModel, ApiError> {
+    let provider = load_provider(db, auth, id).await?;
+    if !may_use(auth, &provider, &provider.organization_id) {
+        return Err(ApiError::Forbidden(
+            "you may only use a git provider you made or one shared with your organization"
+                .to_owned(),
+        ));
+    }
+    Ok(provider)
+}
+
+/// Require that the caller made the provider. Sharing is theirs alone: a
+/// shared provider is still their account at the Git host.
+fn require_maker(auth: &AuthUser, provider: &GitProviderModel) -> Result<(), ApiError> {
+    if provider.user_id == auth.user_id() {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden("only the member who made a git provider can share it".to_owned()))
+    }
+}
+
+/// Set whether a provider is shared with its organization, and read it back.
+async fn set_shared(
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    shared: bool,
+) -> Result<GitProviderModel, ApiError> {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
+    oxploy_infra::db::entities::git_provider::Entity::update_many()
+        .col_expr(
+            oxploy_infra::db::entities::git_provider::Column::SharedWithOrganization,
+            Expr::value(shared),
+        )
+        .filter(oxploy_infra::db::entities::git_provider::Column::GitProviderId.eq(id))
+        .exec(db)
+        .await?;
+    oxploy_infra::db::services::infra::find_git_provider_by_id(db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("git provider {id} not found")))
+}
+
+/// Request body of the share toggle.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToggleShareRequest {
+    /// Whether the other members of the organization may use the provider.
+    ///
+    /// The value is the one wanted, so a request sent twice changes nothing
+    /// the second time.
+    pub shared_with_organization: bool,
+}
+
+/// Share a git provider with its organization, or stop sharing it (GIT-006).
+///
+/// Only the member who made it can. Those it is shared with may use it, to
+/// deploy from its repositories; its credentials are never answered to
+/// anyone, them included.
+#[instrument(skip_all)]
+pub async fn toggle_share(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ToggleShareRequest>,
+) -> Result<Json<GitProviderResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::GitProvider)?;
+    let provider = load_provider(&state.db, &auth, &id).await?;
+    require_maker(&auth, &provider)?;
+    let updated = set_shared(&state.db, &id, body.shared_with_organization).await?;
+    Ok(Json(GitProviderResponse::from(updated)))
+}
+
+/// The answer of `POST /git-providers/{id}/test`: what the Git host said
+/// when it was asked for its repositories with the credentials stored for
+/// the provider.
+#[derive(Debug, Serialize)]
+pub struct GitProviderTestResponse {
+    /// Whether the host answered with the repositories.
+    pub ok: bool,
+    /// How the test went.
+    ///
+    /// `ok` when the host did, `not_configured` when the provider holds no
+    /// usable credentials, and otherwise the kind of refusal: `expired_token`,
+    /// `missing_scope`, `not_found`, `rate_limited`, `rejected`, `unreachable`
+    /// or `bad_answer`.
+    pub status: String,
+    /// The provider tested.
+    pub provider_id: String,
+    /// The provider tested.
+    pub provider_type: String,
+    /// What the host said, or what went wrong on the way to it. It never
+    /// holds a credential.
+    pub message: String,
+    /// How many repositories the credentials may read.
+    pub repositories_count: Option<usize>,
+    /// The scope the host asked for. Only a `missing_scope` answer has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_scope: Option<String>,
+}
+
+impl GitProviderTestResponse {
+    pub(crate) fn of(provider: &GitProviderModel) -> Self {
+        Self {
+            ok: false,
+            status: String::new(),
+            provider_id: provider.git_provider_id.clone(),
+            provider_type: format!("{:?}", provider.provider_type).to_lowercase(),
+            message: String::new(),
+            repositories_count: None,
+            missing_scope: None,
+        }
+    }
+
+    pub(crate) fn success(provider: &GitProviderModel, repositories: usize) -> Self {
+        Self {
+            ok: true,
+            status: "ok".to_owned(),
+            message: if repositories == 1 {
+                "Found 1 repository".to_owned()
+            } else {
+                format!("Found {repositories} repositories")
+            },
+            repositories_count: Some(repositories),
+            ..Self::of(provider)
+        }
+    }
+
+    pub(crate) fn not_configured(provider: &GitProviderModel, what: &str) -> Self {
+        Self { status: "not_configured".to_owned(), message: what.to_owned(), ..Self::of(provider) }
+    }
+
+    pub(crate) fn refused(provider: &GitProviderModel, failure: &ConnectionFailure) -> Self {
+        let detail = failure.detail.trim_end_matches('.');
+        let (message, missing_scope) = match failure.kind {
+            Refusal::ExpiredToken => (
+                format!(
+                    "The host refused the token (401): {detail}. Authorize the provider again."
+                ),
+                None,
+            ),
+            Refusal::MissingScope => {
+                let scope = failure.scope.clone();
+                let message = match &scope {
+                    Some(scope) => format!(
+                        "The token may not read the repositories (403): {detail}. Authorize the \
+                         provider again with the {scope} scope."
+                    ),
+                    None => format!(
+                        "The token may not read the repositories (403): {detail}. Authorize the \
+                         provider again with access to its repositories."
+                    ),
+                };
+                (message, scope)
+            }
+            Refusal::NotFound => {
+                (format!("The host knows no such account there (404): {detail}"), None)
+            }
+            Refusal::RateLimited => {
+                (format!("The host asks to wait before asking again (429): {detail}"), None)
+            }
+            Refusal::Rejected => (format!("The host refused the request: {detail}"), None),
+            Refusal::Unreachable => (failure.detail.clone(), None),
+            Refusal::BadAnswer => (
+                format!("The host answered something other than a list of repositories: {detail}"),
+                None,
+            ),
+        };
+        let status = serde_json::to_value(failure.kind)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "rejected".to_owned());
+        Self { status, message, missing_scope, ..Self::of(provider) }
+    }
+}
+
+/// The reason an [`ApiError`] carries, where it has one.
+pub(crate) fn detail_of(error: &ApiError) -> String {
+    match error {
+        ApiError::BadRequest(d)
+        | ApiError::Forbidden(d)
+        | ApiError::NotFound(d)
+        | ApiError::Internal(d)
+        | ApiError::Upstream(d)
+        | ApiError::Unavailable(d)
+        | ApiError::NotImplemented(d) => d.clone(),
+        _ => "the request could not be carried out".to_owned(),
+    }
+}
+
+/// Test a git provider's connection (GIT-005).
+///
+/// The host is asked for the repositories the stored credentials may read.
+/// The answer is always `200` and says what happened, because the failure of
+/// the connection is the result of the test, not of the request: a token
+/// that expired, a scope that is missing and which one, a host that cannot
+/// be reached.
+#[instrument(skip_all)]
+pub async fn test_git_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<GitProviderTestResponse>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
+    let provider = provider_for_use(&state.db, &auth, &id).await?;
+    let response = match provider.provider_type {
+        GitProviderType::Github => super::github::test_connection(&state, &provider).await?,
+        GitProviderType::Gitlab => super::gitlab::test_connection(&state, &provider).await?,
+        GitProviderType::Gitea => super::gitea::test_connection(&state, &provider).await?,
+        GitProviderType::Bitbucket => super::bitbucket::test_connection(&state, &provider).await?,
+    };
+    tracing::info!(
+        provider_id = %id,
+        provider_type = %response.provider_type,
+        status = %response.status,
+        "git provider connection test"
+    );
+    Ok(Json(response))
 }
 
 // ---------------------------------------------------------------------------

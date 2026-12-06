@@ -255,7 +255,10 @@ pub async fn forward_auth_service(
 
 /// The routes of the auth service of a server (P09.S04): its auth domain
 /// answers at the service, over the scheme and with the certificate of its
-/// settings. Nothing on it is protected by forward auth.
+/// settings.
+///
+/// The uploaded certificate the settings name is written into the route
+/// (PRX-027). Nothing on the auth domain is protected by forward auth.
 #[must_use]
 pub fn forward_auth_routes(settings: &forward_auth_settings::Model) -> ProxyAppRoutes {
     ProxyAppRoutes {
@@ -280,7 +283,7 @@ pub fn forward_auth_routes(settings: &forward_auth_settings::Model) -> ProxyAppR
                 }
                 oxploy_infra::db::entities::enums::CertificateType::None => ProxyCertificate::None,
             },
-            certificate_id: None,
+            certificate_id: settings.certificate_id.clone().filter(|c| !c.is_empty()),
             custom_cert_resolver: settings.custom_cert_resolver.clone(),
             extra_middlewares: Vec::new(),
             forward_auth: false,

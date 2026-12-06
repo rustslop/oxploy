@@ -397,18 +397,21 @@ fn kept<T>(patch: Patch<T>, field: &str, host: Host, making: bool) -> Result<Opt
 
 /// Write a field of a request to a column, each value through `make`. A field
 /// left out keeps the column as it is; `null` and a blank value empty it.
-/// The answer says whether the column ends with another value than it held,
-/// which on a new account it never did.
+///
+/// `held` is the value the column holds on the account a `PATCH` was read as,
+/// taken from that account and not from an `Unchanged` value of the active
+/// model, which is sea-orm's to give or to leave out (GIT-037). `None` on a
+/// new account, which holds none. The answer says whether the column ends with
+/// another value than that one, which on a new account it never did.
 fn assign(
     column: &mut ActiveValue<Option<String>>,
+    held: Option<&Option<String>>,
     patch: Patch<String>,
     make: &impl Fn(&str) -> Result<String, ApiError>,
 ) -> Result<bool, ApiError> {
     let Some(value) = patch else { return Ok(false) };
     let next = set_to(&value).map(make).transpose()?;
-    let held = matches!(column, ActiveValue::Unchanged(_)).then(|| column.as_ref().clone());
-    let changed =
-        held.is_some() && held.as_ref().and_then(|held| held.as_deref()) != next.as_deref();
+    let changed = held.is_some_and(|held| held.as_deref() != next.as_deref());
     *column = Set(next);
     Ok(changed)
 }
@@ -422,16 +425,19 @@ macro_rules! take_tokens {
     };
 }
 
-/// Write `req` to the GitLab account `active` stands for: a new one when
-/// `making`, else the one stored.
+/// Write `req` to the GitLab account `active` stands for: the stored account
+/// `held`, or a new one when `held` is `None`. What the account holds is read
+/// from `held` and never from an `Unchanged` value, so that a `PATCH` that
+/// changes `application_id` takes the tokens of the old OAuth application away
+/// however sea-orm turned the account into an active model (GIT-037).
 fn write_gitlab(
     active: &mut gitlab::ActiveModel,
+    held: Option<&gitlab::Model>,
     req: GitlabAccountRequest,
     state: &AppState,
-    making: bool,
 ) -> Result<(), ApiError> {
     let host = Host::Gitlab;
-    let held_url = if making { None } else { Some(active.gitlab_url.as_ref().clone()) };
+    let making = held.is_none();
     let other_instance = if let Some(given) = kept(req.gitlab_url, "gitlab_url", host, making)? {
         let given = given.trim();
         if given.is_empty() {
@@ -439,17 +445,23 @@ fn write_gitlab(
         }
         let url = http_url("gitlab_url", given)?;
         active.gitlab_url = Set(url.clone());
-        held_url.is_some_and(|held| held != url)
+        held.is_some_and(|held| held.gitlab_url != url)
     } else {
         false
     };
-    assign(&mut active.gitlab_internal_url, req.gitlab_internal_url, &|value| {
-        http_url("gitlab_internal_url", value)
-    })?;
-    let other_application = assign(&mut active.application_id, req.application_id, &|value| {
-        plain_word("application_id", value)
-    })?;
-    assign(&mut active.secret, req.secret, &|value| {
+    assign(
+        &mut active.gitlab_internal_url,
+        held.map(|held| &held.gitlab_internal_url),
+        req.gitlab_internal_url,
+        &|value| http_url("gitlab_internal_url", value),
+    )?;
+    let other_application = assign(
+        &mut active.application_id,
+        held.map(|held| &held.application_id),
+        req.application_id,
+        &|value| plain_word("application_id", value),
+    )?;
+    assign(&mut active.secret, held.map(|held| &held.secret), req.secret, &|value| {
         seal(state, "secret", &secret_word("secret", value)?)
     })?;
     // The tokens were given by one instance to one application: for another
@@ -464,12 +476,12 @@ fn write_gitlab(
 /// [`write_gitlab`] does for GitLab.
 fn write_gitea(
     active: &mut gitea::ActiveModel,
+    held: Option<&gitea::Model>,
     req: GiteaAccountRequest,
     state: &AppState,
-    making: bool,
 ) -> Result<(), ApiError> {
     let host = Host::Gitea;
-    let held_url = if making { None } else { Some(active.gitea_url.as_ref().clone()) };
+    let making = held.is_none();
     let other_instance = if let Some(given) = kept(req.gitea_url, "gitea_url", host, making)? {
         let given = given.trim();
         if given.is_empty() {
@@ -477,42 +489,61 @@ fn write_gitea(
         }
         let url = http_url("gitea_url", given)?;
         active.gitea_url = Set(url.clone());
-        held_url.is_some_and(|held| held != url)
+        held.is_some_and(|held| held.gitea_url != url)
     } else {
         false
     };
-    assign(&mut active.gitea_internal_url, req.gitea_internal_url, &|value| {
-        http_url("gitea_internal_url", value)
-    })?;
+    assign(
+        &mut active.gitea_internal_url,
+        held.map(|held| &held.gitea_internal_url),
+        req.gitea_internal_url,
+        &|value| http_url("gitea_internal_url", value),
+    )?;
     let other_application =
-        assign(&mut active.client_id, req.client_id, &|value| plain_word("client_id", value))?;
-    assign(&mut active.client_secret, req.client_secret, &|value| {
-        seal(state, "client_secret", &secret_word("client_secret", value)?)
-    })?;
+        assign(&mut active.client_id, held.map(|held| &held.client_id), req.client_id, &|value| {
+            plain_word("client_id", value)
+        })?;
+    assign(
+        &mut active.client_secret,
+        held.map(|held| &held.client_secret),
+        req.client_secret,
+        &|value| seal(state, "client_secret", &secret_word("client_secret", value)?),
+    )?;
     if other_instance || other_application {
         take_tokens!(active);
     }
     Ok(())
 }
 
-/// Write `req` to the Bitbucket account `active` stands for.
+/// Write `req` to the Bitbucket account `active` stands for: the stored
+/// account `held`, or a new one when `held` is `None`.
 fn write_bitbucket(
     active: &mut bitbucket::ActiveModel,
+    held: Option<&bitbucket::Model>,
     req: BitbucketAccountRequest,
     state: &AppState,
 ) -> Result<(), ApiError> {
-    assign(&mut active.bitbucket_username, req.bitbucket_username, &|value| {
-        plain_word("bitbucket_username", value)
-    })?;
-    assign(&mut active.bitbucket_workspace_name, req.bitbucket_workspace_name, &|value| {
-        plain_word("bitbucket_workspace_name", value)
-    })?;
-    assign(&mut active.api_token, req.api_token, &|value| {
+    assign(
+        &mut active.bitbucket_username,
+        held.map(|held| &held.bitbucket_username),
+        req.bitbucket_username,
+        &|value| plain_word("bitbucket_username", value),
+    )?;
+    assign(
+        &mut active.bitbucket_workspace_name,
+        held.map(|held| &held.bitbucket_workspace_name),
+        req.bitbucket_workspace_name,
+        &|value| plain_word("bitbucket_workspace_name", value),
+    )?;
+    assign(&mut active.api_token, held.map(|held| &held.api_token), req.api_token, &|value| {
         seal(state, "api_token", &secret_word("api_token", value)?)
     })?;
-    assign(&mut active.app_password, req.app_password, &|value| {
-        seal(state, "app_password", &secret_word("app_password", value)?)
-    })?;
+    assign(
+        &mut active.app_password,
+        held.map(|held| &held.app_password),
+        req.app_password,
+        &|value| seal(state, "app_password", &secret_word("app_password", value)?),
+    )?;
     let password = set_to(active.app_password.as_ref()).is_some();
     let username = set_to(active.bitbucket_username.as_ref()).is_some();
     if password && !username {
@@ -525,20 +556,20 @@ fn write_bitbucket(
     Ok(())
 }
 
-/// Write `req` to the GitHub account `active` stands for.
+/// Write `req` to the GitHub account `active` stands for: the stored account
+/// `held`, or a new one when `held` is `None`. The App id the account holds is
+/// read from `held` and never from an `Unchanged` value, so that a `PATCH` which
+/// sends that very id keeps the readings of its permissions however sea-orm
+/// turned the account into an active model (GIT-037).
 fn write_github(
     active: &mut github::ActiveModel,
+    held: Option<&github::Model>,
     req: GithubAccountRequest,
     state: &AppState,
-    making: bool,
 ) -> Result<(), ApiError> {
     let host = Host::Github;
-    // The App id the account holds, read from a column that was loaded and
-    // never from one a new account has not set.
-    let held_app_id = match &active.github_app_id {
-        ActiveValue::Unchanged(held) => *held,
-        _ => None,
-    };
+    let making = held.is_none();
+    let held_app_id = held.and_then(|held| held.github_app_id);
     let app_id =
         kept(req.github_app_id, "github_app_id", host, making)?.map(app_id_of).transpose()?;
     // What another App may do is not what the App stored may do: the last
@@ -555,9 +586,12 @@ fn write_github(
     }
     // The private key is checked for the App it will be stored for.
     let key_app_id = i64::from(app_id.or(held_app_id).unwrap_or(1));
-    assign(&mut active.github_installation_id, req.github_installation_id, &|value| {
-        installation_id(value)
-    })?;
+    assign(
+        &mut active.github_installation_id,
+        held.map(|held| &held.github_installation_id),
+        req.github_installation_id,
+        &|value| installation_id(value),
+    )?;
     if let Some(given) = req.github_url {
         active.github_url = Set(match set_to(&given) {
             Some(value) => github_url_of(value)?,
@@ -572,9 +606,14 @@ fn write_github(
         let key = app_private_key(key_app_id, given)?;
         active.github_private_key = Set(Some(seal(state, "github_private_key", &key)?));
     }
-    assign(&mut active.github_webhook_secret, req.github_webhook_secret, &|value| {
-        seal(state, "github_webhook_secret", &secret_word("github_webhook_secret", value)?)
-    })?;
+    assign(
+        &mut active.github_webhook_secret,
+        held.map(|held| &held.github_webhook_secret),
+        req.github_webhook_secret,
+        &|value| {
+            seal(state, "github_webhook_secret", &secret_word("github_webhook_secret", value)?)
+        },
+    )?;
     Ok(())
 }
 
@@ -960,7 +999,7 @@ pub async fn create(
                 secret: Set(None),
                 ..Default::default()
             };
-            write_gitlab(&mut active, req, &state, true)?;
+            write_gitlab(&mut active, None, req, &state)?;
             Account::Gitlab(active.insert(&tx).await?)
         }
         Host::Gitea => {
@@ -973,7 +1012,7 @@ pub async fn create(
                 client_secret: Set(None),
                 ..Default::default()
             };
-            write_gitea(&mut active, req, &state, true)?;
+            write_gitea(&mut active, None, req, &state)?;
             Account::Gitea(active.insert(&tx).await?)
         }
         Host::Bitbucket => {
@@ -987,7 +1026,7 @@ pub async fn create(
                 bitbucket_workspace_name: Set(None),
                 ..Default::default()
             };
-            write_bitbucket(&mut active, req, &state)?;
+            write_bitbucket(&mut active, None, req, &state)?;
             Account::Bitbucket(active.insert(&tx).await?)
         }
         Host::Github => {
@@ -998,7 +1037,7 @@ pub async fn create(
                 github_url: Set(String::new()),
                 ..Default::default()
             };
-            write_github(&mut active, req, &state, true)?;
+            write_github(&mut active, None, req, &state)?;
             Account::Github(active.insert(&tx).await?)
         }
     };
@@ -1049,7 +1088,9 @@ async fn account_written<T>(
 /// cannot be made without cannot be taken away (`422`). Who may ask is as for
 /// making the account, and a secret given is stored encrypted as there. The
 /// answer is the account with its secrets masked. Read and written under the
-/// lock of the provider's row; one gone meanwhile answers `404` (GIT-036).
+/// lock of the provider's row; one gone meanwhile answers `404` (GIT-036). A
+/// request is judged against what the account holds as it was read under that
+/// lock, not against a value sea-orm leaves in the active model (GIT-037).
 #[instrument(skip_all)]
 pub async fn update(
     auth: AuthUser,
@@ -1072,29 +1113,32 @@ pub async fn update(
         return Err(host.wrong_kind());
     }
     let account = Account::find(&tx, host, &id).await?.ok_or_else(|| host.no_account())?;
+    // The values a request is judged against are read from the account as it
+    // was read under the lock, which the write is handed beside the active
+    // model made of it (GIT-037).
     let account = match (host, account) {
         (Host::Gitlab, Account::Gitlab(account)) => {
             let req: GitlabAccountRequest = read_body(host, body)?;
-            let mut active: gitlab::ActiveModel = account.into();
-            write_gitlab(&mut active, req, &state, false)?;
+            let mut active: gitlab::ActiveModel = account.clone().into();
+            write_gitlab(&mut active, Some(&account), req, &state)?;
             Account::Gitlab(account_written(host, active.update(&tx)).await?)
         }
         (Host::Gitea, Account::Gitea(account)) => {
             let req: GiteaAccountRequest = read_body(host, body)?;
-            let mut active: gitea::ActiveModel = account.into();
-            write_gitea(&mut active, req, &state, false)?;
+            let mut active: gitea::ActiveModel = account.clone().into();
+            write_gitea(&mut active, Some(&account), req, &state)?;
             Account::Gitea(account_written(host, active.update(&tx)).await?)
         }
         (Host::Bitbucket, Account::Bitbucket(account)) => {
             let req: BitbucketAccountRequest = read_body(host, body)?;
-            let mut active: bitbucket::ActiveModel = account.into();
-            write_bitbucket(&mut active, req, &state)?;
+            let mut active: bitbucket::ActiveModel = account.clone().into();
+            write_bitbucket(&mut active, Some(&account), req, &state)?;
             Account::Bitbucket(account_written(host, active.update(&tx)).await?)
         }
         (Host::Github, Account::Github(account)) => {
             let req: GithubAccountRequest = read_body(host, body)?;
-            let mut active: github::ActiveModel = account.into();
-            write_github(&mut active, req, &state, false)?;
+            let mut active: github::ActiveModel = account.clone().into();
+            write_github(&mut active, Some(&account), req, &state)?;
             Account::Github(account_written(host, active.update(&tx)).await?)
         }
         (host, _) => return Err(host.no_account()),

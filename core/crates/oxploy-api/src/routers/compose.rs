@@ -12,7 +12,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ApplicationStatus;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -56,25 +56,30 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
     }
 }
 
-/// The `branch` the response of a compose names (GIT-043): for a `git` source
-/// the one its clone reads, which its `custom_git_branch` holds where that is
-/// not empty and else the shared `branch`
-/// ([`oxploy_jobs::deploy::git_clone_branch`]), and for any other source the
-/// shared `branch` as it is stored.
+/// The `branch` the response of a compose names (GIT-043, GIT-057): the one
+/// its clone reads, as `compose_clone_branch` of `oxploy-jobs` reads it. For a
+/// `git` source it is the one its `custom_git_branch` holds where that is not
+/// empty and else the shared `branch`
+/// ([`oxploy_jobs::deploy::git_clone_branch`]). For a `gitlab`, `gitea` or
+/// `bitbucket` source it is the one of the column of its host where that holds
+/// something but blanks, and else the shared `branch`
+/// ([`oxploy_jobs::deploy::compose_source_columns`]), as the response of an
+/// application names it (GIT-039), so that a `PATCH` answers the branch it
+/// wrote. For any other source it is the shared `branch` as it is stored.
 fn compose_branch(m: &oxploy_infra::db::entities::compose::Model) -> Option<String> {
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
 
     if m.source_type == SourceTypeCompose::Git {
         oxploy_jobs::deploy::git_clone_branch(m.custom_git_branch.as_deref(), m.branch.as_deref())
     } else {
-        m.branch.clone()
+        oxploy_jobs::deploy::compose_source_columns(m).branch.map(str::to_owned)
     }
 }
 
 impl ComposeResponse {
     /// The response of `m` with `repo_url` on the host its clone goes to, as
     /// `hosts` knows the accounts (GIT-033, GIT-038), and with the `branch`
-    /// its clone reads for a `git` source ([`compose_branch`], GIT-043).
+    /// its clone reads ([`compose_branch`], GIT-043, GIT-057).
     fn linked_on(
         m: oxploy_infra::db::entities::compose::Model,
         hosts: &super::github::SourceHosts,
@@ -677,7 +682,103 @@ fn created_trigger_type(
     }
 }
 
+/// The columns `PATCH /compose/{id}` writes a `branch`, an `owner` and a
+/// `repository` to (GIT-057).
+///
+/// The clone of a `gitlab`, `gitea` or `bitbucket` compose reads the columns
+/// of its host before the shared `branch`, `owner` and `repository` where they
+/// hold something but blanks (GIT-034), so a value written to a shared column
+/// alone is cloned by none. Each value is written to the column that is read
+/// first, as `PATCH /applications/{id}` writes it (GIT-035). A `branch` of a
+/// `git` compose goes to its `custom_git_branch` where that is not empty, and
+/// else to the shared `branch` (GIT-047), and a `repository` to its
+/// `custom_git_url` where that is not empty, and else to the shared
+/// `repository` (GIT-046).
+#[derive(Debug, Clone, Copy)]
+struct SourceColumns {
+    branch: oxploy_infra::db::entities::compose::Column,
+    owner: oxploy_infra::db::entities::compose::Column,
+    repository: oxploy_infra::db::entities::compose::Column,
+}
+
+impl SourceColumns {
+    /// The columns the clone of `compose` reads first for the source `source`,
+    /// the one it has once the request is written: a column of the host of a
+    /// `gitlab`, `gitea` or `bitbucket` source that holds something, and else
+    /// the shared one. For a `git` source it is `custom_git_branch` and
+    /// `custom_git_url` where those are not empty, blanks included, as the
+    /// clone reads them (GIT-047, GIT-046).
+    fn of(
+        compose: &oxploy_infra::db::entities::compose::Model,
+        source: oxploy_infra::db::entities::enums::SourceTypeCompose,
+    ) -> Self {
+        use oxploy_infra::db::entities::compose::Column as C;
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let held = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
+        let mut columns = Self { branch: C::Branch, owner: C::Owner, repository: C::Repository };
+        match source {
+            SourceTypeCompose::Gitlab => {
+                if held(&compose.gitlab_branch) {
+                    columns.branch = C::GitlabBranch;
+                }
+                if held(&compose.gitlab_path_namespace) {
+                    columns.owner = C::GitlabPathNamespace;
+                } else if held(&compose.gitlab_owner) {
+                    columns.owner = C::GitlabOwner;
+                }
+                if held(&compose.gitlab_repository) {
+                    columns.repository = C::GitlabRepository;
+                }
+            }
+            SourceTypeCompose::Gitea => {
+                if held(&compose.gitea_branch) {
+                    columns.branch = C::GiteaBranch;
+                }
+                if held(&compose.gitea_owner) {
+                    columns.owner = C::GiteaOwner;
+                }
+                if held(&compose.gitea_repository) {
+                    columns.repository = C::GiteaRepository;
+                }
+            }
+            SourceTypeCompose::Bitbucket => {
+                if held(&compose.bitbucket_branch) {
+                    columns.branch = C::BitbucketBranch;
+                }
+                if held(&compose.bitbucket_owner) {
+                    columns.owner = C::BitbucketOwner;
+                }
+                if held(&compose.bitbucket_repository_slug) {
+                    columns.repository = C::BitbucketRepositorySlug;
+                } else if held(&compose.bitbucket_repository) {
+                    columns.repository = C::BitbucketRepository;
+                }
+            }
+            SourceTypeCompose::Git => {
+                if compose.custom_git_branch.as_deref().is_some_and(|custom| !custom.is_empty()) {
+                    columns.branch = C::CustomGitBranch;
+                }
+                if compose.custom_git_url.as_deref().is_some_and(|custom| !custom.is_empty()) {
+                    columns.repository = C::CustomGitUrl;
+                }
+            }
+            SourceTypeCompose::Github | SourceTypeCompose::Raw => {}
+        }
+        columns
+    }
+}
+
 /// Update a compose service by ID.
+///
+/// A `branch`, an `owner` and a `repository` go to the columns the clone of
+/// the compose reads first ([`SourceColumns`], GIT-057): those of the host of
+/// a `gitlab`, `gitea` or `bitbucket` compose where they hold something, and
+/// else the shared `branch`, `owner` and `repository`. A `branch` of a `git`
+/// compose goes to its `custom_git_branch` where that is not empty (GIT-047),
+/// and a `repository` to its `custom_git_url` where that is not empty
+/// (GIT-046). A `custom_git_url` or a `custom_git_branch` the request names
+/// itself is written after those and wins.
 #[instrument(skip_all)]
 pub async fn update_compose(
     auth: AuthUser,
@@ -715,6 +816,15 @@ pub async fn update_compose(
     let compose_files = body.compose_files.as_deref().map(validate_compose_files).transpose()?;
 
     let existing_server_id = existing.server_id.clone();
+    // The source the compose has once the request is written: its own, or the
+    // one the request names. The columns a value goes to are chosen for that
+    // one, so a request that changes the source writes where the clone reads
+    // from then on.
+    let source = match body.compose_source_type.as_deref() {
+        Some(named) => parse_source_type(named).ok_or_else(|| unknown_source_type(named))?,
+        None => existing.source_type,
+    };
+    let source_columns = SourceColumns::of(&existing, source);
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     if let Some(name) = body.name {
         active.name = Set(name);
@@ -731,18 +841,17 @@ pub async fn update_compose(
     if let Some(compose_content) = body.compose_content {
         active.compose_file = Set(compose_content);
     }
-    if let Some(ref source) = body.compose_source_type {
-        let parsed = parse_source_type(source).ok_or_else(|| unknown_source_type(source))?;
-        active.source_type = Set(parsed);
+    if body.compose_source_type.is_some() {
+        active.source_type = Set(source);
     }
     if let Some(repository) = body.repository {
-        active.repository = Set(Some(repository));
+        active.set(source_columns.repository, Some(repository).into());
     }
     if let Some(owner) = body.owner {
-        active.owner = Set(Some(owner));
+        active.set(source_columns.owner, Some(owner).into());
     }
     if let Some(branch) = body.branch {
-        active.branch = Set(Some(branch));
+        active.set(source_columns.branch, Some(branch).into());
     }
     if let Some(url) = body.custom_git_url {
         active.custom_git_url = Set(Some(url));

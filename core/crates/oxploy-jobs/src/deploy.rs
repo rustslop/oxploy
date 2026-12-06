@@ -3026,13 +3026,21 @@ pub struct ComposeSourceColumns<'a> {
     pub branch: Option<&'a str>,
 }
 
+/// The branch the clone of `compose` checks out.
+///
+/// A `git` compose reads it as the clone of a `git` application does, through
+/// [`git_clone_branch`] (GIT-047): the one its `custom_git_branch` holds where
+/// that is not empty, and else the shared `branch`, which is the branch its
+/// answer names (GIT-043). A compose of another source reads the branch of
+/// its host where that holds something but blanks, and else its `branch`
+/// ([`compose_source_columns`]).
 pub(crate) fn compose_clone_branch(
     compose: &oxploy_infra::db::entities::compose::Model,
 ) -> Option<String> {
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
 
     if matches!(compose.source_type, SourceTypeCompose::Git) {
-        compose.custom_git_branch.clone().or_else(|| compose.branch.clone())
+        git_clone_branch(compose.custom_git_branch.as_deref(), compose.branch.as_deref())
     } else {
         compose_source_columns(compose).branch.map(str::to_owned)
     }
@@ -3438,9 +3446,10 @@ fn parse_env_string(env_str: &str) -> Vec<(String, String)> {
 /// `branch`, each as it is stored.
 ///
 /// [`apply_custom_git`] hands these two to a deploy that is no preview, in
-/// that order, and the API answers the same as the `branch` of an application
-/// and of a compose of a `git` source, so that the answer names the branch the
-/// clone checks out.
+/// that order, and the clone of a `git` compose reads them the same way
+/// ([`compose_clone_branch`], GIT-047). The API answers the same as the
+/// `branch` of an application and of a compose of a `git` source, so that the
+/// answer names the branch the clone checks out.
 #[must_use]
 pub fn git_clone_branch(custom_git_branch: Option<&str>, branch: Option<&str>) -> Option<String> {
     custom_git_branch.filter(|custom| !custom.is_empty()).or(branch).map(str::to_owned)

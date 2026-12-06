@@ -56,6 +56,9 @@ const RELEASE_SLACK: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct QueueDispatcher {
     docker: DockerClient,
+    /// What a move of an application or a compose calls once its rows are
+    /// switched, when the server gave one.
+    moved: Option<Arc<dyn transfer::MoveFollowup>>,
 }
 
 impl std::fmt::Debug for QueueDispatcher {
@@ -65,10 +68,19 @@ impl std::fmt::Debug for QueueDispatcher {
 }
 
 impl QueueDispatcher {
-    /// Create a dispatcher backed by `docker`.
+    /// Create a dispatcher backed by `docker`. A move of an application or a
+    /// compose switches its rows and goes on: nothing follows them.
     #[must_use]
     pub const fn new(docker: DockerClient) -> Self {
-        Self { docker }
+        Self { docker, moved: None }
+    }
+
+    /// The same dispatcher, having a move of an application or a compose call
+    /// `moved` once its rows are switched.
+    #[must_use]
+    pub fn with_move_followup(mut self, moved: Arc<dyn transfer::MoveFollowup>) -> Self {
+        self.moved = Some(moved);
+        self
     }
 }
 
@@ -221,7 +233,15 @@ impl QueueDispatcher {
                     .map_err(|e| {
                         JobError::Other(format!("invalid resource_transfer payload: {e}"))
                     })?;
-                Ok(output(Box::pin(transfer::run_resource_transfer(db, payload, cancel)).await?)?)
+                Ok(output(
+                    Box::pin(transfer::run_resource_transfer(
+                        db,
+                        payload,
+                        cancel,
+                        self.moved.as_deref(),
+                    ))
+                    .await?,
+                )?)
             }
             JobKind::Build => {
                 let payload: BuildJob = serde_json::from_value(job.payload.clone())
@@ -484,15 +504,20 @@ impl WorkerPool {
     /// Start `worker_count` queue workers and one sweeper. A `worker_count`
     /// of zero starts one worker. The sweeper looks under `data_dir`, the data
     /// directory of this server, for what the jobs that ended left.
+    ///
+    /// A move of an application or a compose calls `moved` once its rows are
+    /// switched, to see to what needs more than the database: the records of
+    /// the domains of what moved at its DNS providers (DNS-014).
     #[must_use]
     pub fn spawn(
         db: &DatabaseConnection,
         docker: DockerClient,
         worker_count: usize,
         data_dir: &str,
+        moved: Arc<dyn transfer::MoveFollowup>,
     ) -> Self {
         let count = worker_count.max(1);
-        let dispatcher = Arc::new(QueueDispatcher::new(docker));
+        let dispatcher = Arc::new(QueueDispatcher::new(docker).with_move_followup(moved));
         let pid = std::process::id();
         // `false` while the server runs, `true` once it is shutting down.
         let (stopping, signal) = tokio::sync::watch::channel(false);

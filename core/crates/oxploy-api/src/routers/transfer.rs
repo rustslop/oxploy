@@ -969,6 +969,15 @@ async fn clone_resource_impl(
 // Move-server implementation (all 8 resource kinds)
 // ---------------------------------------------------------------------------
 
+/// Queue the move of an application, a compose or a database to another
+/// server (`POST /{kind}/{id}/move-server`), which this answers before any of
+/// it runs.
+///
+/// The job switches the row of the application or the compose once the target
+/// is verified, and from then the records of its enabled domains whose host a
+/// zone of a DNS provider covers follow the server it is on (DNS-014): the job
+/// has that done through `managed_dns::move_followup`, and each outcome is
+/// logged and answered by nothing.
 async fn move_resource_impl(
     auth: &AuthUser,
     state: &AppState,
@@ -1167,6 +1176,8 @@ async fn named_volumes(
 /// with a named volume, in the file Oxploy holds or on its server, is a `422`
 /// that names the volumes, and nothing is queued; such a stack moves with
 /// `POST /compose/{id}/move-server`, which streams its volumes to the target.
+/// The records of the domains of the stack follow the server it moves to as
+/// they do after `/move-server` (DNS-014).
 #[instrument(skip_all, fields(compose_id = %id))]
 pub async fn move_compose_stateless(
     auth: AuthUser,

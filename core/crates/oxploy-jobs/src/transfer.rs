@@ -15,9 +15,15 @@
 //! running, tears down any failed target container/service, and marks the
 //! transfer resumable. Only after target verification succeeds does the worker
 //! atomically switch the database pointer and remove the source artifacts.
+//!
+//! Once a move switched an application or a compose, what needs more than the
+//! database follows its rows through the [`MoveFollowup`] the server gives the
+//! worker pool: the records of its domains at the DNS providers (DNS-014).
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use bollard::models::{ContainerStateStatusEnum, HealthStatusEnum, TaskState};
@@ -84,6 +90,27 @@ struct ResourceDescriptor {
     network_ids: Option<serde_json::Value>,
 }
 
+/// The application or the compose a move switched: its row names the target
+/// server from now on.
+#[derive(Debug, Clone)]
+pub enum MovedResource {
+    /// The application, by id.
+    Application(String),
+    /// The compose, by id.
+    Compose(String),
+}
+
+/// What the server does once a move switched an application or a compose.
+///
+/// The queue has the database alone, so what needs more than that follows the
+/// rows through this. The records of the domains of what moved are seen to
+/// here (DNS-014), as they are when the address of a server changes.
+pub trait MoveFollowup: Send + Sync {
+    /// See to what depends on the rows of `moved`. A move goes on once this
+    /// returns, whatever it did: what could not be seen to is logged there.
+    fn follow(&self, moved: MovedResource) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+}
+
 /// One volume or host bind-mount pair to stream from source to target.
 #[derive(Debug, Clone)]
 struct CopyItem {
@@ -120,17 +147,21 @@ impl CopyItem {
 
 /// Execute a queued or resumed [`ResourceTransferJob`] (clone or server move).
 ///
+/// A move of an application or a compose has `moved` see to what follows its
+/// rows once they name the target server.
+///
 /// # Errors
 ///
 /// Returns [`JobError::Cancelled`] when cancelled via `cancel`, or a descriptive
 /// [`JobError`] when any stage fails. Before target verification passes, a move
 /// always leaves the source server authoritative and restarts the source
 /// workload if it had been stopped.
-#[instrument(skip(db, cancel), fields(transfer_id = %job.transfer_id, operation = %job.operation, resource_type = %job.resource_type))]
+#[instrument(skip(db, cancel, moved), fields(transfer_id = %job.transfer_id, operation = %job.operation, resource_type = %job.resource_type))]
 pub async fn run_resource_transfer(
     db: &DatabaseConnection,
     job: ResourceTransferJob,
     cancel: &CancelScope,
+    moved: Option<&dyn MoveFollowup>,
 ) -> JobResult<ResourceTransferResult> {
     let transfer = find_resource_transfer_by_id(db, &job.transfer_id)
         .await
@@ -186,6 +217,7 @@ pub async fn run_resource_transfer(
                 &job.data_dir,
                 cancel,
                 &log_path,
+                moved,
             ))
             .await
         }
@@ -369,6 +401,7 @@ async fn run_move_transfer(
     data_dir: &str,
     cancel: &CancelScope,
     log_path: &Option<String>,
+    moved: Option<&dyn MoveFollowup>,
 ) -> JobResult<ResourceTransferResult> {
     let resource = load_resource_descriptor(db, kind, &transfer.source_id).await?;
     let source_ctx = ServerContext::resolve(db, transfer.source_server_id.as_deref())
@@ -501,6 +534,11 @@ async fn run_move_transfer(
             append_log(log_path, "Switched resource pointer to target server").await;
         }
 
+        // The rows of an application or a compose name the target server from here
+        // on, whether this run switched them or an earlier one did: the records of
+        // its domains follow (DNS-014) before the source is removed.
+        follow_move(moved, &resource).await;
+
         // Branch B: target is verified and owns the DB row; tear down source artifacts idempotently.
         set_resource_transfer_phase(
             db,
@@ -547,6 +585,24 @@ async fn run_move_transfer(
             transfer.target_server_id.as_deref().unwrap_or("local")
         ),
     })
+}
+
+/// Have the server see to what follows the switch of an application or a
+/// compose, when it gave something to. A database has no domains, so nothing
+/// follows its switch; a server that gave nothing sees to nothing.
+async fn follow_move(moved: Option<&dyn MoveFollowup>, resource: &ResourceDescriptor) {
+    let Some(moved) = moved else {
+        return;
+    };
+    match resource.kind {
+        TransferResourceKind::Application => {
+            moved.follow(MovedResource::Application(resource.id.clone())).await;
+        }
+        TransferResourceKind::Compose => {
+            moved.follow(MovedResource::Compose(resource.id.clone())).await;
+        }
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------------------

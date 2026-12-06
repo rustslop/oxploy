@@ -12,6 +12,9 @@
 //! record points at an address the server no longer has, it is changed there and in its row.
 //! The hosts of the saved domains of a server are seen to when its address changes (DNS-011):
 //! within the request while they are few, outside it and logged when there are many.
+//! They are seen to when an application or a compose moves to another server (DNS-014): when
+//! `PATCH /applications/{id}` writes its row, and when the job of a move switches it, which it
+//! does through the `MoveFollowup` the server gives the worker pool (`move_followup`).
 //! When the first public address of the server is of another family than it was, the record
 //! Oxploy made of that family goes once the host has the one it needs now (DNS-012).
 //! The server's address is read under the lock on the host (DNS-013): a pass that waited for
@@ -24,6 +27,9 @@
 
 #![allow(missing_docs)]
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::ApiError;
@@ -47,6 +53,7 @@ use oxploy_infra::db::entities::{
 };
 use oxploy_infra::server::is_local_server_id;
 use oxploy_jobs::dns_check::{domain_server, server_addresses};
+use oxploy_jobs::transfer::{MoveFollowup, MovedResource};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction, DbErr,
     EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set, Statement, TransactionTrait,
@@ -1377,29 +1384,52 @@ pub(crate) async fn release_domain_record(
 }
 
 // ---------------------------------------------------------------------------
-// The records of the saved domains of a server (DNS-011)
+// The records of the domains of a server, of an application and of a compose
+// (DNS-011, DNS-014)
 // ---------------------------------------------------------------------------
 
 /// The most domains whose records are seen to before the request that changed
-/// the address of their server answers. Each costs the provider one or two
-/// calls, so with more the pass goes on outside the request.
+/// the address of their server, or the server of their application, answers.
+/// Each costs the provider one or two calls, so with more the pass goes on
+/// outside the request.
 const MAX_DOMAINS_IN_REQUEST: usize = 4;
 
-/// Whether a domain is deployed on the server `server_id` names. The server
-/// of a domain is that of its application or of its compose, and the local
-/// host when neither says (`domain_server`), which is stored as nothing,
+/// What brings the domains of a server to the address it has now (DNS-011).
+const ADDRESS_CHANGED: &str = "a change of the address of its server";
+
+/// What brings the domains of an application or of a compose to the address
+/// their server has now (DNS-014).
+const MOVED_TO_ANOTHER_SERVER: &str = "its move to another server";
+
+/// Whether two ids name one server. The local host is stored as nothing,
 /// empty or `local`.
-fn deployed_on(domain_server: Option<&str>, server_id: Option<&str>) -> bool {
-    match (is_local_server_id(domain_server), is_local_server_id(server_id)) {
+pub(crate) fn same_server(one: Option<&str>, other: Option<&str>) -> bool {
+    match (is_local_server_id(one), is_local_server_id(other)) {
         (true, true) => true,
-        (false, false) => domain_server == server_id,
+        (false, false) => one == other,
         _ => false,
     }
 }
 
+/// Whether `domain` is one whose record is seen to: its host is one a record
+/// can be made for, a zone of a configured DNS provider covers it, and no
+/// domain taken already has the same host.
+fn takes_record(
+    zones: &[(dns_provider_zone::Model, String)],
+    domain: &domain::Model,
+    kept: &[domain::Model],
+) -> bool {
+    let host = normalize_host(&domain.host);
+    is_manageable(&host)
+        && zones.iter().any(|(zone, _)| zone_covers(&zone.name, &host))
+        && !kept.iter().any(|other| normalize_host(&other.host) == host)
+}
+
 /// The enabled domains deployed on `server_id` whose host a zone of a
 /// configured DNS provider covers, one for each host: the domains whose
-/// records are seen to once the address of the server changed.
+/// records are seen to once the address of the server changed. The server of
+/// a domain is that of its application or of its compose, and the local host
+/// when neither says (`domain_server`).
 async fn domains_under_managed_zones(
     db: &sea_orm::DatabaseConnection,
     server_id: Option<&str>,
@@ -1410,17 +1440,38 @@ async fn domains_under_managed_zones(
     }
     let mut kept: Vec<domain::Model> = Vec::new();
     for domain in domain::Entity::find().filter(domain::Column::Enabled.eq(true)).all(db).await? {
-        let host = normalize_host(&domain.host);
-        if !is_manageable(&host)
-            || !zones.iter().any(|(zone, _)| zone_covers(&zone.name, &host))
-            || kept.iter().any(|other| normalize_host(&other.host) == host)
-        {
+        if !takes_record(&zones, &domain, &kept) {
             continue;
         }
         let deployed =
             domain_server(db, domain.application_id.as_deref(), domain.compose_id.as_deref())
                 .await?;
-        if deployed_on(deployed.as_deref(), server_id) {
+        if same_server(deployed.as_deref(), server_id) {
+            kept.push(domain);
+        }
+    }
+    Ok(kept)
+}
+
+/// The enabled domains of `moved`, an application or a compose, whose host a
+/// zone of a configured DNS provider covers, one for each host: the domains
+/// whose records are seen to once it moved to another server.
+async fn moved_domains_under_managed_zones(
+    db: &sea_orm::DatabaseConnection,
+    moved: &MovedResource,
+) -> Result<Vec<domain::Model>, DbErr> {
+    let zones = stored_zones(db, None).await?;
+    if zones.is_empty() {
+        return Ok(Vec::new());
+    }
+    let of_moved = domain::Entity::find().filter(domain::Column::Enabled.eq(true));
+    let of_moved = match moved {
+        MovedResource::Application(id) => of_moved.filter(domain::Column::ApplicationId.eq(id)),
+        MovedResource::Compose(id) => of_moved.filter(domain::Column::ComposeId.eq(id)),
+    };
+    let mut kept: Vec<domain::Model> = Vec::new();
+    for domain in of_moved.all(db).await? {
+        if takes_record(&zones, &domain, &kept) {
             kept.push(domain);
         }
     }
@@ -1429,8 +1480,9 @@ async fn domains_under_managed_zones(
 
 /// See to the record of each domain's host as when the domain is saved, and
 /// log what became of it, as a release logs what became of a removed host.
-#[instrument(skip_all, fields(server_id = ?server_id, domains = domains.len()))]
-async fn see_to_records(state: &AppState, server_id: Option<&str>, domains: &[domain::Model]) {
+/// `after` says what brought the domains to the address their server has now.
+#[instrument(skip(state, domains), fields(domains = domains.len()))]
+async fn see_to_records(state: &AppState, after: &'static str, domains: &[domain::Model]) {
     for domain in domains {
         let Some(outcome) = ensure_domain_record(state, domain).await else {
             // No provider of the domain's organization has a zone covering
@@ -1442,7 +1494,7 @@ async fn see_to_records(state: &AppState, server_id: Option<&str>, domains: &[do
                 domain_id = %domain.domain_id,
                 host = %outcome.host,
                 message = %outcome.message,
-                "the DNS record of a domain of a server whose address changed could not be seen to"
+                "the DNS record of a domain could not be seen to after {after}"
             );
         } else {
             tracing::info!(
@@ -1450,10 +1502,38 @@ async fn see_to_records(state: &AppState, server_id: Option<&str>, domains: &[do
                 host = %outcome.host,
                 status = ?outcome.status,
                 message = %outcome.message,
-                "the DNS record of a domain was seen to after the address of its server changed"
+                "the DNS record of a domain was seen to after {after}"
             );
         }
     }
+}
+
+/// See to the records of the domains `found` names, within the request while
+/// they are few and outside it and logged when there are many, or log why
+/// they could not be read and leave them as they are.
+async fn follow_domains(
+    state: &AppState,
+    found: Result<Vec<domain::Model>, DbErr>,
+    after: &'static str,
+) {
+    let domains = match found {
+        Ok(domains) => domains,
+        Err(error) => {
+            tracing::warn!(
+                error = ?error,
+                "the domains to see to after {after} could not be read; their DNS records were left as they were"
+            );
+            return;
+        }
+    };
+    if domains.len() > MAX_DOMAINS_IN_REQUEST {
+        let state = state.clone();
+        tokio::spawn(async move {
+            see_to_records(&state, after, &domains).await;
+        });
+        return;
+    }
+    see_to_records(state, after, &domains).await;
 }
 
 /// After the address of the server `server_id` names changed and its row is
@@ -1466,26 +1546,42 @@ async fn see_to_records(state: &AppState, server_id: Option<&str>, domains: &[do
 /// outside it.
 #[instrument(skip_all, fields(server_id = ?server_id))]
 pub(crate) async fn follow_server_address(state: &AppState, server_id: Option<&str>) {
-    let domains = match domains_under_managed_zones(&state.db, server_id).await {
-        Ok(domains) => domains,
-        Err(error) => {
-            tracing::warn!(
-                server_id = ?server_id,
-                error = ?error,
-                "the domains of a server whose address changed could not be read; their DNS records were left as they were"
-            );
-            return;
-        }
-    };
-    if domains.len() > MAX_DOMAINS_IN_REQUEST {
-        let state = state.clone();
-        let server_id = server_id.map(str::to_owned);
-        tokio::spawn(async move {
-            see_to_records(&state, server_id.as_deref(), &domains).await;
-        });
-        return;
+    let found = domains_under_managed_zones(&state.db, server_id).await;
+    follow_domains(state, found, ADDRESS_CHANGED).await;
+}
+
+/// After an application or a compose moved to another server and its row is
+/// written: see to the records of its enabled domains whose host a zone of a
+/// configured DNS provider covers, as `follow_server_address` does for the
+/// domains of a server whose address changed (DNS-014), so that a record
+/// Oxploy made for them points at the address of the server it is on now. A
+/// record made by hand is left alone as then, and each outcome is logged. A
+/// request waits for at most [`MAX_DOMAINS_IN_REQUEST`] domains; with more
+/// the pass goes on outside it. The job of a move is outside every request
+/// already, and calls this through [`move_followup`].
+#[instrument(skip_all, fields(moved = ?moved))]
+pub(crate) async fn follow_move(state: &AppState, moved: &MovedResource) {
+    let found = moved_domains_under_managed_zones(&state.db, moved).await;
+    follow_domains(state, found, MOVED_TO_ANOTHER_SERVER).await;
+}
+
+/// What the worker pool calls once the job of a move switched an application
+/// or a compose.
+struct DnsFollowup(AppState);
+
+impl MoveFollowup for DnsFollowup {
+    fn follow(&self, moved: MovedResource) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let state = self.0.clone();
+        Box::pin(async move { follow_move(&state, &moved).await })
     }
-    see_to_records(state, server_id, &domains).await;
+}
+
+/// What `oxploy serve` gives the worker pool, so that the job of a move has
+/// the records of the domains of the application or the compose it switched
+/// follow once its rows are written (DNS-014).
+#[must_use]
+pub fn move_followup(state: AppState) -> Arc<dyn MoveFollowup> {
+    Arc::new(DnsFollowup(state))
 }
 
 // ---------------------------------------------------------------------------

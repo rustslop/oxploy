@@ -2359,6 +2359,11 @@ fn parse_trigger_type(
 }
 
 /// Update an application by ID.
+///
+/// A request that changes the server of the application has the records of
+/// its enabled domains whose host a zone of a DNS provider covers follow the
+/// server it is on now (DNS-014): within this request while they are few, and
+/// logged and not answered when there are many.
 #[instrument(skip_all)]
 pub async fn update_application(
     auth: AuthUser,
@@ -2766,6 +2771,16 @@ pub async fn update_application(
             &state.db,
             &updated.application_id,
             &state.config.data_dir,
+        )
+        .await;
+    }
+    // The domains of the application are on the server its row names from now
+    // on, so their records follow it (DNS-014), as when a move switches it.
+    if !super::managed_dns::same_server(updated.server_id.as_deref(), existing_server_id.as_deref())
+    {
+        super::managed_dns::follow_move(
+            &state,
+            &oxploy_jobs::transfer::MovedResource::Application(updated.application_id.clone()),
         )
         .await;
     }

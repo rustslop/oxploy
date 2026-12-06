@@ -228,12 +228,16 @@ pub async fn run(args: ServeArgs) -> Result<()> {
 
     // Start the durable job queue worker pool (P02.S03), with the sweeper of
     // the jobs of dead workers (P02.S06) and of the dumps the ended imports
-    // left under the data directory (P07.S09).
+    // left under the data directory (P07.S09). A move of an application or a
+    // compose has the job switch its row and then see to the records of its
+    // domains, which need the DNS providers and not the database alone
+    // (DNS-014).
     let workers = oxploy_jobs::worker::WorkerPool::spawn(
         &db,
         docker.clone(),
         oxploy_jobs::worker::DEFAULT_WORKER_COUNT,
         &args.data_dir,
+        oxploy_api::routers::managed_dns::move_followup(state.clone()),
     );
 
     // Start the cron scheduler (loads enabled schedules from DB)

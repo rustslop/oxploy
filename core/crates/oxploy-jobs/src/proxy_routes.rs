@@ -327,6 +327,36 @@ pub async fn write_routes(
     Ok(())
 }
 
+/// Remove the route files of `app_name` on `ctx` and make the server's proxy
+/// read its files again (PRV-016).
+///
+/// The files of every proxy go, not only of the one the server routes through
+/// now: one it no longer uses would keep the file until it was switched back.
+/// What cannot be removed or reloaded is logged, as it is when a deploy writes
+/// routes.
+#[instrument(skip_all, fields(app_name))]
+pub async fn remove_routes(
+    ctx: &ServerContext,
+    proxy_type: ProxyType,
+    app_name: &str,
+    data_dir: &str,
+) {
+    for other in ProxyType::ALL {
+        for relative in proxy_of(other).app_route_files(app_name) {
+            let path = Path::new(data_dir).join(relative);
+            if let Err(e) = ctx.remove_file_if_exists(&path).await {
+                warn!(path = %path.display(), error = %e, "failed to remove a route file");
+            }
+        }
+    }
+    let proxy = proxy_of(proxy_type);
+    if let Some(command) = proxy.reload_command()
+        && let Err(e) = reload(ctx, proxy.container_name(), &command).await
+    {
+        warn!(proxy = %proxy_type, error = %e, "proxy not reloaded after a route file was removed");
+    }
+}
+
 /// Write the files of the routes on the server and nothing else: the proxy
 /// is not asked to read them again. The reconcile writes every file of a
 /// server this way and reloads once at the end (PRX-020).

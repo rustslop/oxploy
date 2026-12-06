@@ -692,6 +692,7 @@ pub(crate) async fn resolve_app_clone_spec(
         shallow: app.git_shallow_clone_enabled,
         git_lfs_enabled: app.git_lfs_enabled,
         commit_sha: app.git_commit_sha.clone(),
+        commit_ref: None,
     };
 
     Ok(PatchCloneSpec { repo_url, auth, options })
@@ -805,6 +806,7 @@ pub(crate) async fn resolve_compose_clone_spec(
         shallow: true,
         git_lfs_enabled: false,
         commit_sha: None,
+        commit_ref: None,
     };
 
     Ok(PatchCloneSpec { repo_url, auth, options })

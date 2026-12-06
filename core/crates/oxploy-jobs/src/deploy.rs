@@ -492,8 +492,14 @@ async fn run_application_deploy_inner(
 
     // 3. Resolve environment variables (three-level). Rollback restores use the
     // snapshotted runtime env; preview deploys apply the `previewEnv` overlay.
+    // A preview of a pull request whose author is no collaborator runs code of
+    // anyone's: it gets the overlay alone, and no production value (PRV-015).
     let env_vars = if let Some(snapshot_env) = restored_env {
         snapshot_env
+    } else if job.is_preview && job.is_public_pull_request {
+        let overlay =
+            parse_env_string(app.preview_env.as_deref().unwrap_or_default()).into_iter().collect();
+        resolve_env_references(&overlay)
     } else if job.is_preview && app.preview_env.is_some() {
         let mut base = resolve_app_env_vars(db, &app).await?;
         for (k, v) in parse_env_string(app.preview_env.as_deref().unwrap_or_default()) {
@@ -1062,6 +1068,38 @@ async fn run_application_deploy_with_contexts(
             ))
             .await?;
         }
+    }
+
+    // A preview torn down while this deploy ran past its last point of
+    // cancellation: the teardown may have found nothing to remove before the
+    // service was written, and the row that named the preview is gone. What
+    // was just deployed would stay with no row naming it, so it is removed
+    // again here, and the deploy ends (PRV-016). The post-deploy hook does not
+    // run: there is no preview left to run it for.
+    if job.is_preview && preview_row_gone(db, &job).await {
+        append_log(
+            &Some(job.log_path.clone()),
+            "The preview of this deploy is gone: removing what the deploy just wrote",
+        )
+        .await;
+        remove_undone_preview(
+            db,
+            server_ctx,
+            build_server_ctx,
+            &job,
+            &build_output.image_tag,
+            &service_name,
+        )
+        .await;
+        return Err(if cancel.is_stopped() {
+            JobError::Cancelled
+        } else {
+            JobError::DeployFailed(
+                "the preview was removed while its deploy ran: the service, the routes and the \
+                 image the deploy had written were removed again"
+                    .to_owned(),
+            )
+        });
     }
 
     if let Some(hook) = DeployHook::new(
@@ -2229,9 +2267,15 @@ async fn update_compose_status(
 /// identical to a regular deploy — clone the PR branch, build, push, create
 /// the `oxploy-{preview}` Swarm service — except:
 ///
-/// - environment resolution overlays the application's `previewEnv`;
+/// - environment resolution overlays the application's `previewEnv`, unless the
+///   author of the pull request is no collaborator, when the overlay is all
+///   the build and the container get (PRV-015);
 /// - Traefik gets a dedicated `{subdomain}.{wildcard}` router instead of
 ///   domain-table routing;
+/// - a clone pinned to the head of a pull request from a fork fetches that
+///   head where GitHub keeps it (PRV-014);
+/// - a preview whose row is gone once the deploy has written its service,
+///   routes and image has them removed again (PRV-016);
 /// - the preview deployment record's status is updated on completion.
 #[instrument(skip(db, cancel), fields(
     deployment_id = %job.deployment_id,
@@ -2365,9 +2409,22 @@ async fn resolve_app_env_vars(
     }
 
     // 3. Resolve references in all values
-    let resolver = EnvResolver::new(&merged);
+    let resolved = resolve_env_references(&merged);
+
+    debug!(var_count = resolved.len(), "resolved environment variables");
+
+    Ok(resolved)
+}
+
+/// Resolve the references one environment value makes to another
+/// (`${{VAR}}`, `${VAR}`).
+///
+/// A value whose reference cannot be resolved keeps its raw text: it is
+/// logged and does not fail the deploy.
+fn resolve_env_references(merged: &HashMap<String, String>) -> HashMap<String, String> {
+    let resolver = EnvResolver::new(merged);
     let mut resolved = HashMap::new();
-    for (key, value) in &merged {
+    for (key, value) in merged {
         match resolver.resolve(value) {
             Ok(resolved_value) => {
                 resolved.insert(key.clone(), resolved_value);
@@ -2379,10 +2436,7 @@ async fn resolve_app_env_vars(
             }
         }
     }
-
-    debug!(var_count = resolved.len(), "resolved environment variables");
-
-    Ok(resolved)
+    resolved
 }
 
 /// Resolve registry authentication from a registry ID.
@@ -3104,6 +3158,88 @@ async fn preview_number_of(db: &DatabaseConnection, job: &DeployJob) -> Option<u
     preview_row_of(db, job).await?.pull_request_number.parse().ok()
 }
 
+/// Whether the row of the preview a deploy job deploys is gone, as it is once
+/// the preview was torn down (PRV-016).
+///
+/// A row that cannot be read is not taken for gone: what the deploy wrote then
+/// stays, rather than being removed over a fault of the database.
+async fn preview_row_gone(db: &DatabaseConnection, job: &DeployJob) -> bool {
+    let Some(id) = job.preview_deployment_id.as_deref() else {
+        return false;
+    };
+    match oxploy_infra::db::services::infra::find_preview_deployment_by_id(db, id).await {
+        Ok(None) => true,
+        Ok(Some(_)) => false,
+        Err(e) => {
+            warn!(preview_id = %id, error = %e, "the row of a preview could not be read");
+            false
+        }
+    }
+}
+
+/// How many seconds to give the tasks of a removed Swarm service to go, so
+/// that the image they use can go too. What still stands after them is left
+/// to the cleanup.
+const UNDONE_PREVIEW_GONE_TRIES: usize = 10;
+
+/// Remove what the deploy of a preview just wrote (PRV-016).
+///
+/// That is the Swarm service `service_name`, or the standalone containers of
+/// the preview, then the route files of every proxy on the server, then the
+/// image `image` there and, when the build ran on a server of its own, on that
+/// server too.
+///
+/// Nothing of it fails the deploy: each failure is logged, and what is left is
+/// what the cleanup of unused images and the next teardown of the name find.
+async fn remove_undone_preview(
+    db: &DatabaseConnection,
+    server_ctx: &ServerContext,
+    build_server_ctx: Option<&ServerContext>,
+    job: &DeployJob,
+    image: &str,
+    service_name: &str,
+) {
+    let docker = server_ctx.docker();
+    match server_ctx.runtime_target() {
+        RuntimeTarget::Swarm => {
+            if let Err(e) = docker.remove_service(service_name).await {
+                warn!(service = %service_name, error = %e, "failed to remove the service of a removed preview");
+            }
+            // Swarm ends the tasks of a removed service on its own time.
+            let label = format!("com.oxploy.app-name={}", job.app_name);
+            for _ in 0..UNDONE_PREVIEW_GONE_TRIES {
+                match docker.list_containers_by_label(&label).await {
+                    Ok(containers) if containers.is_empty() => break,
+                    Ok(_) => {}
+                    Err(e) => {
+                        warn!(error = %e, "failed to list the containers of a removed preview");
+                        break;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
+        RuntimeTarget::Standalone => {
+            remove_old_standalone_containers(
+                docker,
+                &job.app_name,
+                "",
+                &Some(job.log_path.clone()),
+            )
+            .await;
+        }
+    }
+
+    let proxy_type = proxy_routes::proxy_type_for_server(db, server_ctx.server_id()).await;
+    proxy_routes::remove_routes(server_ctx, proxy_type, &job.app_name, &job.data_dir).await;
+
+    for ctx in std::iter::once(server_ctx).chain(build_server_ctx) {
+        if let Err(e) = ctx.docker().remove_image(image).await {
+            warn!(image, error = %e, "failed to remove the image of a removed preview");
+        }
+    }
+}
+
 /// Output of cloning a repository before building.
 pub(crate) struct PreparedSource {
     pub(crate) build_dir: PathBuf,
@@ -3234,6 +3370,7 @@ pub(crate) async fn clone_and_prepare(
         shallow: job.git_shallow_clone_enabled,
         git_lfs_enabled: job.git_lfs_enabled,
         commit_sha: job.git_commit_sha.clone(),
+        commit_ref: job.pull_request_head.map(pull_request_head_ref),
     };
     let clone_dir = build_dir.clone();
     let joined = tokio::task::spawn_blocking(move || {
@@ -3283,7 +3420,8 @@ pub(crate) async fn clone_and_prepare(
 }
 
 /// How the job's clone differs from a plain full clone, as a list for the
-/// deploy log: `shallow`, `Git LFS` and the pinned `commit` (P05.S05).
+/// deploy log: `shallow`, `Git LFS` and the pinned `commit` (P05.S05), and
+/// the pull request whose head it takes (PRV-014).
 fn clone_notes(job: &DeployJob) -> String {
     let mut notes = Vec::new();
     if job.git_shallow_clone_enabled {
@@ -3295,7 +3433,19 @@ fn clone_notes(job: &DeployJob) -> String {
     if let Some(sha) = &job.git_commit_sha {
         notes.push(format!("commit {sha}"));
     }
+    if let Some(number) = job.pull_request_head {
+        notes.push(format!("the head of pull request {number}"));
+    }
     notes.join(", ")
+}
+
+/// Where GitHub keeps the head of the pull request `number` of a repository
+/// (PRV-014).
+///
+/// The head is on a branch of none of the repository's: a pull request from a
+/// fork has its branch in the fork alone, so its head is fetched there.
+fn pull_request_head_ref(number: u64) -> String {
+    format!("refs/pull/{number}/head")
 }
 
 /// Build a git URL from the job's repository, owner, and source type.
@@ -5730,6 +5880,8 @@ mod tests {
             gitea_url: None,
             data_dir: "/var/lib/oxploy".to_string(),
             rollback_id: None,
+            pull_request_head: None,
+            is_public_pull_request: false,
         }
     }
 

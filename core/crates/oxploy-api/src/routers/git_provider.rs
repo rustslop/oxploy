@@ -613,7 +613,11 @@ pub(crate) struct PreviewSpawn {
 ///
 /// A pull request from a fork is built only for a collaborator of the
 /// repository, or when public pull request deployments are on (PRV-007,
-/// PRV-009); `author` is who opened it. The limit of previews of each
+/// PRV-009); `author` is who opened it. The head of a fork is on no branch of
+/// the base repository, so the preview is built from `head_sha`, the commit
+/// GitHub gives, which the clone fetches where GitHub keeps it (PRV-014). A
+/// fork whose author is no collaborator is built with the application's
+/// `previewEnv` overlay alone (PRV-015). The limit of previews of each
 /// application stands (PRV-006). What is not built is said in a comment for
 /// the pull request, in [`PreviewSpawn::comments`].
 // Webhook fan-out context; grouping the params would churn all callers.
@@ -628,6 +632,7 @@ pub(crate) async fn spawn_matching_previews(
     pr_branch: &str,
     pr_title: &str,
     pr_url: &str,
+    head_sha: Option<&str>,
     from_fork: bool,
     author: Option<&str>,
 ) -> Result<PreviewSpawn, ApiError> {
@@ -644,13 +649,25 @@ pub(crate) async fn spawn_matching_previews(
         })
         .collect();
 
+    // The head of a pull request from a fork, as GitHub writes a commit. A
+    // value that is no commit pins nothing: the clone then asks for the branch
+    // as it did before, and says when the repository has it not.
+    let fork_head = from_fork
+        .then_some(head_sha)
+        .flatten()
+        .and_then(|sha| oxploy_domain::git_branch::validate_commit_sha(sha).ok());
+
     let mut spawn = PreviewSpawn::default();
     let mut started = Vec::new();
     for app in matching {
-        if from_fork
-            && let Some(reason) =
-                super::github::fork_preview_blocked(state, &app, owner, repo, author).await
-        {
+        // A branch of the repository itself can only be pushed by someone who
+        // may write to it, so only a fork is asked about its author.
+        let fork = if from_fork {
+            super::github::fork_preview(state, &app, owner, repo, author).await
+        } else {
+            super::github::ForkPreview { blocked: None, author_is_collaborator: true }
+        };
+        if let Some(reason) = fork.blocked {
             tracing::info!(
                 application_id = %app.application_id,
                 pull_request_number = pr_number,
@@ -709,13 +726,18 @@ pub(crate) async fn spawn_matching_previews(
         )
         .await?;
         let subdomain = preview.app_name.clone();
+        let build = super::preview_deployment::PreviewBuild {
+            branch: pr_branch,
+            commit_sha: fork_head.as_deref(),
+            pull_request_head: fork_head.as_ref().map(|_| pr_number),
+            is_public_pull_request: from_fork && !fork.author_is_collaborator,
+        };
         super::preview_deployment::queue_preview_deploy(
             &tx,
             &state.config.data_dir,
             &app,
             &preview,
-            pr_branch,
-            None,
+            &build,
             oxploy_jobs::queue::Actor::Webhook(provider_label.to_owned()),
         )
         .await?;

@@ -3750,6 +3750,8 @@ pub(crate) async fn enqueue_application_deploy_titled(
         gitea_url: None,    // resolved below
         data_dir: state.config.data_dir.clone(),
         rollback_id: start.rollback_id,
+        pull_request_head: None,
+        is_public_pull_request: false,
     };
 
     // Resolve Gitea URL from the linked Gitea provider if applicable.

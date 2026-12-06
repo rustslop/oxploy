@@ -621,6 +621,8 @@ fn clone_job(run: &Run<'_>) -> DeployJob {
         gitea_url: None,
         data_dir: String::new(),
         rollback_id: None,
+        pull_request_head: None,
+        is_public_pull_request: false,
     }
 }
 

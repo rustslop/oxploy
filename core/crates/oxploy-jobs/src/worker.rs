@@ -134,7 +134,11 @@ impl QueueDispatcher {
                 let mut payload: DeployJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid deploy payload: {e}")))?;
                 // Rehydrate build_secrets from the application row if omitted from the payload.
+                // Not for a preview of a pull request whose author is no
+                // collaborator: its build runs code of anyone's, so it gets no
+                // production build secret (PRV-015).
                 if payload.build_secrets.is_none()
+                    && !payload.is_public_pull_request
                     && let Ok(Some(app)) = oxploy_infra::db::services::core::find_application_by_id(
                         db,
                         &payload.application_id,

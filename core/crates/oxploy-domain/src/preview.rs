@@ -338,6 +338,17 @@ pub enum ForkVerdict {
     Blocked(String),
 }
 
+/// Whether a permission GitHub names for an author lets them write to the
+/// repository.
+///
+/// `admin` and `write` do. `None`, `read` or anything else makes the author of
+/// a pull request no collaborator, whose build must then be given nothing of
+/// the application's (PRV-015).
+#[must_use]
+pub fn author_is_collaborator(permission: Option<&str>) -> bool {
+    matches!(permission, Some("admin" | "write"))
+}
+
 /// Say whether a pull request from a fork gets a preview of the application.
 ///
 /// A branch of the repository itself can only be pushed by someone who may
@@ -366,7 +377,7 @@ pub fn fork_pull_request_verdict(
     if require_collaborator == Some(false) {
         return ForkVerdict::Build;
     }
-    if matches!(permission, Some("admin" | "write")) {
+    if author_is_collaborator(permission) {
         return ForkVerdict::Build;
     }
     if public_enabled && require_collaborator.is_none() {

@@ -198,7 +198,8 @@ pub enum ManagedDnsStatus {
     /// Other domains still use the record. The reference went, the record
     /// stays.
     InUse,
-    /// The provider did not answer or refused. Nothing changed there.
+    /// The provider did not answer or refused, so the host does not stand as
+    /// it should; the message says what is there.
     Failed,
     /// Nothing was done, for the reason in the message.
     Skipped,

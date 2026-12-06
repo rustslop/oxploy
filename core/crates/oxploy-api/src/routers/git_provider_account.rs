@@ -39,6 +39,7 @@ use oxploy_infra::db::entities::{gitea, github, gitlab};
 use oxploy_providers::bitbucket::BitbucketClient;
 use sea_orm::{ActiveModelTrait, ActiveValue, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use std::future::Future;
 use tracing::instrument;
 
 // ---------------------------------------------------------------------------
@@ -1029,13 +1030,26 @@ pub async fn read(
     Ok(Json(account.masked(&id)))
 }
 
+async fn account_written<T>(
+    host: Host,
+    write: impl Future<Output = Result<T, sea_orm::DbErr>>,
+) -> Result<T, ApiError> {
+    match write.await {
+        Err(sea_orm::DbErr::RecordNotUpdated | sea_orm::DbErr::RecordNotFound(_)) => {
+            Err(host.no_account())
+        }
+        written => written.map_err(ApiError::from),
+    }
+}
+
 /// Change the account of a git provider (GIT-022).
 ///
 /// `PATCH /{host}/{id}/account`. Every field is optional: one left out keeps
 /// its stored value, `null` takes a value away, and a field a new account
 /// cannot be made without cannot be taken away (`422`). Who may ask is as for
 /// making the account, and a secret given is stored encrypted as there. The
-/// answer is the account with its secrets masked.
+/// answer is the account with its secrets masked. Read and written under the
+/// lock of the provider's row; one gone meanwhile answers `404` (GIT-036).
 #[instrument(skip_all)]
 pub async fn update(
     auth: AuthUser,
@@ -1047,34 +1061,45 @@ pub async fn update(
     let (host, id) = route(&host, id)?;
     let provider = provider_of(&state, &auth, host, &id).await?;
     require_writer(&auth, &provider)?;
-    let account = Account::find(&state.db, host, &id).await?.ok_or_else(|| host.no_account())?;
+    use sea_orm::{QuerySelect, TransactionTrait};
+    let tx = state.db.begin().await?;
+    let held = oxploy_infra::db::entities::git_provider::Entity::find_by_id(id.clone())
+        .lock_exclusive()
+        .one(&tx)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("git provider {id} not found")))?;
+    if held.provider_type != host.provider_type() {
+        return Err(host.wrong_kind());
+    }
+    let account = Account::find(&tx, host, &id).await?.ok_or_else(|| host.no_account())?;
     let account = match (host, account) {
         (Host::Gitlab, Account::Gitlab(account)) => {
             let req: GitlabAccountRequest = read_body(host, body)?;
             let mut active: gitlab::ActiveModel = account.into();
             write_gitlab(&mut active, req, &state, false)?;
-            Account::Gitlab(active.update(&state.db).await?)
+            Account::Gitlab(account_written(host, active.update(&tx)).await?)
         }
         (Host::Gitea, Account::Gitea(account)) => {
             let req: GiteaAccountRequest = read_body(host, body)?;
             let mut active: gitea::ActiveModel = account.into();
             write_gitea(&mut active, req, &state, false)?;
-            Account::Gitea(active.update(&state.db).await?)
+            Account::Gitea(account_written(host, active.update(&tx)).await?)
         }
         (Host::Bitbucket, Account::Bitbucket(account)) => {
             let req: BitbucketAccountRequest = read_body(host, body)?;
             let mut active: bitbucket::ActiveModel = account.into();
             write_bitbucket(&mut active, req, &state)?;
-            Account::Bitbucket(active.update(&state.db).await?)
+            Account::Bitbucket(account_written(host, active.update(&tx)).await?)
         }
         (Host::Github, Account::Github(account)) => {
             let req: GithubAccountRequest = read_body(host, body)?;
             let mut active: github::ActiveModel = account.into();
             write_github(&mut active, req, &state, false)?;
-            Account::Github(active.update(&state.db).await?)
+            Account::Github(account_written(host, active.update(&tx)).await?)
         }
         (host, _) => return Err(host.no_account()),
     };
+    tx.commit().await?;
     tracing::info!(host = host.name(), "the account of a git provider was changed");
     Ok(Json(account.masked(&id)))
 }

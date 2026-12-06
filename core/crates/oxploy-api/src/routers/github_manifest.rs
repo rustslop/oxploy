@@ -594,8 +594,10 @@ pub struct ManifestInstalled {
 /// The installation id arrives in a request anyone can send, so it is
 /// written only when the state of the install step holds and GitHub, asked
 /// as the App, says the installation is of this App. What the App may do is
-/// read from GitHub right after, so the answer says which permissions Oxploy
-/// needs that it lacks.
+/// read from GitHub as well, so the answer says which permissions Oxploy
+/// needs that it lacks. Both are written in one transaction under the lock of
+/// the provider's row: one gone, or holding another App, by then writes
+/// nothing, and a provider gone answers `404` (GIT-036).
 #[instrument(skip_all)]
 pub async fn manifest_installed(
     auth: AuthUser,
@@ -663,18 +665,36 @@ pub async fn manifest_installed(
             "the installation is of another GitHub App, so it was not written".to_owned(),
         ));
     }
+    let permissions = oxploy_jobs::github_app::read_of(&account, &key).await;
 
+    let tx = state.db.begin().await?;
+    let Some(held) = held_provider(&tx, &id).await? else {
+        tracing::warn!(
+            provider = %id,
+            installation,
+            "a GitHub App was installed, but its provider is gone: the installation is stored \
+             nowhere"
+        );
+        return Err(installation_stored_nowhere(&id));
+    };
+    require_github_provider(&held, &auth)?;
+    let account = account_of(&tx, &held.git_provider_id)
+        .await?
+        .filter(|account| account.github_app_id == Some(app_id))
+        .ok_or_else(app_replaced_meanwhile)?;
     let mut active: github::ActiveModel = account.into();
     active.github_installation_id = Set(Some(query.installation_id.clone()));
-    let account = active.update(&state.db).await?;
-    tracing::info!(provider = %id, installation, "a GitHub App was installed");
-
-    let permissions = oxploy_jobs::github_app::read_of(&account, &key).await;
+    let account = active.update(&tx).await.map_err(|error| match error {
+        sea_orm::DbErr::RecordNotUpdated => no_app_to_install(),
+        error => ApiError::from(error),
+    })?;
     let (missing_permissions, permissions_error) =
-        match oxploy_jobs::github_app::write_reading(&state.db, &account, permissions).await {
+        match oxploy_jobs::github_app::write_reading(&tx, &account, permissions).await {
             Ok(missing) => (Some(missing), None),
             Err(reason) => (None, Some(reason)),
         };
+    tx.commit().await?;
+    tracing::info!(provider = %id, installation, "a GitHub App was installed");
 
     Ok(Json(ManifestInstalled {
         ok: true,
@@ -694,6 +714,22 @@ fn no_app_to_install() -> ApiError {
          one first"
             .to_owned(),
     )
+}
+
+fn app_replaced_meanwhile() -> ApiError {
+    ApiError::Conflict(
+        "the GitHub App of the provider changed while GitHub was asked: the installation is of \
+         the App the account held before, so it was not written. Install the App it holds now"
+            .to_owned(),
+    )
+}
+
+fn installation_stored_nowhere(id: &str) -> ApiError {
+    ApiError::NotFound(format!(
+        "git provider {id} not found: it was deleted while GitHub was asked about the \
+         installation. The App is installed on GitHub, but the provider that held its key is \
+         gone, so nothing deploys with it here; make another provider for a new App"
+    ))
 }
 
 /// The answer of `GET /github/{id}/permissions`.

@@ -647,7 +647,7 @@ pub async fn test_git_provider(
 /// Whether `app` is one of the applications of the repository `push` names,
 /// on the host the push came from, as [`spawn_matching_deploys`] deploys it on
 /// a push to its branch: an application is matched only where its clone goes to
-/// that host (GIT-040, GIT-044, GIT-052).
+/// that host (GIT-040, GIT-044, GIT-052, GIT-061).
 ///
 /// A `gitlab`, `gitea` or `bitbucket` source reads the columns of its host
 /// first, as [`oxploy_jobs::job::HostColumns::of`] reads them for the clone
@@ -657,21 +657,33 @@ pub async fn test_git_provider(
 /// `bitbucket_repository` and `bitbucket_branch`, where each holds something,
 /// and else the shared `owner`, `repository` and `branch`. A `github` source
 /// reads the shared three alone. Each of the four is matched by a push of its
-/// own host alone: a `gitlab` application by no GitHub push, whatever an
-/// earlier source left in the shared three.
+/// own host alone, and only where that is the instance its clone goes to: the
+/// pages of the account it names (`hosts.pages_of`, GIT-025, GIT-029), which are
+/// github.com, gitlab.com or bitbucket.org where it names none
+/// ([`pages_on_push_host`]). So a `gitlab` application is deployed by no GitHub
+/// push whatever an earlier source left in the shared three, and a push to
+/// `acme/api` on github.com deploys no `github` application of `acme/api` whose
+/// account is on GitHub Enterprise Server, which is cloned from that server
+/// ([`push_host`]).
 ///
 /// A `git` source reads the repository and the branch its clone reads
 /// ([`git_source_of_push`], GIT-051), which is the one reading the manual
 /// secret of an application goes by: the URL its `custom_git_url` holds where
 /// that is not empty and else the one its shared `repository` holds where it is
 /// one of its own, by its host as well as its path, and the branch
-/// [`oxploy_jobs::deploy::git_clone_branch`] names. No other source is matched:
-/// a `docker`, `dockerfile` or `drop` source clones no repository, whatever an
-/// earlier source left in the shared three.
+/// [`oxploy_jobs::deploy::git_clone_branch`] names. It names its host itself
+/// and asks `hosts` for none. No other source is matched: a `docker`,
+/// `dockerfile` or `drop` source clones no repository, whatever an earlier
+/// source left in the shared three.
+///
+/// `hosts` are the pages of the accounts the applications of the push's host
+/// name ([`super::github::SourceHosts::read`]); one that names no account is
+/// on the pages `SourceHosts` names without reading any.
 pub(crate) fn application_of_push(
     app: &oxploy_infra::db::entities::application::Model,
     host: super::manual_webhook::ManualWebhookHost,
     push: &super::manual_webhook::Push<'_>,
+    hosts: &super::github::SourceHosts,
 ) -> bool {
     use oxploy_infra::db::entities::enums::SourceType;
     match app.source_type {
@@ -679,6 +691,7 @@ pub(crate) fn application_of_push(
         SourceType::Github | SourceType::Gitlab | SourceType::Gitea | SourceType::Bitbucket => {
             let columns = oxploy_jobs::job::HostColumns::of(app);
             host.source_type() == Some(app.source_type)
+                && hosts.pages_of(app.into()).is_some_and(|pages| pages_on_push_host(pages, push))
                 && columns.owner.as_deref().or(app.owner.as_deref()) == push.owner
                 && columns.repository.as_deref().or(app.repository.as_deref())
                     == Some(push.repository)
@@ -688,8 +701,33 @@ pub(crate) fn application_of_push(
     }
 }
 
-/// The host a push of `host` came from (GIT-052), which a `git` source has to
-/// name for the push to deploy it ([`git_source_of_push`]).
+/// Whether the pages of an application's host, which its clone goes to, stand
+/// on the host a push came from (GIT-061, [`push_host`]).
+///
+/// The pages are an `http` or an `https` address, and their host is read as
+/// the host of the push is ([`super::preview_deployment::git_url_host_and_path`]):
+/// with no difference of case, and with the port where it is not the scheme's
+/// own. Pages that name no such host are on no host a push came from, as a
+/// `gitea` source naming no account has none
+/// ([`super::github::SourceHosts::pages_of`]); and a push that names none
+/// matches nothing of the four sources, though only a Soft Serve push does.
+fn pages_on_push_host(pages: &str, push: &super::manual_webhook::Push<'_>) -> bool {
+    push.instance.is_some_and(|came_from| {
+        url::Url::parse(pages)
+            .ok()
+            .filter(|pages| matches!(pages.scheme(), "http" | "https"))
+            .and_then(|pages| {
+                let host = pages.host_str()?;
+                Some(pages.port().map_or_else(|| host.to_owned(), |port| format!("{host}:{port}")))
+            })
+            .is_some_and(|host| came_from.eq_ignore_ascii_case(&host))
+    })
+}
+
+/// The host a push of `host` came from (GIT-052), which the application the
+/// push deploys has to be cloned from: a `git` source has to name it
+/// ([`git_source_of_push`]) and the account of a `github`, `gitlab`, `gitea` or
+/// `bitbucket` source has to be on it ([`application_of_push`], GIT-061).
 ///
 /// It is the host the payload says its repository stands on
 /// ([`push_payload_host`]), and where it says none, the instance every account
@@ -728,9 +766,16 @@ fn push_payload_host(payload: &serde_json::Value) -> Option<String> {
 ///
 /// An application is matched as the push names the repository and the branch
 /// its clone reads, and by the host it came from ([`application_of_push`],
-/// GIT-040, GIT-044, GIT-052).
+/// GIT-040, GIT-044, GIT-052, GIT-061): for a `github`, `gitlab`, `gitea` or
+/// `bitbucket` application, the host is the one the account it names is on,
+/// read in one query where an application of the push's host names one.
 ///
 /// Shared by all four git webhook receivers. Returns the app names deployed.
+///
+/// # Errors
+///
+/// [`ApiError::Internal`] when the applications or the accounts they name
+/// could not be read.
 pub(crate) async fn spawn_matching_deploys(
     state: &AppState,
     provider_label: &str,
@@ -739,8 +784,15 @@ pub(crate) async fn spawn_matching_deploys(
     changed_files: &[String],
 ) -> Result<Vec<String>, ApiError> {
     let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let hosts = super::github::SourceHosts::read(
+        &state.db,
+        apps.iter()
+            .filter(|app| host.source_type() == Some(app.source_type))
+            .map(super::github::RepositorySource::from),
+    )
+    .await?;
     let matching: Vec<_> =
-        apps.into_iter().filter(|app| application_of_push(app, host, push)).collect();
+        apps.into_iter().filter(|app| application_of_push(app, host, push, &hosts)).collect();
     spawn_deploys_for_apps(state, provider_label, matching, changed_files).await
 }
 

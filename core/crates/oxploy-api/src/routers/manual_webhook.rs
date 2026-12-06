@@ -127,8 +127,10 @@ pub(crate) struct Push<'a> {
     pub branch: &'a str,
     /// The host the push came from (GIT-052,
     /// [`super::git_provider::push_host`]), which a `git` source has to name
-    /// for the push to deploy it. `None` where none is known: a Soft Serve push
-    /// names none, and its repository is matched by the path alone (GIT-021).
+    /// for the push to deploy it, and which the account of a `github`,
+    /// `gitlab`, `gitea` or `bitbucket` source has to be on (GIT-061). `None`
+    /// where none is known: a Soft Serve push names none, and its repository is
+    /// matched by the path alone (GIT-021).
     pub instance: Option<&'a str>,
 }
 
@@ -161,7 +163,10 @@ pub(crate) enum Delivered {
 /// ([`super::git_provider::application_of_push`], GIT-040): the columns of its
 /// host where they hold something, and else `owner`, `repository` and `branch`.
 /// It takes a manual secret only while it names no account: with one, the
-/// account's own webhook secret speaks for it.
+/// account's own webhook secret speaks for it. And the push has to come from
+/// the host its clone goes to (GIT-061): with no account named, that is
+/// github.com, gitlab.com or bitbucket.org, and no host at all for a `gitea`
+/// source, which no push deploys here for its clone goes to none there is.
 fn names(app: &ApplicationModel, host: ManualWebhookHost, push: &Push<'_>) -> bool {
     if push.branch.is_empty() || push.repository.is_empty() {
         return false;
@@ -171,7 +176,12 @@ fn names(app: &ApplicationModel, host: ManualWebhookHost, push: &Push<'_>) -> bo
     }
     host.source_type() == Some(app.source_type)
         && !host.names_account(app)
-        && super::git_provider::application_of_push(app, host, push)
+        && super::git_provider::application_of_push(
+            app,
+            host,
+            push,
+            &super::github::SourceHosts::default(),
+        )
 }
 
 /// Whether the delivery is signed with `secret` as `host` signs its

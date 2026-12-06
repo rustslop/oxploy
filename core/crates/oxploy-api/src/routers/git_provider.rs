@@ -736,9 +736,10 @@ pub(crate) fn unsigned_or(provider: &str, unsigned: ApiError) -> ApiError {
 /// Spawn deploys for the given applications with watch-path gating.
 ///
 /// The title of each deploy names the branch its clone reads
-/// ([`super::application::application_branch`], GIT-039): the one of the
-/// column of its host where a `gitlab`, `gitea` or `bitbucket` source holds
-/// one, and else the shared `branch`.
+/// ([`super::application::application_branch`], GIT-039, GIT-043): the one its
+/// `custom_git_branch` holds for a `git` source where that is not empty, the
+/// one of the column of its host for a `gitlab`, `gitea` or `bitbucket` source
+/// where it holds one, and else the shared `branch`.
 pub(crate) async fn spawn_deploys_for_apps(
     state: &AppState,
     provider_label: &str,

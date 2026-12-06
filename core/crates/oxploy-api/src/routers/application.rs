@@ -19,7 +19,7 @@ use oxploy_infra::docker::DockerClient;
 use oxploy_infra::error::InfraError;
 use oxploy_infra::upload;
 use oxploy_proxy::ProxyFeature;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use tracing::instrument;
@@ -2564,12 +2564,86 @@ fn parse_trigger_type(
     }
 }
 
+/// The columns `PATCH /applications/{id}` writes a `branch`, an `owner` and a
+/// `repository` to (GIT-035).
+///
+/// The clone of a `gitlab`, `gitea` or `bitbucket` application reads the
+/// columns of its host before the shared `branch`, `owner` and `repository`
+/// where they hold something but blanks (GIT-030), so a value written to a
+/// shared column alone is cloned by none. Each value is written to the column
+/// that is read first.
+#[derive(Debug, Clone, Copy)]
+struct SourceColumns {
+    branch: oxploy_infra::db::entities::application::Column,
+    owner: oxploy_infra::db::entities::application::Column,
+    repository: oxploy_infra::db::entities::application::Column,
+}
+
+impl SourceColumns {
+    /// The columns the clone of `app` reads first for the source `source`,
+    /// the one it has once the request is written: a column of the host of a
+    /// `gitlab`, `gitea` or `bitbucket` source that holds something, and else
+    /// the shared one.
+    fn of(app: &oxploy_infra::db::entities::application::Model, source: SourceType) -> Self {
+        use oxploy_infra::db::entities::application::Column as C;
+
+        let held = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
+        let mut columns = Self { branch: C::Branch, owner: C::Owner, repository: C::Repository };
+        match source {
+            SourceType::Gitlab => {
+                if held(&app.gitlab_branch) {
+                    columns.branch = C::GitlabBranch;
+                }
+                if held(&app.gitlab_path_namespace) {
+                    columns.owner = C::GitlabPathNamespace;
+                } else if held(&app.gitlab_owner) {
+                    columns.owner = C::GitlabOwner;
+                }
+                if held(&app.gitlab_repository) {
+                    columns.repository = C::GitlabRepository;
+                }
+            }
+            SourceType::Gitea => {
+                if held(&app.gitea_branch) {
+                    columns.branch = C::GiteaBranch;
+                }
+                if held(&app.gitea_owner) {
+                    columns.owner = C::GiteaOwner;
+                }
+                if held(&app.gitea_repository) {
+                    columns.repository = C::GiteaRepository;
+                }
+            }
+            SourceType::Bitbucket => {
+                if held(&app.bitbucket_branch) {
+                    columns.branch = C::BitbucketBranch;
+                }
+                if held(&app.bitbucket_owner) {
+                    columns.owner = C::BitbucketOwner;
+                }
+                if held(&app.bitbucket_repository_slug) {
+                    columns.repository = C::BitbucketRepositorySlug;
+                } else if held(&app.bitbucket_repository) {
+                    columns.repository = C::BitbucketRepository;
+                }
+            }
+            _ => {}
+        }
+        columns
+    }
+}
+
 /// Update an application by ID.
 ///
 /// A request that changes the server of the application has the records of
 /// its enabled domains whose host a zone of a DNS provider covers follow the
 /// server it is on now (DNS-014): within this request while they are few, and
 /// logged and not answered when there are many.
+///
+/// A `branch`, an `owner` and a `repository` go to the columns the clone of
+/// the application reads first ([`SourceColumns`], GIT-035): those of the host
+/// of a `gitlab`, `gitea` or `bitbucket` source where they hold something, and
+/// else the shared `branch`, `owner` and `repository`.
 #[instrument(skip_all)]
 pub async fn update_application(
     auth: AuthUser,
@@ -2783,6 +2857,15 @@ pub async fn update_application(
     }
 
     let existing_server_id = existing.server_id.clone();
+    // The source the application has once the request is written: its own, or
+    // the one the request names. The columns a value goes to are chosen for
+    // that one, so a request that changes the source writes where the clone
+    // reads from then on.
+    let source = match body.source_type.as_deref() {
+        Some(named) => parse_source_type(named)?,
+        None => existing.source_type,
+    };
+    let source_columns = SourceColumns::of(&existing, source);
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     if let Some(name) = body.name {
         active.name = Set(name);
@@ -2800,10 +2883,10 @@ pub async fn update_application(
         active.build_server_id = Set(crate::routers::proxy_sync::non_empty(build_server_id));
     }
     if let Some(branch) = body.branch {
-        active.branch = Set(Some(branch));
+        active.set(source_columns.branch, Some(branch).into());
     }
-    if let Some(ref source_type) = body.source_type {
-        active.source_type = Set(parse_source_type(source_type)?);
+    if body.source_type.is_some() {
+        active.source_type = Set(source);
     }
     if let Some(ref build_type) = body.build_type {
         active.build_type = Set(parse_build_type(build_type)?);
@@ -2843,10 +2926,10 @@ pub async fn update_application(
         active.build_secrets = Set(Some(build_secrets));
     }
     if let Some(owner) = body.owner {
-        active.owner = Set(Some(owner));
+        active.set(source_columns.owner, Some(owner).into());
     }
     if let Some(repository) = body.repository {
-        active.repository = Set(Some(repository));
+        active.set(source_columns.repository, Some(repository).into());
     }
     if let Some(url) = body.custom_git_url {
         active.custom_git_url = Set(Some(url));

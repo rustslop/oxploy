@@ -164,6 +164,7 @@ pub async fn list_repositories(
         // token was.
         let token = match git_token::access_token(
             &state.db,
+            git_provider::data_key(&state),
             TokenHost::Gitea,
             &gitea_config.gitea_id,
         )
@@ -241,8 +242,13 @@ pub async fn list_branches(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound("Gitea config not found for this provider".into()))?;
 
-    let token =
-        git_provider::usable_token(&state.db, TokenHost::Gitea, &gitea_config.gitea_id).await?;
+    let token = git_provider::usable_token(
+        &state.db,
+        git_provider::data_key(&state),
+        TokenHost::Gitea,
+        &gitea_config.gitea_id,
+    )
+    .await?;
 
     let client = oxploy_providers::gitea::GiteaClient::new(&gitea_config.gitea_url, &token);
 
@@ -312,9 +318,14 @@ pub async fn get_access_token(
 ) -> Result<Json<GiteaTokenResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
 
-    let exchanged =
-        git_provider::exchange_code(&state.db, TokenHost::Gitea, &body.code, &body.redirect_uri)
-            .await?;
+    let exchanged = git_provider::exchange_code(
+        &state.db,
+        git_provider::data_key(&state),
+        TokenHost::Gitea,
+        &body.code,
+        &body.redirect_uri,
+    )
+    .await?;
     match exchanged {
         CodeExchange::Exchanged => Ok(Json(GiteaTokenResponse {
             status: "ok".to_owned(),
@@ -355,7 +366,14 @@ pub async fn refresh_token(
                     .to_owned(),
             )
             })?;
-    match git_token::refresh_now(&state.db, TokenHost::Gitea, &account_id).await {
+    match git_token::refresh_now(
+        &state.db,
+        git_provider::data_key(&state),
+        TokenHost::Gitea,
+        &account_id,
+    )
+    .await
+    {
         Ok(()) => Ok(Json(GiteaTokenResponse {
             status: "ok".to_owned(),
             message: "Gitea access token refreshed".to_owned(),
@@ -387,7 +405,14 @@ pub(crate) async fn test_connection(
     };
     // The token is refreshed first when it is expired or close to be, and a
     // host that gives no new one is the result of the test (P10.S03).
-    let token = match git_token::access_token(&state.db, TokenHost::Gitea, &config.gitea_id).await {
+    let token = match git_token::access_token(
+        &state.db,
+        git_provider::data_key(state),
+        TokenHost::Gitea,
+        &config.gitea_id,
+    )
+    .await
+    {
         Ok(token) => token,
         Err(TokenError::NotConfigured { .. }) => {
             return Ok(GitProviderTestResponse::not_configured(

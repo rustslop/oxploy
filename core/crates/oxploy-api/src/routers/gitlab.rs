@@ -164,17 +164,21 @@ pub async fn list_repositories(
         // Refreshed first when it is expired or close to be (P10.S03). An
         // account that was never authorized is skipped, as one without a
         // token was.
-        let token =
-            match git_token::access_token(&state.db, TokenHost::Gitlab, &gitlab_config.gitlab_id)
-                .await
-            {
-                Ok(token) => token,
-                Err(TokenError::NotConfigured { .. }) => continue,
-                Err(e) => {
-                    warn!(provider = %prov.name, error = %e, "GitLab token could not be refreshed");
-                    continue;
-                }
-            };
+        let token = match git_token::access_token(
+            &state.db,
+            git_provider::data_key(&state),
+            TokenHost::Gitlab,
+            &gitlab_config.gitlab_id,
+        )
+        .await
+        {
+            Ok(token) => token,
+            Err(TokenError::NotConfigured { .. }) => continue,
+            Err(e) => {
+                warn!(provider = %prov.name, error = %e, "GitLab token could not be refreshed");
+                continue;
+            }
+        };
 
         let client = oxploy_providers::gitlab::GitLabClient::new(&gitlab_config.gitlab_url, &token);
         let search = params.search.as_deref();
@@ -244,8 +248,13 @@ pub async fn list_branches(
             ApiError::NotFound("GitLab OAuth config not found for this provider".into())
         })?;
 
-    let token =
-        git_provider::usable_token(&state.db, TokenHost::Gitlab, &gitlab_config.gitlab_id).await?;
+    let token = git_provider::usable_token(
+        &state.db,
+        git_provider::data_key(&state),
+        TokenHost::Gitlab,
+        &gitlab_config.gitlab_id,
+    )
+    .await?;
 
     let client = oxploy_providers::gitlab::GitLabClient::new(&gitlab_config.gitlab_url, &token);
 
@@ -312,9 +321,14 @@ pub async fn get_access_token(
 ) -> Result<Json<GitlabTokenResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
 
-    let exchanged =
-        git_provider::exchange_code(&state.db, TokenHost::Gitlab, &body.code, &body.redirect_uri)
-            .await?;
+    let exchanged = git_provider::exchange_code(
+        &state.db,
+        git_provider::data_key(&state),
+        TokenHost::Gitlab,
+        &body.code,
+        &body.redirect_uri,
+    )
+    .await?;
     match exchanged {
         CodeExchange::Exchanged => Ok(Json(GitlabTokenResponse {
             status: "ok".to_owned(),
@@ -354,7 +368,14 @@ pub async fn refresh_token(
                     .to_owned(),
             )
             })?;
-    match git_token::refresh_now(&state.db, TokenHost::Gitlab, &account_id).await {
+    match git_token::refresh_now(
+        &state.db,
+        git_provider::data_key(&state),
+        TokenHost::Gitlab,
+        &account_id,
+    )
+    .await
+    {
         Ok(()) => Ok(Json(GitlabTokenResponse {
             status: "ok".to_owned(),
             message: "GitLab access token refreshed".to_owned(),
@@ -386,7 +407,13 @@ pub(crate) async fn test_connection(
     };
     // The token is refreshed first when it is expired or close to be, and a
     // host that gives no new one is the result of the test (P10.S03).
-    let token = match git_token::access_token(&state.db, TokenHost::Gitlab, &config.gitlab_id).await
+    let token = match git_token::access_token(
+        &state.db,
+        git_provider::data_key(state),
+        TokenHost::Gitlab,
+        &config.gitlab_id,
+    )
+    .await
     {
         Ok(token) => token,
         Err(TokenError::NotConfigured { .. }) => {

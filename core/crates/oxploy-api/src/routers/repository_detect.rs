@@ -280,6 +280,7 @@ async fn through_provider(
             }
             let token = git_provider::usable_token(
                 &state.db,
+                git_provider::data_key(state),
                 oxploy_jobs::git_token::TokenHost::Gitlab,
                 &account.gitlab_id,
             )
@@ -309,6 +310,7 @@ async fn through_provider(
             }
             let token = git_provider::usable_token(
                 &state.db,
+                git_provider::data_key(state),
                 oxploy_jobs::git_token::TokenHost::Gitea,
                 &account.gitea_id,
             )
@@ -333,22 +335,20 @@ async fn through_provider(
             if !url.host_str().is_some_and(|host| host.eq_ignore_ascii_case("bitbucket.org")) {
                 return Err(elsewhere("bitbucket.org"));
             }
-            let client = if let Some(token) = account.api_token.as_deref().filter(|t| !t.is_empty())
-            {
-                oxploy_providers::bitbucket::BitbucketClient::with_api_token(token)
-            } else {
-                let username = account.bitbucket_username.ok_or_else(|| {
-                    ApiError::BadRequest(
-                        "the provider's Bitbucket account has no username".to_owned(),
-                    )
-                })?;
-                let password = account.app_password.ok_or_else(|| {
-                    ApiError::BadRequest(
-                        "the provider's Bitbucket account has no app password".to_owned(),
-                    )
-                })?;
-                oxploy_providers::bitbucket::BitbucketClient::new(&username, &password)
-            };
+            // The API token and the app password are read back under the data
+            // key (P10.S06).
+            let client = super::git_provider_account::bitbucket_credentials(
+                state.encryption_key.as_deref(),
+                &account,
+            )?
+            .client()
+            .ok_or_else(|| {
+                ApiError::BadRequest(
+                    "the provider's Bitbucket account has neither an API token nor a \
+                             username with an app password"
+                        .to_owned(),
+                )
+            })?;
             let repo = client
                 .get_repo(&format!("{owner}/{repository}"))
                 .await

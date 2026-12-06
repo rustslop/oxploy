@@ -26,9 +26,9 @@ const DATA_KEY_ENV: &str = "OXPLOY_DATA_KEY";
 /// Returns the underlying [`oxploy_auth::AuthError`] when the key is
 /// missing/invalid or the ciphertext cannot be decrypted.
 pub fn decrypt_stored(value: &str) -> Result<String, oxploy_auth::AuthError> {
-    let Some(ciphertext) = value.strip_prefix(ENC_PREFIX) else {
+    if !value.starts_with(ENC_PREFIX) {
         return Ok(value.to_owned());
-    };
+    }
     let hex = std::env::var(DATA_KEY_ENV).unwrap_or_default();
     if hex.is_empty() {
         return Err(oxploy_auth::AuthError::Encryption {
@@ -36,7 +36,24 @@ pub fn decrypt_stored(value: &str) -> Result<String, oxploy_auth::AuthError> {
         });
     }
     let key = oxploy_auth::parse_key(&hex)?;
-    oxploy_auth::decrypt(&key, ciphertext)
+    decrypt_stored_with(&key, value)
+}
+
+/// Decrypt a stored field value with the key given, where the caller holds
+/// the data key itself instead of reading it from `OXPLOY_DATA_KEY`: the API
+/// keeps the key of its state.
+///
+/// Values without the `enc:` prefix are returned unchanged.
+///
+/// # Errors
+///
+/// Returns the underlying [`oxploy_auth::AuthError`] when the ciphertext
+/// cannot be decrypted with `key`.
+pub fn decrypt_stored_with(key: &[u8], value: &str) -> Result<String, oxploy_auth::AuthError> {
+    let Some(ciphertext) = value.strip_prefix(ENC_PREFIX) else {
+        return Ok(value.to_owned());
+    };
+    oxploy_auth::decrypt(key, ciphertext)
 }
 
 /// Encrypt a value before it is stored, using the key from `OXPLOY_DATA_KEY`,

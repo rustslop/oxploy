@@ -156,20 +156,25 @@ pub async fn list_repositories(
             _ => continue,
         };
 
-        // API-token auth is preferred; the app-password flow is deprecated
-        // upstream (notifications-git task 9).
-        let client = if let Some(token) = bb_config.api_token.as_deref().filter(|t| !t.is_empty()) {
-            oxploy_providers::bitbucket::BitbucketClient::with_api_token(token)
-        } else {
-            let username = match &bb_config.bitbucket_username {
-                Some(u) => u.clone(),
+        // The API token and the app password are read back under the data key
+        // (P10.S06); the API token is preferred over the app password
+        // (notifications-git task 9).
+        let client = match super::git_provider_account::bitbucket_credentials(
+            state.encryption_key.as_deref(),
+            &bb_config,
+        ) {
+            Ok(credentials) => match credentials.client() {
+                Some(client) => client,
                 None => continue,
-            };
-            let app_password = match &bb_config.app_password {
-                Some(p) => p.clone(),
-                None => continue,
-            };
-            oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password)
+            },
+            Err(e) => {
+                tracing::warn!(
+                    provider = %prov.name,
+                    error = %git_provider::detail_of(&e),
+                    "the Bitbucket credentials of an account cannot be read"
+                );
+                continue;
+            }
         };
         let workspace = bb_config.bitbucket_workspace_name.as_deref();
 
@@ -238,17 +243,20 @@ pub async fn list_branches(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound("Bitbucket config not found for this provider".into()))?;
 
-    let client = if let Some(token) = bb_config.api_token.as_deref().filter(|t| !t.is_empty()) {
-        oxploy_providers::bitbucket::BitbucketClient::with_api_token(token)
-    } else {
-        let username = bb_config
-            .bitbucket_username
-            .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no username".into()))?;
-        let app_password = bb_config
-            .app_password
-            .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no app password".into()))?;
-        oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password)
-    };
+    // The API token and the app password are read back under the data key
+    // (P10.S06).
+    let client = super::git_provider_account::bitbucket_credentials(
+        state.encryption_key.as_deref(),
+        &bb_config,
+    )?
+    .client()
+    .ok_or_else(|| {
+        ApiError::BadRequest(
+            "the provider's Bitbucket account has neither an API token nor a username with an \
+             app password"
+                .to_owned(),
+        )
+    })?;
 
     match client.list_branches(&params.repo).await {
         Ok(branches) => {
@@ -354,20 +362,27 @@ pub(crate) async fn test_connection(
             "The provider has no Bitbucket account",
         ));
     };
-    let client = if let Some(token) = config.api_token.as_deref().filter(|t| !t.is_empty()) {
-        oxploy_providers::bitbucket::BitbucketClient::with_api_token(token)
-    } else {
-        match (config.bitbucket_username.as_deref(), config.app_password.as_deref()) {
-            (Some(username), Some(password)) if !username.is_empty() && !password.is_empty() => {
-                oxploy_providers::bitbucket::BitbucketClient::new(username, password)
-            }
-            _ => {
-                return Ok(GitProviderTestResponse::not_configured(
-                    provider,
-                    "The provider's Bitbucket account has neither an API token nor a username with an app password",
-                ));
-            }
+    // The API token and the app password are read back under the data key
+    // (P10.S06).
+    let client = match super::git_provider_account::bitbucket_credentials(
+        state.encryption_key.as_deref(),
+        &config,
+    ) {
+        Ok(credentials) => credentials.client(),
+        // What the test proves is the account: a credential that cannot be
+        // read back is why it fails, and the test is still answered.
+        Err(error) => {
+            return Ok(GitProviderTestResponse::not_configured(
+                provider,
+                &git_provider::detail_of(&error),
+            ));
         }
+    };
+    let Some(client) = client else {
+        return Ok(GitProviderTestResponse::not_configured(
+            provider,
+            "The provider's Bitbucket account has neither an API token nor a username with an app password",
+        ));
     };
     let app_password = client.uses_app_password();
     let mut response = match client.check_connection().await {

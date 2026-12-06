@@ -53,7 +53,8 @@ pub async fn detect_preset(
     let application = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
-    let spec = resolve_app_clone_spec(&state.db, &application).await?;
+    let spec =
+        resolve_app_clone_spec(&state.db, state.encryption_key.as_deref(), &application).await?;
     let build_path =
         body.and_then(|Json(body)| body.build_path).or(application.build_path).unwrap_or_default();
 

@@ -36,6 +36,7 @@ pub mod environment;
 pub mod export;
 pub mod forward_auth;
 pub mod git_provider;
+pub mod git_provider_account;
 pub mod gitea;
 pub mod github;
 pub mod github_manifest;
@@ -992,6 +993,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/github/{id}/branches", get(github::list_branches))
         // A file of a repository, for a form to find what it holds (GIT-020)
         .route("/github/{id}/file", get(github::read_file))
+        // The GitHub account of a provider (P10.S06, GIT-022)
+        .route(
+            "/github/{id}/account",
+            get(git_provider_account::read)
+                .post(git_provider_account::create)
+                .patch(git_provider_account::update)
+                .delete(git_provider_account::delete),
+        )
         // GitHub App manifest flow (P10.S02)
         .route("/github/{id}/manifest", post(github_manifest::start_manifest))
         .route("/github/{id}/manifest/install", get(github_manifest::install_url))
@@ -1005,18 +1014,42 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/gitlab/repositories", get(gitlab::list_repositories))
         .route("/gitlab/{id}/branches", get(gitlab::list_branches))
         .route("/gitlab/{id}/file", get(gitlab::read_file))
+        // The GitLab account of a provider (P10.S06, GIT-022)
+        .route(
+            "/gitlab/{id}/account",
+            get(git_provider_account::read)
+                .post(git_provider_account::create)
+                .patch(git_provider_account::update)
+                .delete(git_provider_account::delete),
+        )
         .route("/gitlab/access-token", post(gitlab::get_access_token))
         .route("/gitlab/refresh-token", post(gitlab::refresh_token))
         // Bitbucket
         .route("/bitbucket/repositories", get(bitbucket::list_repositories))
         .route("/bitbucket/{id}/branches", get(bitbucket::list_branches))
         .route("/bitbucket/{id}/file", get(bitbucket::read_file))
+        // The Bitbucket account of a provider (P10.S06, GIT-022)
+        .route(
+            "/bitbucket/{id}/account",
+            get(git_provider_account::read)
+                .post(git_provider_account::create)
+                .patch(git_provider_account::update)
+                .delete(git_provider_account::delete),
+        )
         .route("/bitbucket/access-token", post(bitbucket::get_access_token))
         .route("/bitbucket/refresh-token", post(bitbucket::refresh_token))
         // Gitea
         .route("/gitea/repositories", get(gitea::list_repositories))
         .route("/gitea/{id}/branches", get(gitea::list_branches))
         .route("/gitea/{id}/file", get(gitea::read_file))
+        // The Gitea account of a provider (P10.S06, GIT-022)
+        .route(
+            "/gitea/{id}/account",
+            get(git_provider_account::read)
+                .post(git_provider_account::create)
+                .patch(git_provider_account::update)
+                .delete(git_provider_account::delete),
+        )
         .route("/gitea/access-token", post(gitea::get_access_token))
         .route("/gitea/refresh-token", post(gitea::refresh_token))
         // Destinations

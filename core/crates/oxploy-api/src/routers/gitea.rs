@@ -12,11 +12,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
-use crate::routers::git_provider::{self, GitProviderTestResponse};
+use crate::routers::git_provider::{self, CodeExchange, GitProviderTestResponse};
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
-use tracing::instrument;
+use oxploy_jobs::git_token::{self, TokenHost};
+use oxploy_providers::token_refresh::TokenError;
+use tracing::{instrument, warn};
 
 // ---------------------------------------------------------------------------
 // Query / body types
@@ -157,9 +159,22 @@ pub async fn list_repositories(
             _ => continue,
         };
 
-        let token = match &gitea_config.access_token {
-            Some(t) => t.clone(),
-            None => continue,
+        // Refreshed first when it is expired or close to be (P10.S03). An
+        // account that was never authorized is skipped, as one without a
+        // token was.
+        let token = match git_token::access_token(
+            &state.db,
+            TokenHost::Gitea,
+            &gitea_config.gitea_id,
+        )
+        .await
+        {
+            Ok(token) => token,
+            Err(TokenError::NotConfigured { .. }) => continue,
+            Err(e) => {
+                warn!(provider = %prov.name, error = %e, "Gitea token could not be refreshed");
+                continue;
+            }
         };
 
         let client = oxploy_providers::gitea::GiteaClient::new(&gitea_config.gitea_url, &token);
@@ -226,9 +241,8 @@ pub async fn list_branches(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound("Gitea config not found for this provider".into()))?;
 
-    let token = gitea_config
-        .access_token
-        .ok_or_else(|| ApiError::BadRequest("Gitea provider has no access token".into()))?;
+    let token =
+        git_provider::usable_token(&state.db, TokenHost::Gitea, &gitea_config.gitea_id).await?;
 
     let client = oxploy_providers::gitea::GiteaClient::new(&gitea_config.gitea_url, &token);
 
@@ -257,10 +271,13 @@ pub async fn list_branches(
     }
 }
 
-/// Exchange an OAuth authorization code for a Gitea access token.
+/// Exchange an OAuth authorization code for Gitea access and refresh tokens.
 ///
-/// Gitea uses OAuth 2.0 authorization code grant:
-/// `POST {base_url}/login/oauth/access_token`.
+/// The code is the one Gitea gave at `redirect_uri`. The request names no
+/// account, so every Gitea account with an OAuth application is asked in
+/// turn until one exchanges it: a code is bound to the application that
+/// issued it. Its tokens are stored with their expiry, and the broken mark
+/// comes off its provider.
 #[instrument(skip_all)]
 pub async fn get_access_token(
     auth: AuthUser,
@@ -269,98 +286,30 @@ pub async fn get_access_token(
 ) -> Result<Json<GiteaTokenResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
 
-    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-    let gitea_providers: Vec<_> = providers
-        .into_iter()
-        .filter(|p| {
-            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea)
-        })
-        .collect();
-
-    if gitea_providers.is_empty() {
-        return Err(ApiError::NotFound("No Gitea providers configured".to_owned()));
-    }
-
-    for prov in &gitea_providers {
-        if let Some(config) = oxploy_infra::db::entities::gitea::Entity::find()
-            .filter(
-                oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&prov.git_provider_id),
-            )
-            .one(&state.db)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?
-        {
-            let client_id = match &config.client_id {
-                Some(id) => id.clone(),
-                None => continue,
-            };
-            let client_secret = match &config.client_secret {
-                Some(s) => s.clone(),
-                None => continue,
-            };
-
-            let token_url =
-                format!("{}/login/oauth/access_token", config.gitea_url.trim_end_matches('/'));
-            let http = reqwest::Client::new();
-            let resp = http
-                .post(&token_url)
-                .header("Accept", "application/json")
-                .form(&[
-                    ("grant_type", "authorization_code"),
-                    ("code", &body.code),
-                    ("redirect_uri", &body.redirect_uri),
-                    ("client_id", &client_id),
-                    ("client_secret", &client_secret),
-                ])
-                .send()
-                .await;
-
-            match resp {
-                Ok(r) if r.status().is_success() => {
-                    if let Ok(data) = r.json::<serde_json::Value>().await {
-                        let mut active: oxploy_infra::db::entities::gitea::ActiveModel =
-                            config.into();
-                        if let Some(access) = data.get("access_token").and_then(|v| v.as_str()) {
-                            active.access_token = sea_orm::Set(Some(access.to_string()));
-                        }
-                        if let Some(refresh) = data.get("refresh_token").and_then(|v| v.as_str()) {
-                            active.refresh_token = sea_orm::Set(Some(refresh.to_string()));
-                        }
-                        if let Some(expires) = data.get("expires_in").and_then(|v| v.as_i64()) {
-                            active.expires_at = sea_orm::Set(Some(expires as i32));
-                        }
-                        use sea_orm::ActiveModelTrait;
-                        active.update(&state.db).await.map_err(|e| {
-                            ApiError::Internal(format!("Failed to save Gitea tokens: {e}"))
-                        })?;
-                        return Ok(Json(GiteaTokenResponse {
-                            status: "ok".to_owned(),
-                            message: "Gitea access token obtained and stored".to_owned(),
-                        }));
-                    }
-                }
-                Ok(r) => {
-                    let status = r.status();
-                    let body_text = r.text().await.unwrap_or_default();
-                    tracing::warn!(%status, %body_text, "Gitea token exchange failed");
-                }
-                Err(e) => {
-                    tracing::warn!(%e, "Gitea token exchange request failed");
-                }
-            }
+    let exchanged =
+        git_provider::exchange_code(&state.db, TokenHost::Gitea, &body.code, &body.redirect_uri)
+            .await?;
+    match exchanged {
+        CodeExchange::Exchanged => Ok(Json(GiteaTokenResponse {
+            status: "ok".to_owned(),
+            message: "Gitea access token obtained and stored".to_owned(),
+        })),
+        CodeExchange::NoApplication => Err(ApiError::NotFound(
+            "No Gitea provider has an OAuth application: store its client id and secret first"
+                .to_owned(),
+        )),
+        CodeExchange::Refused(reason) => {
+            Err(ApiError::Upstream(format!("Gitea did not exchange the code: {reason}")))
         }
     }
-
-    Err(ApiError::Internal(
-        "Could not complete Gitea token exchange — no provider with OAuth credentials found"
-            .to_owned(),
-    ))
 }
 
-/// Refresh an expired Gitea access token.
+/// Refresh the Gitea tokens of the account whose stored refresh token is the
+/// one sent (P10.S03).
 ///
-/// Uses Gitea's refresh token grant:
-/// `POST {base_url}/login/oauth/access_token` with `grant_type=refresh_token`.
+/// The refresh waits for one already on its way, so a refresh token that is
+/// good for one use is not spent twice. When Gitea gives no new token the
+/// provider is marked broken and the members are told once.
 #[instrument(skip_all)]
 pub async fn refresh_token(
     auth: AuthUser,
@@ -369,87 +318,24 @@ pub async fn refresh_token(
 ) -> Result<Json<GiteaTokenResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
 
-    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-    let gitea_providers: Vec<_> = providers
-        .into_iter()
-        .filter(|p| {
-            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea)
-        })
-        .collect();
-
-    if gitea_providers.is_empty() {
-        return Err(ApiError::NotFound("No Gitea providers configured".to_owned()));
-    }
-
-    for prov in &gitea_providers {
-        if let Some(config) = oxploy_infra::db::entities::gitea::Entity::find()
-            .filter(
-                oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&prov.git_provider_id),
-            )
-            .one(&state.db)
+    let account_id =
+        git_token::account_of_refresh_token(&state.db, TokenHost::Gitea, &body.refresh_token)
             .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?
-        {
-            let client_id = match &config.client_id {
-                Some(id) => id.clone(),
-                None => continue,
-            };
-            let client_secret = match &config.client_secret {
-                Some(s) => s.clone(),
-                None => continue,
-            };
-
-            let token_url =
-                format!("{}/login/oauth/access_token", config.gitea_url.trim_end_matches('/'));
-            let http = reqwest::Client::new();
-            let resp = http
-                .post(&token_url)
-                .header("Accept", "application/json")
-                .form(&[
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", &body.refresh_token),
-                    ("client_id", &client_id),
-                    ("client_secret", &client_secret),
-                ])
-                .send()
-                .await;
-
-            match resp {
-                Ok(r) if r.status().is_success() => {
-                    if let Ok(data) = r.json::<serde_json::Value>().await {
-                        let mut active: oxploy_infra::db::entities::gitea::ActiveModel =
-                            config.into();
-                        if let Some(access) = data.get("access_token").and_then(|v| v.as_str()) {
-                            active.access_token = sea_orm::Set(Some(access.to_string()));
-                        }
-                        if let Some(refresh) = data.get("refresh_token").and_then(|v| v.as_str()) {
-                            active.refresh_token = sea_orm::Set(Some(refresh.to_string()));
-                        }
-                        use sea_orm::ActiveModelTrait;
-                        active.update(&state.db).await.map_err(|e| {
-                            ApiError::Internal(format!("Failed to save Gitea tokens: {e}"))
-                        })?;
-                        return Ok(Json(GiteaTokenResponse {
-                            status: "ok".to_owned(),
-                            message: "Gitea access token refreshed".to_owned(),
-                        }));
-                    }
-                }
-                Ok(r) => {
-                    let status = r.status();
-                    let body_text = r.text().await.unwrap_or_default();
-                    tracing::warn!(%status, %body_text, "Gitea token refresh failed");
-                }
-                Err(e) => {
-                    tracing::warn!(%e, "Gitea token refresh request failed");
-                }
-            }
-        }
+            .map_err(git_provider::token_error)?
+            .ok_or_else(|| {
+                ApiError::NotFound(
+                "No Gitea provider stores this refresh token: an earlier refresh replaced it, or \
+                 it belongs to none"
+                    .to_owned(),
+            )
+            })?;
+    match git_token::refresh_now(&state.db, TokenHost::Gitea, &account_id).await {
+        Ok(()) => Ok(Json(GiteaTokenResponse {
+            status: "ok".to_owned(),
+            message: "Gitea access token refreshed".to_owned(),
+        })),
+        Err(error) => Err(git_provider::token_error(error)),
     }
-
-    Err(ApiError::Internal(
-        "Could not refresh Gitea token — no provider with OAuth credentials found".to_owned(),
-    ))
 }
 
 /// Test a Gitea provider (GIT-005).
@@ -473,13 +359,22 @@ pub(crate) async fn test_connection(
             "The provider has no Gitea account",
         ));
     };
-    let Some(token) = config.access_token.as_deref().filter(|t| !t.is_empty()) else {
-        return Ok(GitProviderTestResponse::not_configured(
-            provider,
-            "The provider's Gitea account has no access token: authorize it with Gitea first",
-        ));
+    // The token is refreshed first when it is expired or close to be, and a
+    // host that gives no new one is the result of the test (P10.S03).
+    let token = match git_token::access_token(&state.db, TokenHost::Gitea, &config.gitea_id).await {
+        Ok(token) => token,
+        Err(TokenError::NotConfigured { .. }) => {
+            return Ok(GitProviderTestResponse::not_configured(
+                provider,
+                "The provider's Gitea account has no access token: authorize it with Gitea first",
+            ));
+        }
+        Err(TokenError::Refresh { source, .. }) => {
+            return Ok(GitProviderTestResponse::broken(provider, "Gitea", &source.to_string()));
+        }
+        Err(error) => return Err(git_provider::token_error(error)),
     };
-    let client = oxploy_providers::gitea::GiteaClient::new(&config.gitea_url, token);
+    let client = oxploy_providers::gitea::GiteaClient::new(&config.gitea_url, &token);
     Ok(match client.check_connection().await {
         Ok(count) => GitProviderTestResponse::success(provider, count),
         Err(failure) => GitProviderTestResponse::refused(provider, &failure),

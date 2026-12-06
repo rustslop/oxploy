@@ -24,6 +24,14 @@ pub struct Model {
     pub user_id: String,
     /// Whether the provider is shared with the organization.
     pub shared_with_organization: bool,
+    /// Why the provider is broken, when it is: its GitLab or Gitea account
+    /// has a token that expired and its host would not give a new one
+    /// (P10.S03). It holds no credential.
+    #[sea_orm(column_name = "brokenReason")]
+    pub broken_reason: Option<String>,
+    /// When the provider was marked broken (RFC 3339).
+    #[sea_orm(column_name = "brokenAt")]
+    pub broken_at: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

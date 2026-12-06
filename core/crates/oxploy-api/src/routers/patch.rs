@@ -453,7 +453,24 @@ async fn resolve_gitlab_auth_and_url(
     let repo = repo
         .ok_or_else(|| ApiError::BadRequest(format!("gitlab {entity_label} has no repository")))?;
     let url = format!("{base}/{owner}/{repo}.git");
-    let password = provider.and_then(|p| p.access_token).filter(|t| !t.is_empty());
+    // The token is refreshed first when it is expired or close to be, one
+    // refresh at a time for the account (P10.S03).
+    let password = match provider {
+        Some(ref row) => {
+            match crate::routers::git_provider::usable_token(
+                db,
+                oxploy_jobs::git_token::TokenHost::Gitlab,
+                &row.gitlab_id,
+            )
+            .await
+            {
+                Ok(token) => Some(token),
+                Err(ApiError::BadRequest(_)) => None,
+                Err(error) => return Err(error),
+            }
+        }
+        None => None,
+    };
     let username =
         password.as_ref().map(|_| "oauth2".to_owned()).or_else(|| Some(owner.to_owned()));
     let auth = GitAuth { ssh_key_path: None, ssh_key_content: None, username, password };
@@ -483,7 +500,24 @@ async fn resolve_gitea_auth_and_url(
     let repo = repo
         .ok_or_else(|| ApiError::BadRequest(format!("gitea {entity_label} has no repository")))?;
     let url = format!("{base}/{owner}/{repo}.git");
-    let password = provider.and_then(|p| p.access_token).filter(|t| !t.is_empty());
+    // The token is refreshed first when it is expired or close to be, one
+    // refresh at a time for the account (P10.S03).
+    let password = match provider {
+        Some(ref row) => {
+            match crate::routers::git_provider::usable_token(
+                db,
+                oxploy_jobs::git_token::TokenHost::Gitea,
+                &row.gitea_id,
+            )
+            .await
+            {
+                Ok(token) => Some(token),
+                Err(ApiError::BadRequest(_)) => None,
+                Err(error) => return Err(error),
+            }
+        }
+        None => None,
+    };
     let auth = GitAuth {
         ssh_key_path: None,
         ssh_key_content: None,
@@ -513,7 +547,14 @@ async fn resolve_bitbucket_auth_and_url(
         .as_ref()
         .and_then(|p| p.bitbucket_username.clone())
         .or_else(|| Some(owner.to_owned()));
-    let password = provider.and_then(|p| p.app_password.or(p.api_token)).filter(|t| !t.is_empty());
+    // An API token clones as `x-bitbucket-api-token-auth`, as Bitbucket Cloud
+    // reads it, and is preferred over the app password it is replacing
+    // (P10.S03, GIT-012). An app password clones as the Bitbucket username.
+    let (username, password) =
+        match provider.as_ref().and_then(|p| p.api_token.clone()).filter(|t| !t.is_empty()) {
+            Some(token) => (Some(oxploy_providers::CLONE_TOKEN_USER.to_owned()), Some(token)),
+            None => (username, provider.and_then(|p| p.app_password).filter(|t| !t.is_empty())),
+        };
     let auth = GitAuth { ssh_key_path: None, ssh_key_content: None, username, password };
     Ok((format!("https://bitbucket.org/{owner}/{repo}.git"), auth))
 }

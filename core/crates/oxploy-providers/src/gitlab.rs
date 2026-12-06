@@ -5,6 +5,7 @@ use tracing::instrument;
 
 use crate::connection::ConnectionFailure;
 use crate::error::{ProviderError, reqwest_to_provider_error};
+use crate::token_refresh::{OAuthToken, RefreshError, percent_encode};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
 use std::fmt::Write as _;
 
@@ -418,6 +419,88 @@ impl GitLabClient {
         Ok(())
     }
 
+    /// The page a member is sent to, to let Oxploy read their GitLab: the
+    /// authorization code grant of GitLab. `state` is what GitLab gives back
+    /// with the code, and is left out when empty.
+    #[must_use]
+    pub fn authorize_url(
+        base_url: &str,
+        application_id: &str,
+        redirect_uri: &str,
+        state: &str,
+    ) -> String {
+        let base = base_url.trim_end_matches('/');
+        let mut url = format!(
+            "{base}/oauth/authorize?client_id={}&redirect_uri={}&response_type=code",
+            percent_encode(application_id),
+            percent_encode(redirect_uri),
+        );
+        if !state.is_empty() {
+            let _ = write!(url, "&state={}", percent_encode(state));
+        }
+        url
+    }
+
+    /// Exchange the code GitLab gave a member for an access token and a
+    /// refresh token: `POST {base_url}/oauth/token` with
+    /// `grant_type=authorization_code`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RefreshError`] when GitLab refuses the code, cannot be
+    /// reached, or answers anything but a token.
+    #[instrument(skip_all, fields(provider = PROVIDER))]
+    pub async fn exchange_code(
+        base_url: &str,
+        application_id: &str,
+        secret: &str,
+        code: &str,
+        redirect_uri: &str,
+    ) -> Result<OAuthToken, RefreshError> {
+        let url = format!("{}/oauth/token", base_url.trim_end_matches('/'));
+        let answer = http()
+            .post(&url)
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("client_id", application_id),
+                ("client_secret", secret),
+            ])
+            .send()
+            .await;
+        token_answer(PROVIDER, answer, &[secret, code]).await
+    }
+
+    /// Ask GitLab for a new access token with a refresh token: `POST
+    /// {base_url}/oauth/token` with `grant_type=refresh_token`. GitLab takes
+    /// the refresh token with the request: the answer carries the next one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RefreshError`] when GitLab refuses the refresh token,
+    /// cannot be reached, or answers anything but a token.
+    #[instrument(skip_all, fields(provider = PROVIDER))]
+    pub async fn refresh_access_token(
+        base_url: &str,
+        application_id: &str,
+        secret: &str,
+        refresh_token: &str,
+    ) -> Result<OAuthToken, RefreshError> {
+        let url = format!("{}/oauth/token", base_url.trim_end_matches('/'));
+        let answer = http()
+            .post(&url)
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+                ("client_id", application_id),
+                ("client_secret", secret),
+            ])
+            .send()
+            .await;
+        token_answer(PROVIDER, answer, &[secret, refresh_token]).await
+    }
+
     /// Parse an incoming GitLab webhook payload.
     ///
     /// Verifies the `X-Gitlab-Token` header when `secret` is `Some`.
@@ -507,6 +590,24 @@ impl GitLabClient {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// A client for the token endpoint. Refreshes are rare, so each request
+/// builds its own.
+pub(crate) fn http() -> reqwest::Client {
+    reqwest::Client::builder().build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Read a token endpoint's answer, whatever the host.
+pub(crate) async fn token_answer(
+    provider: &str,
+    answer: Result<reqwest::Response, reqwest::Error>,
+    secrets: &[&str],
+) -> Result<OAuthToken, RefreshError> {
+    match answer {
+        Ok(response) => crate::token_refresh::read_token(provider, response, secrets).await,
+        Err(error) => Err(crate::token_refresh::unreachable(&error)),
+    }
+}
 
 fn urlencoding(s: &str) -> String {
     s.replace('/', "%2F")

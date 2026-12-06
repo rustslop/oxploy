@@ -1,0 +1,524 @@
+//! The access token of a GitLab or Gitea account, refreshed before it is
+//! used (P10.S03, GIT-011 and GIT-013).
+//!
+//! [`access_token`] is what a listing, a clone or a connection check goes
+//! through. It reads the account's tokens and hands them to
+//! [`usable_token`], which refreshes them when the access token is expired
+//! or close to be, one refresh at a time for an account. The new tokens go
+//! back to the account. When the host gives none, the provider is marked
+//! broken ([`TokenAccount::mark_broken`]) and the members are told through
+//! the `app_build_error` channels, once per break: a provider that stays
+//! broken fails the builds that clone from it, and needs no second telling.
+
+use oxploy_infra::db::entities::{git_provider, gitea, gitlab};
+use oxploy_notifications::{NotificationEvent, NotificationMessage, Severity};
+use oxploy_providers::token_refresh::{
+    OAuthToken, RefreshError, TokenAccount, TokenError, TokenState, usable_token,
+};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use tracing::{instrument, warn};
+
+/// Which host an account is with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenHost {
+    /// A row of `gitlab`.
+    Gitlab,
+    /// A row of `gitea`.
+    Gitea,
+}
+
+impl TokenHost {
+    /// The name of the host, as it is written in messages.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Gitlab => "gitlab",
+            Self::Gitea => "gitea",
+        }
+    }
+
+    /// How long before its expiry a token is refreshed: what Dokploy leaves
+    /// itself on each host, for a clock that is not the host's.
+    fn refresh_margin_secs(self) -> i64 {
+        match self {
+            Self::Gitlab => 60,
+            Self::Gitea => 300,
+        }
+    }
+}
+
+/// A row of `gitlab` or of `gitea`.
+enum Row {
+    Gitlab(Box<gitlab::Model>),
+    Gitea(Box<gitea::Model>),
+}
+
+impl Row {
+    async fn find(
+        db: &DatabaseConnection,
+        host: TokenHost,
+        account_id: &str,
+    ) -> Result<Option<Self>, TokenError> {
+        let not_stored = || TokenError::Store { provider: host.name() };
+        let row = match host {
+            TokenHost::Gitlab => gitlab::Entity::find_by_id(account_id.to_owned())
+                .one(db)
+                .await
+                .map_err(|_| not_stored())?
+                .map(|row| Self::Gitlab(Box::new(row))),
+            TokenHost::Gitea => gitea::Entity::find_by_id(account_id.to_owned())
+                .one(db)
+                .await
+                .map_err(|_| not_stored())?
+                .map(|row| Self::Gitea(Box::new(row))),
+        };
+        Ok(row)
+    }
+
+    fn git_provider_id(&self) -> &str {
+        match self {
+            Self::Gitlab(row) => &row.git_provider_id,
+            Self::Gitea(row) => &row.git_provider_id,
+        }
+    }
+
+    fn state(&self) -> TokenState {
+        match self {
+            Self::Gitlab(row) => TokenState {
+                access_token: row.access_token.clone(),
+                refresh_token: row.refresh_token.clone(),
+                expires_at: row.expires_at.map(i64::from),
+            },
+            Self::Gitea(row) => TokenState {
+                access_token: row.access_token.clone(),
+                refresh_token: row.refresh_token.clone(),
+                expires_at: row.expires_at.map(i64::from),
+            },
+        }
+    }
+
+    /// Where the host is asked for its tokens: through the internal URL
+    /// when the account has one, as a clone of its repositories goes.
+    fn token_url_base(&self) -> &str {
+        let (internal, public) = match self {
+            Self::Gitlab(row) => (&row.gitlab_internal_url, &row.gitlab_url),
+            Self::Gitea(row) => (&row.gitea_internal_url, &row.gitea_url),
+        };
+        internal.as_deref().filter(|url| !url.is_empty()).unwrap_or(public)
+    }
+
+    /// The id and the secret of the OAuth application the tokens are bound to.
+    fn application(&self) -> Option<(&str, &str)> {
+        let (id, secret) = match self {
+            Self::Gitlab(row) => (&row.application_id, &row.secret),
+            Self::Gitea(row) => (&row.client_id, &row.client_secret),
+        };
+        Some((id.as_deref()?, secret.as_deref()?))
+    }
+
+    async fn ask(
+        &self,
+        application_id: &str,
+        secret: &str,
+        refresh_token: &str,
+    ) -> Result<OAuthToken, RefreshError> {
+        let base = self.token_url_base();
+        match self {
+            Self::Gitlab(_) => {
+                oxploy_providers::GitLabClient::refresh_access_token(
+                    base,
+                    application_id,
+                    secret,
+                    refresh_token,
+                )
+                .await
+            }
+            Self::Gitea(_) => {
+                oxploy_providers::GiteaClient::refresh_access_token(
+                    base,
+                    application_id,
+                    secret,
+                    refresh_token,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn store(
+        &self,
+        db: &DatabaseConnection,
+        token: &OAuthToken,
+        refresh_token: &str,
+        expires_at: Option<i32>,
+    ) -> Result<(), sea_orm::DbErr> {
+        match self {
+            Self::Gitlab(row) => {
+                gitlab::Entity::update_many()
+                    .set(gitlab::ActiveModel {
+                        access_token: Set(Some(token.access_token.clone())),
+                        refresh_token: Set(Some(refresh_token.to_owned())),
+                        expires_at: Set(expires_at),
+                        ..Default::default()
+                    })
+                    .filter(gitlab::Column::GitlabId.eq(&row.gitlab_id))
+                    .exec(db)
+                    .await
+            }
+            Self::Gitea(row) => {
+                gitea::Entity::update_many()
+                    .set(gitea::ActiveModel {
+                        access_token: Set(Some(token.access_token.clone())),
+                        refresh_token: Set(Some(refresh_token.to_owned())),
+                        expires_at: Set(expires_at),
+                        scopes: Set(token.scope.clone().or_else(|| row.scopes.clone())),
+                        last_authenticated_at: Set(oxploy_providers::token_refresh::now_secs()
+                            .try_into()
+                            .ok()
+                            .or(row.last_authenticated_at)),
+                        ..Default::default()
+                    })
+                    .filter(gitea::Column::GiteaId.eq(&row.gitea_id))
+                    .exec(db)
+                    .await
+            }
+        }
+        .map(|_| ())
+    }
+}
+
+/// The account a row names, for [`usable_token`].
+struct StoredAccount<'a> {
+    db: &'a DatabaseConnection,
+    host: TokenHost,
+    account_id: String,
+}
+
+impl StoredAccount<'_> {
+    async fn row(&self) -> Result<Row, TokenError> {
+        Row::find(self.db, self.host, &self.account_id)
+            .await?
+            .ok_or_else(|| TokenError::NotConfigured { provider: self.host.name() })
+    }
+}
+
+impl TokenAccount for StoredAccount<'_> {
+    fn provider(&self) -> &'static str {
+        self.host.name()
+    }
+
+    fn account(&self) -> &str {
+        &self.account_id
+    }
+
+    fn refresh_margin_secs(&self) -> i64 {
+        self.host.refresh_margin_secs()
+    }
+
+    async fn load(&self) -> Result<TokenState, TokenError> {
+        self.row().await.map(|row| row.state())
+    }
+
+    async fn refresh(&self, state: &TokenState) -> Result<OAuthToken, RefreshError> {
+        let no_application = || RefreshError::NoApplication { host: self.host.name().to_owned() };
+        let row = self.row().await.map_err(|_| no_application())?;
+        let Some((application_id, secret)) = row.application() else {
+            return Err(no_application());
+        };
+        let refresh_token = state.refresh_token.as_deref().filter(|t| !t.is_empty());
+        let Some(refresh_token) = refresh_token else {
+            return Err(RefreshError::NoRefreshToken);
+        };
+        row.ask(application_id, secret, refresh_token).await
+    }
+
+    async fn store(&self, token: &OAuthToken, expires_at: Option<i64>) -> Result<(), TokenError> {
+        let row = self.row().await?;
+        let state = row.state();
+        let refresh_token =
+            token.refresh_token.as_deref().or(state.refresh_token.as_deref()).unwrap_or("");
+        let expires_at = expires_at.and_then(|at| at.try_into().ok());
+        row.store(self.db, token, refresh_token, expires_at)
+            .await
+            .map_err(|_| TokenError::Store { provider: self.host.name() })?;
+        unmark_broken(self.db, row.git_provider_id())
+            .await
+            .map_err(|_| TokenError::Store { provider: self.host.name() })
+    }
+
+    async fn mark_broken(&self, reason: &str) -> Result<bool, TokenError> {
+        let not_stored = TokenError::Store { provider: self.host.name() };
+        let row = self.row().await?;
+        let db = self.db;
+        let id = row.git_provider_id();
+        let was_broken = git_provider::Entity::find_by_id(id.to_owned())
+            .one(db)
+            .await
+            .map_err(|_| not_stored.clone())?
+            .is_some_and(|provider| provider.broken_reason.is_some());
+        git_provider::Entity::update_many()
+            .set(git_provider::ActiveModel {
+                broken_reason: Set(Some(reason.to_owned())),
+                broken_at: Set(Some(chrono::Utc::now().to_rfc3339())),
+                ..Default::default()
+            })
+            .filter(git_provider::Column::GitProviderId.eq(id))
+            .exec(db)
+            .await
+            .map_err(|_| not_stored)?;
+        Ok(was_broken)
+    }
+}
+
+/// Take the broken mark off a provider.
+async fn unmark_broken(
+    db: &DatabaseConnection,
+    git_provider_id: &str,
+) -> Result<(), sea_orm::DbErr> {
+    git_provider::Entity::update_many()
+        .set(git_provider::ActiveModel {
+            broken_reason: Set(None),
+            broken_at: Set(None),
+            ..Default::default()
+        })
+        .filter(git_provider::Column::GitProviderId.eq(git_provider_id))
+        .exec(db)
+        .await
+        .map(|_| ())
+}
+
+/// What went wrong exchanging a code or storing what it was exchanged for.
+#[derive(Debug, thiserror::Error)]
+pub enum ExchangeError {
+    /// The host refused the code, could not be reached, or answered anything
+    /// but a token.
+    #[error("{0}")]
+    Refused(#[from] RefreshError),
+    /// The account could not be read, or the tokens could not be stored.
+    #[error(transparent)]
+    Token(#[from] TokenError),
+}
+
+/// The message that says a provider is broken.
+#[must_use]
+fn broken_message(name: &str, host: TokenHost, reason: &str) -> NotificationMessage {
+    NotificationMessage::new(
+        "Build Error",
+        format!(
+            "Git provider \"{name}\" is broken: {reason}. Nothing is read from {} through it \
+             until it is authorized with {} again.",
+            host.name(),
+            host.name()
+        ),
+    )
+    .severity(Severity::Error)
+    .field("event", NotificationEvent::AppBuildError.as_str().to_owned())
+    .field("provider", name.to_owned())
+}
+
+/// The name of the provider an account belongs to, or the account's id when
+/// neither can be read.
+async fn provider_name(db: &DatabaseConnection, host: TokenHost, account_id: &str) -> String {
+    let Some(row) = Row::find(db, host, account_id).await.ok().flatten() else {
+        return account_id.to_owned();
+    };
+    let id = row.git_provider_id().to_owned();
+    git_provider::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map_or_else(|| account_id.to_owned(), |provider| provider.name)
+}
+
+/// Read a token through [`usable_token`], and tell the members when the
+/// failure that comes back is the one that marked the provider broken.
+async fn use_token(
+    db: &DatabaseConnection,
+    host: TokenHost,
+    account_id: &str,
+    force: bool,
+) -> Result<String, TokenError> {
+    let account = StoredAccount { db, host, account_id: account_id.to_owned() };
+    let result = usable_token(&account, force).await;
+    if let Err(TokenError::Refresh { newly_broken: true, source, provider }) = &result {
+        warn!(host = provider, account = account_id, reason = %source, "git provider marked broken");
+        let name = provider_name(db, host, account_id).await;
+        crate::notify_event(
+            db,
+            NotificationEvent::AppBuildError,
+            broken_message(&name, host, &source.to_string()),
+        )
+        .await;
+    }
+    result
+}
+
+/// The access token to use for the account `account_id`, a row of `gitlab`
+/// or of `gitea` according to `host`.
+///
+/// A token that is not expired, nor close to be, is the one stored. Otherwise
+/// the host is asked for a new one first, one refresh at a time for the
+/// account however many uses ask at once, and the new tokens are stored. When
+/// the host gives none the provider is marked broken and the members are told
+/// once.
+///
+/// # Errors
+///
+/// [`TokenError::NotConfigured`] when the account holds no token at all,
+/// [`TokenError::Refresh`] when the token expired and was not renewed, and
+/// [`TokenError::Store`] when the account could not be read or written.
+#[instrument(skip_all, fields(host = host.name()))]
+pub async fn access_token(
+    db: &DatabaseConnection,
+    host: TokenHost,
+    account_id: &str,
+) -> Result<String, TokenError> {
+    use_token(db, host, account_id, false).await
+}
+
+/// Ask the host for new tokens for the account `account_id` now: the
+/// refresh asked for by hand.
+///
+/// The tokens are renewed whatever the expiry of the one stored. The refresh
+/// waits for one already on its way, and marks the provider broken and tells
+/// the members when the host gives none.
+///
+/// # Errors
+///
+/// The same as [`access_token`].
+#[instrument(skip_all, fields(host = host.name()))]
+pub async fn refresh_now(
+    db: &DatabaseConnection,
+    host: TokenHost,
+    account_id: &str,
+) -> Result<(), TokenError> {
+    use_token(db, host, account_id, true).await.map(|_| ())
+}
+
+/// Exchange `code`, the code a host gave a member, for the tokens of the
+/// account `account_id` and store them.
+///
+/// # Errors
+///
+/// [`ExchangeError::Refused`] when the host refused the code, and
+/// [`ExchangeError::Token`] when the account has no OAuth application, could
+/// not be read, or the tokens could not be stored.
+#[instrument(skip_all, fields(host = host.name()))]
+pub async fn exchange_code(
+    db: &DatabaseConnection,
+    host: TokenHost,
+    account_id: &str,
+    code: &str,
+    redirect_uri: &str,
+) -> Result<(), ExchangeError> {
+    let not_stored = || TokenError::Store { provider: host.name() };
+    let row = Row::find(db, host, account_id)
+        .await?
+        .ok_or_else(|| TokenError::NotConfigured { provider: host.name() })?;
+    let Some((application_id, secret)) = row.application() else {
+        return Err(TokenError::NotConfigured { provider: host.name() }.into());
+    };
+    let base = row.token_url_base().to_owned();
+    let token = match host {
+        TokenHost::Gitlab => {
+            oxploy_providers::GitLabClient::exchange_code(
+                &base,
+                application_id,
+                secret,
+                code,
+                redirect_uri,
+            )
+            .await
+        }
+        TokenHost::Gitea => {
+            oxploy_providers::GiteaClient::exchange_code(
+                &base,
+                application_id,
+                secret,
+                code,
+                redirect_uri,
+            )
+            .await
+        }
+    }?;
+    let expires_at = token
+        .expires_in
+        .map(|secs| oxploy_providers::token_refresh::now_secs().saturating_add(secs));
+    let state = row.state();
+    let refresh_token =
+        token.refresh_token.as_deref().or(state.refresh_token.as_deref()).unwrap_or("");
+    row.store(db, &token, refresh_token, expires_at.and_then(|at| at.try_into().ok()))
+        .await
+        .map_err(|_| not_stored())?;
+    unmark_broken(db, row.git_provider_id()).await.map_err(|_| not_stored())?;
+    Ok(())
+}
+
+/// The account whose stored refresh token is `refresh_token`, when there is
+/// one: the account a refresh asked for by hand is for.
+///
+/// # Errors
+///
+/// [`TokenError::Store`] when the accounts could not be read.
+#[instrument(skip_all, fields(host = host.name()))]
+pub async fn account_of_refresh_token(
+    db: &DatabaseConnection,
+    host: TokenHost,
+    refresh_token: &str,
+) -> Result<Option<String>, TokenError> {
+    let not_stored = TokenError::Store { provider: host.name() };
+    let found = match host {
+        TokenHost::Gitlab => gitlab::Entity::find()
+            .filter(gitlab::Column::RefreshToken.eq(refresh_token))
+            .one(db)
+            .await
+            .map_err(|_| not_stored)?
+            .map(|row| row.gitlab_id),
+        TokenHost::Gitea => gitea::Entity::find()
+            .filter(gitea::Column::RefreshToken.eq(refresh_token))
+            .one(db)
+            .await
+            .map_err(|_| not_stored)?
+            .map(|row| row.gitea_id),
+    };
+    Ok(found)
+}
+
+/// The accounts of a host that have an OAuth application: an application id
+/// and a secret stored. A code can be exchanged with these and no others.
+///
+/// # Errors
+///
+/// [`TokenError::Store`] when the accounts could not be read.
+#[instrument(skip_all, fields(host = host.name()))]
+pub async fn oauth_accounts(
+    db: &DatabaseConnection,
+    host: TokenHost,
+) -> Result<Vec<String>, TokenError> {
+    let not_stored = TokenError::Store { provider: host.name() };
+    let whole = |id: &Option<String>, secret: &Option<String>| {
+        id.as_deref()
+            .zip(secret.as_deref())
+            .is_some_and(|(id, secret)| !id.is_empty() && !secret.is_empty())
+    };
+    let ids = match host {
+        TokenHost::Gitlab => gitlab::Entity::find()
+            .all(db)
+            .await
+            .map_err(|_| not_stored)?
+            .into_iter()
+            .filter(|row| whole(&row.application_id, &row.secret))
+            .map(|row| row.gitlab_id)
+            .collect(),
+        TokenHost::Gitea => gitea::Entity::find()
+            .all(db)
+            .await
+            .map_err(|_| not_stored)?
+            .into_iter()
+            .filter(|row| whole(&row.client_id, &row.client_secret))
+            .map(|row| row.gitea_id)
+            .collect(),
+    };
+    Ok(ids)
+}

@@ -20,6 +20,9 @@ sha2 = "0.10"
 # v10 (not the workspace "9") because octocrab 0.50's app-auth API takes a
 # jsonwebtoken 10.x EncodingKey (notifications-git task 5).
 jsonwebtoken = "10"
+# The lock that lets one refresh at a time through for an account
+# (src/token_refresh.rs, P10.S03).
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 wiremock = { workspace = true }

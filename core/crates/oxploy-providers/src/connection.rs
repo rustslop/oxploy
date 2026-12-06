@@ -124,7 +124,7 @@ fn unreachable(error: &reqwest::Error) -> ConnectionFailure {
 ///
 /// Only the kind of failure and the host are kept: the error's own text can
 /// hold the whole request, and the request carries the credential.
-fn transport_words(error: &reqwest::Error) -> String {
+pub(crate) fn transport_words(error: &reqwest::Error) -> String {
     let what = if error.is_timeout() {
         "timed out"
     } else if error.is_connect() {

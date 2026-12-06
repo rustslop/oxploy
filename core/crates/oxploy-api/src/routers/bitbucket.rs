@@ -272,6 +272,32 @@ pub async fn list_branches(
     }
 }
 
+/// Read a file of a Bitbucket repository (GIT-020).
+///
+/// `GET /bitbucket/{id}/file?repo=workspace/repo&path=docker-compose.yml&branch=main`:
+/// the file is read through the provider's Bitbucket account, at `branch` or
+/// else at the main branch of the repository. A file that is not there is
+/// `404`; the caller may ask only for a provider they may use, as for
+/// [`list_branches`].
+#[instrument(skip_all)]
+pub async fn read_file(
+    auth: AuthUser,
+    Path(provider_id): Path<String>,
+    Query(params): Query<super::repository_file::ReadFileParams>,
+    State(state): State<AppState>,
+) -> Result<Json<super::repository_file::RepositoryFileResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let provider = super::repository_file::provider_of(
+        &state,
+        &auth,
+        &provider_id,
+        oxploy_infra::db::entities::enums::GitProviderType::Bitbucket,
+        "Bitbucket",
+    )
+    .await?;
+    super::repository_file::read(&state, &provider, &params).await.map(Json)
+}
+
 /// Not built: Bitbucket Cloud accounts here authenticate with an API token or
 /// an app password, and no OAuth code is exchanged (P10.S03, GIT-012).
 #[instrument(skip_all)]
@@ -369,14 +395,34 @@ pub(crate) async fn test_connection(
 /// `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true` explicitly opts back into
 /// warn-and-accept (a warning is logged whenever the opt-in is active).
 /// `[skip ci]` commit messages and watch-path gating are honored.
+///
+/// The delivery is recorded with what this answered
+/// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
 pub async fn bitbucket_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let incoming = super::webhook_delivery::Incoming::read(
+        super::manual_webhook::ManualWebhookHost::Bitbucket,
+        &headers,
+        &body,
+    );
+    let answer = bitbucket_webhook_received(&state, &headers, &body).await;
+    super::webhook_delivery::record(&state, incoming, &answer).await;
+    answer
+}
+
+/// Carry a Bitbucket webhook out, as [`bitbucket_webhook`] does without
+/// recording.
+async fn bitbucket_webhook_received(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Json<serde_json::Value>, ApiError> {
     let event = match oxploy_providers::bitbucket::BitbucketClient::parse_webhook_payload(
-        &headers, &body, None,
+        headers, body, None,
     ) {
         Ok(event) => event,
         Err(e) => {
@@ -440,10 +486,10 @@ pub async fn bitbucket_webhook(
     // A push signed with the manual secret of an application that names no
     // connected account deploys that application (GIT-014).
     let delivered = super::manual_webhook::deliver(
-        &state,
+        state,
         super::manual_webhook::ManualWebhookHost::Bitbucket,
-        &headers,
-        &body,
+        headers,
+        body,
         super::manual_webhook::Push {
             owner: Some(payload_owner),
             repository: payload_repo,
@@ -462,7 +508,7 @@ pub async fn bitbucket_webhook(
     }
 
     let triggered = super::git_provider::spawn_matching_deploys(
-        &state,
+        state,
         "Bitbucket",
         payload_owner,
         payload_repo,

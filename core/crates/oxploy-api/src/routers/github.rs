@@ -123,11 +123,30 @@ pub struct GithubWebhookRequest {
 ///   branch for applications with previews enabled, those with a `git` source
 ///   on github.com among them (PRV-026); a closed pull request takes its
 ///   previews with it
+///
+/// The delivery is recorded with what this answered
+/// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
 pub async fn github_webhook(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let incoming = super::webhook_delivery::Incoming::read(
+        super::manual_webhook::ManualWebhookHost::Github,
+        &headers,
+        &body,
+    );
+    let answer = github_webhook_received(&state, &headers, &body).await;
+    super::webhook_delivery::record(&state, incoming, &answer).await;
+    answer
+}
+
+/// Carry a GitHub webhook out, as [`github_webhook`] does without recording.
+async fn github_webhook_received(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    body: &[u8],
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // 1. Parse the event + payload.
     let header_event =
@@ -135,7 +154,7 @@ pub async fn github_webhook(
     let signature = headers.get("x-hub-signature-256").and_then(|v| v.to_str().ok());
 
     let parsed: Option<GithubWebhookRequest> =
-        serde_json::from_slice::<GithubWebhookRequest>(&body).ok();
+        serde_json::from_slice::<GithubWebhookRequest>(body).ok();
     let (event, payload) = if let Some(req) = parsed {
         let event = header_event.unwrap_or(req.event);
         (event, req.payload)
@@ -146,7 +165,7 @@ pub async fn github_webhook(
                     .to_owned(),
             ));
         };
-        let payload: serde_json::Value = serde_json::from_slice(&body)
+        let payload: serde_json::Value = serde_json::from_slice(body)
             .map_err(|e| ApiError::BadRequest(format!("invalid webhook payload: {e}")))?;
         (event, payload)
     };
@@ -157,7 +176,7 @@ pub async fn github_webhook(
     // Fail-closed stopgap (decider round 6): with no secret configured the
     // endpoint is disabled (503) unless OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true
     // explicitly opts back into the legacy warn-and-accept behavior.
-    let secrets = load_github_webhook_secrets(&state).await?;
+    let secrets = load_github_webhook_secrets(state).await?;
     let app_signed = if secrets.is_empty() {
         false
     } else if body.is_empty() {
@@ -165,13 +184,13 @@ pub async fn github_webhook(
         // configured cannot be verified.
         return Err(ApiError::BadRequest("empty webhook body".to_owned()));
     } else {
-        secrets.iter().any(|secret| verify_github_signature(signature, secret, &body).is_ok())
+        secrets.iter().any(|secret| verify_github_signature(signature, secret, body).is_ok())
     };
 
     if !app_signed {
-        // A push that no secret of a GitHub App signed may be signed with
-        // the manual secret of an application with no connected account,
-        // which deploys that application alone (GIT-014).
+        // A push that no secret of a GitHub App signed may be signed with the
+        // manual secret of an application with no connected account, which
+        // deploys that application alone (GIT-014).
         let push = manual_push_of(&payload);
         if event == "push"
             && let Some(push) = push
@@ -185,10 +204,10 @@ pub async fn github_webhook(
                 &payload,
             );
             let delivered = super::manual_webhook::deliver(
-                &state,
+                state,
                 super::manual_webhook::ManualWebhookHost::Github,
-                &headers,
-                &body,
+                headers,
+                body,
                 super::manual_webhook::Push {
                     owner: Some(push.0),
                     repository: push.1,
@@ -259,7 +278,7 @@ pub async fn github_webhook(
     // (upstream [refreshToken].ts registry_package handling).
     if event == "registry_package" {
         let triggered = super::git_provider::spawn_matching_deploys_any_branch(
-            &state,
+            state,
             "GitHub registry_package",
             payload_owner,
             payload_repo,
@@ -303,7 +322,7 @@ pub async fn github_webhook(
         // A closed pull request takes its previews with it (P05.S06, PRV-004).
         if action == "closed" || action == "close" {
             let outcome = super::preview_deployment::close_pull_request_previews(
-                &state,
+                state,
                 payload_owner,
                 payload_repo,
                 pr_number,
@@ -332,7 +351,7 @@ pub async fn github_webhook(
         let head_sha = pr.get("head").and_then(|h| h.get("sha")).and_then(|v| v.as_str());
 
         let spawn = super::git_provider::spawn_matching_previews(
-            &state,
+            state,
             "github",
             payload_owner,
             payload_repo,
@@ -352,6 +371,7 @@ pub async fn github_webhook(
         // the GitHub account whose App installation may act on the repository
         // (PRV-025); it never blocks the answer.
         if !spawn.comments.is_empty() {
+            let state = state.clone();
             let owner = payload_owner.to_owned();
             let repo = payload_repo.to_owned();
             let comments = spawn.comments.clone();
@@ -391,7 +411,7 @@ pub async fn github_webhook(
     );
 
     let triggered = super::git_provider::spawn_matching_deploys(
-        &state,
+        state,
         "GitHub",
         payload_owner,
         payload_repo,
@@ -1171,6 +1191,32 @@ pub async fn list_branches(
         "provider_id": provider_id,
         "repo": params.repo,
     })))
+}
+
+/// Read a file of a GitHub repository (GIT-020).
+///
+/// `GET /github/{id}/file?repo=owner/repo&path=docker-compose.yml&branch=main`:
+/// the file is read through the provider's GitHub App installation, at
+/// `branch` or else at the default branch of the repository. A file that is
+/// not there is `404`; the caller may ask only for a provider they may use,
+/// as for [`list_branches`].
+#[instrument(skip_all)]
+pub async fn read_file(
+    auth: AuthUser,
+    Path(provider_id): Path<String>,
+    Query(params): Query<super::repository_file::ReadFileParams>,
+    State(state): State<AppState>,
+) -> Result<Json<super::repository_file::RepositoryFileResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let provider = super::repository_file::provider_of(
+        &state,
+        &auth,
+        &provider_id,
+        oxploy_infra::db::entities::enums::GitProviderType::Github,
+        "GitHub",
+    )
+    .await?;
+    super::repository_file::read(&state, &provider, &params).await.map(Json)
 }
 
 /// Test a GitHub provider (GIT-005).

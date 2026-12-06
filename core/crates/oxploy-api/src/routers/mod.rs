@@ -61,6 +61,7 @@ pub mod proxy_sync;
 pub mod redirects;
 pub mod registry;
 pub mod repository_detect;
+pub mod repository_file;
 pub mod rollbacks;
 pub mod schedule;
 pub mod security;
@@ -75,6 +76,7 @@ pub mod transfer;
 pub mod user;
 pub mod vault_provider;
 pub mod volume_backups;
+pub mod webhook_delivery;
 
 pub mod license;
 pub mod manual_webhook;
@@ -982,10 +984,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/git-providers/{id}/test", post(git_provider::test_git_provider))
         .route("/git-providers/{id}/toggle-share", post(git_provider::toggle_share))
+        // The webhook delivery history (P10.S05, GIT-019)
+        .route("/webhook-deliveries", get(webhook_delivery::list_webhook_deliveries))
         // GitHub
         .route("/github/installations", get(github::list_github_installations))
         .route("/github/repositories", get(github::list_repositories))
         .route("/github/{id}/branches", get(github::list_branches))
+        // A file of a repository, for a form to find what it holds (GIT-020)
+        .route("/github/{id}/file", get(github::read_file))
         // GitHub App manifest flow (P10.S02)
         .route("/github/{id}/manifest", post(github_manifest::start_manifest))
         .route("/github/{id}/manifest/install", get(github_manifest::install_url))
@@ -998,16 +1004,19 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // GitLab
         .route("/gitlab/repositories", get(gitlab::list_repositories))
         .route("/gitlab/{id}/branches", get(gitlab::list_branches))
+        .route("/gitlab/{id}/file", get(gitlab::read_file))
         .route("/gitlab/access-token", post(gitlab::get_access_token))
         .route("/gitlab/refresh-token", post(gitlab::refresh_token))
         // Bitbucket
         .route("/bitbucket/repositories", get(bitbucket::list_repositories))
         .route("/bitbucket/{id}/branches", get(bitbucket::list_branches))
+        .route("/bitbucket/{id}/file", get(bitbucket::read_file))
         .route("/bitbucket/access-token", post(bitbucket::get_access_token))
         .route("/bitbucket/refresh-token", post(bitbucket::refresh_token))
         // Gitea
         .route("/gitea/repositories", get(gitea::list_repositories))
         .route("/gitea/{id}/branches", get(gitea::list_branches))
+        .route("/gitea/{id}/file", get(gitea::read_file))
         .route("/gitea/access-token", post(gitea::get_access_token))
         .route("/gitea/refresh-token", post(gitea::refresh_token))
         // Destinations

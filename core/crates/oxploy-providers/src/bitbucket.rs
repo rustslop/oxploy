@@ -7,6 +7,8 @@ use tracing::instrument;
 
 use crate::connection::ConnectionFailure;
 use crate::error::{ProviderError, reqwest_to_provider_error};
+use crate::file::RepositoryFile;
+use crate::token_refresh::percent_encode;
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
 use std::fmt::Write as _;
 
@@ -359,6 +361,54 @@ impl BitbucketClient {
                 .unwrap_or_default()
                 .to_owned(),
         })
+    }
+
+    /// Read a file of a repository at `reference`, a branch, a tag or a
+    /// commit (GIT-020): `GET /repositories/{repo_slug}/src/{commit}/{path}`.
+    ///
+    /// Bitbucket answers the content as it is, not encoded. A file that is
+    /// not there is [`ProviderError::NotFound`]. A directory is answered
+    /// with its listing, as Bitbucket does, which is not a file and comes
+    /// back as [`ProviderError::NotText`] or as whatever text it listed.
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError`] when Bitbucket could not be reached or answered
+    /// anything but a file.
+    #[instrument(skip_all)]
+    pub async fn read_file(
+        &self,
+        repo_slug: &str,
+        path: &str,
+        reference: &str,
+    ) -> Result<RepositoryFile, ProviderError> {
+        let url = format!(
+            "{BITBUCKET_API}/repositories/{repo_slug}/src/{}/{}",
+            percent_encode(reference),
+            crate::file::path_of(path)
+        );
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", self.auth_header())
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_status(PROVIDER, status, &body, path));
+        }
+        let too_large =
+            |resource: String| ProviderError::TooLarge { provider: PROVIDER.to_owned(), resource };
+        let most = u64::try_from(crate::file::MAX_FILE_BYTES).unwrap_or(u64::MAX);
+        if resp.content_length().is_some_and(|length| length > most) {
+            return Err(too_large(path.to_owned()));
+        }
+        let bytes = resp.bytes().await.map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+        crate::file::from_text(PROVIDER, path, bytes.to_vec())
     }
 
     /// List deployments.

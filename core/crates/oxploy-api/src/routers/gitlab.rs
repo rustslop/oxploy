@@ -271,6 +271,32 @@ pub async fn list_branches(
     }
 }
 
+/// Read a file of a GitLab project (GIT-020).
+///
+/// `GET /gitlab/{id}/file?repo=group/project&path=docker-compose.yml&branch=main`:
+/// the file is read through the provider's GitLab account, at `branch` or
+/// else at the default branch of the project. A file that is not there is
+/// `404`; the caller may ask only for a provider they may use, as for
+/// [`list_branches`].
+#[instrument(skip_all)]
+pub async fn read_file(
+    auth: AuthUser,
+    Path(provider_id): Path<String>,
+    Query(params): Query<super::repository_file::ReadFileParams>,
+    State(state): State<AppState>,
+) -> Result<Json<super::repository_file::RepositoryFileResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let provider = super::repository_file::provider_of(
+        &state,
+        &auth,
+        &provider_id,
+        oxploy_infra::db::entities::enums::GitProviderType::Gitlab,
+        "GitLab",
+    )
+    .await?;
+    super::repository_file::read(&state, &provider, &params).await.map(Json)
+}
+
 /// Exchange an OAuth authorization code for GitLab access and refresh tokens.
 ///
 /// The code is the one GitLab gave at `redirect_uri`. The request names no
@@ -394,11 +420,30 @@ pub(crate) async fn test_connection(
 /// back into warn-and-accept (a warning is logged whenever the opt-in is
 /// active). The endpoint honors ping events, `[skip ci]` commit messages,
 /// and watch-path gating.
+///
+/// The delivery is recorded with what this answered
+/// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
 pub async fn gitlab_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let incoming = super::webhook_delivery::Incoming::read(
+        super::manual_webhook::ManualWebhookHost::Gitlab,
+        &headers,
+        &body,
+    );
+    let answer = gitlab_webhook_received(&state, &headers, &body).await;
+    super::webhook_delivery::record(&state, incoming, &answer).await;
+    answer
+}
+
+/// Carry a GitLab webhook out, as [`gitlab_webhook`] does without recording.
+async fn gitlab_webhook_received(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let event_header =
         headers.get("x-gitlab-event").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
@@ -411,17 +456,16 @@ pub async fn gitlab_webhook(
         })));
     }
 
-    let event = match oxploy_providers::gitlab::GitLabClient::parse_webhook_payload(
-        &headers, &body, None,
-    ) {
-        Ok(event) => event,
-        Err(e) => {
-            return Err(super::git_provider::unsigned_or(
-                "GitLab",
-                ApiError::BadRequest(format!("Invalid GitLab webhook: {e}")),
-            ));
-        }
-    };
+    let event =
+        match oxploy_providers::gitlab::GitLabClient::parse_webhook_payload(headers, body, None) {
+            Ok(event) => event,
+            Err(e) => {
+                return Err(super::git_provider::unsigned_or(
+                    "GitLab",
+                    ApiError::BadRequest(format!("Invalid GitLab webhook: {e}")),
+                ));
+            }
+        };
 
     tracing::info!(
         kind = ?event.kind,
@@ -477,10 +521,10 @@ pub async fn gitlab_webhook(
     // A push signed with the manual secret of an application that names no
     // connected account deploys that application (GIT-014).
     let delivered = super::manual_webhook::deliver(
-        &state,
+        state,
         super::manual_webhook::ManualWebhookHost::Gitlab,
-        &headers,
-        &body,
+        headers,
+        body,
         super::manual_webhook::Push {
             owner: Some(payload_owner),
             repository: payload_repo,
@@ -499,7 +543,7 @@ pub async fn gitlab_webhook(
     }
 
     let triggered = super::git_provider::spawn_matching_deploys(
-        &state,
+        state,
         "GitLab",
         payload_owner,
         payload_repo,

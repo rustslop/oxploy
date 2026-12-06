@@ -301,11 +301,28 @@ pub(crate) async fn deliver(
 /// with a `git` source whose repository is the one pushed to and whose branch
 /// is the one pushed to, through their manual Soft Serve secret
 /// ([`deliver`]). A push that no secret signs is `401`, and deploys nothing.
+///
+/// The delivery is recorded with what this answered
+/// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
 pub async fn soft_serve_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let incoming =
+        super::webhook_delivery::Incoming::read(ManualWebhookHost::SoftServe, &headers, &body);
+    let answer = soft_serve_webhook_received(&state, &headers, &body).await;
+    super::webhook_delivery::record(&state, incoming, &answer).await;
+    answer
+}
+
+/// Carry a Soft Serve webhook out, as [`soft_serve_webhook`] does without
+/// recording.
+async fn soft_serve_webhook_received(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let event = headers
         .get("x-softserve-event")
@@ -326,7 +343,7 @@ pub async fn soft_serve_webhook(
         })));
     }
 
-    let payload: serde_json::Value = serde_json::from_slice(&body)
+    let payload: serde_json::Value = serde_json::from_slice(body)
         .map_err(|e| ApiError::BadRequest(format!("Invalid Soft Serve webhook: {e}")))?;
     let names = headers
         .iter()
@@ -351,10 +368,10 @@ pub async fn soft_serve_webhook(
     let changed_files = webhook::push_changed_files(webhook::GitProvider::Github, &payload);
 
     match deliver(
-        &state,
+        state,
         ManualWebhookHost::SoftServe,
-        &headers,
-        &body,
+        headers,
+        body,
         Push { owner: None, repository, branch },
         &parsed.commit_message,
         &changed_files,

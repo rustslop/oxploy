@@ -8,6 +8,7 @@ use tracing::instrument;
 
 use crate::connection::{ConnectionFailure, Refusal};
 use crate::error::ProviderError;
+use crate::file::RepositoryFile;
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
 
 /// Pages of branches [`GitHubClient::list_branches`] reads at most.
@@ -381,6 +382,43 @@ impl GitHubClient {
         let sha = b.commit.sha.clone();
 
         Ok(Branch { name: b.name, commit_sha: sha })
+    }
+
+    /// Read a file of a repository at `reference`, a branch, a tag or a
+    /// commit (GIT-020): `GET /repos/{owner}/{repo}/contents/{path}`.
+    ///
+    /// `owner` and `repo` are the two path segments GitHub is asked for. A
+    /// file that is not there, or a path that is a directory, is
+    /// [`ProviderError::NotFound`]; a file GitHub gives no content of,
+    /// which is one over 1 MiB, is [`ProviderError::TooLarge`].
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError`] when GitHub could not be reached or answered
+    /// anything but a file.
+    #[instrument(skip_all)]
+    pub async fn read_file(
+        &self,
+        owner: &str,
+        repo: &str,
+        path: &str,
+        reference: &str,
+    ) -> Result<RepositoryFile, ProviderError> {
+        let url = format!(
+            "/repos/{owner}/{repo}/contents/{}?ref={}",
+            crate::file::path_of(path),
+            crate::token_refresh::percent_encode(reference)
+        );
+        match self.inner.get::<serde_json::Value, _, ()>(&url, None::<&()>).await {
+            Ok(answer) => crate::file::from_base64("github", path, &answer),
+            Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
+                Err(ProviderError::NotFound {
+                    provider: "github".to_owned(),
+                    resource: path.to_owned(),
+                })
+            }
+            Err(e) => Err(map_octo_err("github", &e)),
+        }
     }
 
     /// List deployments of a repository.

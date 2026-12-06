@@ -69,6 +69,24 @@ pub enum ProviderError {
         /// Reason for the verification failure.
         reason: String,
     },
+
+    /// What was asked for is there, but is too large to be read back.
+    #[error("too large to read from {provider}: {resource}")]
+    TooLarge {
+        /// The provider queried.
+        provider: String,
+        /// The file that is too large, and why nothing of it came back.
+        resource: String,
+    },
+
+    /// What was asked for is there, but is not a text file.
+    #[error("not a text file in {provider}: {resource}")]
+    NotText {
+        /// The provider queried.
+        provider: String,
+        /// The file that is not text.
+        resource: String,
+    },
 }
 
 /// Helper to wrap a reqwest error into a [`ProviderError`].

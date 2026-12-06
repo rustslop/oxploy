@@ -239,6 +239,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         volume_backup::Entity,
         volume_backup_hold::Entity,
         web_server_settings::Entity,
+        webhook_delivery::Entity,
     );
 
     let live = live_columns(db).await;

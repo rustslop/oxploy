@@ -3426,11 +3426,26 @@ fn parse_env_string(env_str: &str) -> Vec<(String, String)> {
     oxploy_domain::env::parse_stored_env(env_str)
 }
 
+/// The branch the clone of a `git` application reads (GIT-043): the one its
+/// `custom_git_branch` holds where that is not empty, and else the shared
+/// `branch`, each as it is stored.
+///
+/// [`apply_custom_git`] hands these two to a deploy that is no preview, in
+/// that order, and the API answers the same as the `branch` of an application
+/// and of a compose of a `git` source, so that the answer names the branch the
+/// clone checks out.
+#[must_use]
+pub fn git_clone_branch(custom_git_branch: Option<&str>, branch: Option<&str>) -> Option<String> {
+    custom_git_branch.filter(|custom| !custom.is_empty()).or(branch).map(str::to_owned)
+}
+
 /// Copy the `custom_git_*` settings onto a job for a `git` source.
 ///
 /// The repository and the build path are the application's for every deploy.
 /// The configured branch is for the application's own deploys alone: a
-/// preview builds the branch of its pull request (PRV-020).
+/// preview builds the branch of its pull request (PRV-020). A deploy that is
+/// no preview reads the branch as [`git_clone_branch`] reads it: the configured
+/// one where it holds something, and else the one the job carries.
 fn apply_custom_git(
     mut job: DeployJob,
     url: Option<&str>,
@@ -3443,10 +3458,8 @@ fn apply_custom_git(
     if let Some(url) = url.filter(|u| !u.is_empty()) {
         job.repository = Some(url.to_owned());
     }
-    if !job.is_preview
-        && let Some(branch) = branch.filter(|b| !b.is_empty())
-    {
-        job.branch = Some(branch.to_owned());
+    if !job.is_preview {
+        job.branch = git_clone_branch(branch, job.branch.as_deref());
     }
     if let Some(path) = build_path.filter(|p| !p.is_empty()) {
         job.build_path = Some(path.to_owned());

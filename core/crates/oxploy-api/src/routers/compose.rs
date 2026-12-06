@@ -56,15 +56,32 @@ impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
     }
 }
 
+/// The `branch` the response of a compose names (GIT-043): for a `git` source
+/// the one its clone reads, which its `custom_git_branch` holds where that is
+/// not empty and else the shared `branch`
+/// ([`oxploy_jobs::deploy::git_clone_branch`]), and for any other source the
+/// shared `branch` as it is stored.
+fn compose_branch(m: &oxploy_infra::db::entities::compose::Model) -> Option<String> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+    if m.source_type == SourceTypeCompose::Git {
+        oxploy_jobs::deploy::git_clone_branch(m.custom_git_branch.as_deref(), m.branch.as_deref())
+    } else {
+        m.branch.clone()
+    }
+}
+
 impl ComposeResponse {
     /// The response of `m` with `repo_url` on the host its clone goes to, as
-    /// `hosts` knows the accounts (GIT-033, GIT-038).
+    /// `hosts` knows the accounts (GIT-033, GIT-038), and with the `branch`
+    /// its clone reads for a `git` source ([`compose_branch`], GIT-043).
     fn linked_on(
         m: oxploy_infra::db::entities::compose::Model,
         hosts: &super::github::SourceHosts,
     ) -> Self {
         let compose_files = m.extra_compose_files();
         let repo_url = super::github::compose_repo_url(&m, hosts);
+        let branch = compose_branch(&m);
         Self {
             id: m.compose_id,
             name: m.name,
@@ -76,7 +93,7 @@ impl ComposeResponse {
             compose_source_type: format!("{:?}", m.source_type).to_lowercase(),
             compose_status: format!("{:?}", m.compose_status).to_lowercase(),
             repo_url,
-            branch: m.branch,
+            branch,
             compose_content: Some(m.compose_file),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,

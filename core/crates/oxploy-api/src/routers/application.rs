@@ -210,21 +210,32 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
     }
 }
 
-/// The branch the clone of `app` reads (GIT-039): the one of the column of
-/// its host where a `gitlab`, `gitea` or `bitbucket` source holds one, and
-/// else the shared `branch`. The columns of the host are read as
+/// The branch the clone of `app` reads (GIT-039, GIT-043).
+///
+/// A `git` source reads the one its `custom_git_branch` holds where that is
+/// not empty, and else the shared `branch`
+/// ([`oxploy_jobs::deploy::git_clone_branch`]), as the deploy of the
+/// application reads them. A `gitlab`, `gitea` or `bitbucket` source reads the
+/// one of the column of its host where it holds one, and else the shared
+/// `branch`. The columns of the host are read as
 /// [`oxploy_jobs::job::HostColumns::of`] reads them for the clone, which takes
 /// them before the shared four (GIT-030).
 pub(crate) fn application_branch(
     app: &oxploy_infra::db::entities::application::Model,
 ) -> Option<String> {
+    if app.source_type == SourceType::Git {
+        return oxploy_jobs::deploy::git_clone_branch(
+            app.custom_git_branch.as_deref(),
+            app.branch.as_deref(),
+        );
+    }
     oxploy_jobs::job::HostColumns::of(app).branch.or_else(|| app.branch.clone())
 }
 
 impl ApplicationResponse {
     /// The response of `app` with `repo_url` on the host its clone goes to,
     /// as `hosts` knows the accounts (GIT-033, GIT-038), and with the `branch`
-    /// its clone reads ([`application_branch`], GIT-039).
+    /// its clone reads ([`application_branch`], GIT-039, GIT-043).
     pub(crate) fn linked_on(
         m: oxploy_infra::db::entities::application::Model,
         hosts: &super::github::SourceHosts,

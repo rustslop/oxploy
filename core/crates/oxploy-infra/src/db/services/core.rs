@@ -370,6 +370,8 @@ pub async fn create_application(
         preview_limit: Set(None),
         is_preview_deployments_active: Set(None),
         preview_require_collaborator_permissions: Set(None),
+        preview_url_template: Set(None),
+        is_pr_deployments_public_enabled: Set(None),
         rollback_active: Set(None),
         build_args: Set(None),
         build_secrets: Set(None),

@@ -465,6 +465,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/applications/{id}/preview-deploy/{preview_id}",
             delete(preview_deployment::destroy_preview_deploy),
         )
+        .route(
+            "/applications/{id}/preview-deploy/{preview_id}/redeploy",
+            post(preview_deployment::redeploy_preview_deploy),
+        )
         .route("/applications/{id}/patches", get(patch::list_application_patches))
         .route("/applications/{id}/patches/ensure-repo", post(patch::ensure_application_repo))
         .route(

@@ -26,7 +26,8 @@ use tracing::{info, instrument, warn};
 
 use crate::proxy_routes::{
     application_routes, default_wildcard_for_server, forward_auth_routes, panel_serving,
-    preview_routes, proxy_of, proxy_type_for_server, reload, write_panel_routes, write_route_files,
+    preview_routes_of, proxy_of, proxy_type_for_server, reload, write_panel_routes,
+    write_route_files,
 };
 use crate::queue::{Actor, NewJob, QueueError};
 use crate::{JobError, JobResult};
@@ -271,12 +272,15 @@ async fn reconcile(
             Some(own) => own.to_owned(),
             None => default_wildcard_for_server(db, server_id).await,
         };
-        let routes = preview_routes(
+        let routes = preview_routes_of(
+            db,
+            app,
             &preview.app_name,
-            &swarm_service_name(&preview.app_name),
+            preview.pull_request_number.parse().ok(),
             Some(preview_port(db, app).await),
             &wildcard,
-        );
+        )
+        .await;
         let outcome = write_route_files(ctx, proxy.as_ref(), &routes, &job.data_dir)
             .await
             .map_err(|e| e.to_string());

@@ -305,9 +305,10 @@ pub async fn deploy_forward_auth(
         });
     }
     // Caddy serves an uploaded certificate only to a site that names it
-    // (PRX-023), and loads no `custom` site that names none, over plain HTTP
-    // too (PRX-027).
-    if certificate_type == CertificateType::Custom
+    // (PRX-023), so over HTTPS a `custom` auth domain has to name one, as a
+    // domain's does; over plain HTTP none is served (PRX-030).
+    if body.https
+        && certificate_type == CertificateType::Custom
         && proxy_type == ProxyType::Caddy
         && certificate_id.is_none()
     {

@@ -1776,9 +1776,11 @@ async fn set_resource_status(
 /// columns of a `github`, `gitlab`, `bitbucket` or `gitea` source, and the
 /// columns of the host of the last three ([`HostColumns`]), which its clone
 /// reads before them (GIT-030). Of a `git` source it carries the shared
-/// `repository` and `branch`, over which the deploy puts its `custom_git_url`
-/// and `custom_git_branch` where those hold something (`apply_custom_git`), so
-/// that its clone falls back on the shared two where they are empty (GIT-049).
+/// `repository`, `branch` and `build_path`, over which the deploy puts its
+/// `custom_git_url`, `custom_git_branch` and `custom_git_build_path` where
+/// those hold something (`apply_custom_git`), so that its clone falls back on
+/// the shared two where they are empty (GIT-049) and it builds from the shared
+/// path where the custom one is empty (GIT-058).
 ///
 /// # Errors
 ///
@@ -1805,11 +1807,12 @@ pub(crate) async fn build_application_deploy_job(
         SourceType::Dockerfile => "dockerfile",
     };
     let (repository, owner, branch, build_path) = match app.source_type {
-        // The shared `repository` and `branch`, as the API's job carries them:
-        // the deploy puts the `custom_git_url` and the `custom_git_branch` over
-        // them where those hold something (GIT-049).
+        // The shared `repository`, `branch` and `build_path`, as the API's job
+        // carries them: the deploy puts the `custom_git_url`, the
+        // `custom_git_branch` and the `custom_git_build_path` over them where
+        // those hold something (GIT-049, GIT-058).
         SourceType::Git => {
-            (app.repository.clone(), None, app.branch.clone(), app.custom_git_build_path.clone())
+            (app.repository.clone(), None, app.branch.clone(), app.build_path.clone())
         }
         SourceType::Docker => (None, None, None, None),
         SourceType::Drop => (None, None, None, app.drop_build_path.clone()),

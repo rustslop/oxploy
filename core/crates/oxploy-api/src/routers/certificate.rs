@@ -106,8 +106,9 @@ pub async fn delete_certificate(
     let cert = oxploy_infra::db::services::infra::find_certificate_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("certificate {id} not found")))?;
-    // A domain that names the certificate is served with its files (PRX-023):
-    // gone, they would leave the proxy pointing at nothing.
+    // A domain that names the certificate is served with its files (PRX-023),
+    // and so is the auth service of a server that names it (PRX-027): gone,
+    // they would leave the proxy pointing at nothing.
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
     let named_by = oxploy_infra::db::entities::domain::Entity::find()
         .filter(oxploy_infra::db::entities::domain::Column::CertificateId.eq(&id))
@@ -116,11 +117,25 @@ pub async fn delete_certificate(
         .into_iter()
         .map(|domain| domain.host)
         .collect::<Vec<_>>();
-    if !named_by.is_empty() {
+    let auth_of = oxploy_infra::db::entities::forward_auth_settings::Entity::find()
+        .filter(oxploy_infra::db::entities::forward_auth_settings::Column::CertificateId.eq(&id))
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|settings| settings.auth_domain)
+        .collect::<Vec<_>>();
+    if !named_by.is_empty() || !auth_of.is_empty() {
+        let mut namers = Vec::new();
+        if !named_by.is_empty() {
+            namers.push(format!("the domain(s) {}", named_by.join(", ")));
+        }
+        if !auth_of.is_empty() {
+            namers.push(format!("the auth service(s) of {}", auth_of.join(", ")));
+        }
         return Err(ApiError::Conflict(format!(
-            "certificate {} is named by the domain(s) {}: point them at another certificate first",
+            "certificate {} is named by {}: point them at another certificate first",
             cert.name,
-            named_by.join(", ")
+            namers.join(" and ")
         )));
     }
     let res = oxploy_infra::db::services::infra::delete_certificate(&state.db, &id).await?;

@@ -38,6 +38,7 @@ use tracing::{info, instrument, warn};
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::domain::require_certificate_on_server;
 use crate::routers::{proxy_ops, proxy_sync, sso};
 use crate::state::AppState;
 
@@ -61,6 +62,10 @@ pub struct DeployForwardAuthRequest {
     pub https: bool,
     /// `letsencrypt`, `none` or `custom`. `letsencrypt` when left out.
     pub certificate_type: Option<String>,
+    /// The uploaded certificate the auth domain is served with, by the id of
+    /// its row, with certificate type `custom` (PRX-027). Caddy serves an
+    /// uploaded certificate only to a site that names it.
+    pub certificate_id: Option<String>,
     /// Name of an ACME resolver, when the certificate type is `custom`.
     pub custom_cert_resolver: Option<String>,
 }
@@ -91,6 +96,10 @@ pub struct ForwardAuthStatus {
     pub https: bool,
     /// `letsencrypt`, `none` or `custom`.
     pub certificate_type: Option<String>,
+    /// The uploaded certificate the auth domain is served with, by the id of
+    /// its row, when `certificate_type` is `custom` and it names one
+    /// (PRX-027).
+    pub certificate_id: Option<String>,
     /// Name of the ACME resolver of the auth domain's certificate.
     pub custom_cert_resolver: Option<String>,
     /// Slug of the SSO provider that signs users in.
@@ -187,6 +196,7 @@ pub(crate) async fn status_of(
         base_domain: None,
         https: true,
         certificate_type: None,
+        certificate_id: None,
         custom_cert_resolver: None,
         provider_id: None,
         sign_in_url: None,
@@ -202,6 +212,7 @@ pub(crate) async fn status_of(
     status.base_domain = Some(settings.base_domain.clone());
     status.https = settings.https;
     status.certificate_type = Some(certificate_name(settings.certificate_type));
+    status.certificate_id = settings.certificate_id.clone();
     status.custom_cert_resolver = settings.custom_cert_resolver.clone();
     status.provider_id = settings.provider_id.clone();
     status.sign_in_url = Some(format!(
@@ -260,7 +271,8 @@ pub async fn deploy_forward_auth(
     let auth_domain = body.auth_domain.trim().to_owned();
     let base_domain = body.base_domain.trim().trim_start_matches('.').to_owned();
     validate_domains(&auth_domain, &base_domain)?;
-    let certificate_type = match body.certificate_type.as_deref().unwrap_or("letsencrypt") {
+    let wire_type = body.certificate_type.as_deref().unwrap_or("letsencrypt");
+    let certificate_type = match wire_type {
         "letsencrypt" => CertificateType::Letsencrypt,
         "none" => CertificateType::None,
         "custom" => CertificateType::Custom,
@@ -270,6 +282,12 @@ pub async fn deploy_forward_auth(
             )));
         }
     };
+    // The certificate the auth domain names is checked as a domain's is
+    // (PRX-023): it exists, and its files are on this server.
+    let certificate_id = body.certificate_id.and_then(proxy_sync::non_empty);
+    if let Some(id) = certificate_id.as_deref() {
+        require_certificate_on_server(&state.db, server_id.as_deref(), wire_type, id).await?;
+    }
     let custom_cert_resolver = body
         .custom_cert_resolver
         .and_then(|resolver| proxy_sync::non_empty(resolver))
@@ -286,14 +304,18 @@ pub async fn deploy_forward_auth(
             )]),
         });
     }
-    // Caddy serves an uploaded certificate only to a domain that names it,
-    // and the settings of the auth service cannot name one (PRX-027).
-    if certificate_type == CertificateType::Custom && proxy_type == ProxyType::Caddy {
+    // Caddy serves an uploaded certificate only to a site that names it
+    // (PRX-023), and loads no `custom` site that names none, over plain HTTP
+    // too (PRX-027).
+    if certificate_type == CertificateType::Custom
+        && proxy_type == ProxyType::Caddy
+        && certificate_id.is_none()
+    {
         return Err(ApiError::Validation {
             fields: HashMap::from([(
-                "certificate_type".to_owned(),
+                "certificate_id".to_owned(),
                 vec![
-                    "the auth service cannot name an uploaded certificate, and caddy serves one only to a domain that does: use letsencrypt or none".to_owned(),
+                    "caddy serves an uploaded certificate only to a site that names it, and the auth service names none: name one with certificate_id, or use letsencrypt or none".to_owned(),
                 ],
             )]),
         });
@@ -304,8 +326,8 @@ pub async fn deploy_forward_auth(
         path: None,
         strip_path: false,
         internal_path: false,
-        certificate_type: body.certificate_type.as_deref().unwrap_or("letsencrypt"),
-        certificate_id: None,
+        certificate_type: wire_type,
+        certificate_id: certificate_id.as_deref(),
         custom_cert_resolver: custom_cert_resolver.as_deref(),
         custom_entrypoint: false,
         middlewares: 0,
@@ -335,6 +357,7 @@ pub async fn deploy_forward_auth(
             active.base_domain = Set(base_domain.clone());
             active.https = Set(body.https);
             active.certificate_type = Set(certificate_type);
+            active.certificate_id = Set(certificate_id.clone());
             active.custom_cert_resolver = Set(custom_cert_resolver);
             active.provider_id = Set(provider_id);
             active.update(&state.db).await?
@@ -346,6 +369,7 @@ pub async fn deploy_forward_auth(
                 base_domain: Set(base_domain.clone()),
                 https: Set(body.https),
                 certificate_type: Set(certificate_type),
+                certificate_id: Set(certificate_id),
                 custom_cert_resolver: Set(custom_cert_resolver),
                 provider_id: Set(provider_id),
                 server_id: Set(server_id.clone()),

@@ -20,6 +20,11 @@ pub struct Model {
     pub certificate_type: CertificateType,
     #[sea_orm(column_name = "customCertResolver")]
     pub custom_cert_resolver: Option<String>,
+    /// The uploaded certificate the auth domain is served with, by the id of
+    /// its row, when `certificate_type` is `custom` and it names one
+    /// (PRX-027). Caddy serves an uploaded certificate only to a site that
+    /// names it.
+    pub certificate_id: Option<String>,
     #[sea_orm(column_name = "providerId")]
     pub provider_id: Option<String>,
     #[sea_orm(column_name = "serverId")]

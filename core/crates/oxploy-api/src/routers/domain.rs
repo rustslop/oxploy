@@ -308,13 +308,26 @@ fn named_id(id: Option<&str>) -> Option<&str> {
 /// Refuse, with `422`, an uploaded certificate a domain cannot be served
 /// with (PRX-023).
 ///
-/// Said before its row is written: the certificate is served only to a
-/// domain of certificate type `custom`, it has to exist, and its files have
-/// to be on the server of the domain's application, where the proxy reads
-/// them.
+/// Said before its row is written, on the server of the domain's application.
 async fn require_named_certificate(
     db: &sea_orm::DatabaseConnection,
     application_id: Option<&str>,
+    certificate_type: &str,
+    certificate_id: &str,
+) -> Result<(), ApiError> {
+    let server_id = proxy_sync::application_server(db, application_id).await?;
+    require_certificate_on_server(db, server_id.as_deref(), certificate_type, certificate_id).await
+}
+
+/// Refuse, with `422`, an uploaded certificate that cannot be served on a
+/// server (PRX-023).
+///
+/// Said before a row that names it is written: the certificate is served
+/// only to a host of certificate type `custom`, it has to exist, and its
+/// files have to be on that server, where the proxy reads them.
+pub(crate) async fn require_certificate_on_server(
+    db: &sea_orm::DatabaseConnection,
+    server_id: Option<&str>,
     certificate_type: &str,
     certificate_id: &str,
 ) -> Result<(), ApiError> {
@@ -334,16 +347,15 @@ async fn require_named_certificate(
             refused("certificate_id", format!("certificate {certificate_id} not found"))
         })?;
     let local = oxploy_infra::server::is_local_server_id;
-    let domain_server = proxy_sync::application_server(db, application_id).await?;
-    let same_server = match (&domain_server, &certificate.server_id) {
+    let same_server = match (server_id, certificate.server_id.as_deref()) {
         (Some(a), Some(b)) => a == b,
-        _ => local(domain_server.as_deref()) && local(certificate.server_id.as_deref()),
+        (a, b) => local(a) && local(b),
     };
     if !same_server {
         return Err(refused(
             "certificate_id",
             format!(
-                "the files of certificate {} are on another server than the domain's application: upload it for that server",
+                "the files of certificate {} are on another server than the host that names it: upload it for that server",
                 certificate.name
             ),
         ));

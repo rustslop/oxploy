@@ -384,25 +384,22 @@ pub(crate) async fn test_connection(
 /// Handle incoming GitLab webhooks.
 ///
 /// Public endpoint (no session auth — git servers cannot authenticate;
-/// notifications-git task 2). GitLab signs payloads with a shared
-/// `X-Gitlab-Token`, but the oxploy `gitlab` entity has no column to store
-/// that secret yet — so this endpoint FAILS CLOSED (decider round 6
-/// stopgap): it returns 503 unless `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true`
-/// explicitly opts back into warn-and-accept (a warning is logged whenever
-/// the opt-in is active). Full token verification lands with a future
-/// per-provider secret-column migration (defer #13). The endpoint honors
-/// ping events, `[skip ci]` commit messages, and watch-path gating.
+/// notifications-git task 2). A push is authenticated by the manual secret
+/// of the applications it names, those that name no connected GitLab
+/// account: the `X-Gitlab-Token` header must be the secret of an
+/// application (GIT-014, [`super::manual_webhook`]), and a token that is
+/// none of theirs is `401` with no deploy. Where no application it names
+/// keeps one, the endpoint FAILS CLOSED (decider round 6 stopgap): it
+/// returns 503 unless `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true` explicitly opts
+/// back into warn-and-accept (a warning is logged whenever the opt-in is
+/// active). The endpoint honors ping events, `[skip ci]` commit messages,
+/// and watch-path gating.
 #[instrument(skip_all)]
 pub async fn gitlab_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Fail-closed stopgap (decider round 6): no secret column exists yet.
-    if !super::git_provider::webhook_unsigned_allowed() {
-        return Err(super::git_provider::webhook_unsigned_rejected("GitLab"));
-    }
-
     let event_header =
         headers.get("x-gitlab-event").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
 
@@ -414,9 +411,17 @@ pub async fn gitlab_webhook(
         })));
     }
 
-    let event =
-        oxploy_providers::gitlab::GitLabClient::parse_webhook_payload(&headers, &body, None)
-            .map_err(|e| ApiError::BadRequest(format!("Invalid GitLab webhook: {e}")))?;
+    let event = match oxploy_providers::gitlab::GitLabClient::parse_webhook_payload(
+        &headers, &body, None,
+    ) {
+        Ok(event) => event,
+        Err(e) => {
+            return Err(super::git_provider::unsigned_or(
+                "GitLab",
+                ApiError::BadRequest(format!("Invalid GitLab webhook: {e}")),
+            ));
+        }
+    };
 
     tracing::info!(
         kind = ?event.kind,
@@ -468,6 +473,30 @@ pub async fn gitlab_webhook(
         oxploy_providers::webhook::GitProvider::Gitlab,
         &event.raw_body,
     );
+
+    // A push signed with the manual secret of an application that names no
+    // connected account deploys that application (GIT-014).
+    let delivered = super::manual_webhook::deliver(
+        &state,
+        super::manual_webhook::ManualWebhookHost::Gitlab,
+        &headers,
+        &body,
+        super::manual_webhook::Push {
+            owner: Some(payload_owner),
+            repository: payload_repo,
+            branch,
+        },
+        &commit_message,
+        &changed_files,
+    )
+    .await?;
+    if let super::manual_webhook::Delivered::Answer(answer) = delivered {
+        return answer;
+    }
+    // Fail-closed stopgap: no manual secret is set for this repository.
+    if !super::git_provider::webhook_unsigned_allowed() {
+        return Err(super::git_provider::webhook_unsigned_rejected("GitLab"));
+    }
 
     let triggered = super::git_provider::spawn_matching_deploys(
         &state,

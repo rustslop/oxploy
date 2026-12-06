@@ -3860,6 +3860,75 @@ pub(crate) async fn enqueue_application_deploy_titled(
     Ok(EnqueuedDeploy { deployment_id, job_ids })
 }
 
+/// An image reference as its name and its tag: the part after the last colon
+/// is the tag when no slash follows it, and otherwise there is no tag and
+/// the image is `latest`.
+fn split_image_name_and_tag(image: &str) -> (&str, &str) {
+    image
+        .rsplit_once(':')
+        .filter(|(_, tag)| !tag.is_empty() && !tag.contains('/'))
+        .unwrap_or((image, "latest"))
+}
+
+/// An image name as Docker Hub writes it: without `docker.io/` or
+/// `index.docker.io/`, and in lowercase.
+fn docker_hub_name(name: &str) -> String {
+    name.strip_prefix("index.docker.io/")
+        .or_else(|| name.strip_prefix("docker.io/"))
+        .unwrap_or(name)
+        .to_ascii_lowercase()
+}
+
+/// Whether a registry push pushed the image and the tag `image` names.
+///
+/// Docker Hub and Harbor name an image by its repository alone (`user/repo`),
+/// and an official Docker Hub image by its name alone (`redis`), while the
+/// image the application deploys may be written with a registry in front
+/// (`docker.io/user/repo`, `harbor.example.com/project/repo`). So a name of
+/// one or two segments matches the end of the application's name, at a `/`,
+/// and a name that carries a registry must be the whole of it. The tag must
+/// be the one pushed; an image written without one is `latest`.
+fn image_matches(image: &str, push: &oxploy_providers::RegistryPush) -> bool {
+    let (name, tag) = split_image_name_and_tag(image);
+    let name = docker_hub_name(name);
+    let pushed = if push.image.contains('/') {
+        docker_hub_name(&push.image)
+    } else {
+        format!("library/{}", push.image.to_ascii_lowercase())
+    };
+    let same_name = if pushed.chars().filter(|c| *c == '/').count() == 1 {
+        name == pushed || name.ends_with(&format!("/{pushed}"))
+    } else {
+        name == pushed
+    };
+    same_name && tag == push.tag
+}
+
+/// Why a registry push does not deploy `application` (GIT-017), or `None`.
+///
+/// A registry push deploys an application whose source is a Docker image and
+/// whose image and tag are the ones pushed ([`image_matches`]). An
+/// application of another source is deployed by no push of an image.
+fn registry_push_refusal(
+    application: &oxploy_infra::db::entities::application::Model,
+    push: &oxploy_providers::RegistryPush,
+) -> Option<String> {
+    use oxploy_infra::db::entities::enums::SourceType;
+    if application.source_type != SourceType::Docker {
+        return Some(format!(
+            "the application's source is not a Docker image, so the push of {}:{} deploys nothing here",
+            push.image, push.tag
+        ));
+    }
+    let image = application.docker_image.as_deref()?;
+    (!image_matches(image, push)).then(|| {
+        format!(
+            "the push of {}:{} is not the image {image} the application deploys",
+            push.image, push.tag
+        )
+    })
+}
+
 /// `POST /deploy/{refreshToken}` — public CI-triggered deploy
 /// (apps-builds task 7; maps to dokploy pages/api/deploy/[refreshToken].ts).
 ///
@@ -3867,6 +3936,12 @@ pub(crate) async fn enqueue_application_deploy_titled(
 /// credential. Watch paths are honored when the request carries changed
 /// files (form field or JSON array `changed_files`); a plain curl with no
 /// file list always deploys, matching upstream.
+///
+/// A Docker Hub, Harbor or generic registry webhook posted here (GIT-017)
+/// deploys only when the application's source is the Docker image and the
+/// tag the push names ([`registry_push_refusal`],
+/// `oxploy_providers::webhook::registry_push`); otherwise it answers
+/// `deployed: false` with the reason.
 #[instrument(skip_all)]
 pub async fn deploy_by_token(
     State(state): State<AppState>,
@@ -3895,6 +3970,23 @@ pub async fn deploy_by_token(
             .await?
             .ok_or_else(|| ApiError::NotFound("application not found".to_owned()))?,
     };
+
+    // A registry push (GIT-017): the body names an image and a tag, so the
+    // application must be that image at that tag.
+    if let Some(Json(payload)) = &body
+        && let Some(push) = oxploy_providers::webhook::registry_push(payload)
+        && let Some(reason) = registry_push_refusal(&app, &push)
+    {
+        tracing::info!(
+            application_id = %app.application_id,
+            %reason,
+            "deploy-by-token skipped: the registry push is not for this application"
+        );
+        return Ok(Json(serde_json::json!({
+            "deployed": false,
+            "reason": reason
+        })));
+    }
 
     // Watch-path filtering (apps-builds task 3): a push that touches no
     // watched path does not deploy. Without changed files, deploy.

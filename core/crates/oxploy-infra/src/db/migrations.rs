@@ -83,6 +83,7 @@ mod m20261206_000002_add_panel_certificate;
 mod m20261206_000003_add_github_app_permissions;
 mod m20261206_000004_add_preview_options;
 mod m20261206_000005_add_git_provider_broken;
+mod m20261206_000006_add_manual_webhook_secrets;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -167,6 +168,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261206_000003_add_github_app_permissions::Migration),
             Box::new(m20261206_000004_add_preview_options::Migration),
             Box::new(m20261206_000005_add_git_provider_broken::Migration),
+            Box::new(m20261206_000006_add_manual_webhook_secrets::Migration),
         ]
     }
 }

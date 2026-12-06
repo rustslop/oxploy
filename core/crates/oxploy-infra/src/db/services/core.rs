@@ -514,6 +514,11 @@ pub async fn create_application(
         www_redirect: NotSet,
         gzip: NotSet,
         add_path_prefix: Set(None),
+        manual_webhook_secret_github: NotSet,
+        manual_webhook_secret_gitlab: NotSet,
+        manual_webhook_secret_gitea: NotSet,
+        manual_webhook_secret_bitbucket: NotSet,
+        manual_webhook_secret_soft_serve: NotSet,
     };
 
     model.insert(db).await

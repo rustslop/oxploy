@@ -60,6 +60,7 @@ pub mod proxy_ops;
 pub mod proxy_sync;
 pub mod redirects;
 pub mod registry;
+pub mod repository_detect;
 pub mod rollbacks;
 pub mod schedule;
 pub mod security;
@@ -76,6 +77,7 @@ pub mod vault_provider;
 pub mod volume_backups;
 
 pub mod license;
+pub mod manual_webhook;
 pub mod scim;
 pub mod sso;
 pub mod whitelabel;
@@ -439,6 +441,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/clear-deployments", post(application::clear_deployments))
         .route("/applications/{id}/kill-build", post(application::kill_build))
         .route("/applications/{id}/refresh-token", post(application::refresh_token))
+        // Manual webhook secrets (P10.S04, GIT-014)
+        .route("/applications/{id}/manual-webhook", get(manual_webhook::manual_webhooks))
+        .route(
+            "/applications/{id}/manual-webhook/{host}",
+            put(manual_webhook::set_manual_webhook_secret)
+                .delete(manual_webhook::delete_manual_webhook_secret),
+        )
         .route(
             "/applications/{id}/traefik-config",
             get(application::read_traefik_config).put(application::update_traefik_config),
@@ -984,6 +993,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/github/manifest/{id}/callback", get(github_manifest::manifest_callback))
         .route("/github/manifest/{id}/installed", get(github_manifest::manifest_installed))
         .route("/github/refresh-token", post(github::refresh_github_token))
+        // What a git URL is (P10.S04, GIT-015)
+        .route("/repositories/detect", get(repository_detect::detect_repository))
         // GitLab
         .route("/gitlab/repositories", get(gitlab::list_repositories))
         .route("/gitlab/{id}/branches", get(gitlab::list_branches))
@@ -1276,6 +1287,7 @@ fn build_public_webhook_routes(state: &AppState, rate_limit: bool) -> Router<App
         .route("/gitlab/webhook", post(gitlab::gitlab_webhook))
         .route("/bitbucket/webhook", post(bitbucket::bitbucket_webhook))
         .route("/gitea/webhook", post(gitea::gitea_webhook))
+        .route("/soft-serve/webhook", post(manual_webhook::soft_serve_webhook))
         .layer(DefaultBodyLimit::max(1024 * 1024));
 
     if rate_limit {

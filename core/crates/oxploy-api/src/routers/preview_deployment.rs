@@ -503,7 +503,7 @@ fn repository_segment(name: &str) -> Option<&str> {
 /// scheme git does not clone with give none. The port of an `http` or `https`
 /// URL is kept, as the port its pages are served on; what the URL writes before
 /// its host, a user or a token, is left out of it.
-fn git_url_host_and_path(url: &str) -> Option<(String, String)> {
+pub(crate) fn git_url_host_and_path(url: &str) -> Option<(String, String)> {
     let url = url.trim();
     let (host, path) = if url.contains("://") {
         let parsed = url::Url::parse(url).ok()?;

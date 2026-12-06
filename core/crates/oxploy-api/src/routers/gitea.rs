@@ -384,25 +384,22 @@ pub(crate) async fn test_connection(
 /// Handle incoming Gitea webhooks.
 ///
 /// Public endpoint (no session auth — git servers cannot authenticate;
-/// notifications-git task 2). Gitea signs payloads with an HMAC
-/// `X-Gitea-Signature`, but the oxploy `gitea` entity has no column to
-/// store that secret yet — so this endpoint FAILS CLOSED (decider round 6
-/// stopgap): it returns 503 unless `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true`
+/// notifications-git task 2). A push is authenticated by the manual secret
+/// of the applications it names, those that name no connected Gitea
+/// account: the `X-Gitea-Signature` header must be the HMAC of the body
+/// under the secret of an application (GIT-014, [`super::manual_webhook`]),
+/// and one that is none of theirs is `401` with no deploy. Where no
+/// application it names keeps one, the endpoint FAILS CLOSED (decider
+/// round 6 stopgap): it returns 503 unless `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true`
 /// explicitly opts back into warn-and-accept (a warning is logged whenever
-/// the opt-in is active). Full signature verification lands with a future
-/// per-provider secret-column migration (defer #13). Ping events,
-/// `[skip ci]` commit messages, and watch-path gating are honored.
+/// the opt-in is active). Ping events, `[skip ci]` commit messages, and
+/// watch-path gating are honored.
 #[instrument(skip_all)]
 pub async fn gitea_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Fail-closed stopgap (decider round 6): no secret column exists yet.
-    if !super::git_provider::webhook_unsigned_allowed() {
-        return Err(super::git_provider::webhook_unsigned_rejected("Gitea"));
-    }
-
     let event_header = headers
         .get("x-gitea-event")
         .or_else(|| headers.get("x-gogs-event"))
@@ -418,8 +415,16 @@ pub async fn gitea_webhook(
         })));
     }
 
-    let event = oxploy_providers::gitea::GiteaClient::parse_webhook_payload(&headers, &body, None)
-        .map_err(|e| ApiError::BadRequest(format!("Invalid Gitea webhook: {e}")))?;
+    let event =
+        match oxploy_providers::gitea::GiteaClient::parse_webhook_payload(&headers, &body, None) {
+            Ok(event) => event,
+            Err(e) => {
+                return Err(super::git_provider::unsigned_or(
+                    "Gitea",
+                    ApiError::BadRequest(format!("Invalid Gitea webhook: {e}")),
+                ));
+            }
+        };
 
     tracing::info!(
         kind = ?event.kind,
@@ -471,6 +476,30 @@ pub async fn gitea_webhook(
         oxploy_providers::webhook::GitProvider::Gitea,
         &event.raw_body,
     );
+
+    // A push signed with the manual secret of an application that names no
+    // connected account deploys that application (GIT-014).
+    let delivered = super::manual_webhook::deliver(
+        &state,
+        super::manual_webhook::ManualWebhookHost::Gitea,
+        &headers,
+        &body,
+        super::manual_webhook::Push {
+            owner: Some(payload_owner),
+            repository: payload_repo,
+            branch,
+        },
+        &commit_message,
+        &changed_files,
+    )
+    .await?;
+    if let super::manual_webhook::Delivered::Answer(answer) = delivered {
+        return answer;
+    }
+    // Fail-closed stopgap: no manual secret is set for this repository.
+    if !super::git_provider::webhook_unsigned_allowed() {
+        return Err(super::git_provider::webhook_unsigned_rejected("Gitea"));
+    }
 
     let triggered = super::git_provider::spawn_matching_deploys(
         &state,

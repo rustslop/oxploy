@@ -48,21 +48,23 @@ pub struct ComposeResponse {
     pub only_if_changed: bool,
 }
 
-/// The response of a compose with `repo_url` on github.com: what
-/// [`ComposeResponse::read`] answers for a source that is not `github`.
+/// The response of a compose from its row alone, with no account read: what
+/// [`ComposeResponse::read`] answers where the account it names is gone.
 impl From<oxploy_infra::db::entities::compose::Model> for ComposeResponse {
     fn from(m: oxploy_infra::db::entities::compose::Model) -> Self {
-        Self::linked_on(m, super::github::GITHUB_PAGES)
+        Self::linked_on(m, &super::github::SourceHosts::default())
     }
 }
 
 impl ComposeResponse {
-    /// The response of `m` with `repo_url` on the pages `github_pages` of a
-    /// GitHub (GIT-033).
-    fn linked_on(m: oxploy_infra::db::entities::compose::Model, github_pages: &str) -> Self {
+    /// The response of `m` with `repo_url` on the host its clone goes to, as
+    /// `hosts` knows the accounts (GIT-033, GIT-038).
+    fn linked_on(
+        m: oxploy_infra::db::entities::compose::Model,
+        hosts: &super::github::SourceHosts,
+    ) -> Self {
         let compose_files = m.extra_compose_files();
-        let repo_url =
-            super::github::repo_url_on(github_pages, m.owner.as_deref(), m.repository.as_deref());
+        let repo_url = super::github::compose_repo_url(&m, hosts);
         Self {
             id: m.compose_id,
             name: m.name,
@@ -85,8 +87,9 @@ impl ComposeResponse {
         }
     }
 
-    /// The response of `m` as the routes answer it: [`Self::linked_on`] on the
-    /// pages of the GitHub its account is on (GIT-033).
+    /// The response of `m` as the routes answer it: [`Self::linked_on`] on
+    /// the host its clone goes to, read from the account it names (GIT-033,
+    /// GIT-038).
     ///
     /// # Errors
     ///
@@ -95,21 +98,13 @@ impl ComposeResponse {
         db: &sea_orm::DatabaseConnection,
         compose: oxploy_infra::db::entities::compose::Model,
     ) -> Result<Self, ApiError> {
-        let github_source = github_sourced(&compose);
-        let pages =
-            super::github::github_pages_of(db, github_source, compose.github_id.as_deref()).await?;
-        Ok(Self::linked_on(compose, &pages))
+        let hosts = super::github::hosts_of(db, (&compose).into()).await?;
+        Ok(Self::linked_on(compose, &hosts))
     }
 }
 
-/// Whether a compose is a `github` source, whose links are on the pages of
-/// the GitHub its account is on (GIT-033).
-fn github_sourced(compose: &oxploy_infra::db::entities::compose::Model) -> bool {
-    matches!(compose.source_type, oxploy_infra::db::entities::enums::SourceTypeCompose::Github)
-}
-
-/// The responses of `composes`, each `repo_url` on the pages of the GitHub its
-/// account is on (GIT-033), read in one query for them all.
+/// The responses of `composes`, each `repo_url` on the host its clone goes
+/// to, the accounts read in one query for each host (GIT-033, GIT-038).
 ///
 /// # Errors
 ///
@@ -118,22 +113,12 @@ async fn compose_responses(
     db: &sea_orm::DatabaseConnection,
     composes: Vec<oxploy_infra::db::entities::compose::Model>,
 ) -> Result<Vec<ComposeResponse>, ApiError> {
-    let pages = super::github::GithubPages::read(
+    let hosts = super::github::SourceHosts::read(
         db,
-        composes
-            .iter()
-            .filter(|compose| github_sourced(compose))
-            .filter_map(|compose| compose.github_id.as_deref()),
+        composes.iter().map(super::github::RepositorySource::from),
     )
     .await?;
-    Ok(composes
-        .into_iter()
-        .map(|compose| {
-            let github_source = github_sourced(&compose);
-            let pages = pages.of(github_source, compose.github_id.as_deref());
-            ComposeResponse::linked_on(compose, pages)
-        })
-        .collect())
+    Ok(composes.into_iter().map(|compose| ComposeResponse::linked_on(compose, &hosts)).collect())
 }
 
 /// Scoping query for the compose list (J-17, run 6).

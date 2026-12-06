@@ -218,7 +218,7 @@ pub async fn update_settings(
         Some(raw) => Some(super::panel_domain::checked_host(raw)?),
         None => None,
     };
-    let panel_changed = panel_host.is_some() || body.https.is_some();
+    let panel_changed = panel_host.is_some() || body.https.is_some() || body.server_ip.is_some();
 
     // Upsert: a fresh instance has no settings row yet, but an admin must be
     // able to save settings without waiting for another flow to create it
@@ -2024,6 +2024,9 @@ pub struct UpdateServerIpRequest {
     pub server_ip: String,
 }
 
+/// Store the server's address and write the panel's routes again from it.
+///
+/// The answer says in `error` when the proxy could not be made to read them.
 #[instrument(skip_all)]
 pub async fn update_server_ip(
     auth: AuthUser,
@@ -2041,7 +2044,17 @@ pub async fn update_server_ip(
         .update(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
-    Ok(Json(serde_json::json!({"status": "ok"})))
+    let error = super::panel_domain::sync_panel_routes(&state)
+        .await
+        .err()
+        .map(|e| super::panel_domain::reason(&e));
+    let mut answer = serde_json::json!({"status": "ok"});
+    if let Some(error) = error
+        && let Some(object) = answer.as_object_mut()
+    {
+        object.insert("error".to_owned(), serde_json::Value::String(error));
+    }
+    Ok(Json(answer))
 }
 
 /// Get the configured server IP address.

@@ -108,28 +108,36 @@ pub fn api_base_of(github_url: &str) -> &str {
     if url.is_empty() || url == GITHUB_HTML_BASE { GITHUB_API_BASE } else { url }
 }
 
+#[must_use]
+fn is_github_itself(api_base: &str) -> bool {
+    api_base.trim_end_matches('/') == GITHUB_API_BASE
+}
+
 /// The pages of the GitHub whose API is `api_base`: GitHub's own, or the
 /// host that keeps its API under `/api/v3` or `/api`, as GitHub Enterprise
-/// does.
+/// Server does.
 #[must_use]
 pub fn html_base_of(api_base: &str) -> &str {
-    let base = api_base.trim_end_matches('/');
-    if base == GITHUB_API_BASE {
+    if is_github_itself(api_base) {
         return GITHUB_HTML_BASE;
     }
+    let base = api_base.trim_end_matches('/');
     base.strip_suffix("/api/v3").or_else(|| base.strip_suffix("/api")).unwrap_or(base)
 }
 
 /// Where a manifest is posted: the page of GitHub that makes an App of it.
+/// GitHub Enterprise Server keeps it where GitHub itself does.
 #[must_use]
 pub fn manifest_post_url(api_base: &str, state: &str) -> String {
     format!("{}/settings/apps/new?state={}", html_base_of(api_base), encode(state))
 }
 
 /// Where an App is installed: the page of GitHub that asks on which account.
+/// GitHub itself serves it under `/apps`, GitHub Enterprise Server under `/github-apps`.
 #[must_use]
 pub fn install_url(api_base: &str, slug: &str, state: &str) -> String {
-    format!("{}/apps/{slug}/installations/new?state={}", html_base_of(api_base), encode(state))
+    let section = if is_github_itself(api_base) { "apps" } else { "github-apps" };
+    format!("{}/{section}/{slug}/installations/new?state={}", html_base_of(api_base), encode(state))
 }
 
 /// The digits a percent-encoded byte is written with.

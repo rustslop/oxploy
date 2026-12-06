@@ -20,6 +20,7 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::routers::git_provider;
+use crate::routers::git_provider_account;
 use crate::routers::github::{account_of, private_key_of};
 use crate::state::AppState;
 use axum::{
@@ -33,7 +34,7 @@ use oxploy_infra::db::entities::enums::GitProviderType;
 use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
 use oxploy_infra::db::entities::github;
 use oxploy_providers::github_app::{self, ManifestApp, REQUIRED_PERMISSIONS};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tracing::instrument;
@@ -108,6 +109,39 @@ fn refuse_app_already_held(account: &Option<github::Model>) -> Result<(), ApiErr
 fn api_base_of(account: &Option<github::Model>) -> String {
     let url = account.as_ref().map_or("", |account| account.github_url.as_str());
     github_app::api_base_of(url).to_owned()
+}
+
+async fn account_on_github(
+    db: &DatabaseConnection,
+    provider: &GitProviderModel,
+    account: Option<github::Model>,
+    github_url: Option<&str>,
+) -> Result<Option<github::Model>, ApiError> {
+    let Some(given) = github_url.map(str::trim).filter(|given| !given.is_empty()) else {
+        return Ok(account);
+    };
+    let github_url = git_provider_account::github_url_of(given)?;
+    if account.as_ref().is_some_and(|account| account.github_url == github_url) {
+        return Ok(account);
+    }
+    let account = match account {
+        Some(account) => {
+            let mut active: github::ActiveModel = account.into();
+            active.github_url = Set(github_url);
+            active.update(db).await?
+        }
+        None => {
+            github::ActiveModel {
+                github_id: Set(GithubId::new().to_string()),
+                git_provider_id: Set(provider.git_provider_id.clone()),
+                github_url: Set(github_url),
+                ..Default::default()
+            }
+            .insert(db)
+            .await?
+        }
+    };
+    Ok(Some(account))
 }
 
 /// The data key, without which the credentials of a GitHub App are not stored.
@@ -185,6 +219,11 @@ pub struct StartManifestRequest {
     /// Name of the GitHub App as GitHub shows it. The provider's name when absent.
     #[garde(length(min = 1, max = 30))]
     pub name: Option<String>,
+    /// The API of the GitHub the App is made on, as
+    /// `https://github.example.com/api/v3` on GitHub Enterprise Server. Left
+    /// out or empty: GitHub's own, or the one the account already names.
+    #[garde(skip)]
+    pub github_url: Option<String>,
 }
 
 /// The answer of `POST /github/{id}/manifest`.
@@ -219,6 +258,8 @@ pub async fn start_manifest(
     require_data_key(&state)?;
     let account = account_of(&state.db, &provider.git_provider_id).await?;
     refuse_app_already_held(&account)?;
+    let account =
+        account_on_github(&state.db, &provider, account, body.github_url.as_deref()).await?;
     let api_base = api_base_of(&account);
 
     let panel = state.config.admin_url().trim_end_matches('/');

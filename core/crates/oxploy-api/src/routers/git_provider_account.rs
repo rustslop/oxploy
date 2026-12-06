@@ -287,6 +287,13 @@ fn http_url(field: &str, value: &str) -> Result<String, ApiError> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
+/// The `github_url` stored for the GitHub a request names: empty where it
+/// names the pages of GitHub itself, which stand for GitHub's own API.
+pub(crate) fn github_url_of(value: &str) -> Result<String, ApiError> {
+    let url = http_url("github_url", value)?;
+    Ok(if url == GITHUB_ITSELF { String::new() } else { url })
+}
+
 /// An id, a username or an application id: a word of at most
 /// [`MAX_PLAIN_CHARS`], with no control character in it.
 fn plain_word(field: &str, value: &str) -> Result<String, ApiError> {
@@ -552,10 +559,7 @@ fn write_github(
     })?;
     if let Some(given) = req.github_url {
         active.github_url = Set(match set_to(&given) {
-            Some(value) => {
-                let url = http_url("github_url", value)?;
-                if url == GITHUB_ITSELF { String::new() } else { url }
-            }
+            Some(value) => github_url_of(value)?,
             None => String::new(),
         });
     }

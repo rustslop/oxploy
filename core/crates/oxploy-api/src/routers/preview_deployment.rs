@@ -190,15 +190,39 @@ pub struct PreviewDeployResponse {
     pub status: String,
 }
 
+/// What a preview deploy builds, and what the build may be given.
+#[derive(Debug)]
+pub(crate) struct PreviewBuild<'a> {
+    /// The branch of the pull request the preview was made from.
+    pub branch: &'a str,
+    /// The commit to build, when one is named: the clone is pinned to it, else
+    /// it builds the head of `branch`.
+    pub commit_sha: Option<&'a str>,
+    /// The pull request whose head `commit_sha` is, when that head is on no
+    /// branch of the repository (PRV-014).
+    ///
+    /// It is one from a fork. The clone then takes no branch and fetches the
+    /// head where GitHub keeps it.
+    pub pull_request_head: Option<u64>,
+    /// The author of the pull request is no collaborator of the repository
+    /// (PRV-015).
+    ///
+    /// The build then runs code of anyone's. It gets the application's
+    /// `previewEnv` overlay alone, and none of the production build args and
+    /// build secrets.
+    pub is_public_pull_request: bool,
+}
+
 /// Queue the deploy of a preview (P05.S06).
 ///
 /// Its deployment record, the deployments of the same preview it supersedes
 /// and its job are written in one transaction, so a job the queue refuses
-/// leaves neither record behind (JOB-022). `branch` is what is built, from
-/// `commit_sha` when a commit is named, else from its head. The PR branch is
+/// leaves neither record behind (JOB-022). What is built is [`PreviewBuild`]:
+/// `commit_sha` when a commit is named, else the head of `branch`. The PR is
 /// built with the application's build pipeline and served as the
 /// `oxploy-{subdomain}` service behind the preview's routes; the build secrets
-/// are read back from the application by the worker.
+/// are read back from the application by the worker, unless the pull request
+/// is a public one.
 ///
 /// Returns the ids of the deployment and of the job.
 ///
@@ -211,11 +235,11 @@ pub(crate) async fn queue_preview_deploy(
     data_dir: &str,
     app: &ApplicationModel,
     preview: &PreviewModel,
-    branch: &str,
-    commit_sha: Option<String>,
+    build: &PreviewBuild<'_>,
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<(String, String), ApiError> {
     let subdomain = preview.app_name.clone();
+    let branch = build.branch;
     let deployment = oxploy_infra::db::services::core::create_deployment_of_preview(
         db,
         format!("preview-deploy-{subdomain}"),
@@ -249,8 +273,14 @@ pub(crate) async fn queue_preview_deploy(
         build_path: app.build_path.clone(),
         dockerfile: app.dockerfile.clone(),
         docker_build_stage: app.docker_build_stage.clone(),
-        // Preview-specific build inputs (build_secrets rehydrated by worker from DB).
-        build_args: app.preview_build_args.clone().or_else(|| app.build_args.clone()),
+        // The preview's own build arguments, else the application's. A public
+        // pull request gets the preview's alone, and no build secret: the
+        // worker rehydrates none for it (PRV-015).
+        build_args: if build.is_public_pull_request {
+            app.preview_build_args.clone()
+        } else {
+            app.preview_build_args.clone().or_else(|| app.build_args.clone())
+        },
         build_secrets: None,
         command: app.command.clone(),
         args: app.args.as_ref().map(|v| v.to_string()),
@@ -259,7 +289,7 @@ pub(crate) async fn queue_preview_deploy(
         clean_cache: app.clean_cache,
         git_lfs_enabled: app.git_lfs_enabled,
         git_shallow_clone_enabled: app.git_shallow_clone_enabled,
-        git_commit_sha: commit_sha,
+        git_commit_sha: build.commit_sha.map(str::to_owned),
         // The preview subdomain is the service app_name.
         app_name: subdomain,
         server_id: app.server_id.clone(),
@@ -274,6 +304,8 @@ pub(crate) async fn queue_preview_deploy(
         gitea_url: None,
         data_dir: data_dir.to_owned(),
         rollback_id: None,
+        pull_request_head: build.pull_request_head,
+        is_public_pull_request: build.is_public_pull_request,
     };
 
     // A preview supersedes the earlier deployments of that same preview
@@ -418,8 +450,12 @@ pub async fn preview_deploy(
         &state.config.data_dir,
         &app,
         &preview,
-        &body.branch,
-        pinned_commit_sha.clone(),
+        &PreviewBuild {
+            branch: &body.branch,
+            commit_sha: pinned_commit_sha.as_deref(),
+            pull_request_head: None,
+            is_public_pull_request: false,
+        },
         crate::routers::actor_of(&auth),
     )
     .await?;
@@ -465,8 +501,12 @@ pub async fn redeploy_preview_deploy(
         &state.config.data_dir,
         &app,
         &preview,
-        &preview.branch,
-        None,
+        &PreviewBuild {
+            branch: &preview.branch,
+            commit_sha: None,
+            pull_request_head: None,
+            is_public_pull_request: false,
+        },
         crate::routers::actor_of(&auth),
     )
     .await?;
@@ -595,6 +635,35 @@ async fn remove_preview_workload(
     }
 }
 
+/// Remove from the server `ctx` of the application what the preview left
+/// there.
+///
+/// That is what it runs as, its routes and the images built for it. `server_id`
+/// is the server `ctx` is of, whose proxy is asked to read its files again.
+/// The error says why the server could not be rid of what the preview runs as
+/// or of its routes.
+async fn remove_from_server(
+    db: &sea_orm::DatabaseConnection,
+    ctx: &ServerContext,
+    server_id: Option<&str>,
+    preview: &PreviewModel,
+    data_dir: &str,
+) -> Result<(), String> {
+    let workload = remove_preview_workload(ctx, &preview.app_name).await?;
+    // Swarm ends the tasks of a removed service on its own time: wait for them
+    // to go, so the images they use can go too.
+    if matches!(workload, PreviewWorkload::Removed)
+        && ctx.runtime_target() == oxploy_domain::RuntimeTarget::Swarm
+    {
+        wait_for_preview_containers(ctx, &preview.app_name).await;
+    }
+    crate::routers::proxy_sync::remove_proxy_config(db, server_id, &preview.app_name, data_dir)
+        .await
+        .map_err(|e| detail_of(&e))?;
+    remove_preview_images(ctx, &preview.app_name).await;
+    Ok(())
+}
+
 /// Tear a preview down (P05.S06, PRV-004): a closed pull request, or a delete
 /// through the API.
 ///
@@ -602,7 +671,9 @@ async fn remove_preview_workload(
 /// on the application's server, what the preview runs as goes, with its routes
 /// and the images built for it, and on the build server the images too; then
 /// the build directories its deploys left in the temp dir, its domain rows and
-/// its own row.
+/// its own row. Last the server is swept once more (PRV-016): a deploy that
+/// ran past its last point of cancellation may have written its service or its
+/// routes between the first removal and the row's deletion.
 ///
 /// The row stays, and the error says why, when the server could not be rid of
 /// what the preview runs as or of its routes: a request can then be made
@@ -652,26 +723,13 @@ pub(crate) async fn tear_down_preview(
         .resolve_server(app.server_id.as_deref())
         .await
         .map_err(|e| format!("failed to reach the server of the application: {e}"))?;
-    let outcome = async {
-        let workload = remove_preview_workload(&ctx, &preview.app_name).await?;
-        // Swarm ends the tasks of a removed service on its own time: wait
-        // for them to go, so the images they use can go too.
-        if matches!(workload, PreviewWorkload::Removed)
-            && ctx.runtime_target() == oxploy_domain::RuntimeTarget::Swarm
-        {
-            wait_for_preview_containers(&ctx, &preview.app_name).await;
-        }
-        crate::routers::proxy_sync::remove_proxy_config(
-            &state.db,
-            app.server_id.as_deref(),
-            &preview.app_name,
-            &state.config.data_dir,
-        )
-        .await
-        .map_err(|e| detail_of(&e))?;
-        remove_preview_images(&ctx, &preview.app_name).await;
-        Ok::<(), String>(())
-    }
+    let outcome = remove_from_server(
+        &state.db,
+        &ctx,
+        app.server_id.as_deref(),
+        preview,
+        &state.config.data_dir,
+    )
     .await;
     ctx.close().await;
     outcome?;
@@ -712,6 +770,28 @@ pub(crate) async fn tear_down_preview(
     oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, preview_id)
         .await
         .map_err(|e| format!("failed to delete the preview deployment: {e}"))?;
+
+    // A deploy that ran past its last point of cancellation may have written
+    // its service or its routes between the removal above and the row's
+    // deletion, and seen the row still there. It removes what it wrote once it
+    // finds the row gone; from here nothing it writes is kept, so the server
+    // is swept once more for what was written in between (PRV-016). What still
+    // cannot be removed is only logged: the row is gone, and nothing names it.
+    if let Ok(ctx) = state.resolve_server(app.server_id.as_deref()).await {
+        let swept = remove_from_server(
+            &state.db,
+            &ctx,
+            app.server_id.as_deref(),
+            preview,
+            &state.config.data_dir,
+        )
+        .await;
+        ctx.close().await;
+        if let Err(error) = swept {
+            tracing::warn!(preview_id, error = %error, "a torn-down preview may have left something on its server");
+        }
+    }
+
     tracing::info!(preview_id, "preview deployment torn down");
     Ok(())
 }

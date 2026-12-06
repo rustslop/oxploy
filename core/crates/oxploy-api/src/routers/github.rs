@@ -286,6 +286,9 @@ pub async fn github_webhook(
 
         let author = pr.get("user").and_then(|u| u.get("login")).and_then(|v| v.as_str());
         let from_fork = oxploy_providers::webhook::github_pull_request_from_fork(&payload);
+        // The head of a pull request from a fork is on no branch of the base
+        // repository: its preview is built from this commit (PRV-014).
+        let head_sha = pr.get("head").and_then(|h| h.get("sha")).and_then(|v| v.as_str());
 
         let spawn = super::git_provider::spawn_matching_previews(
             &state,
@@ -297,6 +300,7 @@ pub async fn github_webhook(
             pr_branch,
             pr_title,
             pr_url,
+            head_sha,
             from_fork,
             author,
         )
@@ -438,26 +442,41 @@ fn plain_segment(segment: &str) -> bool {
         && segment.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-/// Why a pull request from a fork gets no preview of the application, when
-/// it gets none (P05.S06, PRV-007 and PRV-009).
+/// What a pull request from a fork gets of an application, and what its
+/// author is (P05.S06, PRV-007, PRV-009 and PRV-015).
+#[derive(Debug)]
+pub(crate) struct ForkPreview {
+    /// Why the pull request gets no preview, when it gets none.
+    pub blocked: Option<String>,
+    /// Whether GitHub says the author may write to the repository.
+    ///
+    /// When it does not, or could not be asked, the preview is built with the
+    /// `previewEnv` overlay alone and none of the application's build secrets
+    /// and build args (PRV-015).
+    pub author_is_collaborator: bool,
+}
+
+/// Say whether a pull request from a fork gets a preview of the application,
+/// and whether its author is a collaborator of the repository.
 ///
-/// `author` is who opened it. The application's
-/// `previewRequireCollaboratorPermissions` off builds every fork, as Dokploy
-/// does without it. Otherwise GitHub is asked, through the App installation
-/// that speaks for the repository, what the author may do there; when it
-/// cannot be asked the author counts as no collaborator, because the preview
-/// would be built with the application's environment. What stands then is in
-/// the words of [`oxploy_domain::preview::fork_pull_request_verdict`].
-pub(crate) async fn fork_preview_blocked(
+/// `author` is who opened it. GitHub is always asked, through the App
+/// installation that speaks for the repository, what the author may do there:
+/// the answer says both whether the fork is built and what its build is given.
+/// The application's `previewRequireCollaboratorPermissions` off builds every
+/// fork, as Dokploy does without it; when GitHub cannot then be asked the fork
+/// is still built, of an author that counts as no collaborator, so nothing of
+/// the application's reaches its build. Any other application builds nothing
+/// then, because the preview would be built with the application's
+/// environment. What stands is in the words of
+/// [`oxploy_domain::preview::fork_pull_request_verdict`].
+pub(crate) async fn fork_preview(
     state: &AppState,
     app: &ApplicationModel,
     owner: &str,
     repo: &str,
     author: Option<&str>,
-) -> Option<String> {
-    if app.preview_require_collaborator_permissions == Some(false) {
-        return None;
-    }
+) -> ForkPreview {
+    let builds_every_fork = app.preview_require_collaborator_permissions == Some(false);
     let repository = format!("{owner}/{repo}");
     let author = author.filter(|login| plain_segment(login)).unwrap_or("unknown");
     let permission = match collaborator_permission(state, app, owner, repo, author).await {
@@ -468,12 +487,21 @@ pub(crate) async fn fork_preview_blocked(
                 error = %e,
                 "GitHub could not say what the author of a pull request may do in the repository"
             );
-            return Some(format!(
-                "GitHub could not say whether its author @{author} is a collaborator of \
-                 {repository} ({e}), so the pull request is treated as one from outside"
-            ));
+            return if builds_every_fork {
+                ForkPreview { blocked: None, author_is_collaborator: false }
+            } else {
+                ForkPreview {
+                    blocked: Some(format!(
+                        "GitHub could not say whether its author @{author} is a collaborator of \
+                         {repository} ({e}), so the pull request is treated as one from outside"
+                    )),
+                    author_is_collaborator: false,
+                }
+            };
         }
     };
+    let author_is_collaborator =
+        oxploy_domain::preview::author_is_collaborator(permission.as_deref());
     match oxploy_domain::preview::fork_pull_request_verdict(
         &repository,
         author,
@@ -481,8 +509,10 @@ pub(crate) async fn fork_preview_blocked(
         app.is_pr_deployments_public_enabled == Some(true),
         permission.as_deref(),
     ) {
-        ForkVerdict::Build => None,
-        ForkVerdict::Blocked(reason) => Some(reason),
+        ForkVerdict::Build => ForkPreview { blocked: None, author_is_collaborator },
+        ForkVerdict::Blocked(reason) => {
+            ForkPreview { blocked: Some(reason), author_is_collaborator }
+        }
     }
 }
 

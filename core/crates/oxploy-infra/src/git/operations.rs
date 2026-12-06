@@ -168,6 +168,14 @@ pub struct CloneOptions {
     /// Check out this commit instead of the branch tip. An abbreviated or a
     /// full SHA of 4 to 64 hex digits.
     pub commit_sha: Option<String>,
+    /// A ref of the remote that holds `commit_sha` when the commit is on none
+    /// of its branches (PRV-014).
+    ///
+    /// `refs/pull/42/head` is where GitHub keeps the head of a pull request
+    /// from a fork. A clone that names it takes no branch, as the pull
+    /// request's is in the fork alone, and fetches the ref before it gives the
+    /// pinned commit up on.
+    pub commit_ref: Option<String>,
 }
 
 /// Clone a Git repository.
@@ -216,7 +224,9 @@ pub fn clone_repo_with_options(
 /// git2 cannot run the LFS filter. Every other clone goes through git2 with
 /// a depth of one when `shallow` is set. A pinned commit is checked out
 /// detached; when it is older than what a shallow clone holds, the whole
-/// history is fetched before it is given up on.
+/// history is fetched before it is given up on. A clone that names
+/// [`CloneOptions::commit_ref`] takes no branch and fetches that ref first
+/// (PRV-014).
 pub fn clone_repository(
     url: &str,
     target_path: &Path,
@@ -231,6 +241,12 @@ pub fn clone_repository(
             }
             None => None,
         };
+    if options.commit_ref.as_deref().is_some_and(|r| !is_plain_ref(r)) {
+        return Err(InfraError::OperationFailed(
+            "invalid commit ref: it must start with refs/ and name a path of letters, digits, /, -, _ and ."
+                .to_owned(),
+        ));
+    }
     let options = CloneOptions { commit_sha, ..options.clone() };
 
     if options.git_lfs_enabled {
@@ -247,9 +263,13 @@ fn clone_with_git2(
     options: &CloneOptions,
 ) -> Result<CloneResult, InfraError> {
     let pinned = options.commit_sha.as_deref();
+    // The head of a pull request from a fork is on no branch of the repository,
+    // and its branch is in the fork alone: the clone takes none of them.
+    let head_ref = pinned.and(options.commit_ref.as_deref());
     // With a pinned commit the submodules follow the commit, not the tip
     // the clone starts on, so they are updated once, after the checkout.
     let unpinned = CloneOptions {
+        branch: if head_ref.is_some() { None } else { options.branch.clone() },
         enable_submodules: options.enable_submodules && pinned.is_none(),
         ..options.clone()
     };
@@ -257,6 +277,11 @@ fn clone_with_git2(
     let branch = checked_out_branch(&repo);
 
     if let Some(sha) = pinned {
+        if let Some(commit_ref) = head_ref
+            && let Err(e) = fetch_ref(&repo, auth, url, commit_ref, options.shallow)
+        {
+            tracing::debug!(error = %e, "failed to fetch the ref that holds the pinned commit");
+        }
         match checkout_commit(&repo, sha) {
             Checkout::Done => {}
             Checkout::NotFound if !options.shallow => return Err(commit_not_found(sha)),
@@ -356,6 +381,37 @@ fn checkout_commit(repo: &Repository, sha: &str) -> Checkout {
 /// out: it may carry a token.
 fn commit_not_found(sha: &str) -> InfraError {
     InfraError::OperationFailed(format!("commit {sha} is not in the repository"))
+}
+
+/// Whether a ref can go into a fetch.
+///
+/// It is under `refs/`, and a path of letters, digits, `/`, `-`, `_` and `.`
+/// alone, so nothing can turn it into a second refspec or an option.
+pub(super) fn is_plain_ref(commit_ref: &str) -> bool {
+    commit_ref.strip_prefix("refs/").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+    })
+}
+
+/// Fetch `commit_ref` of the clone at `url` into `FETCH_HEAD`, with the
+/// credentials of the clone and no others. One commit of it when `shallow`
+/// is set, as the clone took of its branch.
+fn fetch_ref(
+    repo: &Repository,
+    auth: &GitAuth,
+    url: &str,
+    commit_ref: &str,
+    shallow: bool,
+) -> Result<(), InfraError> {
+    let mut remote = repo.find_remote("origin")?;
+    let mut fetch_opts = FetchOptions::new();
+    fetch_opts.remote_callbacks(make_callbacks(auth, url)?);
+    if shallow {
+        fetch_opts.depth(1);
+    }
+    remote.fetch(&[commit_ref], Some(&mut fetch_opts), None)?;
+    Ok(())
 }
 
 /// Initialize and update all git submodules using the repository's

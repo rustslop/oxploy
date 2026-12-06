@@ -115,6 +115,24 @@ pub struct DeployJob {
     /// with no rebuild (APP-009, P05.S07).
     #[serde(default)]
     pub rollback_id: Option<String>,
+    /// The pull request whose head `git_commit_sha` is, when that head is on
+    /// no branch of the repository (PRV-014).
+    ///
+    /// The pull request is from a fork, whose branch the fork has alone. The
+    /// clone then asks for no branch and fetches the head where GitHub keeps
+    /// it, under `refs/pull/<number>/head`. A job saved before this field
+    /// existed has it missing, which reads as `None`.
+    #[serde(default)]
+    pub pull_request_head: Option<u64>,
+    /// The preview deploys a pull request whose author is no collaborator of
+    /// the repository (PRV-015).
+    ///
+    /// The pull request is from a fork, so the build runs code of anyone's. It
+    /// gets the application's `previewEnv` overlay alone, and no production
+    /// environment value, build argument or build secret. A job saved before
+    /// this field existed has it missing, which reads as `false`.
+    #[serde(default)]
+    pub is_public_pull_request: bool,
 }
 
 /// Job payload for a Docker Compose deployment.
@@ -671,6 +689,8 @@ mod tests {
             gitea_url: None,
             data_dir: "/var/lib/oxploy".to_string(),
             rollback_id: None,
+            pull_request_head: None,
+            is_public_pull_request: false,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: DeployJob = serde_json::from_str(&json).unwrap();
@@ -889,6 +909,8 @@ mod tests {
             gitea_url: None,
             data_dir: "/var/lib/oxploy".to_string(),
             rollback_id: None,
+            pull_request_head: None,
+            is_public_pull_request: false,
         };
         assert!(job.is_preview);
         assert_eq!(job.preview_deployment_id.as_deref(), Some("preview_42"));

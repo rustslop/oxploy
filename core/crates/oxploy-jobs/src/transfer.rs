@@ -1867,6 +1867,8 @@ pub(crate) async fn build_application_deploy_job(
         gitea_url,
         data_dir,
         rollback_id: None,
+        pull_request_head: None,
+        is_public_pull_request: false,
     }
 }
 

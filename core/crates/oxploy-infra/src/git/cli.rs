@@ -222,7 +222,11 @@ fn clone_with_key(
     if options.shallow {
         command.arg("--depth=1");
     }
-    if let Some(branch) = &options.branch {
+    // The head of a pull request from a fork is on no branch of the
+    // repository, and its branch is in the fork alone: the clone takes none.
+    if let Some(branch) = &options.branch
+        && options.commit_ref.is_none()
+    {
         command.arg("-b").arg(branch);
     }
     run(&setup, command.arg("--").arg(url).arg(target_path), None)?;
@@ -235,7 +239,7 @@ fn clone_with_key(
     }
 
     if let Some(sha) = options.commit_sha.as_deref() {
-        pin(&setup, target_path, sha)?;
+        pin(&setup, target_path, sha, options.commit_ref.as_deref(), options.shallow)?;
     }
     if options.enable_submodules {
         update_submodules(&setup, target_path, url, options.shallow)?;
@@ -269,15 +273,34 @@ fn clone_with_key(
     })
 }
 
-/// Check out the pinned commit `sha` of the clone in `target_path`, fetching
-/// what the clone lacks first.
-fn pin(setup: &CliSetup, target_path: &Path, sha: &str) -> Result<(), InfraError> {
+/// Check out the pinned commit `sha` of the clone in `target_path`.
+///
+/// What the clone lacks is fetched first: `commit_ref`, where GitHub keeps the
+/// head of a pull request from a fork, then the commit by its SHA.
+fn pin(
+    setup: &CliSetup,
+    target_path: &Path,
+    sha: &str,
+    commit_ref: Option<&str>,
+    shallow: bool,
+) -> Result<(), InfraError> {
     let in_clone = Some(target_path);
     let holds = || {
         let object = format!("{sha}^{{commit}}");
         run(setup, setup.git().args(["cat-file", "-e", &object]), in_clone).is_ok()
     };
 
+    if !holds()
+        && let Some(commit_ref) = commit_ref
+    {
+        // One commit, as the clone took of its branch, when it is shallow.
+        let mut by_ref = setup.git();
+        by_ref.arg("fetch");
+        if shallow {
+            by_ref.arg("--depth=1");
+        }
+        let _ = run(setup, by_ref.arg("origin").arg(commit_ref), in_clone);
+    }
     if !holds() {
         // One commit straight from the server: every server that lets a
         // client ask for a commit by its SHA serves it this way.

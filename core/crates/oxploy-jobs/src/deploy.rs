@@ -1882,6 +1882,7 @@ pub(crate) fn build_compose_git_url(
     github_host: Option<&str>,
 ) -> JobResult<String> {
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
+    let columns = compose_source_columns(compose);
     match compose.source_type {
         SourceTypeCompose::Github => {
             let owner = compose.owner.as_deref().unwrap_or_default();
@@ -1893,18 +1894,18 @@ pub(crate) fn build_compose_git_url(
             Ok(format!("{base}/{owner}/{repo}.git"))
         }
         SourceTypeCompose::Gitlab => {
-            let owner = compose.gitlab_owner.as_deref().unwrap_or_default();
-            let repo = compose.gitlab_repository.as_deref().unwrap_or_default();
+            let owner = columns.owner.unwrap_or_default();
+            let repo = columns.repository.unwrap_or_default();
             Ok(format!("https://gitlab.com/{owner}/{repo}.git"))
         }
         SourceTypeCompose::Bitbucket => {
-            let owner = compose.bitbucket_owner.as_deref().unwrap_or_default();
-            let repo = compose.bitbucket_repository.as_deref().unwrap_or_default();
+            let owner = columns.owner.unwrap_or_default();
+            let repo = columns.repository.unwrap_or_default();
             Ok(format!("https://bitbucket.org/{owner}/{repo}.git"))
         }
         SourceTypeCompose::Gitea => {
-            let owner = compose.gitea_owner.as_deref().unwrap_or_default();
-            let repo = compose.gitea_repository.as_deref().unwrap_or_default();
+            let owner = columns.owner.unwrap_or_default();
+            let repo = columns.repository.unwrap_or_default();
             let base = compose
                 .custom_git_url
                 .as_deref()
@@ -1975,14 +1976,7 @@ async fn resolve_compose_source(
             password: None,
         },
     };
-    let branch = match compose.source_type {
-        SourceTypeCompose::Git => compose.custom_git_branch.clone(),
-        SourceTypeCompose::Gitlab => compose.gitlab_branch.clone(),
-        SourceTypeCompose::Bitbucket => compose.bitbucket_branch.clone(),
-        SourceTypeCompose::Gitea => compose.gitea_branch.clone(),
-        _ => compose.branch.clone(),
-    }
-    .or_else(|| compose.branch.clone());
+    let branch = compose_clone_branch(compose);
     let enable_submodules = compose.enable_submodules;
     let clone_dir = compose_dir.to_path_buf();
 
@@ -2955,31 +2949,68 @@ pub(crate) async fn compose_clone_source(
     } else {
         None
     };
-    let (host, account_id, owner, repository) = match compose.source_type {
-        SourceTypeCompose::Gitlab => (
-            "gitlab",
-            compose.gitlab_id.as_deref(),
-            compose.gitlab_owner.as_deref(),
-            compose.gitlab_repository.as_deref(),
-        ),
-        SourceTypeCompose::Gitea => (
-            "gitea",
-            compose.gitea_id.as_deref(),
-            compose.gitea_owner.as_deref(),
-            compose.gitea_repository.as_deref(),
-        ),
-        SourceTypeCompose::Bitbucket => (
-            "bitbucket",
-            compose.bitbucket_id.as_deref(),
-            compose.bitbucket_owner.as_deref(),
-            compose.bitbucket_repository.as_deref(),
-        ),
-        _ => ("", None, None, None),
+    let (host, account_id) = match compose.source_type {
+        SourceTypeCompose::Gitlab => ("gitlab", compose.gitlab_id.as_deref()),
+        SourceTypeCompose::Gitea => ("gitea", compose.gitea_id.as_deref()),
+        SourceTypeCompose::Bitbucket => ("bitbucket", compose.bitbucket_id.as_deref()),
+        _ => ("", None),
     };
+    let columns = compose_source_columns(compose);
     let mut source =
-        clone_through_account(db, host, account_id, &built_url, owner, repository).await?;
+        clone_through_account(db, host, account_id, &built_url, columns.owner, columns.repository)
+            .await?;
     source.credentials = github.or(source.credentials);
     Ok(source)
+}
+
+fn compose_source_columns(
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> ComposeSourceColumns<'_> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+    let (owner, repository, branch) = match compose.source_type {
+        SourceTypeCompose::Gitlab => (
+            non_empty(compose.gitlab_path_namespace.as_deref())
+                .or_else(|| non_empty(compose.gitlab_owner.as_deref())),
+            non_empty(compose.gitlab_repository.as_deref()),
+            non_empty(compose.gitlab_branch.as_deref()),
+        ),
+        SourceTypeCompose::Gitea => (
+            non_empty(compose.gitea_owner.as_deref()),
+            non_empty(compose.gitea_repository.as_deref()),
+            non_empty(compose.gitea_branch.as_deref()),
+        ),
+        SourceTypeCompose::Bitbucket => (
+            non_empty(compose.bitbucket_owner.as_deref()),
+            non_empty(compose.bitbucket_repository_slug.as_deref())
+                .or_else(|| non_empty(compose.bitbucket_repository.as_deref())),
+            non_empty(compose.bitbucket_branch.as_deref()),
+        ),
+        _ => (None, None, None),
+    };
+    ComposeSourceColumns {
+        owner: owner.or(compose.owner.as_deref()),
+        repository: repository.or(compose.repository.as_deref()),
+        branch: branch.or(compose.branch.as_deref()),
+    }
+}
+
+struct ComposeSourceColumns<'a> {
+    owner: Option<&'a str>,
+    repository: Option<&'a str>,
+    branch: Option<&'a str>,
+}
+
+pub(crate) fn compose_clone_branch(
+    compose: &oxploy_infra::db::entities::compose::Model,
+) -> Option<String> {
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+    if matches!(compose.source_type, SourceTypeCompose::Git) {
+        compose.custom_git_branch.clone().or_else(|| compose.branch.clone())
+    } else {
+        compose_source_columns(compose).branch.map(str::to_owned)
+    }
 }
 
 /// Resolved deploy-target Docker network for a resource (RUN-024).

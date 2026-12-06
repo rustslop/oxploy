@@ -193,7 +193,6 @@ async fn clone_compose_repository(
     db: &DatabaseConnection,
     compose: &compose::Model,
 ) -> JobResult<tempfile::TempDir> {
-    use oxploy_infra::db::entities::enums::SourceTypeCompose;
     use oxploy_infra::git::{CloneOptions, GitAuth, clone_repository};
 
     let crate::deploy::CloneSource { repo_url, credentials } =
@@ -227,14 +226,7 @@ async fn clone_compose_repository(
             password: None,
         },
     };
-    let branch = match compose.source_type {
-        SourceTypeCompose::Git => compose.custom_git_branch.clone(),
-        SourceTypeCompose::Gitlab => compose.gitlab_branch.clone(),
-        SourceTypeCompose::Bitbucket => compose.bitbucket_branch.clone(),
-        SourceTypeCompose::Gitea => compose.gitea_branch.clone(),
-        _ => compose.branch.clone(),
-    }
-    .or_else(|| compose.branch.clone());
+    let branch = crate::deploy::compose_clone_branch(compose);
     let options = CloneOptions {
         branch,
         enable_submodules: compose.enable_submodules,

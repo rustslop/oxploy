@@ -12,6 +12,8 @@
 //! record points at an address the server no longer has, it is changed there and in its row.
 //! The hosts of the saved domains of a server are seen to when its address changes (DNS-011):
 //! within the request while they are few, outside it and logged when there are many.
+//! When the first public address of the server is of another family than it was, the record
+//! Oxploy made of that family goes once the host has the one it needs now (DNS-012).
 //!
 //! The create and the release of one host run under a per-host lock inside a
 //! transaction (`pg_advisory_xact_lock`), so a release cannot delete a record
@@ -939,14 +941,18 @@ async fn ensure_inner(
             if let Some(domain) = domain {
                 reference(&txn, &record_id, &domain.domain_id).await?;
             }
-            at.result(
-                host,
-                ManagedDnsStatus::Created,
-                format!("the record for {host} was made and points at {content}"),
-                record_type,
-                &created.content,
-                Some(true),
-            )
+            // The host has the record it needs now. One Oxploy made for it
+            // of the other type points at the address the server had: it
+            // goes, as a record nobody uses does (DNS-012).
+            let retired = retire_other_records(state, &txn, host, record_type).await?;
+            let mut made = format!("the record for {host} was made and points at {content}");
+            for note in &retired.notes {
+                made.push_str("; ");
+                made.push_str(note);
+            }
+            let status =
+                if retired.failed { ManagedDnsStatus::Failed } else { ManagedDnsStatus::Created };
+            at.result(host, status, made, record_type, &created.content, Some(true))
         }
         (None, [only]) => {
             let tracked = managed_dns_record::Entity::find()
@@ -1104,15 +1110,12 @@ fn rank(status: ManagedDnsStatus) -> u8 {
     }
 }
 
-/// Release every reference of a domain to the records of a host, and delete a
-/// record at the provider when the domain held its last reference and Oxploy
-/// made it and nobody changed it.
-async fn release_one(
+/// The API of the provider a tracked record is at, with its zone and the
+/// provider itself.
+async fn record_api(
     state: &AppState,
     row: &managed_dns_record::Model,
-    domain_id: Option<&str>,
-    host: &str,
-) -> Result<Option<ManagedDns>, ApiError> {
+) -> Result<(Cloudflare, dns_provider_zone::Model, dns_provider::Model), ApiError> {
     let zone = dns_provider_zone::Entity::find_by_id(&row.zone_id)
         .one(&state.db)
         .await?
@@ -1125,6 +1128,100 @@ async fn release_one(
         state.dns_api_base(),
         require_cloudflare_api(&provider, state.encryption_key.as_deref())?,
     )?;
+    Ok((api, zone, provider))
+}
+
+/// Delete the record `row` tracks as `release_one` deletes one nobody uses
+/// (DNS-012): a record already gone, or changed at the provider since Oxploy
+/// made it, is left alone, and the row stops tracking it either way. `Err`
+/// when the provider could not be asked or refused: the record then stays as
+/// it is, tracked.
+async fn retire_record(
+    state: &AppState,
+    txn: &DatabaseTransaction,
+    row: &managed_dns_record::Model,
+) -> Result<ManagedDnsStatus, ApiError> {
+    let (api, zone, _) = record_api(state, row).await?;
+    let retired = match api.record(&zone.provider_zone_id, &row.provider_record_id).await? {
+        None => ManagedDnsStatus::AlreadyGone,
+        Some(remote) if changed_by_hand(&remote, row) => ManagedDnsStatus::ChangedExternally,
+        Some(_) => {
+            if api.delete(&zone.provider_zone_id, &row.provider_record_id).await? {
+                ManagedDnsStatus::Deleted
+            } else {
+                ManagedDnsStatus::AlreadyGone
+            }
+        }
+    };
+    forget(txn, row).await?;
+    Ok(retired)
+}
+
+/// What became of the records Oxploy made for a host of another type than
+/// the one just made for it (DNS-012).
+struct Retired {
+    /// What became of each, in a sentence.
+    notes: Vec<String>,
+    /// Whether the provider kept one it should have deleted.
+    failed: bool,
+}
+
+/// Once a record of the type the server's address needs was made for `host`,
+/// with the lock on the host held: the records Oxploy still tracks for the
+/// host of another type go, as a record nobody uses does. A provider that
+/// refuses one never undoes the record that was just made.
+async fn retire_other_records(
+    state: &AppState,
+    txn: &DatabaseTransaction,
+    host: &str,
+    made: RecordType,
+) -> Result<Retired, DbErr> {
+    let rows = managed_dns_record::Entity::find()
+        .filter(managed_dns_record::Column::Name.eq(host))
+        .filter(managed_dns_record::Column::RecordType.ne(made.as_str()))
+        .filter(managed_dns_record::Column::Owned.eq(true))
+        .all(txn)
+        .await?;
+    let mut retired = Retired { notes: Vec::new(), failed: false };
+    for row in &rows {
+        let kind = row.record_type.as_str();
+        let note = match retire_record(state, txn, row).await {
+            Ok(ManagedDnsStatus::Deleted) => {
+                format!(
+                    "the {kind} record Oxploy made for {host}, which pointed at {}, was deleted",
+                    row.content
+                )
+            }
+            Ok(ManagedDnsStatus::AlreadyGone) => {
+                format!("the {kind} record Oxploy made for {host} was already gone at the provider")
+            }
+            Ok(_) => format!(
+                "the {kind} record for {host} was changed at the provider since Oxploy made it; it was left alone and is no longer tracked"
+            ),
+            Err(error) => {
+                retired.failed = true;
+                format!(
+                    "the {kind} record Oxploy made for {host} still points at {}: {}",
+                    row.content,
+                    super::panel_domain::reason(&error)
+                )
+            }
+        };
+        retired.notes.push(note);
+    }
+    Ok(retired)
+}
+
+/// Release every reference of a domain to the records of a host, and delete a
+/// record at the provider when the domain held its last reference and Oxploy
+/// made it and nobody changed it.
+async fn release_one(
+    state: &AppState,
+    row: &managed_dns_record::Model,
+    domain_id: Option<&str>,
+    host: &str,
+) -> Result<Option<ManagedDns>, ApiError> {
+    let (api, zone, provider) = record_api(state, row).await?;
     let at = At { provider_name: &provider.name, zone_name: &zone.name };
 
     let txn = state.db.begin().await?;

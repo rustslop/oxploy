@@ -92,7 +92,7 @@ impl ManualWebhookHost {
     /// The source of an application that reads its repository through this
     /// host's own columns. Soft Serve has none: its repositories are read by
     /// URL.
-    fn source_type(self) -> Option<SourceType> {
+    pub(crate) fn source_type(self) -> Option<SourceType> {
         match self {
             Self::Github => Some(SourceType::Github),
             Self::Gitlab => Some(SourceType::Gitlab),
@@ -115,7 +115,8 @@ impl ManualWebhookHost {
     }
 }
 
-/// The repository and the branch a push names.
+/// The repository and the branch a push names, and the host it came from.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Push<'a> {
     /// The owner, the namespace or the workspace. A Soft Serve push names its
     /// repository by name alone.
@@ -124,6 +125,11 @@ pub(crate) struct Push<'a> {
     pub repository: &'a str,
     /// The branch pushed to.
     pub branch: &'a str,
+    /// The host the push came from (GIT-052,
+    /// [`super::git_provider::push_host`]), which a `git` source has to name
+    /// for the push to deploy it. `None` where none is known: a Soft Serve push
+    /// names none, and its repository is matched by the path alone (GIT-021).
+    pub instance: Option<&'a str>,
 }
 
 /// What came of offering a webhook to the applications whose manual secret
@@ -139,15 +145,16 @@ pub(crate) enum Delivered {
 }
 
 /// Whether a push is a push to the repository and branch of `app`, as an
-/// application that names no account of the host reads them.
+/// application that names no account of the host reads them, and came from the
+/// host its clone goes to (GIT-052).
 ///
 /// A `git` source names its repository and its branch as its clone reads them,
 /// as the receivers of the four hosts read them too
 /// ([`super::git_provider::git_source_of_push`], GIT-044, GIT-051): the URL its
 /// `custom_git_url` holds where that is not empty and else the one its shared
-/// `repository` holds where it is one of its own, and the branch its
-/// `custom_git_branch` holds where that is not empty and else its shared
-/// `branch`.
+/// `repository` holds where it is one of its own, by the host the push came
+/// from as well as by its path, and the branch its `custom_git_branch` holds
+/// where that is not empty and else its shared `branch`.
 ///
 /// An application of the host's own source is named by the owner, the
 /// repository and the branch its clone reads
@@ -160,21 +167,11 @@ fn names(app: &ApplicationModel, host: ManualWebhookHost, push: &Push<'_>) -> bo
         return false;
     }
     if app.source_type == SourceType::Git {
-        return super::git_provider::git_source_of_push(
-            app,
-            push.owner,
-            push.repository,
-            push.branch,
-        );
+        return super::git_provider::git_source_of_push(app, push);
     }
     host.source_type() == Some(app.source_type)
         && !host.names_account(app)
-        && super::git_provider::application_of_push(
-            app,
-            push.owner,
-            Some(push.repository),
-            Some(push.branch),
-        )
+        && super::git_provider::application_of_push(app, host, push)
 }
 
 /// Whether the delivery is signed with `secret` as `host` signs its
@@ -493,7 +490,7 @@ async fn soft_serve_webhook_received(
         ManualWebhookHost::SoftServe,
         headers,
         body,
-        Push { owner: None, repository, branch },
+        Push { owner: None, repository, branch, instance: None },
         &parsed.commit_message,
         &changed_files,
     )

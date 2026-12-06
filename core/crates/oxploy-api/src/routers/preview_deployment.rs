@@ -570,7 +570,7 @@ fn manual_pull_request_url(
 ///
 /// A URL of another host names none, and so does one whose path is not an
 /// owner and a repository GitHub takes in the path of a request.
-fn github_url_repository(url: &str) -> Option<(String, String)> {
+pub(crate) fn github_url_repository(url: &str) -> Option<(String, String)> {
     let (host, path) = git_url_host_and_path(url)?;
     (host == "github.com")
         .then(|| crate::routers::github::split_repo(&path).ok())

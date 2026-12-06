@@ -533,34 +533,12 @@ pub async fn installation_access_token(
     private_key_pem: &str,
     installation_id: u64,
 ) -> Result<String, ProviderError> {
-    #[derive(Serialize)]
-    struct AppJwt {
-        iat: u64,
-        exp: u64,
-        iss: String,
-    }
-
     #[derive(Deserialize)]
     struct Token {
         token: String,
     }
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let claims = AppJwt { iat: now, exp: now.saturating_add(600), iss: app_id.to_string() };
-    let signed = jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256),
-        &claims,
-        &jsonwebtoken::EncodingKey::from_rsa_pem(private_key_pem.as_bytes()).map_err(|e| {
-            ProviderError::Auth {
-                provider: "github".to_owned(),
-                reason: format!("invalid GitHub App private key: {e}"),
-            }
-        })?,
-    )
-    .map_err(|e| ProviderError::Auth { provider: "github".to_owned(), reason: e.to_string() })?;
+    let signed = super::github_app::app_jwt(app_id, private_key_pem)?;
 
     let url = format!("https://api.github.com/app/installations/{installation_id}/access_tokens");
     let response = reqwest::Client::new()

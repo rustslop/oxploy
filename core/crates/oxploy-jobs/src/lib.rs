@@ -18,6 +18,7 @@ pub mod dependencies;
 pub mod deploy;
 mod deploy_hooks;
 pub mod dns_check;
+pub mod github_app;
 pub mod job;
 pub mod monitoring;
 pub mod preset;

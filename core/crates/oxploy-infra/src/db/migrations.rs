@@ -80,6 +80,7 @@ mod m20261205_000016_add_domain_options;
 mod m20261205_000017_add_domain_certificate;
 mod m20261206_000001_add_forward_auth_certificate;
 mod m20261206_000002_add_panel_certificate;
+mod m20261206_000003_add_github_app_permissions;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -161,6 +162,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261205_000017_add_domain_certificate::Migration),
             Box::new(m20261206_000001_add_forward_auth_certificate::Migration),
             Box::new(m20261206_000002_add_panel_certificate::Migration),
+            Box::new(m20261206_000003_add_github_app_permissions::Migration),
         ]
     }
 }

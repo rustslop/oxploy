@@ -38,6 +38,7 @@ pub mod forward_auth;
 pub mod git_provider;
 pub mod gitea;
 pub mod github;
+pub mod github_manifest;
 pub mod gitlab;
 pub mod health;
 pub mod image_update;
@@ -972,6 +973,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/github/installations", get(github::list_github_installations))
         .route("/github/repositories", get(github::list_repositories))
         .route("/github/{id}/branches", get(github::list_branches))
+        // GitHub App manifest flow (P10.S02)
+        .route("/github/{id}/manifest", post(github_manifest::start_manifest))
+        .route("/github/{id}/manifest/install", get(github_manifest::install_url))
+        .route("/github/{id}/permissions", get(github_manifest::app_permissions))
+        .route("/github/manifest/{id}/callback", get(github_manifest::manifest_callback))
+        .route("/github/manifest/{id}/installed", get(github_manifest::manifest_installed))
         .route("/github/refresh-token", post(github::refresh_github_token))
         // GitLab
         .route("/gitlab/repositories", get(gitlab::list_repositories))

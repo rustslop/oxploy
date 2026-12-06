@@ -246,7 +246,7 @@ impl ProxyCapabilities {
         custom_cert_resolver: false,
         custom_entrypoint: false,
         extra_middlewares: false,
-        forward_auth: true,
+        forward_auth: false,
         force_https: false,
         www_redirect: false,
         gzip: false,
@@ -276,7 +276,9 @@ impl ProxyCapabilities {
 
     /// Caddy. It has no Traefik entrypoints, no Traefik middleware files and
     /// no named ACME resolvers. Forward auth is its `forward_auth` directive
-    /// (P09.S04).
+    /// (P09.S04), and the application's own options (P09.S03) are a `redir`
+    /// site for force HTTPS, a `redir` for the other `www.` variant,
+    /// `encode gzip` and a `rewrite` of the added prefix.
     /// An uploaded certificate is served only when the domain names it: a
     /// site block names its own files (PRX-023), where Traefik picks the
     /// certificate of each request by the name it asks for.
@@ -293,11 +295,11 @@ impl ProxyCapabilities {
         custom_cert_resolver: false,
         custom_entrypoint: false,
         extra_middlewares: false,
-        forward_auth: false,
-        force_https: false,
-        www_redirect: false,
-        gzip: false,
-        add_path_prefix: false,
+        forward_auth: true,
+        force_https: true,
+        www_redirect: true,
+        gzip: true,
+        add_path_prefix: true,
     };
 
     /// Whether the proxy can honour `feature`.

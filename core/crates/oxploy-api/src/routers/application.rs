@@ -2588,8 +2588,9 @@ fn parse_trigger_type(
 /// shared column alone is cloned by none. Each value is written to the column
 /// that is read first. A `branch` of a `git` application goes to its
 /// `custom_git_branch` where that is not empty, and else to the shared `branch`
-/// (GIT-048). The `repository` a `repo_url` names goes to the column
-/// `repository` goes to (GIT-039).
+/// (GIT-048), and a `repository` to its `custom_git_url` where that is not
+/// empty, and else to the shared `repository` (GIT-056). The `repository` a
+/// `repo_url` names goes to the column `repository` goes to (GIT-039).
 #[derive(Debug, Clone, Copy)]
 struct SourceColumns {
     branch: oxploy_infra::db::entities::application::Column,
@@ -2601,8 +2602,9 @@ impl SourceColumns {
     /// The columns the clone of `app` reads first for the source `source`,
     /// the one it has once the request is written: a column of the host of a
     /// `gitlab`, `gitea` or `bitbucket` source that holds something, and else
-    /// the shared one. For a `git` source it is `custom_git_branch` where that
-    /// is not empty, blanks included, as the clone reads it (GIT-048).
+    /// the shared one. For a `git` source it is `custom_git_branch` and
+    /// `custom_git_url` where those are not empty, blanks included, as the clone
+    /// reads them (GIT-048, GIT-056).
     fn of(app: &oxploy_infra::db::entities::application::Model, source: SourceType) -> Self {
         use oxploy_infra::db::entities::application::Column as C;
 
@@ -2646,10 +2648,13 @@ impl SourceColumns {
                     columns.repository = C::BitbucketRepository;
                 }
             }
-            SourceType::Git
-                if app.custom_git_branch.as_deref().is_some_and(|custom| !custom.is_empty()) =>
-            {
-                columns.branch = C::CustomGitBranch;
+            SourceType::Git => {
+                if app.custom_git_branch.as_deref().is_some_and(|custom| !custom.is_empty()) {
+                    columns.branch = C::CustomGitBranch;
+                }
+                if app.custom_git_url.as_deref().is_some_and(|custom| !custom.is_empty()) {
+                    columns.repository = C::CustomGitUrl;
+                }
             }
             _ => {}
         }
@@ -2669,7 +2674,8 @@ impl SourceColumns {
 /// of a `gitlab`, `gitea` or `bitbucket` source where they hold something, and
 /// else the shared `branch`, `owner` and `repository`. A `branch` of a `git`
 /// application goes to its `custom_git_branch` where that is not empty
-/// (GIT-048). A `repo_url` goes where a `repository` goes (GIT-039).
+/// (GIT-048), and a `repository` to its `custom_git_url` where that is not
+/// empty (GIT-056). A `repo_url` goes where a `repository` goes (GIT-039).
 #[instrument(skip_all)]
 pub async fn update_application(
     auth: AuthUser,

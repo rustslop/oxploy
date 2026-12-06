@@ -43,7 +43,8 @@ fn default_per_page() -> i64 {
 /// Query parameters for listing Bitbucket branches.
 #[derive(Debug, Deserialize)]
 pub struct ListBitbucketBranchesParams {
-    /// Bitbucket repository slug (workspace/repo-slug).
+    /// Bitbucket repository slug (workspace/repo-slug), each of letters,
+    /// digits, `.`, `-` and `_`.
     pub repo: String,
 }
 
@@ -215,6 +216,10 @@ pub async fn list_repositories(
 /// Takes the provider ID from the path and the repository (workspace/repo-slug)
 /// from the query string. Attempts to use [`oxploy_providers::BitbucketClient`]
 /// if credentials are available on the provider record.
+///
+/// `repo` is taken only as a workspace and a repository slug, each of letters,
+/// digits, `.`, `-` and `_`: anything else is `400` before the account's
+/// credentials are read, so Bitbucket is asked nothing (GIT-027).
 #[instrument(skip_all)]
 pub async fn list_branches(
     auth: AuthUser,
@@ -232,6 +237,8 @@ pub async fn list_branches(
     ) {
         return Err(ApiError::BadRequest("Provider is not a Bitbucket provider".to_owned()));
     }
+
+    super::repository_file::repository_of("Bitbucket", &params.repo)?;
 
     let bb_config = oxploy_infra::db::entities::bitbucket::Entity::find()
         .filter(

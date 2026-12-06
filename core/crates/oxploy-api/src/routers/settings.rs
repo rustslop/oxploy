@@ -45,9 +45,10 @@ pub struct SettingsResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// What became of the DNS record of the panel's host at the DNS provider
-    /// whose zone covers it, when a request named `host` (DOM-022): made,
-    /// used, left alone, or not made and why. Left out when no zone covers it
-    /// and on `GET /settings`.
+    /// whose zone covers it, when a request named `host` or `server_ip`
+    /// (DOM-022, DNS-010): made, brought to the new address, used, left alone,
+    /// or not made and why. Left out when the panel has no host, when no zone
+    /// covers it, and on `GET /settings`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed_dns: Option<ManagedDns>,
 }
@@ -254,6 +255,7 @@ pub async fn update_settings(
             ..Default::default()
         },
     };
+    let server_ip_named = body.server_ip.is_some();
     if let Some(server_ip) = body.server_ip {
         active.server_ip = Set(Some(server_ip));
     }
@@ -311,14 +313,15 @@ pub async fn update_settings(
         notify_scheduler_refresh(&state).await;
     }
 
-    // The record is made once the row is written, so that a request naming
-    // `server_ip` with the host has the record made point at the new address,
-    // and before the routes are, which make the proxy ask for a certificate
-    // for the host (DOM-022). As for a saved domain, the outcome is reported
-    // and never fails the request.
-    let managed_dns = match panel_host {
-        Some(host) => super::managed_dns::ensure_panel_record(&state, &host).await,
-        None => None,
+    // The record is seen to once the row is written, so that it points at the
+    // address the request just stored, and before the routes are, which make
+    // the proxy ask for a certificate for the host (DOM-022). A request naming
+    // `server_ip` alone has a record Oxploy made for the host the panel has
+    // brought to the new address (DNS-010). As for a saved domain, the outcome
+    // is reported and never fails the request.
+    let managed_dns = match (panel_host.is_some() || server_ip_named, updated.host.as_deref()) {
+        (true, Some(host)) => super::managed_dns::ensure_panel_record(&state, host).await,
+        _ => None,
     };
     let error = if panel_changed {
         super::panel_domain::sync_panel_routes(&state)
@@ -2045,7 +2048,9 @@ pub struct UpdateServerIpRequest {
 
 /// Store the server's address and write the panel's routes again from it.
 ///
-/// The answer says in `error` when the proxy could not be made to read them.
+/// The answer says in `error` when the proxy could not be made to read them,
+/// and in `managed_dns` what became of the record Oxploy tracks for the host
+/// of the panel, which follows the new address (DNS-010).
 #[instrument(skip_all)]
 pub async fn update_server_ip(
     auth: AuthUser,
@@ -2059,10 +2064,16 @@ pub async fn update_server_ip(
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
     active.server_ip = Set(Some(body.server_ip));
     use sea_orm::ActiveModelTrait;
-    active
+    let updated = active
         .update(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
+    // The record is seen to once the row is written and before the routes
+    // are, as in `update_settings`.
+    let managed_dns = match updated.host.as_deref() {
+        Some(host) => super::managed_dns::ensure_panel_record(&state, host).await,
+        None => None,
+    };
     let error = super::panel_domain::sync_panel_routes(&state)
         .await
         .err()
@@ -2072,6 +2083,15 @@ pub async fn update_server_ip(
         && let Some(object) = answer.as_object_mut()
     {
         object.insert("error".to_owned(), serde_json::Value::String(error));
+    }
+    if let Some(managed_dns) = managed_dns
+        && let Some(object) = answer.as_object_mut()
+    {
+        object.insert(
+            "managed_dns".to_owned(),
+            serde_json::to_value(managed_dns)
+                .map_err(|e| ApiError::Internal(format!("failed to serialize the answer: {e}")))?,
+        );
     }
     Ok(Json(answer))
 }

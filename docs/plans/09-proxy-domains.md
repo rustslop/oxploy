@@ -86,7 +86,9 @@
 | DNS-007 | Cloudflare Domain Connect | C | 🟡 | Implemented in the commit of P09.S08 on 2026-12-05: `GET /domains/{id}/domain-connect` (`domain_connect_url` in `core/crates/oxploy-api/src/routers/managed_dns.rs`) answers Cloudflare's Domain Connect apply URL for the domain's host and the first public address of its server, signed with RSA-SHA256 by `OXPLOY_DOMAIN_CONNECT_PRIVATE_KEY` for `OXPLOY_DOMAIN_CONNECT_PROVIDER_ID` (service `hosting`, key `_dcpubkeyv1` by default), or says why it cannot. Not yet verified: that is the final pass (D-21): no public key is published at `{key id}._domainconnect.{provider id}` and no template is registered with Cloudflare, so the URL has never been opened. | P09.S08 |
 | DNS-008 | Cloudflare Tunnel per server | C | ❌ | Coolify `ConfigureCloudflared`, `CloudflareTunnelService` | P09.S09 |
 | DNS-009 | Internal CA for servers | C | ❌ | Coolify `Server/CaCertificate` | P09.S10 |
-| DNS-010 | A record Oxploy made follows a change of the server's address | O | ❌ | `ensure_inner` (`core/crates/oxploy-api/src/routers/managed_dns.rs`) reports a conflict and leaves a record alone whenever it points at another address, be it one Oxploy made for the host and still tracks: after `server_ip` of the local host changes, the record of the panel's host keeps pointing at the old address, and a request naming `server_ip` alone makes no record at all. | P09.S25 |
+| DNS-010 | A record Oxploy made follows a change of the server's address | O | 🟡 | Implemented in the commit of P09.S25 on 2026-12-06: `ensure_inner` (`core/crates/oxploy-api/src/routers/managed_dns.rs`) changes the one record of the wanted type a host has, when Oxploy made it, still tracks it and it still carries its comment, to the first public address of the server with a `PATCH` at the provider and in the tracked row (`bring_record`), for a saved domain and for the panel, and answers the new status `updated` where it answered `conflict`; a record made by hand, one whose comment went, and several records are a conflict left alone as before. `PATCH /settings` and `POST /settings/server-ip` with `server_ip` have that done for the host the panel has once the row is written, and each says what became of it in `managed_dns`, left out when the panel has no host. Not yet verified: that is the final pass (D-21). | P09.S25 |
+| DNS-011 | The records of the saved domains of a server follow a change of its address | O | ❌ | `ensure_domain_record` runs only when a domain is created (`core/crates/oxploy-api/src/routers/domain.rs:524`) or its host changes (`core/crates/oxploy-api/src/routers/domain.rs:815`): `PATCH /settings` and `POST /settings/server-ip` with `server_ip`, and `PATCH /servers/{id}` with `ip_address`, ask nothing for the saved domains of that server, so records Oxploy made for them keep pointing at the old address until one of them is saved again. | P09.S26 |
+| DNS-012 | A record Oxploy made of the other address family goes when the server's changes family | O | ❌ | `ensure_inner` lists only the records of the type the server's first public address needs (`core/crates/oxploy-api/src/routers/managed_dns.rs:818`): when the server goes from an IPv4 address to an IPv6 one it makes an `AAAA` record and leaves the `A` record it made at the old address, tracked and owned, so the host still gives IPv4 clients the old address. | P09.S27 |
 
 ## Steps
 
@@ -309,12 +311,29 @@
 - **Acceptance:** With a provider whose zone covers it, `PATCH /settings` with a new `host` makes the record that points the host at the server before the answer, and the answer says what became of it.
 - **Verify:** `just e2e domain_options`
 - **Size:** S
-- **Implemented:** 2026-12-06. Verification is deferred to the final pass (D-21). The `domain_options` scenario the Verify line names is not in the E2E runner; check first that with a Cloudflare provider whose zone covers the host, a stand-in at `OXPLOY_DNS_API_BASE` and a public `server_ip`, `PATCH /settings` with the `host` leaves an `A` record for it at the stand-in pointing at that address before the answer and answers `managed_dns.status` `created`, then that a request naming no `host` carries no `managed_dns` and asks the stand-in for nothing.
+- **Implemented:** 2026-12-06. Verification is deferred to the final pass (D-21). The `domain_options` scenario the Verify line names is not in the E2E runner; check first that with a Cloudflare provider whose zone covers the host, a stand-in at `OXPLOY_DNS_API_BASE` and a public `server_ip`, `PATCH /settings` with the `host` leaves an `A` record for it at the stand-in pointing at that address before the answer and answers `managed_dns.status` `created`, then that a request naming neither `host` nor `server_ip` carries no `managed_dns` and asks the stand-in for nothing.
 
 ### P09.S25 — A record Oxploy made follows a change of the server's address
 - **Features:** DNS-010
 - **Depends on:** P09.S08, P09.S24
 - **Do:** Make `ensure_inner` (`core/crates/oxploy-api/src/routers/managed_dns.rs`) bring a record it made for the host, which it still tracks and which still carries its comment, to the first public address of the server once that changed, at the provider and in the tracked row, for a saved domain and for the panel, where it now reports the record as a conflict and leaves it at the old address. Make `PATCH /settings` and `POST /settings/server-ip` with `server_ip` do that for the host of the panel, and say what became of it.
 - **Acceptance:** With a record Oxploy made for the host of the panel, `PATCH /settings` with a new `server_ip` has the record point at the new address before the answer, and the answer says it was changed.
+- **Verify:** `just e2e domain_options`
+- **Size:** S
+- **Implemented:** 2026-12-06. Verification is deferred to the final pass (D-21). The `domain_options` scenario the Verify line names is not in the E2E runner, and no provider has ever been asked to change a record: check first that with a Cloudflare provider whose zone covers the host of the panel, a stand-in at `OXPLOY_DNS_API_BASE` that answers a `PATCH` of `content` with the record and its comment kept, and an `A` record Oxploy made at the old address, `PATCH /settings` with a new public `server_ip` and no `host` has the record at the stand-in point at the new address before the answer and answers `managed_dns.status` `updated`, then that `POST /settings/server-ip` does the same, that a record made by hand is still a `conflict` left alone, and that the tracked row (`GET /dns-providers/{id}/managed-dns`) says the new address and `owned`.
+
+### P09.S26 — The records of the saved domains of a server follow a change of its address
+- **Features:** DNS-011
+- **Depends on:** P09.S25
+- **Do:** Make `PATCH /settings` and `POST /settings/server-ip` with `server_ip`, and `PATCH /servers/{id}` with `ip_address`, see to the records of the enabled domains on that server whose host a zone of a configured DNS provider covers, as `ensure_domain_record` does when one is saved, so that a record Oxploy made for them points at the new address; outside the request when there are many, with each outcome logged as a release is.
+- **Acceptance:** With records Oxploy made for two saved domains on the local host, `POST /settings/server-ip` with a new address has both point at the new address within a minute, with no request naming either domain.
+- **Verify:** `just e2e domain_options`
+- **Size:** M
+
+### P09.S27 — A record Oxploy made of the other address family goes when the server's changes family
+- **Features:** DNS-012
+- **Depends on:** P09.S25
+- **Do:** Make `ensure_inner` (`core/crates/oxploy-api/src/routers/managed_dns.rs`), when it makes a record of a type the host had none of, delete the record it made for the host of the other type, which it still tracks and which still carries its comment, once the new one is made, and stop tracking it, as `release_one` deletes one nobody uses.
+- **Acceptance:** With an `A` record Oxploy made for the host of the panel, `PATCH /settings` with an IPv6 `server_ip` leaves only an `AAAA` record for the host, pointing at the new address, and the answer says so.
 - **Verify:** `just e2e domain_options`
 - **Size:** S

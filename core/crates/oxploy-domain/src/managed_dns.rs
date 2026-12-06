@@ -176,6 +176,9 @@ pub fn longest_covering<'a>(zones: impl IntoIterator<Item = &'a str>, host: &str
 pub enum ManagedDnsStatus {
     /// The record was made at the provider.
     Created,
+    /// A record Oxploy made pointed at an address the server no longer has;
+    /// it was changed to point at the server as it is now.
+    Updated,
     /// A record with the wanted content was already there and is tracked now.
     Adopted,
     /// The domain was added to a record Oxploy already tracks.

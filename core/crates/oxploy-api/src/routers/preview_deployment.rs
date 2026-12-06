@@ -1204,13 +1204,14 @@ impl ClosedPreviews {
 /// pull request is closed. An application whose previews are off is included:
 /// a preview that stands is torn down whatever its application does today.
 ///
-/// The applications are those whose `owner` and `repository` name the
-/// repository, and those with a `git` source whose `custom_git_url` names it on
-/// github.com (PRV-027)
+/// The applications are those with a `github` source whose `owner` and
+/// `repository` name the repository, and those with a `git` source whose
+/// `custom_git_url` names it on github.com (PRV-027)
 /// ([`super::git_provider::application_of_repository`]), as a `pull_request`
 /// webhook finds them for its previews (PRV-026), whatever their
 /// `custom_git_branch`: a preview made by hand of such an application goes
-/// with the pull request as one a webhook queued.
+/// with the pull request as one a webhook queued. No other source is matched,
+/// whatever an earlier source left in the shared two (GIT-050).
 pub(crate) async fn close_pull_request_previews(
     state: &AppState,
     owner: &str,

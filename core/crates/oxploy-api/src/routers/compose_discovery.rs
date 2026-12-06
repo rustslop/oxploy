@@ -747,8 +747,9 @@ pub async fn adopt_project(
 
     copied.skipped.sort();
     let files_copied = copied.files.iter().map(|(path, _)| path.clone()).collect();
+    let response = ComposeResponse::read(&state.db, compose).await?;
     Ok(Json(serde_json::json!({
-        "compose": ComposeResponse::from(compose),
+        "compose": response,
         "adopted": AdoptedProject {
             project_name,
             server_id,

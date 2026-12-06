@@ -1146,6 +1146,99 @@ pub(crate) async fn account_of(
         .map_err(|e| ApiError::Internal(format!("failed to load the GitHub account: {e}")))
 }
 
+/// The pages of GitHub itself, where a `github` source that names no account,
+/// or one on GitHub's own, has its links.
+pub(crate) const GITHUB_PAGES: &str = "https://github.com";
+
+/// The pages of the GitHub the links of `github` sources stand on (GIT-033).
+///
+/// A link of a `github` source, the `repo_url` of an application or a compose
+/// or the address of one of its pull requests, is on the pages of the GitHub
+/// whose API the `github_url` of its account names (`html_base_of`), where its
+/// clone goes since GIT-029. A source that names no account, or one on
+/// GitHub's own, is linked on github.com, as is any other source, which goes by
+/// no GitHub account whatever its row still names.
+#[derive(Debug, Default)]
+pub(crate) struct GithubPages(std::collections::HashMap<String, String>);
+
+impl GithubPages {
+    /// The pages of the GitHub each account among `github_ids` is on, read in
+    /// one query.
+    ///
+    /// An account on GitHub's own, and one that is gone, is left out: a source
+    /// naming it is linked on github.com, as [`Self::of`] answers.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Internal`] when the accounts could not be read.
+    pub(crate) async fn read(
+        db: &sea_orm::DatabaseConnection,
+        github_ids: impl Iterator<Item = &str>,
+    ) -> Result<Self, ApiError> {
+        let ids: Vec<String> = github_ids
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        if ids.is_empty() {
+            return Ok(Self::default());
+        }
+        let accounts = github::Entity::find()
+            .filter(github::Column::GithubId.is_in(ids))
+            .all(db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to load the GitHub accounts: {e}")))?;
+        Ok(Self(
+            accounts
+                .into_iter()
+                .filter_map(|account| {
+                    oxploy_jobs::deploy::github_pages_of(&account.github_url)
+                        .map(|pages| (account.github_id, pages.to_owned()))
+                })
+                .collect(),
+        ))
+    }
+
+    /// The pages the links of a source stand on: those of the GitHub its
+    /// account `github_id` is on, where it is a `github` source naming one on
+    /// another GitHub than GitHub's own, and github.com otherwise.
+    pub(crate) fn of(&self, github_source: bool, github_id: Option<&str>) -> &str {
+        if !github_source {
+            return GITHUB_PAGES;
+        }
+        github_id.and_then(|id| self.0.get(id)).map_or(GITHUB_PAGES, String::as_str)
+    }
+}
+
+/// [`GithubPages::of`] for one source, whose account is read here.
+///
+/// # Errors
+///
+/// [`ApiError::Internal`] when the account could not be read.
+pub(crate) async fn github_pages_of(
+    db: &sea_orm::DatabaseConnection,
+    github_source: bool,
+    github_id: Option<&str>,
+) -> Result<String, ApiError> {
+    let pages = GithubPages::read(db, github_id.filter(|_| github_source).into_iter()).await?;
+    Ok(pages.of(github_source, github_id).to_owned())
+}
+
+/// The address of the repository an application or a compose names as
+/// `owner/repository` on the pages `pages` of a GitHub (GIT-033), and `None`
+/// where either is not named.
+pub(crate) fn repo_url_on(
+    pages: &str,
+    owner: Option<&str>,
+    repository: Option<&str>,
+) -> Option<String> {
+    match (owner, repository) {
+        (Some(owner), Some(repository)) => Some(format!("{pages}/{owner}/{repository}")),
+        _ => None,
+    }
+}
+
 /// The private key of a GitHub account, read back under the data key.
 ///
 /// The manifest flow stores it encrypted (`enc:` and the ciphertext); an

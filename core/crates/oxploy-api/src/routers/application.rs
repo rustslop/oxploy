@@ -201,12 +201,23 @@ impl From<&oxploy_infra::db::entities::application::Model> for PreviewSettingsRe
     }
 }
 
+/// The response of an application with `repo_url` on github.com: what
+/// [`ApplicationResponse::read`] answers for a source that is not `github`.
 impl From<oxploy_infra::db::entities::application::Model> for ApplicationResponse {
     fn from(m: oxploy_infra::db::entities::application::Model) -> Self {
-        let repo_url = match (&m.owner, &m.repository) {
-            (Some(owner), Some(repo)) => Some(format!("https://github.com/{owner}/{repo}")),
-            _ => None,
-        };
+        Self::linked_on(m, super::github::GITHUB_PAGES)
+    }
+}
+
+impl ApplicationResponse {
+    /// The response of `app` with `repo_url` on the pages `github_pages` of a
+    /// GitHub (GIT-033).
+    pub(crate) fn linked_on(
+        m: oxploy_infra::db::entities::application::Model,
+        github_pages: &str,
+    ) -> Self {
+        let repo_url =
+            super::github::repo_url_on(github_pages, m.owner.as_deref(), m.repository.as_deref());
         // The primary server needs no read; the others are attached by
         // `attach_servers`, which also gives the primary its name.
         let servers = vec![ApplicationServerResponse {
@@ -313,6 +324,22 @@ impl From<oxploy_infra::db::entities::application::Model> for ApplicationRespons
             updated_at: m.updated_at,
         }
     }
+
+    /// The response of `app` as the routes answer it: [`Self::linked_on`] on
+    /// the pages of the GitHub its account is on (GIT-033).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Internal`] when the account could not be read.
+    pub(crate) async fn read(
+        db: &sea_orm::DatabaseConnection,
+        app: oxploy_infra::db::entities::application::Model,
+    ) -> Result<Self, ApiError> {
+        let github_source = matches!(app.source_type, SourceType::Github);
+        let pages =
+            super::github::github_pages_of(db, github_source, app.github_id.as_deref()).await?;
+        Ok(Self::linked_on(app, &pages))
+    }
 }
 
 /// One server an application deploys to, with the managed network to attach
@@ -345,15 +372,32 @@ pub(crate) async fn application_targets(
     Ok(targets)
 }
 
-/// The responses with the servers each application deploys to: the primary
-/// one first, then those of `application_server`, each with its server's name.
+/// The responses of `apps` with the servers each application deploys to: the
+/// primary one first, then those of `application_server`, each with its
+/// server's name, and each `repo_url` on the pages of the GitHub the
+/// application's account is on (GIT-033).
 pub(crate) async fn with_application_servers(
     db: &sea_orm::DatabaseConnection,
-    mut responses: Vec<ApplicationResponse>,
+    apps: Vec<oxploy_infra::db::entities::application::Model>,
 ) -> Result<Vec<ApplicationResponse>, ApiError> {
-    if responses.is_empty() {
-        return Ok(responses);
+    if apps.is_empty() {
+        return Ok(Vec::new());
     }
+    let pages = super::github::GithubPages::read(
+        db,
+        apps.iter()
+            .filter(|app| matches!(app.source_type, SourceType::Github))
+            .filter_map(|app| app.github_id.as_deref()),
+    )
+    .await?;
+    let mut responses: Vec<ApplicationResponse> = apps
+        .into_iter()
+        .map(|app| {
+            let github_source = matches!(app.source_type, SourceType::Github);
+            let pages = pages.of(github_source, app.github_id.as_deref());
+            ApplicationResponse::linked_on(app, pages)
+        })
+        .collect();
     let ids: Vec<String> = responses.iter().map(|response| response.id.clone()).collect();
     let rows = oxploy_infra::db::services::core::find_application_servers_of(db, &ids).await?;
     let mut named: Vec<Option<String>> =
@@ -369,7 +413,7 @@ pub(crate) async fn application_with_servers(
     db: &sea_orm::DatabaseConnection,
     app: oxploy_infra::db::entities::application::Model,
 ) -> Result<ApplicationResponse, ApiError> {
-    let mut response = ApplicationResponse::from(app);
+    let mut response = ApplicationResponse::read(db, app).await?;
     let rows = oxploy_infra::db::services::core::find_application_servers(db, &response.id).await?;
     let mut named = vec![response.server_id.clone()];
     named.extend(rows.iter().map(|row| Some(row.server_id.clone())));
@@ -489,11 +533,7 @@ pub async fn list_applications(
         .data
     };
     let total = apps.len();
-    let items: Vec<ApplicationResponse> = with_application_servers(
-        &state.db,
-        apps.into_iter().map(ApplicationResponse::from).collect(),
-    )
-    .await?;
+    let items = with_application_servers(&state.db, apps).await?;
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
@@ -4511,7 +4551,7 @@ pub async fn save_build_type(
     apply_build_options_patch(&mut active, validated_build_options);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
 }
 
 /// Request body for saving GitHub provider configuration.
@@ -4570,7 +4610,7 @@ pub async fn save_github_provider(
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
 }
 
 /// Request body for saving GitLab provider configuration.
@@ -4629,7 +4669,7 @@ pub async fn save_gitlab_provider(
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
 }
 
 /// Request body for saving Bitbucket provider configuration.
@@ -4686,7 +4726,7 @@ pub async fn save_bitbucket_provider(
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
 }
 
 /// Request body for saving Gitea provider configuration.
@@ -4741,7 +4781,7 @@ pub async fn save_gitea_provider(
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
 }
 
 /// Request body for saving Docker provider configuration.
@@ -4776,7 +4816,7 @@ pub async fn save_docker_provider(
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
 }
 
 /// Request body for saving raw Git provider configuration.
@@ -4829,7 +4869,7 @@ pub async fn save_git_provider(
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
 }
 
 /// Request body for saving inline Dockerfile source configuration (SRC-005).
@@ -4874,7 +4914,7 @@ pub async fn save_dockerfile_provider(
     active.application_status = Set(ApplicationStatus::Idle);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
 }
 
 /// Disconnect git provider — reset all provider fields to defaults.
@@ -4923,7 +4963,7 @@ pub async fn disconnect_git_provider(
     active.custom_git_ssh_key_id = Set(None);
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(ApplicationResponse::from(updated)))
+    Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
 }
 
 // ---------------------------------------------------------------------------
@@ -5506,11 +5546,7 @@ pub async fn search(
             oxploy_infra::db::entities::application::Entity,
         >(&state.db, page, per_page)
         .await?;
-        let items: Vec<ApplicationResponse> = with_application_servers(
-            &state.db,
-            result.data.into_iter().map(ApplicationResponse::from).collect(),
-        )
-        .await?;
+        let items = with_application_servers(&state.db, result.data).await?;
         let pagination =
             PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
         return Ok(Json(PaginatedResponse::new(items, &pagination, result.total as usize)));
@@ -5526,11 +5562,7 @@ pub async fn search(
     )
     .await?;
 
-    let responses: Vec<ApplicationResponse> = with_application_servers(
-        &state.db,
-        items.into_iter().map(ApplicationResponse::from).collect(),
-    )
-    .await?;
+    let responses = with_application_servers(&state.db, items).await?;
     let pagination = PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
     Ok(Json(PaginatedResponse::new(responses, &pagination, total as usize)))
 }

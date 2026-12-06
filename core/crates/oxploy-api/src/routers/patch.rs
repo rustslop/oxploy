@@ -785,13 +785,15 @@ pub(crate) async fn resolve_compose_clone_spec(
 ) -> Result<PatchCloneSpec, ApiError> {
     let (repo_url, branch, auth) = match comp.source_type {
         SourceTypeCompose::Git => {
-            let url = non_empty(comp.custom_git_url.as_deref())
-                .ok_or_else(|| {
-                    ApiError::BadRequest(
-                        "compose service has no git URL configured; set custom_git_url".to_owned(),
-                    )
-                })?
-                .to_owned();
+            let url = super::github::git_repo_url(
+                comp.custom_git_url.as_deref(),
+                comp.repository.as_deref(),
+            )
+            .ok_or_else(|| {
+                ApiError::BadRequest(
+                    "compose service has no git URL configured; set custom_git_url".to_owned(),
+                )
+            })?;
             let ssh_key_content =
                 load_ssh_key_content(db, comp.custom_git_ssh_key_id.as_deref()).await?;
             let branch = non_empty(comp.custom_git_branch.as_deref())

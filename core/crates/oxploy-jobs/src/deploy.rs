@@ -2963,7 +2963,10 @@ pub(crate) async fn compose_clone_source(
     Ok(source)
 }
 
-fn compose_source_columns(
+/// The owner, the repository and the branch the clone of `compose` reads
+/// (GIT-034), as [`ComposeSourceColumns`] says.
+#[must_use]
+pub fn compose_source_columns(
     compose: &oxploy_infra::db::entities::compose::Model,
 ) -> ComposeSourceColumns<'_> {
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
@@ -2995,10 +2998,25 @@ fn compose_source_columns(
     }
 }
 
-struct ComposeSourceColumns<'a> {
-    owner: Option<&'a str>,
-    repository: Option<&'a str>,
-    branch: Option<&'a str>,
+/// The owner, the repository and the branch a compose names, as its clone
+/// reads them.
+///
+/// A `gitlab`, `gitea` or `bitbucket` compose reads the columns of its host
+/// where they hold something but blanks, and else the shared `owner`,
+/// `repository` and `branch`. A compose of any other source reads the shared
+/// three alone.
+#[derive(Debug)]
+pub struct ComposeSourceColumns<'a> {
+    /// The owner: `gitlab_path_namespace`, or else `gitlab_owner`, for GitLab,
+    /// `gitea_owner` for Gitea and `bitbucket_owner` for Bitbucket, and else
+    /// `owner`.
+    pub owner: Option<&'a str>,
+    /// The repository: `gitlab_repository`, `gitea_repository`, and
+    /// `bitbucket_repository_slug` or else `bitbucket_repository` for
+    /// Bitbucket, and else `repository`.
+    pub repository: Option<&'a str>,
+    /// The branch of the host, and else `branch`.
+    pub branch: Option<&'a str>,
 }
 
 pub(crate) fn compose_clone_branch(

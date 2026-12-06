@@ -543,39 +543,89 @@ pub(crate) fn git_url_host_and_path(url: &str) -> Option<(String, String)> {
     (!host.is_empty() && !path.is_empty()).then(|| (host, path.to_owned()))
 }
 
+/// The path to the repository `owner/repository` names on the host of its
+/// source, as the address of its pull requests is built from it: `None` where
+/// either is no path segment ([`repository_segment`]).
+///
+/// The owner of a GitLab project is the path of the namespace it is under,
+/// `group/subgroup`, so there it is a path of segments; anywhere else it is
+/// one.
+fn repository_path(owner: Option<&str>, repository: Option<&str>, nested: bool) -> Option<String> {
+    let repository = repository_segment(repository?)?;
+    let owner = owner?;
+    if !nested {
+        return Some(format!("{}/{repository}", repository_segment(owner)?));
+    }
+    let namespace = owner.split('/').map(repository_segment).collect::<Option<Vec<_>>>()?;
+    Some(format!("{}/{repository}", namespace.join("/")))
+}
+
+/// The address of the pull request `pr_number` of the repository
+/// `owner/repository` names on the host the links of `source` stand on
+/// ([`super::github::SourceHosts::pages_of`], GIT-038), and `None` where no
+/// host is named or the owner or the repository is no path to a repository.
+///
+/// Each host keeps its pull requests under its own path.
+fn hosted_pull_request_url(
+    source: super::github::RepositorySource<'_>,
+    hosts: &super::github::SourceHosts,
+    owner: Option<&str>,
+    repository: Option<&str>,
+    pr_number: u64,
+) -> Option<String> {
+    use super::github::RepositorySource;
+    let (pull_requests, nested) = match source {
+        RepositorySource::Github(_) => ("/pull", false),
+        RepositorySource::Gitlab(_) => ("/-/merge_requests", true),
+        RepositorySource::Gitea(_) => ("/pulls", false),
+        RepositorySource::Bitbucket => ("/pull-requests", false),
+        RepositorySource::Git | RepositorySource::NoRepository => return None,
+    };
+    let path = repository_path(owner, repository, nested)?;
+    Some(format!("{}{path}{pull_requests}/{pr_number}", hosts.pages_of(source)?))
+}
+
 /// The address of the pull request `pr_number` of an application that GitHub
-/// was not asked of, for a preview made by hand (PRV-021):
-/// `<github_pages>/<owner>/<repository>/pull/<number>`.
+/// was not asked of, for a preview made by hand (PRV-021).
 ///
 /// A `git` source names its repository in `custom_git_url` alone, which gives
-/// the host and the path ([`git_url_host_and_path`]). Any other source names it
-/// as `owner` and `repository`, the columns a GitHub webhook matches an
-/// application on, on the pages `github_pages` of its GitHub: those of the
-/// GitHub its account is on for a `github` source
-/// ([`super::github::github_pages_of`], GIT-033), and github.com for any
-/// other. Where neither names a repository, the address is `pull_request_url`
-/// as the request gives it, and none when the request gives none: an address
-/// with no repository in it is no address.
+/// the host and the path ([`git_url_host_and_path`]). A `github` source names
+/// it as the shared `owner` and `repository`, the columns a GitHub webhook
+/// matches an application on. A `gitlab`, `gitea` or `bitbucket` source names
+/// it as its clone reads it ([`oxploy_jobs::job::HostColumns::of`], GIT-030):
+/// the owner and the repository of its host where they hold something, and
+/// else the shared two. The address stands on the host the clone goes to,
+/// which `hosts` knows from the account the application names (GIT-033,
+/// GIT-038), on the path that host keeps its pull requests under
+/// ([`hosted_pull_request_url`]).
+///
+/// A source that clones no repository names none. Where none is named, or the
+/// owner or the repository is no path to a repository, the address is
+/// `pull_request_url` as the request gives it, and none when the request gives
+/// none: an address with no repository in it is no address.
 fn manual_pull_request_url(
     app: &ApplicationModel,
     pr_number: u64,
     pull_request_url: Option<&str>,
-    github_pages: &str,
+    hosts: &super::github::SourceHosts,
 ) -> String {
-    let named = if matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Git) {
-        app.custom_git_url
+    use super::github::RepositorySource;
+    let named = match RepositorySource::from(app) {
+        RepositorySource::Git => app
+            .custom_git_url
             .as_deref()
             .and_then(git_url_host_and_path)
-            .map(|(host, path)| format!("https://{host}/{path}/pull/{pr_number}"))
-    } else {
-        match (
-            app.owner.as_deref().and_then(repository_segment),
-            app.repository.as_deref().and_then(repository_segment),
-        ) {
-            (Some(owner), Some(repository)) => {
-                Some(format!("{github_pages}/{owner}/{repository}/pull/{pr_number}"))
-            }
-            _ => None,
+            .map(|(host, path)| format!("https://{host}/{path}/pull/{pr_number}")),
+        RepositorySource::NoRepository => None,
+        source => {
+            let columns = oxploy_jobs::job::HostColumns::of(app);
+            hosted_pull_request_url(
+                source,
+                hosts,
+                columns.owner.as_deref().or(app.owner.as_deref()),
+                columns.repository.as_deref().or(app.repository.as_deref()),
+                pr_number,
+            )
         }
     };
     named.or_else(|| pull_request_url.map(str::to_owned)).unwrap_or_default()
@@ -703,21 +753,17 @@ pub async fn preview_deploy(
 
     // GitHub gives the address and the title of the pull request where it was
     // asked; the address of any other application is built from the repository
-    // it names, on the pages of the GitHub its account is on, or is the one
-    // the request gives (PRV-021, GIT-033).
+    // it names, on the host its clone goes to, or is the one the request gives
+    // (PRV-021, GIT-033, GIT-038).
     let pull_request_url = if let Some(pull_request) = &pull_request {
         pull_request.html_url.clone()
     } else {
-        let github_source =
-            matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Github);
-        let pages =
-            super::github::github_pages_of(&state.db, github_source, app.github_id.as_deref())
-                .await?;
+        let hosts = super::github::hosts_of(&state.db, (&app).into()).await?;
         manual_pull_request_url(
             &app,
             body.pull_request_number,
             body.pull_request_url.as_deref(),
-            &pages,
+            &hosts,
         )
     };
 

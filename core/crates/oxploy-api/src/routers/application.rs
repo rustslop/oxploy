@@ -201,23 +201,23 @@ impl From<&oxploy_infra::db::entities::application::Model> for PreviewSettingsRe
     }
 }
 
-/// The response of an application with `repo_url` on github.com: what
-/// [`ApplicationResponse::read`] answers for a source that is not `github`.
+/// The response of an application from its row alone, with no account read:
+/// what [`ApplicationResponse::read`] answers where the account it names is
+/// gone.
 impl From<oxploy_infra::db::entities::application::Model> for ApplicationResponse {
     fn from(m: oxploy_infra::db::entities::application::Model) -> Self {
-        Self::linked_on(m, super::github::GITHUB_PAGES)
+        Self::linked_on(m, &super::github::SourceHosts::default())
     }
 }
 
 impl ApplicationResponse {
-    /// The response of `app` with `repo_url` on the pages `github_pages` of a
-    /// GitHub (GIT-033).
+    /// The response of `app` with `repo_url` on the host its clone goes to,
+    /// as `hosts` knows the accounts (GIT-033, GIT-038).
     pub(crate) fn linked_on(
         m: oxploy_infra::db::entities::application::Model,
-        github_pages: &str,
+        hosts: &super::github::SourceHosts,
     ) -> Self {
-        let repo_url =
-            super::github::repo_url_on(github_pages, m.owner.as_deref(), m.repository.as_deref());
+        let repo_url = super::github::application_repo_url(&m, hosts);
         // The primary server needs no read; the others are attached by
         // `attach_servers`, which also gives the primary its name.
         let servers = vec![ApplicationServerResponse {
@@ -326,7 +326,8 @@ impl ApplicationResponse {
     }
 
     /// The response of `app` as the routes answer it: [`Self::linked_on`] on
-    /// the pages of the GitHub its account is on (GIT-033).
+    /// the host its clone goes to, read from the account it names (GIT-033,
+    /// GIT-038).
     ///
     /// # Errors
     ///
@@ -335,10 +336,8 @@ impl ApplicationResponse {
         db: &sea_orm::DatabaseConnection,
         app: oxploy_infra::db::entities::application::Model,
     ) -> Result<Self, ApiError> {
-        let github_source = matches!(app.source_type, SourceType::Github);
-        let pages =
-            super::github::github_pages_of(db, github_source, app.github_id.as_deref()).await?;
-        Ok(Self::linked_on(app, &pages))
+        let hosts = super::github::hosts_of(db, (&app).into()).await?;
+        Ok(Self::linked_on(app, &hosts))
     }
 }
 
@@ -374,8 +373,8 @@ pub(crate) async fn application_targets(
 
 /// The responses of `apps` with the servers each application deploys to: the
 /// primary one first, then those of `application_server`, each with its
-/// server's name, and each `repo_url` on the pages of the GitHub the
-/// application's account is on (GIT-033).
+/// server's name, and each `repo_url` on the host its clone goes to, the
+/// accounts read in one query for each host (GIT-033, GIT-038).
 pub(crate) async fn with_application_servers(
     db: &sea_orm::DatabaseConnection,
     apps: Vec<oxploy_infra::db::entities::application::Model>,
@@ -383,21 +382,13 @@ pub(crate) async fn with_application_servers(
     if apps.is_empty() {
         return Ok(Vec::new());
     }
-    let pages = super::github::GithubPages::read(
+    let hosts = super::github::SourceHosts::read(
         db,
-        apps.iter()
-            .filter(|app| matches!(app.source_type, SourceType::Github))
-            .filter_map(|app| app.github_id.as_deref()),
+        apps.iter().map(super::github::RepositorySource::from),
     )
     .await?;
-    let mut responses: Vec<ApplicationResponse> = apps
-        .into_iter()
-        .map(|app| {
-            let github_source = matches!(app.source_type, SourceType::Github);
-            let pages = pages.of(github_source, app.github_id.as_deref());
-            ApplicationResponse::linked_on(app, pages)
-        })
-        .collect();
+    let mut responses: Vec<ApplicationResponse> =
+        apps.into_iter().map(|app| ApplicationResponse::linked_on(app, &hosts)).collect();
     let ids: Vec<String> = responses.iter().map(|response| response.id.clone()).collect();
     let rows = oxploy_infra::db::services::core::find_application_servers_of(db, &ids).await?;
     let mut named: Vec<Option<String>> =

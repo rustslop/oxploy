@@ -14,9 +14,10 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_domain::preview::ForkVerdict;
 use oxploy_infra::db::entities::application::Model as ApplicationModel;
 use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
-use oxploy_infra::db::entities::github;
+use oxploy_infra::db::entities::{gitea, github, gitlab};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use tracing::instrument;
 
 use hmac::{Hmac, Mac};
@@ -1150,83 +1151,263 @@ pub(crate) async fn account_of(
 /// or one on GitHub's own, has its links.
 pub(crate) const GITHUB_PAGES: &str = "https://github.com";
 
-/// The pages of the GitHub the links of `github` sources stand on (GIT-033).
-///
-/// A link of a `github` source, the `repo_url` of an application or a compose
-/// or the address of one of its pull requests, is on the pages of the GitHub
-/// whose API the `github_url` of its account names (`html_base_of`), where its
-/// clone goes since GIT-029. A source that names no account, or one on
-/// GitHub's own, is linked on github.com, as is any other source, which goes by
-/// no GitHub account whatever its row still names.
-#[derive(Debug, Default)]
-pub(crate) struct GithubPages(std::collections::HashMap<String, String>);
+/// Where a `gitlab` source that names no account, or whose account is gone,
+/// is cloned from, and so where it is linked (GIT-038).
+pub(crate) const GITLAB_PAGES: &str = "https://gitlab.com";
 
-impl GithubPages {
-    /// The pages of the GitHub each account among `github_ids` is on, read in
-    /// one query.
-    ///
-    /// An account on GitHub's own, and one that is gone, is left out: a source
-    /// naming it is linked on github.com, as [`Self::of`] answers.
+/// Where every `bitbucket` source is cloned from, whatever account it names,
+/// and so where it is linked (GIT-038).
+pub(crate) const BITBUCKET_PAGES: &str = "https://bitbucket.org";
+
+/// The source of an application or of a compose, as the link of its repository
+/// and the address of its pull requests read it (GIT-033, GIT-038), with the
+/// account of its host whose instance they stand on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RepositorySource<'a> {
+    /// A `github` source and the GitHub account it names.
+    Github(Option<&'a str>),
+    /// A `gitlab` source and the GitLab account it names.
+    Gitlab(Option<&'a str>),
+    /// A `gitea` source and the Gitea account it names.
+    Gitea(Option<&'a str>),
+    /// A `bitbucket` source: cloned from bitbucket.org whatever account it
+    /// names, so its links need no account.
+    Bitbucket,
+    /// A `git` source, which clones the URL it names alone.
+    Git,
+    /// A source that clones no repository: `docker`, `drop` and `dockerfile`
+    /// for an application, `raw` for a compose.
+    NoRepository,
+}
+
+impl<'a> From<&'a ApplicationModel> for RepositorySource<'a> {
+    fn from(app: &'a ApplicationModel) -> Self {
+        use oxploy_infra::db::entities::enums::SourceType;
+        match app.source_type {
+            SourceType::Github => Self::Github(app.github_id.as_deref()),
+            SourceType::Gitlab => Self::Gitlab(app.gitlab_id.as_deref()),
+            SourceType::Gitea => Self::Gitea(app.gitea_id.as_deref()),
+            SourceType::Bitbucket => Self::Bitbucket,
+            SourceType::Git => Self::Git,
+            SourceType::Docker | SourceType::Drop | SourceType::Dockerfile => Self::NoRepository,
+        }
+    }
+}
+
+impl<'a> From<&'a oxploy_infra::db::entities::compose::Model> for RepositorySource<'a> {
+    fn from(compose: &'a oxploy_infra::db::entities::compose::Model) -> Self {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+        match compose.source_type {
+            SourceTypeCompose::Github => Self::Github(compose.github_id.as_deref()),
+            SourceTypeCompose::Gitlab => Self::Gitlab(compose.gitlab_id.as_deref()),
+            SourceTypeCompose::Gitea => Self::Gitea(compose.gitea_id.as_deref()),
+            SourceTypeCompose::Bitbucket => Self::Bitbucket,
+            SourceTypeCompose::Git => Self::Git,
+            SourceTypeCompose::Raw => Self::NoRepository,
+        }
+    }
+}
+
+/// The hosts the links of sources stand on, by the account each names (GIT-033,
+/// GIT-038).
+///
+/// A link of a source, the `repo_url` of an application or a compose or the
+/// address of one of its pull requests, stands on the host its clone goes to. A
+/// `github` source is linked on the pages of the GitHub whose API the
+/// `github_url` of its account names (`html_base_of`), where its clone goes
+/// since GIT-029. A `gitlab` source is linked on the GitLab of its account
+/// (`gitlab_url`) and a `gitea` source on the Gitea of its account
+/// (`gitea_url`), where the clone of each goes through its account since
+/// GIT-025: on the pages everyone reaches, and not on the internal URL the
+/// clone may rather go to. A `bitbucket` source is linked on bitbucket.org.
+///
+/// An account that is gone counts as none. So a `gitlab` source naming none is
+/// linked on gitlab.com, as its clone goes there, and a `gitea` source naming
+/// none on no host, for its clone goes to none there is.
+#[derive(Debug, Default)]
+pub(crate) struct SourceHosts {
+    /// The pages of each `github` account, where it is on another GitHub than
+    /// GitHub's own.
+    github: HashMap<String, String>,
+    /// The GitLab of each `gitlab` account.
+    gitlab: HashMap<String, String>,
+    /// The Gitea of each `gitea` account.
+    gitea: HashMap<String, String>,
+}
+
+impl SourceHosts {
+    /// The hosts of the accounts the `sources` name, each host in one query.
     ///
     /// # Errors
     ///
-    /// [`ApiError::Internal`] when the accounts could not be read.
+    /// [`ApiError::Internal`] when an account could not be read.
     pub(crate) async fn read(
         db: &sea_orm::DatabaseConnection,
-        github_ids: impl Iterator<Item = &str>,
+        sources: impl IntoIterator<Item = RepositorySource<'_>>,
     ) -> Result<Self, ApiError> {
-        let ids: Vec<String> = github_ids
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect();
-        if ids.is_empty() {
-            return Ok(Self::default());
+        let mut ids: [HashSet<String>; 3] = Default::default();
+        for source in sources {
+            let (host, id) = match source {
+                RepositorySource::Github(id) => (0, id),
+                RepositorySource::Gitlab(id) => (1, id),
+                RepositorySource::Gitea(id) => (2, id),
+                _ => continue,
+            };
+            if let Some(id) = id.filter(|id| !id.is_empty()) {
+                ids[host].insert(id.to_owned());
+            }
         }
-        let accounts = github::Entity::find()
-            .filter(github::Column::GithubId.is_in(ids))
-            .all(db)
-            .await
-            .map_err(|e| ApiError::Internal(format!("failed to load the GitHub accounts: {e}")))?;
-        Ok(Self(
-            accounts
+        let mut hosts = Self::default();
+        if !ids[0].is_empty() {
+            let accounts = accounts_of::<github::Entity>(
+                db,
+                github::Column::GithubId,
+                std::mem::take(&mut ids[0]),
+                "GitHub",
+            )
+            .await?;
+            hosts.github = accounts
                 .into_iter()
                 .filter_map(|account| {
                     oxploy_jobs::deploy::github_pages_of(&account.github_url)
                         .map(|pages| (account.github_id, pages.to_owned()))
                 })
-                .collect(),
-        ))
+                .collect();
+        }
+        if !ids[1].is_empty() {
+            let accounts = accounts_of::<gitlab::Entity>(
+                db,
+                gitlab::Column::GitlabId,
+                std::mem::take(&mut ids[1]),
+                "GitLab",
+            )
+            .await?;
+            hosts.gitlab = accounts
+                .into_iter()
+                .filter_map(|account| {
+                    Some((account.gitlab_id, pages_of_instance(&account.gitlab_url)?))
+                })
+                .collect();
+        }
+        if !ids[2].is_empty() {
+            let accounts = accounts_of::<gitea::Entity>(
+                db,
+                gitea::Column::GiteaId,
+                std::mem::take(&mut ids[2]),
+                "Gitea",
+            )
+            .await?;
+            hosts.gitea = accounts
+                .into_iter()
+                .filter_map(|account| {
+                    Some((account.gitea_id, pages_of_instance(&account.gitea_url)?))
+                })
+                .collect();
+        }
+        Ok(hosts)
     }
 
-    /// The pages the links of a source stand on: those of the GitHub its
-    /// account `github_id` is on, where it is a `github` source naming one on
-    /// another GitHub than GitHub's own, and github.com otherwise.
-    pub(crate) fn of(&self, github_source: bool, github_id: Option<&str>) -> &str {
-        if !github_source {
-            return GITHUB_PAGES;
+    /// The host the links of `source` stand on, and `None` where its source
+    /// clones no repository or names no host ([`Self`]).
+    pub(crate) fn pages_of(&self, source: RepositorySource<'_>) -> Option<&str> {
+        match source {
+            RepositorySource::Github(id) => {
+                Some(id.and_then(|id| self.github.get(id)).map_or(GITHUB_PAGES, String::as_str))
+            }
+            RepositorySource::Gitlab(id) => {
+                Some(id.and_then(|id| self.gitlab.get(id)).map_or(GITLAB_PAGES, String::as_str))
+            }
+            RepositorySource::Gitea(id) => id.and_then(|id| self.gitea.get(id)).map(String::as_str),
+            RepositorySource::Bitbucket => Some(BITBUCKET_PAGES),
+            RepositorySource::Git => Some(GITHUB_PAGES),
+            RepositorySource::NoRepository => None,
         }
-        github_id.and_then(|id| self.0.get(id)).map_or(GITHUB_PAGES, String::as_str)
     }
 }
 
-/// [`GithubPages::of`] for one source, whose account is read here.
+/// The accounts among `ids` of the host `host`, by the column `column` that
+/// holds their id.
+///
+/// # Errors
+///
+/// [`ApiError::Internal`] when the accounts could not be read.
+async fn accounts_of<E>(
+    db: &sea_orm::DatabaseConnection,
+    column: E::Column,
+    ids: impl IntoIterator<Item = String>,
+    host: &str,
+) -> Result<Vec<E::Model>, ApiError>
+where
+    E: sea_orm::EntityTrait,
+{
+    E::find()
+        .filter(column.is_in(ids))
+        .all(db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load the {host} accounts: {e}")))
+}
+
+/// The pages of an instance a link stands on: its URL with the blanks and the
+/// slashes that end it taken off, and `None` where it names none.
+fn pages_of_instance(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    (!url.is_empty()).then(|| url.to_owned())
+}
+
+/// [`SourceHosts::read`] for one source.
 ///
 /// # Errors
 ///
 /// [`ApiError::Internal`] when the account could not be read.
-pub(crate) async fn github_pages_of(
+pub(crate) async fn hosts_of(
     db: &sea_orm::DatabaseConnection,
-    github_source: bool,
-    github_id: Option<&str>,
-) -> Result<String, ApiError> {
-    let pages = GithubPages::read(db, github_id.filter(|_| github_source).into_iter()).await?;
-    Ok(pages.of(github_source, github_id).to_owned())
+    source: RepositorySource<'_>,
+) -> Result<SourceHosts, ApiError> {
+    SourceHosts::read(db, [source]).await
+}
+
+/// The address of the repository `app` names, on the host its clone goes to,
+/// and `None` where its source clones none (GIT-033, GIT-038).
+///
+/// The owner and the repository are read as its clone reads them
+/// ([`oxploy_jobs::job::HostColumns::of`], GIT-030): the columns of its host
+/// where they hold something, and else the shared `owner` and `repository`.
+pub(crate) fn application_repo_url(app: &ApplicationModel, hosts: &SourceHosts) -> Option<String> {
+    let columns = oxploy_jobs::job::HostColumns::of(app);
+    repo_url_of(
+        hosts,
+        app.into(),
+        columns.owner.as_deref().or(app.owner.as_deref()),
+        columns.repository.as_deref().or(app.repository.as_deref()),
+    )
+}
+
+/// The address of the repository `compose` names, on the host its clone goes
+/// to, and `None` where its source clones none (GIT-033, GIT-038).
+///
+/// The owner and the repository are read as its clone reads them
+/// ([`oxploy_jobs::deploy::compose_source_columns`], GIT-034).
+pub(crate) fn compose_repo_url(
+    compose: &oxploy_infra::db::entities::compose::Model,
+    hosts: &SourceHosts,
+) -> Option<String> {
+    let columns = oxploy_jobs::deploy::compose_source_columns(compose);
+    repo_url_of(hosts, compose.into(), columns.owner, columns.repository)
+}
+
+/// [`repo_url_on`] the host the links of `source` stand on
+/// ([`SourceHosts::pages_of`]).
+fn repo_url_of(
+    hosts: &SourceHosts,
+    source: RepositorySource<'_>,
+    owner: Option<&str>,
+    repository: Option<&str>,
+) -> Option<String> {
+    hosts.pages_of(source).and_then(|pages| repo_url_on(pages, owner, repository))
 }
 
 /// The address of the repository an application or a compose names as
-/// `owner/repository` on the pages `pages` of a GitHub (GIT-033), and `None`
+/// `owner/repository` on the pages `pages` of its host (GIT-033), and `None`
 /// where either is not named.
 pub(crate) fn repo_url_on(
     pages: &str,

@@ -27,8 +27,10 @@
 //!
 //! An uploaded certificate is served only by a domain that names it: the
 //! site block of the domain gets `tls <cert> <key>`, pointing at the files
-//! the Caddy container mounts (PRX-023). A `custom` domain that names none is
-//! refused, as it cannot be served.
+//! the Caddy container mounts (PRX-023). A `custom` domain served over HTTPS
+//! that names none is refused, as it cannot be served; one over plain HTTP is
+//! served no certificate, so its `http://` site is written without a `tls`
+//! line (PRX-030).
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -322,7 +324,11 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
     require(route.extra_middlewares.is_empty(), ProxyFeature::ExtraMiddlewares)?;
     // An uploaded certificate is served only when the domain names it
     // (PRX-023): Caddy has no store to choose one from by the name asked for.
-    if route.certificate == ProxyCertificate::Custom && route.certificate_id.is_none() {
+    // A route over plain HTTP is served none, so it may name none (PRX-030).
+    if route.https
+        && route.certificate == ProxyCertificate::Custom
+        && route.certificate_id.is_none()
+    {
         return Err(ProxyError::Unsupported(
             ProxyFeature::CustomCertificate.as_str(),
             ProxyType::Caddy,

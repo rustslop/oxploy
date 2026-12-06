@@ -313,7 +313,10 @@ pub async fn read_file(
 /// account, so every Gitea account with an OAuth application is asked in
 /// turn until one exchanges it: a code is bound to the application that
 /// issued it. Its tokens are stored with their expiry, and the broken mark
-/// comes off its provider.
+/// comes off its provider. Where Gitea exchanged the code and the tokens
+/// were written to no row, because the account was changed meanwhile
+/// (GIT-045), the answer is `409` saying that they were not stored and why,
+/// and not that Gitea refused the code.
 #[instrument(skip_all)]
 pub async fn get_access_token(
     auth: AuthUser,
@@ -339,6 +342,9 @@ pub async fn get_access_token(
             "No Gitea provider has an OAuth application: store its client id and secret first"
                 .to_owned(),
         )),
+        CodeExchange::NotStored(reason) => Err(ApiError::Conflict(format!(
+            "Gitea exchanged the code, but its tokens were not stored: {reason}"
+        ))),
         CodeExchange::Refused(reason) => {
             Err(ApiError::Upstream(format!("Gitea did not exchange the code: {reason}")))
         }

@@ -462,7 +462,15 @@ pub enum ExchangeError {
     /// but a token.
     #[error("{0}")]
     Refused(#[from] RefreshError),
-    /// The account could not be read, or the tokens could not be stored.
+    /// The host exchanged the code, and the tokens it gave were written to no
+    /// row: the account names another instance or another OAuth application
+    /// than the row the code was exchanged with, as a `PATCH` that landed
+    /// meanwhile leaves it (GIT-045), or the write itself failed. The host
+    /// refused nothing. [`TokenError`] says why.
+    #[error("the tokens the code was exchanged for were not stored: {0}")]
+    NotStored(TokenError),
+    /// The account could not be read, has no OAuth application, or its
+    /// provider could not be unmarked once its tokens were stored.
     #[error(transparent)]
     Token(#[from] TokenError),
 }
@@ -603,12 +611,15 @@ pub async fn refresh_now(
 /// # Errors
 ///
 /// [`ExchangeError::Refused`] when the host refused the code, or the secret
-/// of its OAuth application cannot be read back, and
-/// [`ExchangeError::Token`] when the account has no OAuth application, could
-/// not be read, or its tokens could not be stored: written to no row because
-/// the account was changed meanwhile (GIT-045), which answers
-/// [`TokenError::NotConfigured`] where the account then holds neither token,
-/// and [`TokenError::Store`] where it holds tokens another gave.
+/// of its OAuth application cannot be read back; [`ExchangeError::Token`]
+/// when the account has no OAuth application, could not be read, or its
+/// provider could not be unmarked once its tokens were stored; and
+/// [`ExchangeError::NotStored`] when the host exchanged the code and its
+/// tokens were written to no row. That last is what a `PATCH` that changed
+/// the account meanwhile comes to (GIT-045), and it answers
+/// [`TokenError::NotConfigured`] where the account then holds neither
+/// token, and [`TokenError::Store`] where it holds tokens another gave or
+/// the write itself failed.
 #[instrument(skip_all, fields(host = host.name()))]
 pub async fn exchange_code(
     db: &DatabaseConnection,
@@ -662,7 +673,7 @@ pub async fn exchange_code(
             row.still_same_instance_and_application(),
         )
         .await
-        .map_err(|_| not_stored())?
+        .map_err(|_| ExchangeError::NotStored(not_stored()))?
         .rows_affected;
     // The account names another instance or another application than the
     // code was exchanged with: a `PATCH` changed them and took its tokens
@@ -675,7 +686,7 @@ pub async fn exchange_code(
             "the tokens a code was exchanged for were not stored: the account names another \
              instance or application since it was read"
         );
-        return Err(not_written(db, host, account_id).await.into());
+        return Err(ExchangeError::NotStored(not_written(db, host, account_id).await));
     }
     unmark_broken(db, row.git_provider_id()).await.map_err(|_| not_stored())?;
     Ok(())

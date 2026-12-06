@@ -99,6 +99,10 @@ pub(crate) enum CodeExchange {
     Exchanged,
     /// No account of the host has an OAuth application.
     NoApplication,
+    /// An account exchanged the code, and its tokens were written to no row
+    /// (GIT-045). Why is kept, in the words of the error `oxploy-jobs`
+    /// answers.
+    NotStored(String),
     /// Every account with an OAuth application was refused. Why the last one
     /// was is kept.
     Refused(String),
@@ -107,6 +111,12 @@ pub(crate) enum CodeExchange {
 /// Ask every account of a host that has an OAuth application to exchange
 /// `code`, until one does. The request names no account, and a code is bound
 /// to the application that issued it, so the others refuse it.
+///
+/// An account that exchanged the code and did not store its tokens (GIT-045)
+/// ends the asking: the host gave its tokens for that code already, so no
+/// other account can, and it is answered as not stored and not as refused by
+/// the host. An account that could not be read before its host was asked
+/// does not, for another may be the one whose application issued the code.
 pub(crate) async fn exchange_code(
     db: &sea_orm::DatabaseConnection,
     key: SecretKey<'_>,
@@ -119,12 +129,21 @@ pub(crate) async fn exchange_code(
     for account_id in &accounts {
         match git_token::exchange_code(db, key, host, account_id, code, redirect_uri).await {
             Ok(()) => return Ok(CodeExchange::Exchanged),
+            Err(ExchangeError::NotStored(error)) => {
+                warn!(
+                    host = host.name(),
+                    account = account_id,
+                    %error,
+                    "the host exchanged the code, but its tokens were not stored"
+                );
+                return Ok(CodeExchange::NotStored(error.to_string()));
+            }
             Err(ExchangeError::Refused(reason)) => {
                 warn!(host = host.name(), %reason, "OAuth code was not exchanged");
                 refused = reason.to_string();
             }
             Err(ExchangeError::Token(error)) => {
-                warn!(host = host.name(), error = %error, "the OAuth tokens could not be stored");
+                warn!(host = host.name(), error = %error, "the OAuth account could not be used");
             }
         }
     }

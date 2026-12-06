@@ -161,6 +161,11 @@ pub struct PreviewDeployRequest {
     /// The pull request number.
     #[garde(range(min = 1))]
     pub pull_request_number: u64,
+    /// The address of the pull request, over `http` or `https`. It is written
+    /// on the row of a new preview where the application names no repository the
+    /// address is built from (PRV-021).
+    #[garde(length(max = 1000))]
+    pub pull_request_url: Option<String>,
     /// Whether to auto-destroy this preview when the PR closes.
     ///
     /// Defaults to `true` if omitted.
@@ -454,6 +459,89 @@ pub(crate) async fn other_previews_of(
     .count())
 }
 
+/// Whether `url` is an absolute address over `http` or `https`.
+fn is_web_url(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+}
+
+/// A name as one segment of the path to a repository: not empty, with no
+/// slash, and without the `.git` a clone URL ends with.
+fn repository_segment(name: &str) -> Option<&str> {
+    let name = name.trim();
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    (!name.is_empty() && !name.contains('/')).then_some(name)
+}
+
+/// The host and the path of a git URL, as the address of its pull requests is
+/// built from them: `git.example.com` and `acme/api` for
+/// `https://git.example.com/acme/api.git`.
+///
+/// A URL git clones from a host gives both: one with a scheme, and
+/// `git@host:path`. A local path, a URL with no path to a repository and a
+/// scheme git does not clone with give none. The port of an `http` or `https`
+/// URL is kept, as the port its pages are served on; what the URL writes before
+/// its host, a user or a token, is left out of it.
+fn git_url_host_and_path(url: &str) -> Option<(String, String)> {
+    let url = url.trim();
+    let (host, path) = if url.contains("://") {
+        let parsed = url::Url::parse(url).ok()?;
+        let http = matches!(parsed.scheme(), "http" | "https");
+        if !http && !matches!(parsed.scheme(), "ssh" | "git") {
+            return None;
+        }
+        let host = parsed.host_str()?;
+        let port = if http { parsed.port() } else { None };
+        let host = port.map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
+        (host, parsed.path().to_owned())
+    } else {
+        // `git@host:path` has a colon before any slash.
+        let (authority, path) = url.split_once(':')?;
+        if authority.contains('/') || authority.len() == 1 {
+            return None;
+        }
+        let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+        (host.to_owned(), path.to_owned())
+    };
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path).trim_end_matches('/');
+    (!host.is_empty() && !path.is_empty()).then(|| (host, path.to_owned()))
+}
+
+/// The address of the pull request `pr_number` of an application whose source
+/// is not GitHub, for a preview made by hand (PRV-021):
+/// `https://<host>/<owner>/<repository>/pull/<number>`.
+///
+/// A `git` source names its repository in `custom_git_url` alone, which gives
+/// the host and the path ([`git_url_host_and_path`]). Any other source names it
+/// as `owner` and `repository`, the columns a GitHub webhook matches an
+/// application on, so its host is `github.com`. Where neither names a
+/// repository, the address is `pull_request_url` as the request gives it, and
+/// none when the request gives none: an address with no repository in it is no
+/// address.
+fn manual_pull_request_url(
+    app: &ApplicationModel,
+    pr_number: u64,
+    pull_request_url: Option<&str>,
+) -> String {
+    let named = if matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Git) {
+        app.custom_git_url
+            .as_deref()
+            .and_then(git_url_host_and_path)
+            .map(|(host, path)| format!("https://{host}/{path}/pull/{pr_number}"))
+    } else {
+        match (
+            app.owner.as_deref().and_then(repository_segment),
+            app.repository.as_deref().and_then(repository_segment),
+        ) {
+            (Some(owner), Some(repository)) => {
+                Some(format!("https://github.com/{owner}/{repository}/pull/{pr_number}"))
+            }
+            _ => None,
+        }
+    };
+    named.or_else(|| pull_request_url.map(str::to_owned)).unwrap_or_default()
+}
+
 /// `POST /applications/{id}/preview-deploy`
 ///
 /// Creates a preview deployment for the given application from pull request
@@ -466,7 +554,9 @@ pub(crate) async fn other_previews_of(
 /// An application whose source is GitHub is asked of GitHub what the head of
 /// the pull request is, and is queued as a webhook queues it: a fork is built
 /// from its head, and one the application gives no preview answers `409`
-/// (PRV-017). Any other application builds what the request names.
+/// (PRV-017). Any other application builds what the request names, and the
+/// address of its new preview is built from the repository the application
+/// names, or is `pull_request_url` where it names none (PRV-021).
 #[instrument(skip_all)]
 pub async fn preview_deploy(
     auth: AuthUser,
@@ -477,6 +567,17 @@ pub async fn preview_deploy(
     auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
 
     body.validate()?;
+
+    // The address of the pull request is shown as a link in the admin UI, so
+    // it is taken as an address on the web alone.
+    if let Some(url) = body.pull_request_url.as_deref()
+        && !is_web_url(url)
+    {
+        return Err(super::field_validation_error(
+            "pull_request_url",
+            "pull_request_url must be an address over http or https".to_owned(),
+        ));
+    }
 
     // Verify the parent application exists.
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &application_id)
@@ -519,28 +620,32 @@ pub async fn preview_deploy(
         )));
     }
 
+    // GitHub gives the address and the title of the pull request where it was
+    // asked; the address of any other application is built from the repository
+    // it names, or is the one the request gives (PRV-021).
+    let pull_request_url = pull_request.as_ref().map_or_else(
+        || {
+            manual_pull_request_url(
+                &app,
+                body.pull_request_number,
+                body.pull_request_url.as_deref(),
+            )
+        },
+        |pull_request| pull_request.html_url.clone(),
+    );
+
     // The preview record, its deployment record and the job are written in one
     // transaction: a job the queue refuses leaves neither record behind
     // (JOB-022). A preview the application already keeps for that pull request
-    // is the one deployed again, under its id and its subdomain (PRV-011).
-    // GitHub gives the address and the title of the pull request where it was
-    // asked; a request alone gives neither.
+    // is the one deployed again, under its id and its subdomain (PRV-011), and
+    // keeps the address its row has.
     let tx = state.db.begin().await?;
     let preview = oxploy_infra::db::services::infra::upsert_preview_deployment(
         &tx,
         build.branch.clone(),
         body.pull_request_number.to_string(),
         body.pull_request_number.to_string(),
-        pull_request.as_ref().map_or_else(
-            || {
-                format!(
-                    "https://github.com/{}/pull/{}",
-                    app.owner.as_deref().unwrap_or(""),
-                    body.pull_request_number
-                )
-            },
-            |pull_request| pull_request.html_url.clone(),
-        ),
+        pull_request_url,
         pull_request.map(|pull_request| pull_request.title),
         oxploy_domain::preview::generate_preview_subdomain(&app.app_name, body.pull_request_number),
         application_id.clone(),

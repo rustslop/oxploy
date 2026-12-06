@@ -828,6 +828,52 @@ async fn provider_of(
     Ok(provider)
 }
 
+/// Refuse to change the kind of a git provider while it holds an account
+/// (GIT-031): `409` naming, for each host the provider holds one with, the
+/// route that takes it away. `kind` is the kind a request asks for; `None`
+/// and the kind the provider has change nothing.
+///
+/// `db` is the transaction that holds the row of the provider, which
+/// [`create`] holds while it stores an account: the accounts are read under
+/// that lock, so none is stored between the reading and the change of the
+/// kind. The account routes answer for the kind of the provider alone, so
+/// once its kind has changed the account of the old host can be neither read,
+/// changed nor taken away through them.
+pub(crate) async fn refuse_new_kind(
+    db: &(impl sea_orm::ConnectionTrait + Send),
+    provider: &GitProviderModel,
+    kind: Option<GitProviderType>,
+) -> Result<(), ApiError> {
+    let Some(kind) = kind else {
+        return Ok(());
+    };
+    if kind == provider.provider_type {
+        return Ok(());
+    }
+    let id = &provider.git_provider_id;
+    let mut accounts = Vec::new();
+    let mut routes = Vec::new();
+    for host in [Host::Github, Host::Gitlab, Host::Gitea, Host::Bitbucket] {
+        if Account::find(db, host, id).await?.is_some() {
+            accounts.push(format!("a {} account", host.label()));
+            routes.push(format!("DELETE /{}/{id}/account?confirm=true", host.name()));
+        }
+    }
+    let from = format!("{:?}", provider.provider_type).to_lowercase();
+    let to = format!("{kind:?}").to_lowercase();
+    let accounts = match accounts.as_slice() {
+        [one] => one.to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [] => return Ok(()),
+    };
+    Err(ApiError::Conflict(format!(
+        "this provider holds {accounts}, so its kind cannot change from {from} to {to}: take {} \
+         away first with {}, then ask again",
+        if routes.len() == 1 { "the account" } else { "them" },
+        routes.join(" and ")
+    )))
+}
+
 /// Whether the caller may write the account of a provider: only the member
 /// who made it, or an admin, who runs the organization.
 fn require_writer(auth: &AuthUser, provider: &GitProviderModel) -> Result<(), ApiError> {
@@ -886,8 +932,15 @@ pub async fn create(
         .lock_exclusive()
         .one(&tx)
         .await?;
-    if held.is_none() {
+    let Some(held) = held else {
         return Err(ApiError::NotFound(format!("git provider {id} not found")));
+    };
+    // The kind was read before the lock was taken, and it changes while the
+    // request waits for it (`refuse_new_kind` lets a change through where the
+    // provider holds no account), so it is read again under the lock: the
+    // account would be stored under a provider of another kind.
+    if held.provider_type != host.provider_type() {
+        return Err(host.wrong_kind());
     }
     if Account::find(&tx, host, &id).await?.is_some() {
         return Err(ApiError::Conflict(format!(

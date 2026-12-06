@@ -625,10 +625,10 @@ pub async fn test_git_provider(
 // Shared webhook plumbing (notifications-git tasks 2–3)
 // ---------------------------------------------------------------------------
 
-/// Whether `app` is one of the applications of the repository `owner/repository`
-/// whose branch is `branch`, as [`spawn_matching_deploys`] deploys it on a push
-/// to that branch: the push names the repository and the branch its clone reads
-/// (GIT-040, GIT-044).
+/// Whether `app` is one of the applications of the repository `push` names,
+/// on the host the push came from, as [`spawn_matching_deploys`] deploys it on
+/// a push to its branch: an application is matched only where its clone goes to
+/// that host (GIT-040, GIT-044, GIT-052).
 ///
 /// A `gitlab`, `gitea` or `bitbucket` source reads the columns of its host
 /// first, as [`oxploy_jobs::job::HostColumns::of`] reads them for the clone
@@ -637,35 +637,70 @@ pub async fn test_git_provider(
 /// and `bitbucket_owner` with `bitbucket_repository_slug` or
 /// `bitbucket_repository` and `bitbucket_branch`, where each holds something,
 /// and else the shared `owner`, `repository` and `branch`. A `github` source
-/// reads the shared three alone.
+/// reads the shared three alone. Each of the four is matched by a push of its
+/// own host alone: a `gitlab` application by no GitHub push, whatever an
+/// earlier source left in the shared three.
 ///
 /// A `git` source reads the repository and the branch its clone reads
 /// ([`git_source_of_push`], GIT-051), which is the one reading the manual
 /// secret of an application goes by: the URL its `custom_git_url` holds where
 /// that is not empty and else the one its shared `repository` holds where it is
-/// one of its own, and the branch [`oxploy_jobs::deploy::git_clone_branch`]
-/// names. No other source is matched: a `docker`, `dockerfile` or `drop` source
-/// clones no repository, whatever an earlier source left in the shared three.
+/// one of its own, by its host as well as its path, and the branch
+/// [`oxploy_jobs::deploy::git_clone_branch`] names. No other source is matched:
+/// a `docker`, `dockerfile` or `drop` source clones no repository, whatever an
+/// earlier source left in the shared three.
 pub(crate) fn application_of_push(
     app: &oxploy_infra::db::entities::application::Model,
-    owner: Option<&str>,
-    repository: Option<&str>,
-    branch: Option<&str>,
+    host: super::manual_webhook::ManualWebhookHost,
+    push: &super::manual_webhook::Push<'_>,
 ) -> bool {
     use oxploy_infra::db::entities::enums::SourceType;
     match app.source_type {
-        SourceType::Git => match (repository, branch) {
-            (Some(repository), Some(branch)) => git_source_of_push(app, owner, repository, branch),
-            _ => false,
-        },
+        SourceType::Git => git_source_of_push(app, push),
         SourceType::Github | SourceType::Gitlab | SourceType::Gitea | SourceType::Bitbucket => {
-            let host = oxploy_jobs::job::HostColumns::of(app);
-            host.owner.as_deref().or(app.owner.as_deref()) == owner
-                && host.repository.as_deref().or(app.repository.as_deref()) == repository
-                && host.branch.as_deref().or(app.branch.as_deref()) == branch
+            let columns = oxploy_jobs::job::HostColumns::of(app);
+            host.source_type() == Some(app.source_type)
+                && columns.owner.as_deref().or(app.owner.as_deref()) == push.owner
+                && columns.repository.as_deref().or(app.repository.as_deref())
+                    == Some(push.repository)
+                && columns.branch.as_deref().or(app.branch.as_deref()) == Some(push.branch)
         }
         _ => false,
     }
+}
+
+/// The host a push of `host` came from (GIT-052), which a `git` source has to
+/// name for the push to deploy it ([`git_source_of_push`]).
+///
+/// It is the host the payload says its repository stands on
+/// ([`push_payload_host`]), and where it says none, the instance every account
+/// of the host names by default: `github.com`, `gitlab.com`, `gitea.com` or
+/// `bitbucket.org`. A Soft Serve push names no host and has none to fall back
+/// on, so `None` is answered for it.
+pub(crate) fn push_host(
+    host: super::manual_webhook::ManualWebhookHost,
+    payload: &serde_json::Value,
+) -> Option<String> {
+    let default = match host {
+        super::manual_webhook::ManualWebhookHost::Github => "github.com",
+        super::manual_webhook::ManualWebhookHost::Gitlab => "gitlab.com",
+        super::manual_webhook::ManualWebhookHost::Gitea => "gitea.com",
+        super::manual_webhook::ManualWebhookHost::Bitbucket => "bitbucket.org",
+        super::manual_webhook::ManualWebhookHost::SoftServe => return None,
+    };
+    Some(push_payload_host(payload).unwrap_or_else(|| default.to_owned()))
+}
+
+/// The host a push payload says its repository stands on, where it says: the
+/// `html_url` of a GitHub or a Gitea payload, and the `homepage` or the
+/// `web_url` of a GitLab one. Read as the URL of a `git` source is
+/// ([`super::preview_deployment::git_url_host_and_path`]), so that the port of
+/// an instance on another one is kept.
+fn push_payload_host(payload: &serde_json::Value) -> Option<String> {
+    ["/repository/html_url", "/repository/homepage", "/project/web_url"]
+        .into_iter()
+        .filter_map(|pointer| payload.pointer(pointer).and_then(serde_json::Value::as_str))
+        .find_map(|url| super::preview_deployment::git_url_host_and_path(url).map(|(host, _)| host))
 }
 
 /// Find applications matching a pushed repository/branch and spawn background
@@ -673,22 +708,20 @@ pub(crate) fn application_of_push(
 /// (`oxploy_domain::watch_paths::should_deploy_json`, notifications-git task 3).
 ///
 /// An application is matched as the push names the repository and the branch
-/// its clone reads ([`application_of_push`], GIT-040, GIT-044).
+/// its clone reads, and by the host it came from ([`application_of_push`],
+/// GIT-040, GIT-044, GIT-052).
 ///
 /// Shared by all four git webhook receivers. Returns the app names deployed.
 pub(crate) async fn spawn_matching_deploys(
     state: &AppState,
     provider_label: &str,
-    owner: &str,
-    repo: &str,
-    branch: &str,
+    host: super::manual_webhook::ManualWebhookHost,
+    push: &super::manual_webhook::Push<'_>,
     changed_files: &[String],
 ) -> Result<Vec<String>, ApiError> {
     let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
-    let matching: Vec<_> = apps
-        .into_iter()
-        .filter(|app| application_of_push(app, Some(owner), Some(repo), Some(branch)))
-        .collect();
+    let matching: Vec<_> =
+        apps.into_iter().filter(|app| application_of_push(app, host, push)).collect();
     spawn_deploys_for_apps(state, provider_label, matching, changed_files).await
 }
 
@@ -1185,14 +1218,20 @@ fn git_source_of_pull_request(
         && git_source_of_repository(app, owner, repo)
 }
 
-/// Whether a push is a push to the repository and the branch a `git` source is
-/// cloned from (GIT-014, GIT-044, GIT-051), read as its clone reads them.
+/// Whether `push` is a push to the repository and the branch a `git` source is
+/// cloned from (GIT-014, GIT-044, GIT-051, GIT-052), read as its clone reads
+/// them.
 ///
 /// The repository is the URL its `custom_git_url` holds where that is not
 /// empty, and else the URL its shared `repository` holds where it is one of its
-/// own ([`super::github::git_repo_url`], as `repo_url` of its answer names it),
-/// and is compared by the end of its path ([`path_names`]). The branch is the
-/// one [`oxploy_jobs::deploy::git_clone_branch`] reads: the one its
+/// own ([`super::github::git_repo_url`], as `repo_url` of its answer names it).
+/// It is matched by its host as well as by the end of its path
+/// ([`path_names`]): the host must be the one the push came from
+/// ([`push_host`]), so a GitHub push to `acme/api` deploys no `git` application
+/// at `https://gitlab.com/acme/api.git`. Where no host of the push is known, as
+/// a Soft Serve push names none and its repositories only by name (GIT-021),
+/// the path alone is compared. The branch is the one
+/// [`oxploy_jobs::deploy::git_clone_branch`] reads: the one its
 /// `custom_git_branch` holds where that is not empty, and else the shared
 /// `branch`, compared as it is stored, since git tells two apart by case.
 ///
@@ -1201,19 +1240,20 @@ fn git_source_of_pull_request(
 /// [`super::manual_webhook`]), so that both deploy the same applications.
 pub(crate) fn git_source_of_push(
     app: &oxploy_infra::db::entities::application::Model,
-    owner: Option<&str>,
-    repository: &str,
-    branch: &str,
+    push: &super::manual_webhook::Push<'_>,
 ) -> bool {
     let cloned_branch = oxploy_jobs::deploy::git_clone_branch(
         app.custom_git_branch.as_deref(),
         app.branch.as_deref(),
     );
-    !branch.is_empty()
-        && cloned_branch.as_deref() == Some(branch)
+    !push.branch.is_empty()
+        && cloned_branch.as_deref() == Some(push.branch)
         && super::github::git_repo_url(app.custom_git_url.as_deref(), app.repository.as_deref())
             .and_then(|url| super::preview_deployment::git_url_host_and_path(&url))
-            .is_some_and(|(_, path)| path_names(&path, owner, repository))
+            .is_some_and(|(host, path)| {
+                push.instance.is_none_or(|came_from| came_from.eq_ignore_ascii_case(&host))
+                    && path_names(&path, push.owner, push.repository)
+            })
 }
 
 /// Whether the repository path of a git URL names the repository of a push.

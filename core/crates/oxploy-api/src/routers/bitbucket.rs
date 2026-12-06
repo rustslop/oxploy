@@ -505,18 +505,25 @@ async fn bitbucket_webhook_received(
         &event.raw_body,
     );
 
-    // A push signed with the manual secret of an application that names no
-    // connected account deploys that application (GIT-014).
+    // The host the push came from (GIT-052), which an application's clone has
+    // to go to. A push signed with the manual secret of an application that
+    // names no connected account deploys that application (GIT-014).
+    let instance = super::git_provider::push_host(
+        super::manual_webhook::ManualWebhookHost::Bitbucket,
+        &event.raw_body,
+    );
+    let push = super::manual_webhook::Push {
+        owner: Some(payload_owner),
+        repository: payload_repo,
+        branch,
+        instance: instance.as_deref(),
+    };
     let delivered = super::manual_webhook::deliver(
         state,
         super::manual_webhook::ManualWebhookHost::Bitbucket,
         headers,
         body,
-        super::manual_webhook::Push {
-            owner: Some(payload_owner),
-            repository: payload_repo,
-            branch,
-        },
+        push,
         &commit_message,
         &changed_files,
     )
@@ -532,9 +539,8 @@ async fn bitbucket_webhook_received(
     let triggered = super::git_provider::spawn_matching_deploys(
         state,
         "Bitbucket",
-        payload_owner,
-        payload_repo,
-        branch,
+        super::manual_webhook::ManualWebhookHost::Bitbucket,
+        &push,
         &changed_files,
     )
     .await?;

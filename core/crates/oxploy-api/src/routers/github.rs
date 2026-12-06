@@ -273,6 +273,11 @@ async fn github_webhook_received(
                 oxploy_providers::webhook::GitProvider::Github,
                 &payload,
             );
+            // The host the push came from (GIT-052).
+            let instance = super::git_provider::push_host(
+                super::manual_webhook::ManualWebhookHost::Github,
+                &payload,
+            );
             let delivered = super::manual_webhook::deliver(
                 state,
                 super::manual_webhook::ManualWebhookHost::Github,
@@ -282,6 +287,7 @@ async fn github_webhook_received(
                     owner: Some(push.0),
                     repository: push.1,
                     branch: push.2,
+                    instance: instance.as_deref(),
                 },
                 &commit_message,
                 &changed_files,
@@ -454,12 +460,20 @@ async fn github_webhook_received(
         &payload,
     );
 
+    // The host the push came from (GIT-052).
+    let instance =
+        super::git_provider::push_host(super::manual_webhook::ManualWebhookHost::Github, &payload);
+
     let triggered = super::git_provider::spawn_matching_deploys(
         state,
         "GitHub",
-        payload_owner,
-        payload_repo,
-        branch,
+        super::manual_webhook::ManualWebhookHost::Github,
+        &super::manual_webhook::Push {
+            owner: Some(payload_owner),
+            repository: payload_repo,
+            branch,
+            instance: instance.as_deref(),
+        },
         &changed_files,
     )
     .await?;

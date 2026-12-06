@@ -8,6 +8,9 @@
 //! last reference goes, unless it was there before the first domain needed it
 //! or was changed by hand since: those are never touched.
 //!
+//! A record Oxploy made follows the server (DNS-010): when the host is seen to again and the
+//! record points at an address the server no longer has, it is changed there and in its row.
+//!
 //! The create and the release of one host run under a per-host lock inside a
 //! transaction (`pg_advisory_xact_lock`), so a release cannot delete a record
 //! that a create has just started to use. The outcome is reported with the
@@ -737,6 +740,32 @@ async fn forget(txn: &DatabaseTransaction, row: &managed_dns_record::Model) -> R
     Ok(())
 }
 
+/// Bring a record Oxploy made for its host to `content`, the address the
+/// server has now (DNS-010): at the provider, and in the row that tracks it.
+/// The row keeps saying the record is Oxploy's only while the provider's
+/// answer still carries the comment that names it.
+async fn bring_record(
+    api: &Cloudflare,
+    txn: &DatabaseTransaction,
+    provider_zone_id: &str,
+    row: managed_dns_record::Model,
+    remote: &RemoteRecord,
+    content: &str,
+) -> Result<managed_dns_record::Model, ApiError> {
+    let moved =
+        api.patch(provider_zone_id, &remote.id, &serde_json::json!({ "content": content })).await?;
+    let moved = remote_record(&moved)
+        .ok_or_else(|| ApiError::Upstream("the DNS provider answered with no record".into()))?;
+    let owned =
+        row.owned && moved.comment.as_deref() == Some(ownership_comment(&row.record_id).as_str());
+    let mut active: managed_dns_record::ActiveModel = row.into();
+    active.record_type = Set(moved.record_type);
+    active.name = Set(moved.name);
+    active.content = Set(moved.content);
+    active.owned = Set(owned);
+    active.update(txn).await.map_err(ApiError::from)
+}
+
 #[allow(clippy::too_many_lines)]
 async fn ensure_inner(
     state: &AppState,
@@ -796,6 +825,16 @@ async fn ensure_inner(
             others.push(record);
         }
     }
+    let conflict = |other: &RemoteRecord| {
+        at.result(
+            host,
+            ManagedDnsStatus::Conflict,
+            format!("a record for {host} already points at {}; it was left alone", other.content),
+            record_type,
+            &other.content,
+            None,
+        )
+    };
 
     let result = match (matching, others.as_slice()) {
         (Some(remote), []) => {
@@ -805,10 +844,7 @@ async fn ensure_inner(
                 .one(&txn)
                 .await?;
             let known = existing.is_some();
-            let owned = existing.as_ref().is_some_and(|row| {
-                row.owned
-                    && remote.comment.as_deref() == Some(ownership_comment(&row.record_id).as_str())
-            });
+            let owned = existing.as_ref().is_some_and(|row| made_by_oxploy(row, &remote));
             let row = match existing {
                 Some(row) => {
                     let mut active: managed_dns_record::ActiveModel = row.into();
@@ -899,14 +935,58 @@ async fn ensure_inner(
                 Some(true),
             )
         }
-        (_, [only]) => at.result(
-            host,
-            ManagedDnsStatus::Conflict,
-            format!("a record for {host} already points at {}; it was left alone", only.content),
-            record_type,
-            &only.content,
-            None,
-        ),
+        (None, [only]) => {
+            let tracked = managed_dns_record::Entity::find()
+                .filter(managed_dns_record::Column::ZoneId.eq(&zone.zone_id))
+                .filter(managed_dns_record::Column::ProviderRecordId.eq(&only.id))
+                .one(&txn)
+                .await?
+                .filter(|row| made_by_oxploy(row, only));
+            // A record Oxploy made, which it still tracks and which still
+            // carries its comment, follows the server (DNS-010).
+            match tracked {
+                Some(row) => {
+                    let brought =
+                        bring_record(&api, &txn, &zone.provider_zone_id, row, only, &content).await;
+                    match brought {
+                        Ok(saved) => {
+                            if let Some(domain) = domain {
+                                reference(&txn, &saved.record_id, &domain.domain_id).await?;
+                            }
+                            let changed = format!(
+                                "the record Oxploy made for {host} pointed at {}; it was changed to point at {content}",
+                                only.content
+                            );
+                            at.result(
+                                host,
+                                ManagedDnsStatus::Updated,
+                                changed,
+                                record_type,
+                                &saved.content,
+                                Some(saved.owned),
+                            )
+                        }
+                        Err(error) => {
+                            let kept = format!(
+                                "the record Oxploy made for {host} still points at {}: {}",
+                                only.content,
+                                super::panel_domain::reason(&error)
+                            );
+                            at.result(
+                                host,
+                                ManagedDnsStatus::Failed,
+                                kept,
+                                record_type,
+                                &only.content,
+                                Some(true),
+                            )
+                        }
+                    }
+                }
+                None => conflict(only),
+            }
+        }
+        (_, [only]) => conflict(only),
         (_, several) => at.result(
             host,
             ManagedDnsStatus::Conflict,
@@ -967,6 +1047,13 @@ pub(crate) async fn ensure_panel_record(state: &AppState, host: &str) -> Option<
             Some(result)
         }
     }
+}
+
+/// Whether `remote` is a record Oxploy made that nobody changed: the row that
+/// tracks it says Oxploy made it, and the record still carries the comment
+/// that names the row.
+fn made_by_oxploy(row: &managed_dns_record::Model, remote: &RemoteRecord) -> bool {
+    row.owned && remote.comment.as_deref() == Some(ownership_comment(&row.record_id).as_str())
 }
 
 /// Whether the record at the provider is still the one the row was made for.

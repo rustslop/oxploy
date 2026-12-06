@@ -12,8 +12,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::git_provider::{self, GitProviderTestResponse};
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
 use tracing::instrument;
 
 // ---------------------------------------------------------------------------
@@ -119,10 +121,15 @@ pub async fn list_repositories(
 
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
 
+    // Only the providers the caller may use are asked: those they made,
+    // those shared with their organization, and for an admin every one of
+    // the organization's (GIT-006).
+    let organization_id = git_provider::caller_organization(&state.db, &auth).await;
     let bitbucket_providers: Vec<_> = providers
         .into_iter()
         .filter(|p| {
             matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Bitbucket)
+                && git_provider::may_use(&auth, p, &organization_id)
         })
         .collect();
 
@@ -212,12 +219,7 @@ pub async fn list_branches(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
-    let provider =
-        oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &provider_id)
-            .await?
-            .ok_or_else(|| {
-                ApiError::NotFound(format!("Bitbucket provider {provider_id} not found"))
-            })?;
+    let provider = git_provider::provider_for_use(&state.db, &auth, &provider_id).await?;
 
     if !matches!(
         provider.provider_type,
@@ -307,6 +309,49 @@ pub async fn refresh_token(
         status: "not_applicable".to_owned(),
         message: "Bitbucket integration uses app password authentication. App passwords do not expire — reconfigure with a new app password if needed.".to_owned(),
     }))
+}
+
+/// Test a Bitbucket provider (GIT-005).
+///
+/// The host is asked for the first page of the repositories the stored
+/// credentials may read, and what went wrong is said in the host's own words
+/// when it did not answer them.
+pub(crate) async fn test_connection(
+    state: &AppState,
+    provider: &GitProviderModel,
+) -> Result<GitProviderTestResponse, ApiError> {
+    let config = oxploy_infra::db::entities::bitbucket::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::bitbucket::Column::GitProviderId
+                .eq(&provider.git_provider_id),
+        )
+        .one(&state.db)
+        .await?;
+    let Some(config) = config else {
+        return Ok(GitProviderTestResponse::not_configured(
+            provider,
+            "The provider has no Bitbucket account",
+        ));
+    };
+    let client = if let Some(token) = config.api_token.as_deref().filter(|t| !t.is_empty()) {
+        oxploy_providers::bitbucket::BitbucketClient::with_api_token(token)
+    } else {
+        match (config.bitbucket_username.as_deref(), config.app_password.as_deref()) {
+            (Some(username), Some(password)) if !username.is_empty() && !password.is_empty() => {
+                oxploy_providers::bitbucket::BitbucketClient::new(username, password)
+            }
+            _ => {
+                return Ok(GitProviderTestResponse::not_configured(
+                    provider,
+                    "The provider's Bitbucket account has neither an API token nor a username with an app password",
+                ));
+            }
+        }
+    };
+    Ok(match client.check_connection().await {
+        Ok(count) => GitProviderTestResponse::success(provider, count),
+        Err(failure) => GitProviderTestResponse::refused(provider, &failure),
+    })
 }
 
 /// Handle incoming Bitbucket webhooks.

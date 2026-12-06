@@ -12,8 +12,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::git_provider::{self, GitProviderTestResponse};
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
 use tracing::instrument;
 
 // ---------------------------------------------------------------------------
@@ -123,10 +125,15 @@ pub async fn list_repositories(
 
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
 
+    // Only the providers the caller may use are asked: those they made,
+    // those shared with their organization, and for an admin every one of
+    // the organization's (GIT-006).
+    let organization_id = git_provider::caller_organization(&state.db, &auth).await;
     let gitlab_providers: Vec<_> = providers
         .into_iter()
         .filter(|p| {
             matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitlab)
+                && git_provider::may_use(&auth, p, &organization_id)
         })
         .collect();
 
@@ -207,12 +214,7 @@ pub async fn list_branches(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
-    let provider =
-        oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &provider_id)
-            .await?
-            .ok_or_else(|| {
-                ApiError::NotFound(format!("GitLab provider {provider_id} not found"))
-            })?;
+    let provider = git_provider::provider_for_use(&state.db, &auth, &provider_id).await?;
 
     if !matches!(provider.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitlab)
     {
@@ -445,6 +447,40 @@ pub async fn refresh_token(
     Err(ApiError::Internal(
         "Could not refresh GitLab token — no provider with OAuth credentials found".to_owned(),
     ))
+}
+
+/// Test a GitLab provider (GIT-005).
+///
+/// The host is asked for the first page of the repositories the stored
+/// credentials may read, and what went wrong is said in the host's own words
+/// when it did not answer them.
+pub(crate) async fn test_connection(
+    state: &AppState,
+    provider: &GitProviderModel,
+) -> Result<GitProviderTestResponse, ApiError> {
+    let config = oxploy_infra::db::entities::gitlab::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::gitlab::Column::GitProviderId.eq(&provider.git_provider_id),
+        )
+        .one(&state.db)
+        .await?;
+    let Some(config) = config else {
+        return Ok(GitProviderTestResponse::not_configured(
+            provider,
+            "The provider has no GitLab account",
+        ));
+    };
+    let Some(token) = config.access_token.as_deref().filter(|t| !t.is_empty()) else {
+        return Ok(GitProviderTestResponse::not_configured(
+            provider,
+            "The provider's GitLab account has no access token: authorize it with GitLab first",
+        ));
+    };
+    let client = oxploy_providers::gitlab::GitLabClient::new(&config.gitlab_url, token);
+    Ok(match client.check_connection().await {
+        Ok(count) => GitProviderTestResponse::success(provider, count),
+        Err(failure) => GitProviderTestResponse::refused(provider, &failure),
+    })
 }
 
 /// Handle incoming GitLab webhooks.

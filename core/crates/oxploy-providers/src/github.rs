@@ -6,8 +6,14 @@ use octocrab::Octocrab;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use crate::connection::{ConnectionFailure, Refusal};
 use crate::error::ProviderError;
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
+
+/// Pages of branches [`GitHubClient::list_branches`] reads at most.
+const BRANCH_PAGES: u32 = 10;
+/// Branches asked for per page; the most GitHub gives.
+const BRANCHES_PER_PAGE: u8 = 100;
 
 // ---------------------------------------------------------------------------
 // Data types returned by the GitHub API
@@ -84,20 +90,38 @@ impl GitHubClient {
     /// `private_key_pem` is the PEM body stored on the `github` entity
     /// (`github_private_key`).
     pub fn new_app(app_id: i64, private_key_pem: &str) -> Result<Self, ProviderError> {
-        let key =
-            jsonwebtoken::EncodingKey::from_rsa_pem(private_key_pem.as_bytes()).map_err(|e| {
-                ProviderError::Auth {
-                    provider: "github".to_owned(),
-                    reason: format!("invalid GitHub App private key: {e}"),
-                }
-            })?;
-        let inner = Octocrab::builder()
-            .app(octocrab::models::AppId(app_id.unsigned_abs()), key)
-            .build()
-            .map_err(|e| ProviderError::Auth {
-                provider: "github".to_owned(),
-                reason: e.to_string(),
-            })?;
+        Self::app_client(app_id, private_key_pem, None)
+    }
+
+    /// Create a GitHub App client for an API other than GitHub's own.
+    ///
+    /// It talks to the API at `api_base`, which is the `github_url` of an
+    /// account on GitHub Enterprise.
+    pub fn new_app_on(
+        app_id: i64,
+        private_key_pem: &str,
+        api_base: &str,
+    ) -> Result<Self, ProviderError> {
+        Self::app_client(app_id, private_key_pem, Some(api_base))
+    }
+
+    fn app_client(
+        app_id: i64,
+        private_key_pem: &str,
+        api_base: Option<&str>,
+    ) -> Result<Self, ProviderError> {
+        let auth = |reason: String| ProviderError::Auth { provider: "github".to_owned(), reason };
+        let key = jsonwebtoken::EncodingKey::from_rsa_pem(private_key_pem.as_bytes())
+            .map_err(|e| auth(format!("invalid GitHub App private key: {e}")))?;
+        let builder =
+            octocrab::Octocrab::builder().app(octocrab::models::AppId(app_id.unsigned_abs()), key);
+        let builder = match api_base {
+            Some(base) => builder
+                .base_uri(base)
+                .map_err(|e| auth(format!("invalid GitHub API base URL: {e}")))?,
+            None => builder,
+        };
+        let inner = builder.build().map_err(|e| auth(e.to_string()))?;
         Ok(Self { inner })
     }
 
@@ -121,9 +145,12 @@ impl GitHubClient {
     /// `getUserRepositories`.
     #[instrument(skip_all)]
     pub async fn list_repositories(&self, per_page: u32) -> Result<Vec<RepoInfo>, ProviderError> {
+        self.fetch_repositories(per_page).await.map_err(|e| map_octo_err("github", &e))
+    }
+
+    async fn fetch_repositories(&self, per_page: u32) -> Result<Vec<RepoInfo>, octocrab::Error> {
         let url = format!("/user/repos?per_page={per_page}&sort=updated");
-        let repos: Vec<serde_json::Value> =
-            self.inner.get(url, None::<&()>).await.map_err(|e| map_octo_err("github", &e))?;
+        let repos: Vec<serde_json::Value> = self.inner.get(url, None::<&()>).await?;
 
         Ok(repos
             .into_iter()
@@ -186,30 +213,59 @@ impl GitHubClient {
         })
     }
 
-    /// List branches of a repository.
+    /// List the branches of a repository.
+    ///
+    /// They are read a hundred at a time and at most [`BRANCH_PAGES`] pages
+    /// of them.
     #[instrument(skip_all)]
     pub async fn list_branches(
         &self,
         owner: &str,
         repo: &str,
     ) -> Result<Vec<Branch>, ProviderError> {
-        let branches = self
-            .inner
-            .repos(owner, repo)
-            .list_branches()
-            .send()
-            .await
-            .map_err(|e| map_octo_err("github", &e))?;
+        let mut result = Vec::new();
+        for page in 1..=BRANCH_PAGES {
+            let branches = self
+                .inner
+                .repos(owner, repo)
+                .list_branches()
+                .per_page(BRANCHES_PER_PAGE)
+                .page(page)
+                .send()
+                .await
+                .map_err(|e| map_octo_err("github", &e))?;
 
-        let result: Vec<Branch> = branches
-            .into_iter()
-            .map(|b| {
+            let count = branches.items.len();
+            result.extend(branches.into_iter().map(|b| {
                 let sha = b.commit.sha.clone();
                 Branch { name: b.name, commit_sha: sha }
-            })
-            .collect();
+            }));
+
+            if count < usize::from(BRANCHES_PER_PAGE) {
+                break;
+            }
+        }
 
         Ok(result)
+    }
+
+    /// Ask for the repositories the installation may read, as a check.
+    ///
+    /// It is a connection check (P10.S01): how many there are when GitHub
+    /// answered, and its refusal in its own words when it did not. A GitHub
+    /// App has no token that expires, so a refusal here is a private key, an
+    /// App id or an installation that GitHub no longer knows.
+    #[instrument(skip_all)]
+    pub async fn check_connection(&self) -> Result<usize, ConnectionFailure> {
+        self.fetch_repositories(100).await.map(|repos| repos.len()).map_err(|error| match error {
+            octocrab::Error::GitHub { source, .. } => {
+                crate::connection::refusal(source.status_code.as_u16(), &source.message)
+            }
+            octocrab::Error::Serde { .. } | octocrab::Error::InvalidUtf8 { .. } => {
+                ConnectionFailure::other(Refusal::BadAnswer, error.to_string())
+            }
+            _ => ConnectionFailure::other(Refusal::Unreachable, error.to_string()),
+        })
     }
 
     /// Get a specific branch of a repository.

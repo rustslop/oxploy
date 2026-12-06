@@ -479,6 +479,10 @@ pub struct SwitchProxyRequest {
 /// image pulled through that server's `ServerContext` (PRX-025). When the
 /// container cannot be replaced, or the panel's routes cannot be written, the
 /// response says why.
+///
+/// A switch of the local host to Caddy is refused with `422` before anything
+/// is stored while the settings ask for HTTPS with certificate type `custom`
+/// and name no certificate, since Caddy could not route the panel (PRX-031).
 #[instrument(skip_all, fields(server_id = %id))]
 pub async fn switch_server_proxy(
     auth: AuthUser,
@@ -507,6 +511,7 @@ pub async fn switch_server_proxy(
             note: None,
         }));
     }
+    proxy_sync::require_panel_routable(&state.db, server_id.as_deref(), proxy_type).await?;
     proxy_sync::store_server_proxy_type(&state.db, server_id.as_deref(), proxy_type).await?;
     let mut switched = proxy_sync::regenerate_server_routes(
         &state.db,

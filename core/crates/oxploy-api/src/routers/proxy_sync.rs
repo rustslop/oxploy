@@ -22,7 +22,7 @@ use oxploy_jobs::proxy_routes::{
     application_routes, proxy_of, proxy_type_for_server, reload as reload_proxy,
     write_application_routes, write_panel_route_files_for, write_route_files,
 };
-use oxploy_proxy::{PANEL_UPSTREAM, ProxyFeature, ProxyType};
+use oxploy_proxy::{PANEL_UPSTREAM, ProxyCertificate, ProxyFeature, ProxyType};
 use sea_orm::DatabaseConnection;
 use tracing::{instrument, warn};
 
@@ -484,6 +484,42 @@ pub fn parse_wildcard_domain(raw: &str) -> Result<Option<String>, ApiError> {
         return Err(invalid(format!("'{value}' is not a domain")));
     }
     Ok(Some(bare.to_ascii_lowercase()))
+}
+
+/// Refuse, with `422`, a switch of the local host to Caddy that would leave
+/// the panel unrouted (PRX-031).
+///
+/// Said before the choice is stored. While the settings ask for HTTPS with
+/// certificate type `custom` and name no certificate, Caddy cannot serve the
+/// panel: it serves an uploaded certificate only to a site that names its
+/// files, where Traefik chooses one by the names a request asks for, which is
+/// why the panel could be saved that way on Traefik. `POST
+/// /settings/panel-domain` names one. A remote server runs no panel, and
+/// another proxy is asked nothing.
+pub async fn require_panel_routable(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    proxy_type: ProxyType,
+) -> Result<(), ApiError> {
+    if proxy_type != ProxyType::Caddy || !oxploy_infra::server::is_local_server_id(server_id) {
+        return Ok(());
+    }
+    let serving = oxploy_jobs::proxy_routes::panel_serving(db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to read the panel's settings: {e}")))?;
+    if serving.certificate() == Some(ProxyCertificate::Custom)
+        && serving.uploaded_certificate().is_none()
+    {
+        return Err(ApiError::Validation {
+            fields: HashMap::from([(
+                "proxy_type".to_owned(),
+                vec![
+                    "caddy serves an uploaded certificate only to a site that names its files, and the settings ask for HTTPS with one that is not named: name it with POST /settings/panel-domain (certificate_id) before the switch. traefik needed nothing of it, as it chooses a certificate by the names a request asks for".to_owned(),
+                ],
+            )]),
+        });
+    }
+    Ok(())
 }
 
 /// Rewrite the routing config of every application of a server, and on the

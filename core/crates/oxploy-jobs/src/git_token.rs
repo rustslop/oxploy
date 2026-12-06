@@ -10,6 +10,13 @@
 //! the `app_build_error` channels, once per break: a provider that stays
 //! broken fails the builds that clone from it, and needs no second telling.
 //!
+//! A refresh asks the host and the OAuth application of the row its refresh
+//! token was read from, and puts the new tokens only where the account still
+//! names them and holds that refresh token: a `PATCH /{host}/{id}/account`
+//! that changes the instance or the application takes the tokens, and one
+//! that lands while a refresh is on its way leaves the account without them
+//! and is sent nothing of the old ones (GIT-041).
+//!
 //! The secret of the account's OAuth application is stored encrypted by the
 //! account routes (P10.S06), and read back here with the data key each
 //! function is given: the one the API keeps in its state, or, where none is
@@ -27,7 +34,9 @@ use oxploy_notifications::{NotificationEvent, NotificationMessage, Severity};
 use oxploy_providers::token_refresh::{
     OAuthToken, RefreshError, TokenAccount, TokenError, TokenState, usable_token,
 };
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
+use sea_orm::sea_query::SimpleExpr;
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set, UpdateResult};
+use std::sync::{Mutex, PoisonError};
 use tracing::{instrument, warn};
 
 /// The data key the secret of an account's OAuth application is read back
@@ -69,6 +78,7 @@ fn stored(value: &Option<String>) -> Option<&str> {
 }
 
 /// A row of `gitlab` or of `gitea`.
+#[derive(Clone)]
 enum Row {
     Gitlab(Box<gitlab::Model>),
     Gitea(Box<gitea::Model>),
@@ -116,6 +126,13 @@ impl Row {
                 expires_at: row.expires_at.map(i64::from),
             },
         }
+    }
+
+    /// Whether the account holds neither token, as a `PATCH` that changes its
+    /// instance or its OAuth application leaves it.
+    fn holds_no_token(&self) -> bool {
+        let state = self.state();
+        stored(&state.access_token).is_none() && stored(&state.refresh_token).is_none()
     }
 
     /// Where the host is asked for its tokens: through the internal URL
@@ -187,15 +204,49 @@ impl Row {
         }
     }
 
+    /// The account's own row, whatever it names now.
+    fn own_row(&self) -> SimpleExpr {
+        match self {
+            Self::Gitlab(row) => gitlab::Column::GitlabId.eq(&row.gitlab_id),
+            Self::Gitea(row) => gitea::Column::GiteaId.eq(&row.gitea_id),
+        }
+    }
+
+    /// The account's own row where it is still what this row read: it still
+    /// names the instance and the OAuth application that gave the tokens, and
+    /// still holds the refresh token they were had for. A `PATCH` that changes
+    /// the instance or the application takes the tokens with them, so the
+    /// account it leaves is none of this. A column that holds nothing picks
+    /// out no row.
+    fn still_as_read(&self) -> SimpleExpr {
+        match self {
+            Self::Gitlab(row) => self
+                .own_row()
+                .and(gitlab::Column::GitlabUrl.eq(&row.gitlab_url))
+                .and(gitlab::Column::ApplicationId.eq(row.application_id.as_deref()))
+                .and(gitlab::Column::RefreshToken.eq(row.refresh_token.as_deref())),
+            Self::Gitea(row) => self
+                .own_row()
+                .and(gitea::Column::GiteaUrl.eq(&row.gitea_url))
+                .and(gitea::Column::ClientId.eq(row.client_id.as_deref()))
+                .and(gitea::Column::RefreshToken.eq(row.refresh_token.as_deref())),
+        }
+    }
+
+    /// Write the tokens to the rows `rows` picks out: the account's own row
+    /// ([`Row::own_row`]), or that row where the account is still what it was
+    /// read as ([`Row::still_as_read`]). The answer says how many were
+    /// written.
     async fn store(
         &self,
         db: &DatabaseConnection,
         token: &OAuthToken,
         refresh_token: &str,
         expires_at: Option<i32>,
-    ) -> Result<(), sea_orm::DbErr> {
+        rows: SimpleExpr,
+    ) -> Result<UpdateResult, sea_orm::DbErr> {
         match self {
-            Self::Gitlab(row) => {
+            Self::Gitlab(_) => {
                 gitlab::Entity::update_many()
                     .set(gitlab::ActiveModel {
                         access_token: Set(Some(token.access_token.clone())),
@@ -203,7 +254,7 @@ impl Row {
                         expires_at: Set(expires_at),
                         ..Default::default()
                     })
-                    .filter(gitlab::Column::GitlabId.eq(&row.gitlab_id))
+                    .filter(rows)
                     .exec(db)
                     .await
             }
@@ -220,12 +271,11 @@ impl Row {
                             .or(row.last_authenticated_at)),
                         ..Default::default()
                     })
-                    .filter(gitea::Column::GiteaId.eq(&row.gitea_id))
+                    .filter(rows)
                     .exec(db)
                     .await
             }
         }
-        .map(|_| ())
     }
 }
 
@@ -235,6 +285,11 @@ struct StoredAccount<'a> {
     key: SecretKey<'a>,
     host: TokenHost,
     account_id: String,
+    /// The row [`TokenAccount::load`] read last, with the state it answered:
+    /// the one whose host and OAuth application the refresh that follows asks,
+    /// and the one the store after it writes, where the account is still what
+    /// it read (GIT-041).
+    row_read: Mutex<Option<Row>>,
 }
 
 impl StoredAccount<'_> {
@@ -242,6 +297,32 @@ impl StoredAccount<'_> {
         Row::find(self.db, self.host, &self.account_id)
             .await?
             .ok_or_else(|| TokenError::NotConfigured { provider: self.host.name() })
+    }
+
+    /// The row [`TokenAccount::load`] read last.
+    fn row_as_read(&self) -> Result<Row, TokenError> {
+        self.row_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| TokenError::Store { provider: self.host.name() })
+    }
+
+    /// Why a use answers no token once the new ones were written to no row,
+    /// by what the account holds now that it is read again: neither token, as
+    /// a `PATCH` that changed the instance or the application leaves it, is
+    /// [`TokenError::NotConfigured`], as for a use that came after that
+    /// `PATCH`, and so is an account that is gone; tokens another gave are
+    /// [`TokenError::Store`], for the new ones could not be written beside
+    /// them.
+    async fn not_written(&self) -> TokenError {
+        match self.row().await {
+            Ok(row) if row.holds_no_token() => {
+                TokenError::NotConfigured { provider: self.host.name() }
+            }
+            Ok(_) => TokenError::Store { provider: self.host.name() },
+            Err(error) => error,
+        }
     }
 }
 
@@ -259,12 +340,18 @@ impl TokenAccount for StoredAccount<'_> {
     }
 
     async fn load(&self) -> Result<TokenState, TokenError> {
-        self.row().await.map(|row| row.state())
+        let row = self.row().await?;
+        let state = row.state();
+        *self.row_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(row);
+        Ok(state)
     }
 
+    /// The host and the OAuth application asked are those of the row the
+    /// refresh token was read from: a `PATCH` that changed them meanwhile is
+    /// sent nothing (GIT-041).
     async fn refresh(&self, state: &TokenState) -> Result<OAuthToken, RefreshError> {
         let no_application = || RefreshError::NoApplication { host: self.host.name().to_owned() };
-        let row = self.row().await.map_err(|_| no_application())?;
+        let row = self.row_as_read().map_err(|_| no_application())?;
         let Some((application_id, secret)) = row.application(self.key)? else {
             return Err(no_application());
         };
@@ -276,17 +363,32 @@ impl TokenAccount for StoredAccount<'_> {
     }
 
     async fn store(&self, token: &OAuthToken, expires_at: Option<i64>) -> Result<(), TokenError> {
-        let row = self.row().await?;
+        let not_stored = || TokenError::Store { provider: self.host.name() };
+        let row = self.row_as_read()?;
         let state = row.state();
         let refresh_token =
             token.refresh_token.as_deref().or(state.refresh_token.as_deref()).unwrap_or("");
         let expires_at = expires_at.and_then(|at| at.try_into().ok());
-        row.store(self.db, token, refresh_token, expires_at)
+        let written = row
+            .store(self.db, token, refresh_token, expires_at, row.still_as_read())
             .await
-            .map_err(|_| TokenError::Store { provider: self.host.name() })?;
-        unmark_broken(self.db, row.git_provider_id())
-            .await
-            .map_err(|_| TokenError::Store { provider: self.host.name() })
+            .map_err(|_| not_stored())?
+            .rows_affected;
+        // The account is not the one the tokens were had for: a `PATCH`
+        // changed its instance or its application and took its tokens
+        // meanwhile, or it is gone. Nothing of the old ones is put on it, and
+        // none is handed out (GIT-041).
+        if written == 0 {
+            warn!(
+                host = self.host.name(),
+                account = %self.account_id,
+                "the tokens a refresh gave were not stored: the account names another instance, \
+                 application or refresh token since it was read"
+            );
+            return Err(self.not_written().await);
+        }
+        unmark_broken(self.db, row.git_provider_id()).await.map_err(|_| not_stored())?;
+        Ok(())
     }
 
     async fn mark_broken(&self, reason: &str) -> Result<bool, TokenError> {
@@ -383,7 +485,13 @@ async fn use_token(
     account_id: &str,
     force: bool,
 ) -> Result<String, TokenError> {
-    let account = StoredAccount { db, key, host, account_id: account_id.to_owned() };
+    let account = StoredAccount {
+        db,
+        key,
+        host,
+        account_id: account_id.to_owned(),
+        row_read: Mutex::new(None),
+    };
     let result = usable_token(&account, force).await;
     if let Err(TokenError::Refresh { newly_broken: true, source, provider }) = &result {
         warn!(host = provider, account = account_id, reason = %source, "git provider marked broken");
@@ -403,9 +511,12 @@ async fn use_token(
 ///
 /// A token that is not expired, nor close to be, is the one stored. Otherwise
 /// the host is asked for a new one first, one refresh at a time for the
-/// account however many uses ask at once, and the new tokens are stored. When
-/// the host gives none the provider is marked broken and the members are told
-/// once.
+/// account however many uses ask at once, and the new tokens are stored. The
+/// host asked is the one the account named when the refresh token was read,
+/// and the tokens are stored only where the account still names that host and
+/// that OAuth application, so that one changed meanwhile by a `PATCH` is left
+/// without them and is sent nothing of the old ones (GIT-041). When the host
+/// gives none the provider is marked broken and the members are told once.
 ///
 /// `key` is the data key the secret of the account's OAuth application is
 /// read back with; [`None`] reads it with the one the process runs with.
@@ -414,7 +525,11 @@ async fn use_token(
 ///
 /// [`TokenError::NotConfigured`] when the account holds no token at all,
 /// [`TokenError::Refresh`] when the token expired and was not renewed, and
-/// [`TokenError::Store`] when the account could not be read or written.
+/// [`TokenError::Store`] when the account could not be read or written. A
+/// refresh whose tokens are written to no row, because the account was
+/// changed meanwhile (GIT-041), answers what a use coming after the change
+/// does: [`TokenError::NotConfigured`] where the account holds neither token,
+/// and [`TokenError::Store`] where it holds tokens another gave.
 #[instrument(skip_all, fields(host = host.name()))]
 pub async fn access_token(
     db: &DatabaseConnection,
@@ -502,9 +617,15 @@ pub async fn exchange_code(
     let state = row.state();
     let refresh_token =
         token.refresh_token.as_deref().or(state.refresh_token.as_deref()).unwrap_or("");
-    row.store(db, &token, refresh_token, expires_at.and_then(|at| at.try_into().ok()))
-        .await
-        .map_err(|_| not_stored())?;
+    row.store(
+        db,
+        &token,
+        refresh_token,
+        expires_at.and_then(|at| at.try_into().ok()),
+        row.own_row(),
+    )
+    .await
+    .map_err(|_| not_stored())?;
     unmark_broken(db, row.git_provider_id()).await.map_err(|_| not_stored())?;
     Ok(())
 }

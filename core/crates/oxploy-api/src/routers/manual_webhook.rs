@@ -1,11 +1,14 @@
-//! Manual webhook secrets (P10.S04, GIT-014 and GIT-021).
+//! Manual webhook secrets (P10.S04, GIT-014 and GIT-021; P10.S10, GIT-026).
 //!
 //! An application that names no connected account (a public repository read
 //! by its URL, or a `git` source) has no App or OAuth account whose webhook
 //! secret could vouch for a push. It keeps a secret of its own for each host,
-//! and a push webhook signed with it deploys that application alone. The
-//! secret is stored encrypted under `OXPLOY_DATA_KEY` and is never answered
-//! back: the route that sets one returns a generated secret once.
+//! and a push webhook signed with it deploys that application alone. A GitHub
+//! `pull_request` webhook signed with the manual GitHub secret gets the same
+//! application the preview a webhook of an App installation gets, asking no
+//! GitHub account. The secret is stored encrypted under `OXPLOY_DATA_KEY` and
+//! is never answered back: the route that sets one returns a generated secret
+//! once.
 
 #![allow(missing_docs)]
 use crate::error::ApiError;
@@ -123,15 +126,15 @@ pub(crate) struct Push<'a> {
     pub branch: &'a str,
 }
 
-/// What came of offering a push to the applications whose manual secret
+/// What came of offering a webhook to the applications whose manual secret
 /// could have signed it.
 pub(crate) enum Delivered {
     /// No application with a manual secret for this host is named by the
-    /// push. The receiver goes on as it did before manual secrets existed.
+    /// webhook. The receiver goes on as it did before manual secrets existed.
     Unsigned,
-    /// What the receiver answers: `401` where the push names applications
+    /// What the receiver answers: `401` where the webhook names applications
     /// with a secret and is signed with none of theirs, else what became of
-    /// the deploys of the applications whose secret signed it.
+    /// the deploys or the previews of the applications whose secret signed it.
     Answer(Result<Json<serde_json::Value>, ApiError>),
 }
 
@@ -206,6 +209,57 @@ fn signed_by(host: ManualWebhookHost, headers: &HeaderMap, secret: &str, body: &
     }
 }
 
+/// The applications that `names` picks out and whose manual secret for `host`
+/// signed the delivery.
+///
+/// `None` where no application it names keeps one ([`Delivered::Unsigned`]),
+/// and [`ApiError::Unauthorized`] where those that keep one signed it with
+/// none of theirs. A secret that cannot be read is left out with a warning.
+async fn signed_applications(
+    state: &AppState,
+    host: ManualWebhookHost,
+    headers: &HeaderMap,
+    body: &[u8],
+    names: impl Fn(&ApplicationModel) -> bool,
+) -> Result<Option<Vec<ApplicationModel>>, ApiError> {
+    let key = state.encryption_key.as_deref();
+    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let mut keepers = Vec::new();
+    for app in apps {
+        if !names(&app) {
+            continue;
+        }
+        let Some(stored) = stored_secret(&app, host) else {
+            continue;
+        };
+        match crate::crypto::decrypt_value(key, stored) {
+            Ok(secret) => keepers.push((app, secret)),
+            Err(error) => warn!(
+                application_id = %app.application_id,
+                host = host.name(),
+                error = %error,
+                "the manual webhook secret of an application cannot be read; it is left out"
+            ),
+        }
+    }
+    if keepers.is_empty() {
+        return Ok(None);
+    }
+    let signed = keepers
+        .into_iter()
+        .filter(|(_, secret)| signed_by(host, headers, secret, body))
+        .map(|(app, _)| app)
+        .collect::<Vec<_>>();
+    if signed.is_empty() {
+        warn!(
+            host = host.name(),
+            "a webhook names applications with a manual secret and is signed with none of theirs"
+        );
+        return Err(ApiError::Unauthorized);
+    }
+    Ok(Some(signed))
+}
+
 /// Carry out a push webhook through the manual secrets of the applications
 /// it names (GIT-014).
 ///
@@ -227,42 +281,11 @@ pub(crate) async fn deliver(
     commit_message: &str,
     changed_files: &[String],
 ) -> Result<Delivered, ApiError> {
-    let key = state.encryption_key.as_deref();
-    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
-    let mut named = Vec::new();
-    for app in apps {
-        if !names(&app, host, &push) {
-            continue;
-        }
-        let Some(stored) = stored_secret(&app, host) else {
-            continue;
-        };
-        match crate::crypto::decrypt_value(key, stored) {
-            Ok(secret) => named.push((app, secret)),
-            Err(error) => warn!(
-                application_id = %app.application_id,
-                host = host.name(),
-                error = %error,
-                "the manual webhook secret of an application cannot be read; it is left out"
-            ),
-        }
-    }
-    if named.is_empty() {
+    let Some(applications) =
+        signed_applications(state, host, headers, body, |app| names(app, host, &push)).await?
+    else {
         return Ok(Delivered::Unsigned);
-    }
-
-    let applications = named
-        .into_iter()
-        .filter(|(_, secret)| signed_by(host, headers, secret, body))
-        .map(|(app, _)| app)
-        .collect::<Vec<_>>();
-    if applications.is_empty() {
-        warn!(
-            host = host.name(),
-            "a push webhook names applications with a manual secret and is signed with none of theirs"
-        );
-        return Ok(Delivered::Answer(Err(ApiError::Unauthorized)));
-    }
+    };
     if webhook::has_skip_keyword(commit_message) {
         return Ok(Delivered::Answer(Ok(Json(serde_json::json!({
             "status": "skipped",
@@ -290,6 +313,108 @@ pub(crate) async fn deliver(
             "Deployed by a manual webhook secret"
         },
     })))))
+}
+
+/// Whether a pull request is one of `app` as an application that names no
+/// GitHub account reads its repository (GIT-026).
+///
+/// `app` is one of the applications of the pull request, of its repository
+/// alone where it is closed, whatever the branch
+/// ([`super::git_provider::application_of_repository`],
+/// [`super::git_provider::application_of_pull_request`]); it is read through
+/// GitHub or by the URL of a `git` source, the two a manual GitHub secret
+/// speaks for; and it names no GitHub account, which a `git` source never
+/// goes by.
+fn names_pull_request(
+    app: &ApplicationModel,
+    pull_request: &super::github::PullRequestWebhook<'_>,
+) -> bool {
+    let through_github_or_url = matches!(app.source_type, SourceType::Git | SourceType::Github);
+    let names_no_account =
+        app.source_type == SourceType::Git || !ManualWebhookHost::Github.names_account(app);
+    let of_it = if pull_request.closed() {
+        super::git_provider::application_of_repository(
+            app,
+            pull_request.owner,
+            pull_request.repository,
+        )
+    } else {
+        super::git_provider::application_of_pull_request(
+            app,
+            pull_request.owner,
+            pull_request.repository,
+            pull_request.base_branch,
+        )
+    };
+    through_github_or_url && names_no_account && of_it
+}
+
+/// Carry out a GitHub `pull_request` webhook through the manual secrets of
+/// the applications it names (GIT-026): what a webhook of an App installation
+/// gets them, minus what needs an account to ask.
+///
+/// The applications are those of the pull request that name no GitHub account
+/// and keep a manual secret for GitHub, and the webhook is authenticated by
+/// their secrets alone, as a push is ([`deliver`]): `401` where those it names
+/// signed it with none of theirs, and [`Delivered::Unsigned`] where none keeps
+/// a secret. One opened or synchronized queues a preview of each application
+/// whose secret signed it, through
+/// [`super::git_provider::spawn_matching_previews`], with previews off or the
+/// limit reached said under `skipped` as for an App; one closed takes the
+/// previews those applications keep for the pull request down, and no other;
+/// any other action is ignored.
+///
+/// No GitHub account is asked, since the applications name none: nothing is
+/// left on the pull request, the comments an App would post being only
+/// answered, and a pull request from a fork is judged without asking what its
+/// author may do in the repository
+/// ([`super::github::fork_preview_unasked`]).
+pub(crate) async fn deliver_pull_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
+    pull_request: &super::github::PullRequestWebhook<'_>,
+) -> Result<Delivered, ApiError> {
+    let host = ManualWebhookHost::Github;
+    let Some(applications) = signed_applications(state, host, headers, body, |app| {
+        names_pull_request(app, pull_request)
+    })
+    .await?
+    else {
+        return Ok(Delivered::Unsigned);
+    };
+    const BY: &str = "manual_secret";
+    if pull_request.closed() {
+        let outcome =
+            super::preview_deployment::close_previews_of(state, &applications, pull_request.number)
+                .await?;
+        return Ok(Delivered::Answer(Ok(outcome.answered(Some(BY)))));
+    }
+    if !pull_request.opened_or_synchronized() {
+        return Ok(Delivered::Answer(Ok(Json(serde_json::json!({
+            "status": "ignored",
+            "action": pull_request.action,
+            "message": "Only opened/synchronize pull requests trigger preview deploys, and closed ones remove them",
+            "authenticated_by": BY,
+        })))));
+    }
+    let spawn = super::git_provider::spawn_matching_previews(
+        state,
+        host.label(),
+        pull_request.owner,
+        pull_request.repository,
+        pull_request.base_branch,
+        pull_request.number,
+        pull_request.branch,
+        pull_request.title,
+        pull_request.url,
+        pull_request.head_sha,
+        pull_request.from_fork,
+        pull_request.author,
+        super::git_provider::Vouched::ManualSecret(&applications),
+    )
+    .await?;
+    Ok(Delivered::Answer(Ok(spawn.answered(Some(BY)))))
 }
 
 /// `POST /soft-serve/webhook`: a push from a Soft Serve server (GIT-021).

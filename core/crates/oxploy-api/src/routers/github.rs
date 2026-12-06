@@ -104,11 +104,14 @@ pub struct GithubWebhookRequest {
 ///
 /// Public endpoint (no session auth — git servers cannot authenticate);
 /// integrity is enforced via the `X-Hub-Signature-256` HMAC when a webhook
-/// secret is configured on any GitHub provider (wiring-fixes task 12). A
-/// push that no secret of a GitHub App signed may be signed with the manual
+/// secret is configured on any GitHub provider (wiring-fixes task 12). A push
+/// that no secret of a GitHub App signed may be signed with the manual
 /// secret of an application with no connected account, which deploys that
 /// application alone (GIT-014, [`super::manual_webhook`]); one signed with
-/// none of theirs is `401` with no deploy.
+/// none of theirs is `401` with no deploy. A `pull_request` signed with a
+/// manual secret queues a preview of the applications whose secret signed it
+/// and takes one down when it closes, asking no GitHub account
+/// (GIT-026); one signed with none of theirs is `401` with none.
 ///
 /// Accepts either GitHub's native delivery format (raw event payload +
 /// `X-GitHub-Event` header) or the oxploy envelope `{event, payload}`.
@@ -140,6 +143,71 @@ pub async fn github_webhook(
     let answer = github_webhook_received(&state, &headers, &body).await;
     super::webhook_delivery::record(&state, incoming, &answer).await;
     answer
+}
+
+/// What a `pull_request` webhook says of its pull request, as the receiver
+/// reads it whether a GitHub App or the manual secret of an application
+/// signed it (GIT-026).
+pub(crate) struct PullRequestWebhook<'a> {
+    /// The action taken on it: `opened`, `synchronize`, `closed` or another.
+    pub action: &'a str,
+    /// The owner of the repository it is opened against.
+    pub owner: &'a str,
+    /// The repository.
+    pub repository: &'a str,
+    /// The branch it is opened against.
+    pub base_branch: &'a str,
+    /// Its number.
+    pub number: u64,
+    /// The branch it is opened from.
+    pub branch: &'a str,
+    /// Its title.
+    pub title: &'a str,
+    /// Where GitHub serves it.
+    pub url: &'a str,
+    /// The commit at its head, where GitHub gives it.
+    pub head_sha: Option<&'a str>,
+    /// Whether it comes from a fork.
+    pub from_fork: bool,
+    /// Who opened it, as GitHub writes the login.
+    pub author: Option<&'a str>,
+}
+
+impl<'a> PullRequestWebhook<'a> {
+    /// Read the pull request of the `pull_request` payload of `owner/repo`.
+    /// What the payload leaves out is empty.
+    fn of(payload: &'a serde_json::Value, owner: &'a str, repository: &'a str) -> Self {
+        let pr = payload.get("pull_request").unwrap_or(&serde_json::Value::Null);
+        let text =
+            |value: Option<&'a serde_json::Value>| value.and_then(|v| v.as_str()).unwrap_or("");
+        Self {
+            action: text(payload.get("action")),
+            owner,
+            repository,
+            base_branch: text(pr.get("base").and_then(|b| b.get("ref"))),
+            number: pr
+                .get("number")
+                .and_then(|v| v.as_u64())
+                .or_else(|| payload.get("number").and_then(|v| v.as_u64()))
+                .unwrap_or_default(),
+            branch: text(pr.get("head").and_then(|h| h.get("ref"))),
+            title: text(pr.get("title")),
+            url: text(pr.get("html_url")),
+            head_sha: pr.get("head").and_then(|h| h.get("sha")).and_then(|v| v.as_str()),
+            from_fork: oxploy_providers::webhook::github_pull_request_from_fork(payload),
+            author: pr.get("user").and_then(|u| u.get("login")).and_then(|v| v.as_str()),
+        }
+    }
+
+    /// Whether the pull request was closed.
+    pub(crate) fn closed(&self) -> bool {
+        self.action == "closed" || self.action == "close"
+    }
+
+    /// Whether a commit was pushed to it.
+    pub(crate) fn opened_or_synchronized(&self) -> bool {
+        self.action == "opened" || self.action == "synchronize"
+    }
 }
 
 /// Carry a GitHub webhook out, as [`github_webhook`] does without recording.
@@ -188,12 +256,13 @@ async fn github_webhook_received(
     };
 
     if !app_signed {
-        // A push that no secret of a GitHub App signed may be signed with the
-        // manual secret of an application with no connected account, which
-        // deploys that application alone (GIT-014).
-        let push = manual_push_of(&payload);
+        // A webhook that no secret of a GitHub App signed may be signed with
+        // the manual secret of an application with no connected account, which
+        // carries it out for that application alone: a push deploys it
+        // (GIT-014), and a pull request queues a preview of it, or takes one
+        // down when it closes (GIT-026).
         if event == "push"
-            && let Some(push) = push
+            && let Some(push) = manual_push_of(&payload)
         {
             let commit_message = oxploy_providers::webhook::push_commit_message(
                 oxploy_providers::webhook::GitProvider::Github,
@@ -217,6 +286,17 @@ async fn github_webhook_received(
                 &changed_files,
             )
             .await?;
+            if let super::manual_webhook::Delivered::Answer(answer) = delivered {
+                return answer;
+            }
+        }
+        if event == "pull_request"
+            && let Some((owner, repository)) = repository_of(&payload)
+        {
+            let pull_request = PullRequestWebhook::of(&payload, owner, repository);
+            let delivered =
+                super::manual_webhook::deliver_pull_request(state, headers, body, &pull_request)
+                    .await?;
             if let super::manual_webhook::Delivered::Answer(answer) = delivered {
                 return answer;
             }
@@ -305,64 +385,43 @@ async fn github_webhook_received(
 
     // 7. Pull-request previews (task 6).
     if event == "pull_request" {
-        let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
-        let pr = payload.get("pull_request").cloned().unwrap_or_default();
-        let pr_number = pr
-            .get("number")
-            .and_then(|v| v.as_u64())
-            .or_else(|| payload.get("number").and_then(|v| v.as_u64()))
-            .unwrap_or_default();
-        let pr_branch =
-            pr.get("head").and_then(|h| h.get("ref")).and_then(|v| v.as_str()).unwrap_or_default();
-        let base_branch =
-            pr.get("base").and_then(|b| b.get("ref")).and_then(|v| v.as_str()).unwrap_or_default();
-        let pr_title = pr.get("title").and_then(|v| v.as_str()).unwrap_or_default();
-        let pr_url = pr.get("html_url").and_then(|v| v.as_str()).unwrap_or_default();
+        let pr = PullRequestWebhook::of(&payload, payload_owner, payload_repo);
 
         // A closed pull request takes its previews with it (P05.S06, PRV-004).
-        if action == "closed" || action == "close" {
+        if pr.closed() {
             let outcome = super::preview_deployment::close_pull_request_previews(
                 state,
-                payload_owner,
-                payload_repo,
-                pr_number,
+                pr.owner,
+                pr.repository,
+                pr.number,
             )
             .await?;
-            let count = outcome.closed.len();
-            return Ok(Json(serde_json::json!({
-                "status": "closed",
-                "previews": outcome.closed,
-                "failed": outcome.failed,
-                "count": count,
-            })));
+            return Ok(outcome.answered(None));
         }
-        if action != "opened" && action != "synchronize" {
+        if !pr.opened_or_synchronized() {
             return Ok(Json(serde_json::json!({
                 "status": "ignored",
-                "action": action,
+                "action": pr.action,
                 "message": "Only opened/synchronize pull requests trigger preview deploys, and closed ones remove them",
             })));
         }
 
-        let author = pr.get("user").and_then(|u| u.get("login")).and_then(|v| v.as_str());
-        let from_fork = oxploy_providers::webhook::github_pull_request_from_fork(&payload);
         // The head of a pull request from a fork is on no branch of the base
         // repository: its preview is built from this commit (PRV-014).
-        let head_sha = pr.get("head").and_then(|h| h.get("sha")).and_then(|v| v.as_str());
-
         let spawn = super::git_provider::spawn_matching_previews(
             state,
             "github",
-            payload_owner,
-            payload_repo,
-            base_branch,
-            pr_number,
-            pr_branch,
-            pr_title,
-            pr_url,
-            head_sha,
-            from_fork,
-            author,
+            pr.owner,
+            pr.repository,
+            pr.base_branch,
+            pr.number,
+            pr.branch,
+            pr.title,
+            pr.url,
+            pr.head_sha,
+            pr.from_fork,
+            pr.author,
+            super::git_provider::Vouched::App,
         )
         .await?;
 
@@ -372,31 +431,15 @@ async fn github_webhook_received(
         // (PRV-025); it never blocks the answer.
         if !spawn.comments.is_empty() {
             let state = state.clone();
-            let owner = payload_owner.to_owned();
-            let repo = payload_repo.to_owned();
+            let owner = pr.owner.to_owned();
+            let repo = pr.repository.to_owned();
             let comments = spawn.comments.clone();
             tokio::spawn(async move {
-                post_pr_comments(&state, &owner, &repo, pr_number, &comments).await;
+                post_pr_comments(&state, &owner, &repo, pr.number, &comments).await;
             });
         }
 
-        let status = if spawn.previews.is_empty() { "skipped" } else { "triggered" };
-        let count = spawn.previews.len();
-        return Ok(Json(serde_json::json!({
-            "status": status,
-            "previews": spawn.previews,
-            "count": count,
-            "skipped": spawn
-                .skipped
-                .iter()
-                .map(|(reason, application, detail)| serde_json::json!({
-                    "reason": reason,
-                    "application": application,
-                    "detail": detail,
-                }))
-                .collect::<Vec<_>>(),
-            "comments": spawn.comments,
-        })));
+        return Ok(spawn.answered(None));
     }
 
     // 8. Push: branch extraction + changed files for watch-path gating.
@@ -434,13 +477,18 @@ async fn github_webhook_received(
     })))
 }
 
-/// The owner, the repository and the branch a push payload names, for
-/// [`super::manual_webhook::deliver`]: `None` where the payload names no
-/// repository as `owner/repository`.
-fn manual_push_of(payload: &serde_json::Value) -> Option<(&str, &str, &str)> {
+/// The owner and the repository a payload names as `owner/repository`: `None`
+/// where it names none so.
+fn repository_of(payload: &serde_json::Value) -> Option<(&str, &str)> {
     let full_name =
         payload.get("repository").and_then(|r| r.get("full_name")).and_then(|v| v.as_str())?;
-    let (owner, repo) = full_name.split_once('/')?;
+    full_name.split_once('/')
+}
+
+/// The owner, the repository and the branch a push payload names, for
+/// [`super::manual_webhook::deliver`].
+fn manual_push_of(payload: &serde_json::Value) -> Option<(&str, &str, &str)> {
+    let (owner, repo) = repository_of(payload)?;
     let r#ref = payload.get("ref").and_then(|v| v.as_str()).unwrap_or("");
     Some((owner, repo, r#ref.strip_prefix("refs/heads/").unwrap_or(r#ref)))
 }
@@ -618,6 +666,27 @@ pub(crate) async fn fork_preview_through(
     fork_verdict(app, owner, repo, login, permission)
 }
 
+/// [`fork_preview`] where GitHub is asked nothing (GIT-026): the webhook is
+/// signed with the manual GitHub secret of applications that name no account,
+/// so there is no App installation to ask through what `author` may do in
+/// `owner/repo`. What stands is what stands where GitHub cannot be asked
+/// ([`fork_unsaid`]).
+pub(crate) fn fork_preview_unasked(
+    app: &ApplicationModel,
+    owner: &str,
+    repo: &str,
+    author: Option<&str>,
+) -> ForkPreview {
+    fork_unsaid(
+        app,
+        owner,
+        repo,
+        author_login(author),
+        "it was not asked: the webhook is signed with the manual secret of an application that \
+         names no GitHub account",
+    )
+}
+
 /// What GitHub says `username` may do in `owner/repo`, asked through
 /// `client`: `admin`, `write` or `read`; `None` when the user is no
 /// collaborator of it.
@@ -642,8 +711,6 @@ fn fork_verdict(
     author: &str,
     permission: Result<Option<String>, String>,
 ) -> ForkPreview {
-    let builds_every_fork = app.preview_require_collaborator_permissions == Some(false);
-    let repository = format!("{owner}/{repo}");
     let permission = match permission {
         Ok(permission) => permission,
         Err(e) => {
@@ -652,19 +719,10 @@ fn fork_verdict(
                 error = %e,
                 "GitHub could not say what the author of a pull request may do in the repository"
             );
-            return if builds_every_fork {
-                ForkPreview { blocked: None, author_is_collaborator: false }
-            } else {
-                ForkPreview {
-                    blocked: Some(format!(
-                        "GitHub could not say whether its author @{author} is a collaborator of \
-                         {repository} ({e}), so the pull request is treated as one from outside"
-                    )),
-                    author_is_collaborator: false,
-                }
-            };
+            return fork_unsaid(app, owner, repo, author, &e);
         }
     };
+    let repository = format!("{owner}/{repo}");
     let author_is_collaborator =
         oxploy_domain::preview::author_is_collaborator(permission.as_deref());
     match oxploy_domain::preview::fork_pull_request_verdict(
@@ -678,6 +736,33 @@ fn fork_verdict(
         ForkVerdict::Blocked(reason) => {
             ForkPreview { blocked: Some(reason), author_is_collaborator }
         }
+    }
+}
+
+/// What a pull request from a fork gets of an application where GitHub has
+/// not said what its author may do in the repository, `why` being why it has
+/// not (PRV-015).
+///
+/// The application's `previewRequireCollaboratorPermissions` off builds every
+/// fork, of an author that counts as no collaborator, so nothing of the
+/// application's reaches its build. Any other application builds nothing,
+/// because the preview would be built with the application's environment.
+fn fork_unsaid(
+    app: &ApplicationModel,
+    owner: &str,
+    repo: &str,
+    author: &str,
+    why: &str,
+) -> ForkPreview {
+    if app.preview_require_collaborator_permissions == Some(false) {
+        return ForkPreview { blocked: None, author_is_collaborator: false };
+    }
+    ForkPreview {
+        blocked: Some(format!(
+            "GitHub could not say whether its author @{author} is a collaborator of \
+             {owner}/{repo} ({why}), so the pull request is treated as one from outside"
+        )),
+        author_is_collaborator: false,
     }
 }
 

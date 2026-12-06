@@ -723,6 +723,77 @@ pub(crate) struct PreviewSpawn {
     pub comments: Vec<String>,
 }
 
+impl PreviewSpawn {
+    /// What the receiver answers for it. `authenticated_by` names the manual
+    /// secret where one signed the webhook (GIT-026).
+    pub(crate) fn answered(&self, authenticated_by: Option<&str>) -> Json<serde_json::Value> {
+        let status = if self.previews.is_empty() { "skipped" } else { "triggered" };
+        let mut answer = serde_json::json!({
+            "status": status,
+            "previews": self.previews,
+            "count": self.previews.len(),
+            "skipped": self
+                .skipped
+                .iter()
+                .map(|(reason, application, detail)| serde_json::json!({
+                    "reason": reason,
+                    "application": application,
+                    "detail": detail,
+                }))
+                .collect::<Vec<_>>(),
+            "comments": self.comments,
+        });
+        if let Some(by) = authenticated_by {
+            answer["authenticated_by"] = serde_json::json!(by);
+        }
+        Json(answer)
+    }
+}
+
+/// What vouched for a `pull_request` webhook, which settles which applications
+/// may get a preview and what is asked of GitHub (GIT-026).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Vouched<'a> {
+    /// The webhook secret of a GitHub App installation: the applications of
+    /// the pull request are read from the database, and GitHub is asked
+    /// through the installation that may act on its repository.
+    App,
+    /// The manual GitHub secret of the applications given, which name no
+    /// connected account: only they may get a preview, and no GitHub account
+    /// is asked of the repository.
+    ManualSecret(&'a [oxploy_infra::db::entities::application::Model]),
+}
+
+/// Whether `app` is one of the applications of the pull request of `owner/repo`
+/// whose base branch is `base_branch`, as [`spawn_matching_previews`] queues a
+/// preview for it: its `owner`, `repository` and `branch` name them, or it has
+/// a `git` source that names the repository on github.com (PRV-026).
+pub(crate) fn application_of_pull_request(
+    app: &oxploy_infra::db::entities::application::Model,
+    owner: &str,
+    repo: &str,
+    base_branch: &str,
+) -> bool {
+    (app.owner.as_deref() == Some(owner)
+        && app.repository.as_deref() == Some(repo)
+        && app.branch.as_deref() == Some(base_branch))
+        || git_source_of_pull_request(app, owner, repo, base_branch)
+}
+
+/// Whether `app` is one of the applications of the repository `owner/repo`, as
+/// a closed pull request takes their previews down
+/// ([`super::preview_deployment::close_pull_request_previews`]): its `owner`
+/// and `repository` name it, or it has a `git` source whose `custom_git_url`
+/// names it on github.com, whatever its branch (PRV-027).
+pub(crate) fn application_of_repository(
+    app: &oxploy_infra::db::entities::application::Model,
+    owner: &str,
+    repo: &str,
+) -> bool {
+    (app.owner.as_deref() == Some(owner) && app.repository.as_deref() == Some(repo))
+        || git_source_of_repository(app, owner, repo)
+}
+
 /// Spawn a preview deployment for a pull-request webhook
 /// (notifications-git task 6).
 ///
@@ -742,6 +813,13 @@ pub(crate) struct PreviewSpawn {
 /// ([`super::github::webhook_account`], PRV-025), and its clone takes a token
 /// of it, as a preview made by hand does (PRV-022, PRV-023). Where no account
 /// answers, they get no preview, and the pull request is told why.
+///
+/// `vouched` says what signed the webhook ([`Vouched`]). Where it is the manual
+/// secret of applications with no connected account (GIT-026), only those may
+/// get a preview, and no GitHub account is asked: a `git` source then clones
+/// with no token, as the deploys of its application do, and a pull request
+/// from a fork is judged without asking what its author may do in the
+/// repository ([`super::github::fork_preview_unasked`]).
 ///
 /// A pull request from a fork is built only for a collaborator of the
 /// repository, or when public pull request deployments are on (PRV-007,
@@ -767,18 +845,19 @@ pub(crate) async fn spawn_matching_previews(
     head_sha: Option<&str>,
     from_fork: bool,
     author: Option<&str>,
+    vouched: Vouched<'_>,
 ) -> Result<PreviewSpawn, ApiError> {
     use sea_orm::TransactionTrait;
 
-    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
-    let matching: Vec<_> = apps
+    let applications = match vouched {
+        Vouched::App => oxploy_infra::db::services::core::find_all_applications(&state.db).await?,
+        Vouched::ManualSecret(signed) => signed.to_vec(),
+    };
+    let matching: Vec<_> = applications
         .into_iter()
         .filter(|app| {
             app.is_preview_deployments_active == Some(true)
-                && ((app.owner.as_deref() == Some(owner)
-                    && app.repository.as_deref() == Some(repo)
-                    && app.branch.as_deref() == Some(base_branch))
-                    || git_source_of_pull_request(app, owner, repo, base_branch))
+                && application_of_pull_request(app, owner, repo, base_branch)
         })
         .collect();
 
@@ -786,13 +865,16 @@ pub(crate) async fn spawn_matching_previews(
     // the pull request (PRV-025). An application with a `git` source names
     // none of its own, and the clone of its preview takes a token of this one
     // (PRV-026). It is asked of the pull request once, where there is such an
-    // application, and nothing is asked where there is none.
-    let account =
-        if matching.iter().any(|app| git_source_of_pull_request(app, owner, repo, base_branch)) {
-            Some(super::github::webhook_account(state, owner, repo, pr_number).await)
-        } else {
-            None
-        };
+    // application, and nothing is asked where there is none, nor where the
+    // manual secret of applications that name no account signed the webhook.
+    let asks_github = matches!(vouched, Vouched::App);
+    let account = if asks_github
+        && matching.iter().any(|app| git_source_of_pull_request(app, owner, repo, base_branch))
+    {
+        Some(super::github::webhook_account(state, owner, repo, pr_number).await)
+    } else {
+        None
+    };
 
     // The head of a pull request from a fork, as GitHub writes a commit. A
     // value that is no commit pins nothing: the clone then asks for the branch
@@ -808,7 +890,11 @@ pub(crate) async fn spawn_matching_previews(
         // A branch of the repository itself can only be pushed by someone who
         // may write to it, so only a fork is asked about its author.
         let fork = if from_fork {
-            super::github::fork_preview(state, &app, owner, repo, pr_number, author).await
+            if asks_github {
+                super::github::fork_preview(state, &app, owner, repo, pr_number, author).await
+            } else {
+                super::github::fork_preview_unasked(&app, owner, repo, author)
+            }
         } else {
             super::github::ForkPreview { blocked: None, author_is_collaborator: true }
         };
@@ -852,31 +938,36 @@ pub(crate) async fn spawn_matching_previews(
         // An application with a `git` source on github.com clones through the
         // account asked of the pull request. Where none answered, its clone
         // would take no token, so nothing is queued, as a preview made by hand
-        // queues none (PRV-023).
-        let github_id = if git_source_of_pull_request(&app, owner, repo, base_branch)
-            && let Some(asked) = account.as_ref()
-        {
-            match asked {
-                Ok(account) => Some(account.github_id.clone()),
-                Err(error) => {
-                    let reason = format!(
-                        "no GitHub account whose App installation may read the repository was \
-                         found ({}), so its clone would take no token",
-                        detail_of(error)
-                    );
-                    tracing::info!(
-                        application_id = %app.application_id,
-                        pull_request_number = pr_number,
-                        error = %detail_of(error),
-                        "pull request gets no preview: no GitHub account to clone its repository \
-                         through was found"
-                    );
-                    spawn
-                        .comments
-                        .push(oxploy_domain::preview::preview_blocked_comment(&app.name, &reason));
-                    spawn.skipped.push(("no_github_account", app.name.clone(), reason));
-                    continue;
-                }
+        // queues none (PRV-023). Where no account is asked, because the manual
+        // secret of the application signed the webhook, its clone takes none,
+        // as the deploys of its application do (GIT-026).
+        let github_id = if git_source_of_pull_request(&app, owner, repo, base_branch) {
+            match account.as_ref() {
+                // No account is asked: the clone reads the repository as the
+                // deploys of its application do, with no token.
+                None => None,
+                Some(asked) => match asked {
+                    Ok(account) => Some(account.github_id.clone()),
+                    Err(error) => {
+                        let reason = format!(
+                            "no GitHub account whose App installation may read the repository \
+                             was found ({}), so its clone would take no token",
+                            detail_of(error)
+                        );
+                        tracing::info!(
+                            application_id = %app.application_id,
+                            pull_request_number = pr_number,
+                            error = %detail_of(error),
+                            "pull request gets no preview: no GitHub account to clone its \
+                             repository through was found"
+                        );
+                        spawn.comments.push(oxploy_domain::preview::preview_blocked_comment(
+                            &app.name, &reason,
+                        ));
+                        spawn.skipped.push(("no_github_account", app.name.clone(), reason));
+                        continue;
+                    }
+                },
             }
         } else {
             None

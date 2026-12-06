@@ -116,8 +116,9 @@ pub struct GithubWebhookRequest {
 /// - `registry_package` → deploy matching docker-source applications
 ///   (GHCR image pushed)
 /// - `pull_request` (opened/synchronize) → preview deployment on the PR
-///   branch for applications with previews enabled; a closed pull request
-///   takes its previews with it
+///   branch for applications with previews enabled, those with a `git` source
+///   on github.com among them (PRV-026); a closed pull request takes its
+///   previews with it
 #[instrument(skip_all)]
 pub async fn github_webhook(
     State(state): State<AppState>,
@@ -814,6 +815,9 @@ pub(crate) async fn pull_request_of(
 /// own are asked of the pull request in turn until one answers, as a preview
 /// made by hand is asked ([`pull_request_in_turn`], PRV-023); those the rows
 /// of the repository still name are asked first.
+///
+/// It is also the account the preview of an application with a `git` source on
+/// github.com is queued with, whose clone takes a token of it (PRV-026).
 ///
 /// The error says why GitHub could not be asked, or that no installation may
 /// read the repository.

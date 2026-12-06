@@ -611,6 +611,16 @@ pub(crate) struct PreviewSpawn {
 /// already has, with the branch and the title of the push, under the same id
 /// and subdomain (PRV-011).
 ///
+/// The applications are those whose `owner`, `repository` and `branch` name
+/// the repository of the pull request and its base branch, and those with a
+/// `git` source whose `custom_git_url` names the repository on github.com and
+/// whose `custom_git_branch` is the base branch (PRV-026). The latter name no
+/// GitHub account, so their preview is queued with the one whose App
+/// installation was asked of the pull request
+/// ([`super::github::webhook_account`], PRV-025), and its clone takes a token
+/// of it, as a preview made by hand does (PRV-022, PRV-023). Where no account
+/// answers, they get no preview, and the pull request is told why.
+///
 /// A pull request from a fork is built only for a collaborator of the
 /// repository, or when public pull request deployments are on (PRV-007,
 /// PRV-009); `author` is who opened it. The head of a fork is on no branch of
@@ -643,11 +653,24 @@ pub(crate) async fn spawn_matching_previews(
         .into_iter()
         .filter(|app| {
             app.is_preview_deployments_active == Some(true)
-                && app.owner.as_deref() == Some(owner)
-                && app.repository.as_deref() == Some(repo)
-                && app.branch.as_deref() == Some(base_branch)
+                && ((app.owner.as_deref() == Some(owner)
+                    && app.repository.as_deref() == Some(repo)
+                    && app.branch.as_deref() == Some(base_branch))
+                    || git_source_of_pull_request(app, owner, repo, base_branch))
         })
         .collect();
+
+    // The GitHub account whose App installation speaks for the repository of
+    // the pull request (PRV-025). An application with a `git` source names
+    // none of its own, and the clone of its preview takes a token of this one
+    // (PRV-026). It is asked of the pull request once, where there is such an
+    // application, and nothing is asked where there is none.
+    let account =
+        if matching.iter().any(|app| git_source_of_pull_request(app, owner, repo, base_branch)) {
+            Some(super::github::webhook_account(state, owner, repo, pr_number).await)
+        } else {
+            None
+        };
 
     // The head of a pull request from a fork, as GitHub writes a commit. A
     // value that is no commit pins nothing: the clone then asks for the branch
@@ -704,6 +727,39 @@ pub(crate) async fn spawn_matching_previews(
             continue;
         }
 
+        // An application with a `git` source on github.com clones through the
+        // account asked of the pull request. Where none answered, its clone
+        // would take no token, so nothing is queued, as a preview made by hand
+        // queues none (PRV-023).
+        let github_id = if git_source_of_pull_request(&app, owner, repo, base_branch)
+            && let Some(asked) = account.as_ref()
+        {
+            match asked {
+                Ok(account) => Some(account.github_id.clone()),
+                Err(error) => {
+                    let reason = format!(
+                        "no GitHub account whose App installation may read the repository was \
+                         found ({}), so its clone would take no token",
+                        detail_of(error)
+                    );
+                    tracing::info!(
+                        application_id = %app.application_id,
+                        pull_request_number = pr_number,
+                        error = %detail_of(error),
+                        "pull request gets no preview: no GitHub account to clone its repository \
+                         through was found"
+                    );
+                    spawn
+                        .comments
+                        .push(oxploy_domain::preview::preview_blocked_comment(&app.name, &reason));
+                    spawn.skipped.push(("no_github_account", app.name.clone(), reason));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+
         let subdomain =
             oxploy_domain::preview::generate_preview_subdomain(&app.app_name, pr_number);
 
@@ -731,7 +787,7 @@ pub(crate) async fn spawn_matching_previews(
             commit_sha: fork_head.clone(),
             pull_request_head: fork_head.as_ref().map(|_| pr_number),
             is_public_pull_request: from_fork && !fork.author_is_collaborator,
-            github_id: None,
+            github_id,
         };
         super::preview_deployment::queue_preview_deploy(
             &tx,
@@ -753,6 +809,31 @@ pub(crate) async fn spawn_matching_previews(
         spawn.comments.push(oxploy_domain::preview::preview_started_comment(&started));
     }
     Ok(spawn)
+}
+
+/// Whether an application has a `git` source whose `custom_git_url` names
+/// `owner/repo` on github.com and whose `custom_git_branch` is `base_branch`
+/// (PRV-026).
+///
+/// GitHub knows a repository by its names whatever their case, and a `git` URL
+/// is written by hand, so the owner and the repository are read as GitHub reads
+/// them. The branch is compared as it is, since git tells two apart by case.
+fn git_source_of_pull_request(
+    app: &oxploy_infra::db::entities::application::Model,
+    owner: &str,
+    repo: &str,
+    base_branch: &str,
+) -> bool {
+    use oxploy_infra::db::entities::enums::SourceType;
+    app.source_type == SourceType::Git
+        && app.custom_git_branch.as_deref() == Some(base_branch)
+        && app
+            .custom_git_url
+            .as_deref()
+            .and_then(super::preview_deployment::github_url_repository)
+            .is_some_and(|(url_owner, url_repo)| {
+                url_owner.eq_ignore_ascii_case(owner) && url_repo.eq_ignore_ascii_case(repo)
+            })
 }
 
 #[cfg(test)]

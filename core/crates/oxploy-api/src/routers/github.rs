@@ -386,17 +386,17 @@ pub async fn github_webhook(
     })))
 }
 
-/// The client of the GitHub App installation that speaks for a repository
-/// of an application.
+/// The GitHub account whose App installation speaks for a repository of an
+/// application, with the client of that installation.
 ///
-/// It is the installation of the account the application names by `github_id`,
-/// else that of the first account whose client can be built. `key` is the
-/// data key the private key of an account is stored under.
-pub(crate) async fn repository_client(
+/// It is the account the application names by `github_id`, else the first
+/// whose client can be built. `key` is the data key the private key of an
+/// account is stored under.
+pub(crate) async fn repository_account(
     key: Option<&Vec<u8>>,
     db: &sea_orm::DatabaseConnection,
     app: Option<&ApplicationModel>,
-) -> Result<oxploy_providers::GitHubClient, String> {
+) -> Result<(String, oxploy_providers::GitHubClient), String> {
     use sea_orm::EntityTrait;
     let accounts = github::Entity::find()
         .all(db)
@@ -410,11 +410,21 @@ pub(crate) async fn repository_client(
     let mut last = "no GitHub App is configured".to_owned();
     for account in ordered {
         match installation_client(key, account) {
-            Ok(client) => return Ok(client),
+            Ok(client) => return Ok((account.github_id.clone(), client)),
             Err(e) => last = detail_of(&e),
         }
     }
     Err(last)
+}
+
+/// The client of the GitHub App installation that speaks for a repository
+/// of an application ([`repository_account`]).
+pub(crate) async fn repository_client(
+    key: Option<&Vec<u8>>,
+    db: &sea_orm::DatabaseConnection,
+    app: Option<&ApplicationModel>,
+) -> Result<oxploy_providers::GitHubClient, String> {
+    repository_account(key, db, app).await.map(|(_, client)| client)
 }
 
 /// Leave a comment on pull request `pr_number` of `owner/repo`, through an
@@ -535,10 +545,11 @@ pub(crate) fn application_repository(app: &ApplicationModel) -> Result<(&str, &s
 }
 
 /// What GitHub says of the pull request `pr_number` of `owner/repo`, for a
-/// preview made by hand or deployed again (PRV-017).
+/// preview made by hand or deployed again (PRV-017), and the id of the GitHub
+/// account it was asked through.
 ///
 /// GitHub is asked through the App installation that speaks for the
-/// repository ([`repository_client`]): the one the webhook asks what the
+/// repository ([`repository_account`]): the one the webhook asks what the
 /// author of a fork may do. The error says why GitHub could not be asked, or
 /// that it knows no such pull request, which it says as well of a repository
 /// the installation may not read.
@@ -548,17 +559,18 @@ pub(crate) async fn pull_request_of(
     owner: &str,
     repo: &str,
     pr_number: u64,
-) -> Result<oxploy_providers::github::PullRequest, ApiError> {
+) -> Result<(oxploy_providers::github::PullRequest, String), ApiError> {
     let repository = format!("{owner}/{repo}");
-    let client = repository_client(state.encryption_key.as_deref(), &state.db, Some(app))
-        .await
-        .map_err(|e| {
-            ApiError::Upstream(format!(
-                "GitHub could not be asked what the head of pull request {pr_number} of \
-                 {repository} is: {e}"
-            ))
-        })?;
-    client.pull_request(owner, repo, pr_number).await.map_err(|e| match e {
+    let (github_id, client) =
+        repository_account(state.encryption_key.as_deref(), &state.db, Some(app)).await.map_err(
+            |e| {
+                ApiError::Upstream(format!(
+                    "GitHub could not be asked what the head of pull request {pr_number} of \
+                     {repository} is: {e}"
+                ))
+            },
+        )?;
+    let pull_request = client.pull_request(owner, repo, pr_number).await.map_err(|e| match e {
         oxploy_providers::ProviderError::NotFound { .. } => ApiError::NotFound(format!(
             "GitHub knows no pull request {pr_number} of {repository} that its App \
              installation may read"
@@ -567,7 +579,8 @@ pub(crate) async fn pull_request_of(
             "GitHub could not say what the head of pull request {pr_number} of {repository} \
              is: {e}"
         )),
-    })
+    })?;
+    Ok((pull_request, github_id))
 }
 
 /// What GitHub says `username` may do in `owner/repo`: `admin`, `write` or
@@ -764,7 +777,7 @@ pub struct GithubBranchItem {
 ///
 /// Each may hold letters, digits, `.`, `-` and `_` and nothing else, because
 /// the client puts them into the request's path as they are.
-fn split_repo(repo: &str) -> Result<(&str, &str), ApiError> {
+pub(crate) fn split_repo(repo: &str) -> Result<(&str, &str), ApiError> {
     let bad = || {
         ApiError::BadRequest(
             "repo must be an owner and a repository name, as owner/repo".to_owned(),

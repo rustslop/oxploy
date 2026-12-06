@@ -133,6 +133,17 @@ pub struct DeployJob {
     /// this field existed has it missing, which reads as `false`.
     #[serde(default)]
     pub is_public_pull_request: bool,
+    /// The GitHub account whose App's installation token clones the
+    /// repository of a `git` source on github.com (PRV-022).
+    ///
+    /// An application with such a source names no GitHub account, so the
+    /// preview job carries the one GitHub was asked of the pull request
+    /// through: its installation may read the repository, a private one too,
+    /// and the token is minted as the job runs. A `github` source names none
+    /// here and takes the account of its application. A job saved before this
+    /// field existed has it missing, which reads as `None`.
+    #[serde(default)]
+    pub github_id: Option<String>,
 }
 
 /// Job payload for a Docker Compose deployment.
@@ -691,6 +702,7 @@ mod tests {
             rollback_id: None,
             pull_request_head: None,
             is_public_pull_request: false,
+            github_id: None,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: DeployJob = serde_json::from_str(&json).unwrap();
@@ -911,6 +923,7 @@ mod tests {
             rollback_id: None,
             pull_request_head: None,
             is_public_pull_request: false,
+            github_id: None,
         };
         assert!(job.is_preview);
         assert_eq!(job.preview_deployment_id.as_deref(), Some("preview_42"));

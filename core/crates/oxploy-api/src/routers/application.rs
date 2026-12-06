@@ -3752,6 +3752,7 @@ pub(crate) async fn enqueue_application_deploy_titled(
         rollback_id: start.rollback_id,
         pull_request_head: None,
         is_public_pull_request: false,
+        github_id: None, // the application's own account clones a `github` source
     };
 
     // Resolve Gitea URL from the linked Gitea provider if applicable.

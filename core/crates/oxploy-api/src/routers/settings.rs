@@ -332,6 +332,12 @@ pub async fn update_settings(
         None
     };
 
+    // The records of the saved domains on the local host follow the address
+    // too (DNS-011), once the panel's routes are written again.
+    if server_ip_named {
+        super::managed_dns::follow_server_address(&state, None).await;
+    }
+
     Ok(Json(SettingsResponse {
         server_ip: updated.server_ip,
         host: updated.host,
@@ -2050,7 +2056,9 @@ pub struct UpdateServerIpRequest {
 ///
 /// The answer says in `error` when the proxy could not be made to read them,
 /// and in `managed_dns` what became of the record Oxploy tracks for the host
-/// of the panel, which follows the new address (DNS-010).
+/// of the panel, which follows the new address (DNS-010). The records of the
+/// saved domains on the local host follow it too (DNS-011), outside the
+/// request when there are many, and are logged and not answered.
 #[instrument(skip_all)]
 pub async fn update_server_ip(
     auth: AuthUser,
@@ -2078,6 +2086,9 @@ pub async fn update_server_ip(
         .await
         .err()
         .map(|e| super::panel_domain::reason(&e));
+    // The records of the saved domains on the local host follow the address
+    // too (DNS-011), as in `update_settings`.
+    super::managed_dns::follow_server_address(&state, None).await;
     let mut answer = serde_json::json!({"status": "ok"});
     if let Some(error) = error
         && let Some(object) = answer.as_object_mut()

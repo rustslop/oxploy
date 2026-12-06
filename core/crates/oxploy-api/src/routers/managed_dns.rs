@@ -10,6 +10,8 @@
 //!
 //! A record Oxploy made follows the server (DNS-010): when the host is seen to again and the
 //! record points at an address the server no longer has, it is changed there and in its row.
+//! The hosts of the saved domains of a server are seen to when its address changes (DNS-011):
+//! within the request while they are few, outside it and logged when there are many.
 //!
 //! The create and the release of one host run under a per-host lock inside a
 //! transaction (`pg_advisory_xact_lock`), so a release cannot delete a record
@@ -31,7 +33,7 @@ use axum::{
 use base64::Engine as _;
 use oxploy_domain::managed_dns::{
     ManagedDns, ManagedDnsStatus, RecordType, is_manageable, longest_covering, normalize_host,
-    ownership_comment, public_addresses, record_type, same_content, split_host,
+    ownership_comment, public_addresses, record_type, same_content, split_host, zone_covers,
 };
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::DnsProviderType;
@@ -39,6 +41,7 @@ use oxploy_infra::db::entities::{
     dns_provider, dns_provider_zone, domain, managed_dns_record, managed_dns_record_reference,
     server,
 };
+use oxploy_infra::server::is_local_server_id;
 use oxploy_jobs::dns_check::{domain_server, server_addresses};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction, DbErr,
@@ -636,12 +639,11 @@ async fn domain_scope(
     Ok((server_id, organization_id))
 }
 
-/// The Cloudflare zones that cover `host` with the longest name, each with
-/// the name of its provider.
-async fn covering_zones(
+/// The zones stored for the Cloudflare providers of an organization, each
+/// with the name of its provider; every provider's when there is none.
+async fn stored_zones(
     db: &sea_orm::DatabaseConnection,
     organization_id: Option<&str>,
-    host: &str,
 ) -> Result<Vec<(dns_provider_zone::Model, String)>, DbErr> {
     let mut providers = dns_provider::Entity::find();
     if let Some(organization_id) = organization_id {
@@ -662,13 +664,8 @@ async fn covering_zones(
         .filter(dns_provider_zone::Column::ProviderId.is_in(ids))
         .all(db)
         .await?;
-    let covering: Vec<String> = longest_covering(zones.iter().map(|zone| zone.name.as_str()), host)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
     Ok(zones
         .into_iter()
-        .filter(|zone| covering.contains(&zone.name))
         .filter_map(|zone| {
             providers
                 .iter()
@@ -676,6 +673,22 @@ async fn covering_zones(
                 .map(|provider| (zone, provider.name.clone()))
         })
         .collect())
+}
+
+/// The Cloudflare zones that cover `host` with the longest name, each with
+/// the name of its provider.
+async fn covering_zones(
+    db: &sea_orm::DatabaseConnection,
+    organization_id: Option<&str>,
+    host: &str,
+) -> Result<Vec<(dns_provider_zone::Model, String)>, DbErr> {
+    let zones = stored_zones(db, organization_id).await?;
+    let covering: Vec<String> =
+        longest_covering(zones.iter().map(|(zone, _)| zone.name.as_str()), host)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    Ok(zones.into_iter().filter(|(zone, _)| covering.contains(&zone.name)).collect())
 }
 
 /// Link a domain to a tracked record, once.
@@ -1261,6 +1274,118 @@ pub(crate) async fn release_domain_record(
             Some(result)
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The records of the saved domains of a server (DNS-011)
+// ---------------------------------------------------------------------------
+
+/// The most domains whose records are seen to before the request that changed
+/// the address of their server answers. Each costs the provider one or two
+/// calls, so with more the pass goes on outside the request.
+const MAX_DOMAINS_IN_REQUEST: usize = 4;
+
+/// Whether a domain is deployed on the server `server_id` names. The server
+/// of a domain is that of its application or of its compose, and the local
+/// host when neither says (`domain_server`), which is stored as nothing,
+/// empty or `local`.
+fn deployed_on(domain_server: Option<&str>, server_id: Option<&str>) -> bool {
+    match (is_local_server_id(domain_server), is_local_server_id(server_id)) {
+        (true, true) => true,
+        (false, false) => domain_server == server_id,
+        _ => false,
+    }
+}
+
+/// The enabled domains deployed on `server_id` whose host a zone of a
+/// configured DNS provider covers, one for each host: the domains whose
+/// records are seen to once the address of the server changed.
+async fn domains_under_managed_zones(
+    db: &sea_orm::DatabaseConnection,
+    server_id: Option<&str>,
+) -> Result<Vec<domain::Model>, DbErr> {
+    let zones = stored_zones(db, None).await?;
+    if zones.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut kept: Vec<domain::Model> = Vec::new();
+    for domain in domain::Entity::find().filter(domain::Column::Enabled.eq(true)).all(db).await? {
+        let host = normalize_host(&domain.host);
+        if !is_manageable(&host)
+            || !zones.iter().any(|(zone, _)| zone_covers(&zone.name, &host))
+            || kept.iter().any(|other| normalize_host(&other.host) == host)
+        {
+            continue;
+        }
+        let deployed =
+            domain_server(db, domain.application_id.as_deref(), domain.compose_id.as_deref())
+                .await?;
+        if deployed_on(deployed.as_deref(), server_id) {
+            kept.push(domain);
+        }
+    }
+    Ok(kept)
+}
+
+/// See to the record of each domain's host as when the domain is saved, and
+/// log what became of it, as a release logs what became of a removed host.
+#[instrument(skip_all, fields(server_id = ?server_id, domains = domains.len()))]
+async fn see_to_records(state: &AppState, server_id: Option<&str>, domains: &[domain::Model]) {
+    for domain in domains {
+        let Some(outcome) = ensure_domain_record(state, domain).await else {
+            // No provider of the domain's organization has a zone covering
+            // the host, so there is no record to see to.
+            continue;
+        };
+        if outcome.status == ManagedDnsStatus::Failed {
+            tracing::warn!(
+                domain_id = %domain.domain_id,
+                host = %outcome.host,
+                message = %outcome.message,
+                "the DNS record of a domain of a server whose address changed could not be seen to"
+            );
+        } else {
+            tracing::info!(
+                domain_id = %domain.domain_id,
+                host = %outcome.host,
+                status = ?outcome.status,
+                message = %outcome.message,
+                "the DNS record of a domain was seen to after the address of its server changed"
+            );
+        }
+    }
+}
+
+/// After the address of the server `server_id` names changed and its row is
+/// written (the local host is `None`): see to the records of the enabled
+/// domains on it whose host a zone of a configured DNS provider covers, as
+/// `ensure_domain_record` does when one is saved, so that a record Oxploy
+/// made for them points at the new address (DNS-011). A record made by hand
+/// is left alone as then, and each outcome is logged. The request waits for
+/// at most [`MAX_DOMAINS_IN_REQUEST`] domains; with more the pass goes on
+/// outside it.
+#[instrument(skip_all, fields(server_id = ?server_id))]
+pub(crate) async fn follow_server_address(state: &AppState, server_id: Option<&str>) {
+    let domains = match domains_under_managed_zones(&state.db, server_id).await {
+        Ok(domains) => domains,
+        Err(error) => {
+            tracing::warn!(
+                server_id = ?server_id,
+                error = ?error,
+                "the domains of a server whose address changed could not be read; their DNS records were left as they were"
+            );
+            return;
+        }
+    };
+    if domains.len() > MAX_DOMAINS_IN_REQUEST {
+        let state = state.clone();
+        let server_id = server_id.map(str::to_owned);
+        tokio::spawn(async move {
+            see_to_records(&state, server_id.as_deref(), &domains).await;
+        });
+        return;
+    }
+    see_to_records(state, server_id, &domains).await;
 }
 
 // ---------------------------------------------------------------------------

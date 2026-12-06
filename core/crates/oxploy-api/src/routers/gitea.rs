@@ -45,7 +45,8 @@ fn default_per_page() -> i64 {
 /// Query parameters for listing Gitea branches.
 #[derive(Debug, Deserialize)]
 pub struct ListGiteaBranchesParams {
-    /// Gitea repository full name (owner/repo).
+    /// Gitea repository full name (owner/repo), each of letters, digits, `.`,
+    /// `-` and `_`.
     pub repo: String,
 }
 
@@ -217,6 +218,10 @@ pub async fn list_repositories(
 /// Takes the provider ID from the path and the repository (owner/repo)
 /// from the query string. Attempts to use [`oxploy_providers::GiteaClient`]
 /// if credentials are available on the provider record.
+///
+/// `repo` is taken only as an owner and a repository name, each of letters,
+/// digits, `.`, `-` and `_`: anything else is `400` before the account's token
+/// is read, so Gitea is asked nothing (GIT-027).
 #[instrument(skip_all)]
 pub async fn list_branches(
     auth: AuthUser,
@@ -232,6 +237,8 @@ pub async fn list_branches(
     {
         return Err(ApiError::BadRequest("Provider is not a Gitea provider".to_owned()));
     }
+
+    let segments = super::repository_file::repository_of("Gitea", &params.repo)?;
 
     let gitea_config = oxploy_infra::db::entities::gitea::Entity::find()
         .filter(
@@ -252,10 +259,7 @@ pub async fn list_branches(
 
     let client = oxploy_providers::gitea::GiteaClient::new(&gitea_config.gitea_url, &token);
 
-    // params.repo is expected as "owner/repo"
-    let (owner, repo) = params.repo.split_once('/').unwrap_or((&params.repo, &params.repo));
-
-    match client.list_branches(owner, repo).await {
+    match client.list_branches(segments[0], segments[1]).await {
         Ok(branches) => {
             let items: Vec<serde_json::Value> = branches
                 .into_iter()

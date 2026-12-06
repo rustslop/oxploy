@@ -117,12 +117,14 @@ pub(crate) async fn read(
 }
 
 /// The owner and the repository, or the path of a GitLab project with its
-/// namespace, out of `repository`.
+/// namespace, out of `repository`: the `repo` of the `file` routes and of the
+/// `branches` routes of GitLab, Gitea and Bitbucket (GIT-027).
 ///
 /// Each segment may hold letters, digits, `.`, `-` and `_` and nothing else,
 /// because each goes into the path of a request as it is. GitLab nests a
-/// project under its groups; the other hosts name an owner and a repository.
-fn repository_of<'a>(host: &str, repository: &'a str) -> Result<Vec<&'a str>, ApiError> {
+/// project under its groups; the other hosts name an owner and a repository,
+/// so they give exactly two segments.
+pub(super) fn repository_of<'a>(host: &str, repository: &'a str) -> Result<Vec<&'a str>, ApiError> {
     let bad = || {
         ApiError::BadRequest(
             match host {

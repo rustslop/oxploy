@@ -47,7 +47,8 @@ fn default_per_page() -> i64 {
 /// Query parameters for listing GitLab branches.
 #[derive(Debug, Deserialize)]
 pub struct ListGitlabBranchesParams {
-    /// GitLab project path (namespace/project).
+    /// GitLab project path (namespace/project), each segment of letters,
+    /// digits, `.`, `-` and `_`.
     pub repo: String,
 }
 
@@ -221,6 +222,10 @@ pub async fn list_repositories(
 /// Takes the provider ID from the path and the repository (namespace/project)
 /// from the query string. Attempts to use [`oxploy_providers::GitLabClient`]
 /// if credentials are available on the provider record.
+///
+/// `repo` is taken only as the path of a project with its namespace, each of
+/// its segments letters, digits, `.`, `-` and `_`: anything else is `400`
+/// before the account's token is read, so GitLab is asked nothing (GIT-027).
 #[instrument(skip_all)]
 pub async fn list_branches(
     auth: AuthUser,
@@ -236,6 +241,8 @@ pub async fn list_branches(
     {
         return Err(ApiError::BadRequest("Provider is not a GitLab provider".to_owned()));
     }
+
+    super::repository_file::repository_of("GitLab", &params.repo)?;
 
     // Look up the GitLab sub-table for credentials.
     let gitlab_config = oxploy_infra::db::entities::gitlab::Entity::find()

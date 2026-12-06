@@ -2539,11 +2539,17 @@ pub(crate) async fn github_app_credentials(
     else {
         return Ok(None);
     };
-    let (Some(app_id), Some(key), Some(installation)) =
+    let (Some(app_id), Some(stored_key), Some(installation)) =
         (account.github_app_id, account.github_private_key, account.github_installation_id)
     else {
         return Ok(None);
     };
+    // The manifest flow stores the key encrypted; one stored before it is in the clear.
+    let key = crate::secrets::decrypt_stored(&stored_key).map_err(|e| {
+        JobError::DeployFailed(format!(
+            "the private key of the GitHub account {github_id} cannot be read: {e}"
+        ))
+    })?;
     let installation = installation.parse::<u64>().map_err(|_| {
         JobError::DeployFailed(format!(
             "the GitHub account {github_id} holds an installation id that is not a number"

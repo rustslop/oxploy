@@ -56,7 +56,7 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 
 | Variable | Default | Description |
 |---|---|---|
-| OXPLOY_DATA_KEY | unset (at-rest encryption disabled for new secrets; AI provider keys are refused until a key is set) | Hex AES-256-GCM key for secrets at rest; rotate it with `oxploy migrate-secret` (state.rs, backup.rs, sso.rs) |
+| OXPLOY_DATA_KEY | unset (at-rest encryption disabled for new secrets; AI provider keys and the credentials of a GitHub App made through the manifest flow are refused until a key is set) | Hex AES-256-GCM key for secrets at rest; rotate it with `oxploy migrate-secret` (state.rs, backup.rs, sso.rs) |
 | DOCKER_HOST | local socket | Docker daemon endpoint used by bollard (setup.rs) |
 | RUST_LOG | oxploy=debug,tower_http=debug | tracing subscriber filter (main.rs EnvFilter) |
 | OXPLOY_TEMPLATES_DIR | {data_dir}/templates | Service-template catalog directory (templates router) |

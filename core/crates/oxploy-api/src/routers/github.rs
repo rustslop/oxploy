@@ -280,11 +280,13 @@ pub async fn github_webhook(
         // token when one is configured (task 5/6); never blocks the deploy.
         if !previews.is_empty() {
             let db = state.db.clone();
+            let key = state.encryption_key.clone();
             let owner_owned = payload_owner.to_owned();
             let repo_owned = payload_repo.to_owned();
             let previews_for_comment = previews.clone();
             tokio::spawn(async move {
                 post_pr_start_comment(
+                    key.as_deref(),
                     &db,
                     &owner_owned,
                     &repo_owned,
@@ -339,8 +341,10 @@ pub async fn github_webhook(
 
 /// Post the "preview building" comment on a PR using a GitHub App
 /// installation token (best-effort — logged and skipped when no app is
-/// configured).
+/// configured). `key` is the data key the private key of an account is
+/// stored under.
 async fn post_pr_start_comment(
+    key: Option<&Vec<u8>>,
     db: &sea_orm::DatabaseConnection,
     owner: &str,
     repo: &str,
@@ -352,18 +356,9 @@ async fn post_pr_start_comment(
         return;
     };
     for p in providers {
-        let (Some(app_id), Some(key), Some(inst)) =
-            (p.github_app_id, p.github_private_key.as_deref(), p.github_installation_id.as_deref())
-        else {
+        let Ok(client) = installation_client(key, &p) else {
             continue;
         };
-        let Ok(inst_id) = inst.parse::<u64>() else { continue };
-        let Ok(app_client) =
-            oxploy_providers::github::GitHubClient::new_app(i64::from(app_id), key)
-        else {
-            continue;
-        };
-        let Ok(client) = app_client.installation(inst_id) else { continue };
         let body = format!(
             "Oxploy preview deployment started for {} preview(s): {}",
             previews.len(),
@@ -377,17 +372,34 @@ async fn post_pr_start_comment(
 }
 
 /// Load all configured GitHub webhook secrets for HMAC verification.
+///
+/// The manifest flow stores a secret encrypted, so each is read back under
+/// the data key. An account whose secret cannot be read is left out with a
+/// warning: a webhook signed with it is refused, and those of the other
+/// accounts are still checked.
 async fn load_github_webhook_secrets(state: &AppState) -> Result<Vec<String>, ApiError> {
     use sea_orm::EntityTrait;
+    let key = state.encryption_key.as_deref();
     let providers = oxploy_infra::db::entities::github::Entity::find()
         .all(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to load github providers: {e}")))?;
-    Ok(providers
-        .into_iter()
-        .filter_map(|p| p.github_webhook_secret)
-        .filter(|s| !s.is_empty())
-        .collect())
+    let mut secrets = Vec::new();
+    for provider in providers {
+        let Some(stored) = provider.github_webhook_secret.as_deref().filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        match crate::crypto::decrypt_value(key, stored) {
+            Ok(secret) => secrets.push(secret),
+            Err(e) => tracing::warn!(
+                github_id = %provider.github_id,
+                error = %e,
+                "the GitHub webhook secret of an account cannot be read; it is left out"
+            ),
+        }
+    }
+    Ok(secrets)
 }
 
 /// Query parameters for listing GitHub repositories.
@@ -421,18 +433,7 @@ pub async fn list_repositories(
 
     let mut all_repos = Vec::new();
     for p in &providers {
-        let (Some(app_id), Some(key), Some(inst)) =
-            (p.github_app_id, p.github_private_key.as_deref(), p.github_installation_id.as_deref())
-        else {
-            continue;
-        };
-        let Ok(inst_id) = inst.parse::<u64>() else { continue };
-        let Ok(app_client) =
-            oxploy_providers::github::GitHubClient::new_app(i64::from(app_id), key)
-        else {
-            continue;
-        };
-        let Ok(client) = app_client.installation(inst_id) else {
+        let Ok(client) = installation_client(state.encryption_key.as_deref(), p) else {
             continue;
         };
         match client.list_repositories(params.per_page.clamp(1, 100) as u32).await {
@@ -462,7 +463,7 @@ pub async fn list_repositories(
 }
 
 /// The GitHub account of a git provider, by the provider's id.
-async fn account_of(
+pub(crate) async fn account_of(
     db: &sea_orm::DatabaseConnection,
     provider_id: &str,
 ) -> Result<Option<github::Model>, ApiError> {
@@ -473,22 +474,39 @@ async fn account_of(
         .map_err(|e| ApiError::Internal(format!("failed to load the GitHub account: {e}")))
 }
 
+/// The private key of a GitHub account, read back under the data key.
+///
+/// The manifest flow stores it encrypted (`enc:` and the ciphertext); an
+/// account written before it holds it in the clear, which reads back as it
+/// is.
+pub(crate) fn private_key_of(
+    key: Option<&Vec<u8>>,
+    account: &github::Model,
+) -> Result<Option<String>, ApiError> {
+    let Some(stored) = account.github_private_key.as_deref() else {
+        return Ok(None);
+    };
+    crate::crypto::decrypt_value(key, stored).map(Some).map_err(|e| {
+        tracing::warn!(github_id = %account.github_id, error = %e, "the GitHub App private key of an account cannot be read");
+        ApiError::Upstream(format!("the GitHub App private key cannot be read: {e}"))
+    })
+}
+
 /// The client of a GitHub account's App installation.
 ///
 /// It acts as the App on the repositories the installation can reach. The
 /// API is `github_url` when that is not GitHub's own, as on GitHub
-/// Enterprise.
-fn installation_client(
+/// Enterprise. `key` is the data key the private key is stored under.
+pub(crate) fn installation_client(
+    key: Option<&Vec<u8>>,
     account: &github::Model,
 ) -> Result<oxploy_providers::GitHubClient, ApiError> {
     let unusable = |reason: String| {
         ApiError::Upstream(format!("the GitHub App credentials cannot be used: {reason}"))
     };
-    let (Some(app_id), Some(key), Some(installation)) = (
-        account.github_app_id,
-        account.github_private_key.as_deref(),
-        account.github_installation_id.as_deref(),
-    ) else {
+    let (Some(app_id), Some(installation)) =
+        (account.github_app_id, account.github_installation_id.as_deref())
+    else {
         return Err(ApiError::BadRequest(
             "the GitHub provider has no GitHub App configured: it needs an App id, a private key and an installation id".to_owned(),
         ));
@@ -496,11 +514,16 @@ fn installation_client(
     let installation = installation
         .parse::<u64>()
         .map_err(|_| unusable("the installation id is not a number".to_owned()))?;
+    let Some(key) = private_key_of(key, account)? else {
+        return Err(ApiError::BadRequest(
+            "the GitHub provider has no GitHub App configured: it needs an App id, a private key and an installation id".to_owned(),
+        ));
+    };
     let url = account.github_url.trim();
     let app = if url.is_empty() || url == "https://github.com" {
-        oxploy_providers::GitHubClient::new_app(i64::from(app_id), key)
+        oxploy_providers::GitHubClient::new_app(i64::from(app_id), &key)
     } else {
-        oxploy_providers::GitHubClient::new_app_on(i64::from(app_id), key, url)
+        oxploy_providers::GitHubClient::new_app_on(i64::from(app_id), &key, url)
     }
     .map_err(|e| unusable(e.to_string()))?;
     app.installation(installation)
@@ -567,7 +590,7 @@ pub async fn list_branches(
             "GitHub App configuration not found for this provider".to_owned(),
         ));
     };
-    let client = installation_client(&account)?;
+    let client = installation_client(state.encryption_key.as_deref(), &account)?;
 
     let branches = client.list_branches(owner, repo).await.map_err(|e| {
         tracing::warn!(provider = %provider.git_provider_id, error = %e, "GitHub branch listing failed");
@@ -614,7 +637,7 @@ pub(crate) async fn test_connection(
             "The provider's GitHub account has no complete GitHub App: it needs an App id, a private key and an installation id",
         ));
     }
-    let client = match installation_client(&account) {
+    let client = match installation_client(state.encryption_key.as_deref(), &account) {
         Ok(client) => client,
         Err(error) => {
             return Ok(GitProviderTestResponse::not_configured(provider, &detail_of(&error)));

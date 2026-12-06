@@ -197,7 +197,38 @@ impl JobScheduler {
             warn!(error = %e, "failed to register proxy watchdog cron");
         }
 
+        // What a GitHub App may do (GIT-016): every few hours, on every
+        // account that is for an App. Not tracked in `job_ids` either, so no
+        // sweep or remove path touches it.
+        if let Err(e) = self.register_github_app_cron().await {
+            warn!(error = %e, "failed to register GitHub App permissions cron");
+        }
+
         Ok(count)
+    }
+
+    /// Register the permissions sync of the GitHub Apps, on
+    /// [`crate::github_app::SYNC_CRON`].
+    ///
+    /// Reads what each App may do from GitHub and writes it to the App's
+    /// account with the permissions Oxploy needs that it lacks (GIT-016).
+    #[instrument(skip(self))]
+    pub async fn register_github_app_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+
+        let job = Job::new_async(crate::github_app::SYNC_CRON, move |_uuid, _l| {
+            let db = db.clone();
+            Box::pin(async move { crate::github_app::run_pass(&db).await })
+        })
+        .map_err(|e| {
+            JobError::Other(format!("failed to build GitHub App permissions cron: {e}"))
+        })?;
+
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add GitHub App permissions cron: {e}"))
+        })?;
+        info!("registered GitHub App permissions cron ({})", crate::github_app::SYNC_CRON);
+        Ok(())
     }
 
     /// Register the live status poller, every [`crate::reconcile::POLL_INTERVAL`].

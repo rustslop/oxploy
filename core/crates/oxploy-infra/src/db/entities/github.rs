@@ -30,6 +30,24 @@ pub struct Model {
     /// GitHub Enterprise API base URL (upstream 0179).
     #[sea_orm(column_name = "githubUrl")]
     pub github_url: String,
+    /// What the App may do, as GitHub last reported it: a JSON object of
+    /// permission to level (P10.S02, GIT-016).
+    #[sea_orm(column_name = "githubAppPermissions")]
+    pub github_app_permissions: Option<String>,
+    /// The events the App is subscribed to, as GitHub last reported them: a
+    /// JSON array.
+    #[sea_orm(column_name = "githubAppEvents")]
+    pub github_app_events: Option<String>,
+    /// The permissions Oxploy needs that the App lacks: a JSON array of
+    /// `permission: level`. Empty when the App has them all.
+    #[sea_orm(column_name = "githubMissingPermissions")]
+    pub github_missing_permissions: Option<String>,
+    /// When the permissions were last read from GitHub (RFC 3339).
+    #[sea_orm(column_name = "githubPermissionsSyncedAt")]
+    pub github_permissions_synced_at: Option<String>,
+    /// Why the last reading failed, in GitHub's words, when it did.
+    #[sea_orm(column_name = "githubPermissionsSyncError")]
+    pub github_permissions_sync_error: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

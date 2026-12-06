@@ -19,18 +19,20 @@
 | GIT-007 | Signed push webhooks | DC | ✅ | `core/crates/oxploy-api/src/routers/github.rs:16`; fails closed on unsigned requests | — |
 | GIT-008 | Pull request webhooks | DC | ✅ | `core/crates/oxploy-api/src/routers/git_provider.rs:441` | — |
 | GIT-009 | GitHub App installations and tokens | DC | ✅ | `core/crates/oxploy-api/src/routers/github.rs:350` | — |
-| GIT-010 | GitHub App manifest flow: one-click create | DC | ❌ | Coolify `/source/github/redirect`; the user must create an app by hand | P10.S02 |
+| GIT-010 | GitHub App manifest flow: one-click create | DC | 🟡 | Implemented in the commit of P10.S02 on 2026-12-06: `POST /github/{id}/manifest` (`core/crates/oxploy-api/src/routers/github_manifest.rs`) answers the page of GitHub the manifest is posted to, the manifest and a signed state; `GET /github/manifest/{id}/callback` refuses a state that was not issued for this provider, this step and the member who asks, exchanges the code for the App id, the private key and the webhook secret and stores them encrypted under `OXPLOY_DATA_KEY`, refusing with `503` without one, then answers the page where the App is installed; `GET /github/manifest/{id}/installed` writes the installation only when GitHub, asked as the App, says it is of this App, and `GET /github/{id}/manifest/install` leads to that page again. Every reader of the private key and the webhook secret reads them back under the key (`core/crates/oxploy-api/src/routers/github.rs`, `patch.rs`, `core/crates/oxploy-jobs/src/deploy.rs`); the form the browser posts is for the admin UI of P17.S06, and the API asked is GitHub's own unless the account's `github_url` says another, which no route writes before P10.S06. Not yet verified: that is the final pass (D-21). | P10.S02 |
 | GIT-011 | GitLab OAuth and token refresh | DC | 🟡 | `POST /gitlab/refresh-token`; refresh before expiry is unproven | P10.S03 |
 | GIT-012 | Bitbucket API tokens | DC | 🟡 | App passwords are deprecated upstream; check the current auth method | P10.S03 |
 | GIT-013 | Gitea tokens and refresh | DC | 🟡 | `POST /gitea/refresh-token`; refresh before expiry is unproven | P10.S03 |
 | GIT-014 | Per-app manual webhook secret | C | 🟡 | `refresh_token` covers the deploy link; no per-provider secret | P10.S04 |
 | GIT-015 | Detect public repos and default branches | C | ❌ | Coolify `RepositoryDetector` | P10.S04 |
-| GIT-016 | Sync GitHub App permissions | C | ❌ | Coolify `GithubAppPermissionJob` | P10.S02 |
+| GIT-016 | Sync GitHub App permissions | C | 🟡 | Implemented in the commit of P10.S02 on 2026-12-06: `run_pass` (`core/crates/oxploy-jobs/src/github_app.rs`), on the cron `0 30 */6 * * *` that the scheduler registers at startup, asks GitHub as each App what it may do (`GET /app`) and writes to the account its permissions, its events, the ones Oxploy needs that it lacks (`contents: read`, `metadata: read`, `pull_requests: read`) and when they were read, or only why the reading failed; a reading is taken also when an App is installed. `GET /github/{id}/permissions` answers what the last reading wrote, with `ok` false while a permission is missing or the reading failed. Not yet verified: that is the final pass (D-21). | P10.S02 |
 | GIT-017 | Deploy on Docker registry push | D | 🟡 | GHCR handled: `core/crates/oxploy-providers/tests/webhook_registry.rs`; no other registries | P10.S04 |
 | GIT-018 | Registries: create, edit, delete, test | DC | ✅ | `core/crates/oxploy-api/src/routers/registry.rs`; passwords encrypted | — |
 | GIT-019 | Webhook delivery history | Y | ❌ | `ref/ployer/crates/ployer-api/src/routes/webhooks.rs` | P10.S05 |
 | GIT-020 | Read a repository to prefill settings | PT | ❌ | `ref/temps/crates/temps-git`, `ref/pier/crates/pier-core/src/api/sources.rs` | P10.S05 |
 | GIT-022 | Create, update and delete a provider's account | D | ❌ | Found in P10.S01: no route writes a row of `github`, `gitlab`, `gitea` or `bitbucket`, so a provider made through `POST /git-providers` can hold no host URL and no credentials, and `POST /git-providers/{id}/test` answers `not_configured` for it; the GitLab and Gitea token routes only update a row that exists (`core/crates/oxploy-api/src/routers/gitlab.rs:324`). Upstream `gitlab.create`, `gitlab.update`, `bitbucket.create`, `bitbucket.update`, `gitea.create` and `gitea.update` are filed under GIT-001, whose ✅ rests on the record alone | P10.S06 |
+| GIT-023 | GitHub App calls on another API than GitHub's own | O | ❌ | Found in P10.S02: octocrab 0.50 attaches an Authorization header only to a request whose authority is `api.github.com` (`execute` in its `src/lib.rs`), so `GitHubClient::new_app_on` (`core/crates/oxploy-providers/src/github.rs:100`) sends none and an account whose `github_url` names another API is refused as unauthenticated by `GET /github/{id}/branches`, `POST /git-providers/{id}/test` and `GET /github/repositories`. `installation_access_token` and `delete_webhook` in the same file ask `https://api.github.com` whatever the account says, so a deploy clone and a patch push of such an account go to GitHub itself. The manifest flow of P10.S02 sends its own requests to the account's API and is not affected | P10.S07 |
+| GIT-024 | GitHub App manifest flow on GitHub Enterprise Server | DC | ❌ | Found in P10.S02: the flow posts the manifest to `{host}/settings/apps/new` and installs from `{host}/apps/{slug}/installations/new` on every host (`manifest_post_url` and `install_url` in `core/crates/oxploy-providers/src/github_app.rs`), the pages of GitHub itself, while Coolify sends GitHub Enterprise Server to `{host}/github-apps/{slug}/installations/new` (`ref/coolify/bootstrap/helpers/github.php`); whether the page the manifest is posted to differs there was not read. The three API calls of the flow already go to the account's `github_url` | P10.S08 |
 | GIT-021 | Deploy on a Soft Serve push | D | ❌ | Upstream reads `x-softserve-event` in `ref/dokploy/apps/dokploy/pages/api/deploy/[refreshToken].ts`. A draft is on `implementation` (P00.S07) that has never compiled | P10.S04 |
 
 ## Steps
@@ -53,6 +55,7 @@
 - **Acceptance:** Against a fake GitHub, the full flow stores working credentials, and a state mismatch is rejected.
 - **Verify:** `cargo test -p oxploy-api github_manifest_`
 - **Size:** M
+- **Implemented:** 2026-12-06. Verification is deferred to the final pass (D-21). Check first that `GET /github/manifest/{id}/callback` answers `400` and writes nothing for a state signed for another provider, for another member or for the install step, then that the flow against a fake GitHub whose API is the account's `github_url` stores an App id with the private key and the webhook secret under `enc:`, and an installation id that `POST /git-providers/{id}/test` then reads a repository with.
 
 ### P10.S03 — Token lifecycle
 - **Features:** GIT-011, GIT-012, GIT-013
@@ -88,3 +91,19 @@
 - **Acceptance:** A GitLab account created through the API passes `POST /git-providers/{id}/test` once its token is exchanged, and no answer of the account routes holds a secret.
 - **Verify:** `cargo test -p oxploy-api git_provider_account_`
 - **Size:** M
+
+### P10.S07 — GitHub App calls on another API than GitHub's own
+- **Features:** GIT-023
+- **Depends on:** P10.S01, P10.S02
+- **Do:** Send the calls of a GitHub App account to the API its `github_url` names, as the manifest flow of P10.S02 does with requests of its own: take the installation client off octocrab, which attaches an Authorization header only to a request for `api.github.com`, and give `installation_access_token` and `delete_webhook` the account's API instead of `https://api.github.com`. Keep GitHub's own API the one asked when `github_url` is empty or names the pages of GitHub.
+- **Acceptance:** Against a fake GitHub, `POST /git-providers/{id}/test` of an account whose `github_url` is the fake's API answers `ok`, and a deploy clone of it takes an installation token from the fake.
+- **Verify:** `cargo test -p oxploy-providers github_app_api_base`
+- **Size:** S
+
+### P10.S08 — GitHub App manifest flow on GitHub Enterprise Server
+- **Features:** GIT-024
+- **Depends on:** P10.S02, P10.S07
+- **Do:** Give the manifest flow the pages of GitHub Enterprise Server, read from its documentation and not from Coolify's helper: where the manifest is posted and where the App is installed from on such a host, chosen from the account's `github_url` as the three API calls of P10.S02 already are.
+- **Acceptance:** Against a fake host that serves the pages of GitHub Enterprise Server, the flow stores an App and then an installation.
+- **Verify:** `cargo test -p oxploy-api github_manifest_`
+- **Size:** S

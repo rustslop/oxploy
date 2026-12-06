@@ -141,14 +141,20 @@ pub(crate) enum Delivered {
 /// Whether a push is a push to the repository and branch of `app`, as an
 /// application that names no account of the host reads them.
 ///
-/// A `git` source names its repository in `custom_git_url` and its branch in
-/// `custom_git_branch`, as the receivers of the four hosts read them too
-/// ([`super::git_provider::git_source_of_push`], GIT-044). An application of the
-/// host's own source is named by the owner, the repository and the branch its
-/// clone reads ([`super::git_provider::application_of_push`], GIT-040): the
-/// columns of its host where they hold something, and else `owner`, `repository`
-/// and `branch`. It takes a manual secret only while it names no account: with
-/// one, the account's own webhook secret speaks for it.
+/// A `git` source names its repository and its branch as its clone reads them,
+/// as the receivers of the four hosts read them too
+/// ([`super::git_provider::git_source_of_push`], GIT-044, GIT-051): the URL its
+/// `custom_git_url` holds where that is not empty and else the one its shared
+/// `repository` holds where it is one of its own, and the branch its
+/// `custom_git_branch` holds where that is not empty and else its shared
+/// `branch`.
+///
+/// An application of the host's own source is named by the owner, the
+/// repository and the branch its clone reads
+/// ([`super::git_provider::application_of_push`], GIT-040): the columns of its
+/// host where they hold something, and else `owner`, `repository` and `branch`.
+/// It takes a manual secret only while it names no account: with one, the
+/// account's own webhook secret speaks for it.
 fn names(app: &ApplicationModel, host: ManualWebhookHost, push: &Push<'_>) -> bool {
     if push.branch.is_empty() || push.repository.is_empty() {
         return false;

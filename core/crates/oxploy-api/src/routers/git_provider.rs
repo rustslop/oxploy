@@ -639,10 +639,13 @@ pub async fn test_git_provider(
 /// and else the shared `owner`, `repository` and `branch`. A `github` source
 /// reads the shared three alone.
 ///
-/// A `git` source reads its `custom_git_url` and its `custom_git_branch` alone,
-/// as the manual secret of an application does ([`git_source_of_push`]). No
-/// other source is matched: a `docker`, `dockerfile` or `drop` source clones no
-/// repository, whatever an earlier source left in the shared three.
+/// A `git` source reads the repository and the branch its clone reads
+/// ([`git_source_of_push`], GIT-051), which is the one reading the manual
+/// secret of an application goes by: the URL its `custom_git_url` holds where
+/// that is not empty and else the one its shared `repository` holds where it is
+/// one of its own, and the branch [`oxploy_jobs::deploy::git_clone_branch`]
+/// names. No other source is matched: a `docker`, `dockerfile` or `drop` source
+/// clones no repository, whatever an earlier source left in the shared three.
 pub(crate) fn application_of_push(
     app: &oxploy_infra::db::entities::application::Model,
     owner: Option<&str>,
@@ -1182,26 +1185,34 @@ fn git_source_of_pull_request(
         && git_source_of_repository(app, owner, repo)
 }
 
-/// Whether a push is a push to the repository and the branch a `git` source
-/// names (GIT-014, GIT-044): the repository in `custom_git_url`, by the end of
-/// its path ([`path_names`]), and the branch in `custom_git_branch`.
+/// Whether a push is a push to the repository and the branch a `git` source is
+/// cloned from (GIT-014, GIT-044, GIT-051), read as its clone reads them.
+///
+/// The repository is the URL its `custom_git_url` holds where that is not
+/// empty, and else the URL its shared `repository` holds where it is one of its
+/// own ([`super::github::git_repo_url`], as `repo_url` of its answer names it),
+/// and is compared by the end of its path ([`path_names`]). The branch is the
+/// one [`oxploy_jobs::deploy::git_clone_branch`] reads: the one its
+/// `custom_git_branch` holds where that is not empty, and else the shared
+/// `branch`, compared as it is stored, since git tells two apart by case.
 ///
 /// One reading for the receivers of the four hosts ([`application_of_push`])
 /// and for the manual secret of an application (`names` of
-/// [`super::manual_webhook`]), so that both deploy the same applications. The
-/// branch is compared as it is stored, since git tells two apart by case.
+/// [`super::manual_webhook`]), so that both deploy the same applications.
 pub(crate) fn git_source_of_push(
     app: &oxploy_infra::db::entities::application::Model,
     owner: Option<&str>,
     repository: &str,
     branch: &str,
 ) -> bool {
+    let cloned_branch = oxploy_jobs::deploy::git_clone_branch(
+        app.custom_git_branch.as_deref(),
+        app.branch.as_deref(),
+    );
     !branch.is_empty()
-        && app.custom_git_branch.as_deref() == Some(branch)
-        && app
-            .custom_git_url
-            .as_deref()
-            .and_then(super::preview_deployment::git_url_host_and_path)
+        && cloned_branch.as_deref() == Some(branch)
+        && super::github::git_repo_url(app.custom_git_url.as_deref(), app.repository.as_deref())
+            .and_then(|url| super::preview_deployment::git_url_host_and_path(&url))
             .is_some_and(|(_, path)| path_names(&path, owner, repository))
 }
 

@@ -14,6 +14,10 @@ pub struct Model {
     pub id: String,
     pub server_ip: Option<String>,
     pub certificate_type: CertificateType,
+    /// The uploaded certificate the panel is served with, by the id of its
+    /// row, when `certificate_type` is `custom` and it names one (DOM-021).
+    /// Caddy serves an uploaded certificate only to a site that names it.
+    pub certificate_id: Option<String>,
     pub https: bool,
     pub host: Option<String>,
     pub lets_encrypt_email: Option<String>,

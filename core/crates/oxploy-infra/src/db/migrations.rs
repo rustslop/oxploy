@@ -79,6 +79,7 @@ mod m20261205_000015_add_proxy_reconcile_job_kind;
 mod m20261205_000016_add_domain_options;
 mod m20261205_000017_add_domain_certificate;
 mod m20261206_000001_add_forward_auth_certificate;
+mod m20261206_000002_add_panel_certificate;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -159,6 +160,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261205_000016_add_domain_options::Migration),
             Box::new(m20261205_000017_add_domain_certificate::Migration),
             Box::new(m20261206_000001_add_forward_auth_certificate::Migration),
+            Box::new(m20261206_000002_add_panel_certificate::Migration),
         ]
     }
 }

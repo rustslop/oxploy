@@ -434,6 +434,10 @@ pub enum JobKind {
     /// (SRV-012).
     #[sea_orm(string_value = "server_reboot")]
     ServerReboot,
+    /// A server created at a cloud provider and made one of Oxploy's:
+    /// `oxploy_jobs::cloud_provision::CloudProvisionJob` (CLD-002).
+    #[sea_orm(string_value = "cloud_provision")]
+    CloudProvision,
 }
 
 impl JobKind {
@@ -456,6 +460,7 @@ impl JobKind {
             Self::ProxyReconcile => "proxy_reconcile",
             Self::ServerUpdate => "server_update",
             Self::ServerReboot => "server_reboot",
+            Self::CloudProvision => "cloud_provision",
         }
     }
 }

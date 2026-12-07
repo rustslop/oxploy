@@ -4289,6 +4289,7 @@ dependencies = [
  "hmac 0.12.1",
  "http 1.5.0",
  "oxploy-auth",
+ "oxploy-cloud",
  "oxploy-domain",
  "oxploy-infra",
  "oxploy-jobs",
@@ -4389,6 +4390,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxploy-cloud"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "oxploy-domain"
 version = "0.1.0"
 dependencies = [
@@ -4471,6 +4485,7 @@ dependencies = [
  "nix",
  "oxploy-auth",
  "oxploy-caddy",
+ "oxploy-cloud",
  "oxploy-domain",
  "oxploy-infra",
  "oxploy-monitoring",

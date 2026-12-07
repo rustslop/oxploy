@@ -90,6 +90,35 @@ pub struct Model {
     /// The addresses a terminal may connect from, each an address or a
     /// network; `None` and an empty list let every address in (SRV-020).
     pub terminal_allowed_ips: Option<Json>,
+    /// The cloud provider that made the server, as
+    /// `oxploy_cloud::CloudProvider::as_str` spells it; `None` for a server
+    /// added by its address (CLD-002).
+    pub cloud_provider: Option<String>,
+    /// The token of the provider the server is reached through.
+    pub cloud_provider_token_id: Option<String>,
+    /// The server's id at the provider, once the provider said which it
+    /// made; `None` before, and where the provider refused to.
+    pub cloud_provider_server_id: Option<String>,
+    /// The region the server was asked in.
+    pub cloud_region: Option<String>,
+    /// The size it was asked with.
+    pub cloud_size: Option<String>,
+    /// The image it was asked from.
+    pub cloud_image: Option<String>,
+    /// The cloud-init script the server was made with (CLD-006); `None`
+    /// where it was made with none, and once the script is deleted.
+    pub cloud_init_script_id: Option<String>,
+    /// Whether Oxploy finished making the server one of its own: `creating`,
+    /// `provisioning`, `ready` or `failed`; `None` for a server that no
+    /// provider made.
+    pub cloud_provision_status: Option<String>,
+    /// Why making the server one of Oxploy's failed; `None` when it did not.
+    pub cloud_provision_error: Option<String>,
+    /// What the provider last said of the server, as
+    /// `oxploy_cloud::CloudServerStatus::as_str` spells it.
+    pub cloud_status: Option<String>,
+    /// When the provider was last asked, in seconds since the epoch.
+    pub cloud_status_checked_at: Option<i64>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

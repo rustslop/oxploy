@@ -45,13 +45,13 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| CLD-001 | Provider tokens with validation | C | ❌ | Coolify `CloudProviderToken`; nothing here | P11.S07 |
-| CLD-002 | Create a Hetzner server | C | ❌ | Coolify `HetznerService` | P11.S07 |
+| CLD-001 | Provider tokens with validation | C | 🟡 | Implemented in the commit of P11.S07 on 2026-12-07: the token of a cloud account is stored `enc:`-encrypted in `cloud_provider_token` and never sent back (`POST`, `GET`, `PATCH` and `DELETE /cloud-providers/tokens`, `core/crates/oxploy-api/src/routers/cloud.rs`), a token is asked of its provider before it is stored and on `PATCH`, `POST /cloud-providers/tokens/{id}/validate` asks again, and the same token lists what can be ordered through `.../regions`, `.../sizes?region=`, `.../images` and `.../ssh-keys`. A token that made a server is kept while that server has its row, since the server is deleted at its provider through it. Not yet verified: that is the final pass (D-21). | P11.S07 |
+| CLD-002 | Create a Hetzner server | C | 🟡 | Implemented in the commit of P11.S07 on 2026-12-07: the `oxploy-cloud` crate holds `CloudProvider`, an enum that dispatches every call with a `match`, and Hetzner is its one arm (`core/crates/oxploy-cloud`); `POST /cloud-providers/servers` asks the provider that the region, the size and the image can be ordered, writes the row of the server first with no address, and answers `202` with the job. The job (`oxploy_jobs::cloud_provision`) puts the public half of the key of Oxploy on the account where it is missing, creates the server with its cloud-init script and a label naming the server of Oxploy, waits until it runs and answers on SSH, runs `provision_server_full` and the proxy of a deploy server as P11.S02 does, and marks it `ready`; `GET /servers/{id}/cloud/jobs/{job_id}/logs` is its log and `POST /servers/{id}/cloud/provision` starts it again where it failed. Not yet verified: that is the final pass (D-21). | P11.S07 |
 | CLD-003 | Create a Vultr server | C | ❌ | Coolify `VultrService` | P11.S08 |
 | CLD-004 | Create a DigitalOcean server | C | ❌ | Coolify `DigitalOceanService` | P11.S08 |
 | CLD-005 | Create a Hostinger server | C | ❌ | Coolify `HostingerService` | P11.S08 |
-| CLD-006 | Cloud-init scripts | C | ❌ | Coolify `CloudInitScript` | P11.S07 |
-| CLD-007 | Cloud server status and delete | C | ❌ | Coolify `ServerCloudProviderStatusCheckJob` | P11.S07 |
+| CLD-006 | Cloud-init scripts | C | 🟡 | Implemented in the commit of P11.S07 on 2026-12-07: `POST`, `GET`, `PATCH` and `DELETE /cloud-init-scripts` keep a script `enc:`-encrypted in `cloud_init_script` and refuse one that is neither a script starting with `#!` nor a cloud-config in YAML that reads, or is larger than 32 KiB (`cloud_init_fault`, `core/crates/oxploy-api/src/routers/cloud.rs`). `POST /cloud-providers/servers` takes `cloud_init_script_id`, the job sends the script as the `user_data` of the server it creates, and no log holds it. Not yet verified: that is the final pass (D-21). | P11.S07 |
+| CLD-007 | Cloud server status and delete | C | 🟡 | Implemented in the commit of P11.S07 on 2026-12-07: what the provider says of each server it made is kept in `cloud_status` on its row every two minutes (`status_pass`, `core/crates/oxploy-jobs/src/cloud_provision.rs`) and on `GET /servers/{id}/cloud`, with `gone` where the provider has no such server; a provision that fails after the provider made the server keeps that server, marks the row `failed` with the reason, fails the job with it and tells the channels (`cloud_provision_failed`), and a create whose answer was lost is found again by its label or named as one to look for by hand. `DELETE /servers/{id}` deletes the server at the provider only where the body says `delete_cloud_server: true`, answers 422 without the field for a server a provider made, keeps the row where the provider does not delete it, and says `cloud_server_deleted`. Not yet verified: that is the final pass (D-21). | P11.S07 |
 
 ### Docker and cluster tools
 
@@ -148,6 +148,7 @@
 - **Acceptance:** Against a fake Hetzner API, the full flow creates a registered server. A failed provision does not leave a billable server without telling the user. One real run is a manual release-checklist step.
 - **Verify:** `cargo test -p oxploy-cloud hetzner_`
 - **Size:** L
+- **Implemented:** 2026-12-07. Verification is deferred to the final pass (D-21). The `hetzner_` tests the Verify line names are not written yet, and nothing has spoken to the Hetzner API: check first, against a stand-in at `OXPLOY_HETZNER_API_BASE`, that `POST /cloud-providers/servers` ends with a registered server whose row has the address the stand-in gave and whose SSH key is on the account, that a create refused with a `4xx` fails the job without a server to delete and one whose answer is lost is found by its label, and that `DELETE /servers/{id}` without `delete_cloud_server` answers 422 and with `true` sends the delete to the stand-in.
 
 ### P11.S08 — Vultr, DigitalOcean, Hostinger
 - **Features:** CLD-003, CLD-004, CLD-005

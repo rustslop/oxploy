@@ -1516,6 +1516,17 @@ pub async fn create_server(
         patch_checked_at: Set(None),
         terminal_enabled: Set(true),
         terminal_allowed_ips: Set(None),
+        cloud_provider: Set(None),
+        cloud_provider_token_id: Set(None),
+        cloud_provider_server_id: Set(None),
+        cloud_region: Set(None),
+        cloud_size: Set(None),
+        cloud_image: Set(None),
+        cloud_init_script_id: Set(None),
+        cloud_provision_status: Set(None),
+        cloud_provision_error: Set(None),
+        cloud_status: Set(None),
+        cloud_status_checked_at: Set(None),
     };
 
     model.insert(db).await

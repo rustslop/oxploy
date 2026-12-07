@@ -216,6 +216,12 @@ impl JobScheduler {
             warn!(error = %e, "failed to register server patch check cron");
         }
 
+        // What the cloud providers say of the servers they made (CLD-007):
+        // every two minutes, each server the provider gave an id for.
+        if let Err(e) = self.register_cloud_status_cron().await {
+            warn!(error = %e, "failed to register cloud server status cron");
+        }
+
         Ok(count)
     }
 
@@ -294,6 +300,30 @@ impl JobScheduler {
             JobError::Other(format!("failed to add the server patch check cron: {e}"))
         })?;
         info!("registered server patch check cron ({})", crate::server_patching::CHECK_CRON);
+        Ok(())
+    }
+
+    /// Register the reading of what the cloud providers say of the servers
+    /// they made, on [`crate::cloud_provision::STATUS_CRON`] (CLD-007).
+    ///
+    /// Each run asks the provider of every server it made and keeps the
+    /// answer on the row. Not tracked in `job_ids`, so no sweep or remove path
+    /// touches it.
+    #[instrument(skip(self))]
+    pub async fn register_cloud_status_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+
+        let job = Job::new_async(crate::cloud_provision::STATUS_CRON, move |_uuid, _l| {
+            let db = db.clone();
+            Box::pin(async move { crate::cloud_provision::status_pass(&db).await })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build cloud server status cron: {e}")))?;
+
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add cloud server status cron: {e}")))?;
+        info!("registered cloud server status cron ({})", crate::cloud_provision::STATUS_CRON);
         Ok(())
     }
 

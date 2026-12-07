@@ -17,6 +17,7 @@ pub mod build;
 pub mod builder;
 pub mod certificate;
 pub mod ci_token;
+pub mod cloud;
 pub mod cloudflare_tunnel;
 pub mod cluster;
 pub mod compose;
@@ -462,6 +463,30 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/servers/{id}/security/sessions/{terminal}/disconnect",
             post(server_security::disconnect_session),
         )
+        // Cloud providers (CLD-001, CLD-002, CLD-006, CLD-007; P11.S07): the
+        // tokens that reach an account and what they can order, cloud-init
+        // scripts, and the servers made at a provider.
+        .route("/cloud-providers/tokens", get(cloud::list_tokens).post(cloud::create_token))
+        .route(
+            "/cloud-providers/tokens/{id}",
+            get(cloud::get_token).patch(cloud::update_token).delete(cloud::delete_token),
+        )
+        .route("/cloud-providers/tokens/{id}/validate", post(cloud::validate_token))
+        .route("/cloud-providers/tokens/{id}/regions", get(cloud::list_regions))
+        .route("/cloud-providers/tokens/{id}/sizes", get(cloud::list_sizes))
+        .route("/cloud-providers/tokens/{id}/images", get(cloud::list_images))
+        .route("/cloud-providers/tokens/{id}/ssh-keys", get(cloud::list_ssh_keys))
+        .route("/cloud-providers/servers", post(cloud::create_cloud_server))
+        .route("/cloud-init-scripts", get(cloud::list_init_scripts).post(cloud::create_init_script))
+        .route(
+            "/cloud-init-scripts/{id}",
+            get(cloud::get_init_script)
+                .patch(cloud::update_init_script)
+                .delete(cloud::delete_init_script),
+        )
+        .route("/servers/{id}/cloud", get(cloud::server_cloud))
+        .route("/servers/{id}/cloud/provision", post(cloud::retry_provision))
+        .route("/servers/{id}/cloud/jobs/{job_id}/logs", get(cloud::read_provision_logs))
         // Applications
         .route(
             "/applications",

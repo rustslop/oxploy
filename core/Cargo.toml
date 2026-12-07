@@ -5,6 +5,7 @@ members = [
     "crates/oxploy-api",
     "crates/oxploy-auth",
     "crates/oxploy-caddy",
+    "crates/oxploy-cloud",
     "crates/oxploy-domain",
     "crates/oxploy-infra",
     "crates/oxploy-jobs",

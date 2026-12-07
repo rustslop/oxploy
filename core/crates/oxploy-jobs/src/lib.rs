@@ -9,6 +9,7 @@ pub mod cancel;
 pub mod catchup;
 pub mod cleanup;
 pub mod cloud_builder;
+pub mod cloud_provision;
 pub mod compose_builder;
 pub mod compose_magic;
 pub mod concurrency;

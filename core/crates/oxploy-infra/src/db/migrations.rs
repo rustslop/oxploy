@@ -91,6 +91,7 @@ mod m20261207_000003_add_database_tls;
 mod m20261207_000004_add_cloudflare_tunnel_api;
 mod m20261207_000005_add_server_patching;
 mod m20261207_000006_add_terminal_controls_and_server_registries;
+mod m20261207_000007_add_cloud_provisioning;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -183,6 +184,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261207_000004_add_cloudflare_tunnel_api::Migration),
             Box::new(m20261207_000005_add_server_patching::Migration),
             Box::new(m20261207_000006_add_terminal_controls_and_server_registries::Migration),
+            Box::new(m20261207_000007_add_cloud_provisioning::Migration),
         ]
     }
 }

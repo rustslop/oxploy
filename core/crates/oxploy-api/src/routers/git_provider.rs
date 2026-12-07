@@ -714,7 +714,11 @@ pub(crate) fn application_of_push(
 /// `gitea` source naming no account has none
 /// ([`super::github::SourceHosts::pages_of`]); and a push that names none
 /// matches nothing of the four sources, though only a Soft Serve push does.
-fn pages_on_push_host(pages: &str, came_from: Option<&str>) -> bool {
+///
+/// The pages of a GitHub account are asked the same way, to say whether the
+/// account is on the host a pull request came from
+/// ([`super::github::webhook_account`], GIT-070).
+pub(crate) fn pages_on_push_host(pages: &str, came_from: Option<&str>) -> bool {
     came_from.is_some_and(|came_from| {
         url::Url::parse(pages)
             .ok()
@@ -1101,10 +1105,10 @@ pub(crate) async fn github_source_hosts(
 /// the pull request came from (`came_from`, GIT-065), so that an application
 /// of its own instance alone gets a preview. The latter name no GitHub account,
 /// so their preview is queued with the one whose App installation was asked of
-/// the pull request ([`super::github::webhook_account`], PRV-025), and its
-/// clone takes a token of it, as a preview made by hand does (PRV-022,
-/// PRV-023). Where no account answers, they get no preview, and the pull
-/// request is told why.
+/// the pull request among the accounts of the host it came from
+/// ([`super::github::webhook_account`], PRV-025, GIT-070), and its clone takes
+/// a token of it, as a preview made by hand does (PRV-022, PRV-023). Where no
+/// account answers, they get no preview, and the pull request is told why.
 ///
 /// `vouched` says what signed the webhook ([`Vouched`]). Where it is the manual
 /// secret of applications with no connected account (GIT-026), only those may
@@ -1160,16 +1164,17 @@ pub(crate) async fn spawn_matching_previews(
         .collect();
 
     // The GitHub account whose App installation speaks for the repository of
-    // the pull request (PRV-025). An application with a `git` source names
-    // none of its own, and the clone of its preview takes a token of this one
-    // (PRV-026). It is asked of the pull request once, where there is such an
-    // application, and nothing is asked where there is none, nor where the
-    // manual secret of applications that name no account signed the webhook.
+    // the pull request on the host it came from (PRV-025, GIT-070). An
+    // application with a `git` source names none of its own, and the clone of
+    // its preview takes a token of this one (PRV-026). It is asked of the pull
+    // request once, where there is such an application, and nothing is asked
+    // where there is none, nor where the manual secret of applications that
+    // name no account signed the webhook.
     let asks_github = matches!(vouched, Vouched::App);
     let account = if asks_github
         && matching.iter().any(|app| git_source_of_pull_request(app, owner, repo, base_branch))
     {
-        Some(super::github::webhook_account(state, owner, repo, pr_number).await)
+        Some(super::github::webhook_account(state, owner, repo, came_from, pr_number).await)
     } else {
         None
     };
@@ -1186,10 +1191,12 @@ pub(crate) async fn spawn_matching_previews(
     let mut started = Vec::new();
     for app in matching {
         // A branch of the repository itself can only be pushed by someone who
-        // may write to it, so only a fork is asked about its author.
+        // may write to it, so only a fork is asked about its author, through an
+        // account of the host the pull request came from.
         let fork = if from_fork {
             if asks_github {
-                super::github::fork_preview(state, &app, owner, repo, pr_number, author).await
+                super::github::fork_preview(state, &app, owner, repo, came_from, pr_number, author)
+                    .await
             } else {
                 super::github::fork_preview_unasked(&app, owner, repo, author)
             }

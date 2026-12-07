@@ -71,6 +71,7 @@ pub mod security;
 pub mod server;
 pub mod server_ca;
 pub mod server_security;
+pub mod server_transfer;
 pub mod settings;
 pub mod ssh_key;
 pub mod swarm;
@@ -487,6 +488,16 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/cloud", get(cloud::server_cloud))
         .route("/servers/{id}/cloud/provision", post(cloud::retry_provision))
         .route("/servers/{id}/cloud/jobs/{job_id}/logs", get(cloud::read_provision_logs))
+        // A server given to another Oxploy instance, and taken from one
+        // (SRV-022, P11.S09).
+        .route("/servers/import/check", get(server_transfer::import_check))
+        .route("/servers/import", post(server_transfer::import))
+        .route("/servers/import/{export_id}", get(server_transfer::import_status))
+        .route(
+            "/servers/{id}/transfer",
+            get(server_transfer::get_transfer).post(server_transfer::start_transfer),
+        )
+        .route("/servers/{id}/transfer/jobs/{job_id}/logs", get(server_transfer::read_logs))
         // Applications
         .route(
             "/applications",

@@ -438,6 +438,10 @@ pub enum JobKind {
     /// `oxploy_jobs::cloud_provision::CloudProvisionJob` (CLD-002).
     #[sea_orm(string_value = "cloud_provision")]
     CloudProvision,
+    /// A server moved to another Oxploy instance:
+    /// `oxploy_jobs::server_transfer::ServerTransferJob` (SRV-022).
+    #[sea_orm(string_value = "server_transfer")]
+    ServerTransfer,
 }
 
 impl JobKind {
@@ -461,6 +465,7 @@ impl JobKind {
             Self::ServerUpdate => "server_update",
             Self::ServerReboot => "server_reboot",
             Self::CloudProvision => "cloud_provision",
+            Self::ServerTransfer => "server_transfer",
         }
     }
 }

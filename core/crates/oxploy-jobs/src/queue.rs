@@ -221,6 +221,7 @@ fn target_of(kind: JobKind, payload: &serde_json::Value) -> Option<String> {
             named("server", text(payload, "server_id"))
         }
         JobKind::CloudProvision => named("cloud-server", text(payload, "server_id")),
+        JobKind::ServerTransfer => named("server-transfer", text(payload, "server_id")),
     }
 }
 

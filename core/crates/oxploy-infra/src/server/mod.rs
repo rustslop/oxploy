@@ -9,6 +9,7 @@ pub mod patching;
 pub mod provision;
 pub mod security;
 pub mod sysbox;
+pub mod transfer;
 pub mod volume_copy;
 
 pub use cloudflared::{

@@ -712,6 +712,17 @@ pub async fn delete_server(
                     .to_owned(),
             ));
         }
+        // A server this instance gave away is deleted at the provider by
+        // the instance that manages it now, which holds the account
+        // (SRV-022).
+        if oxploy_infra::server::transfer::transferred_away(&state.db, &id).await?
+            && body.as_ref().is_some_and(|Json(body)| body.delete_cloud_server == Some(true))
+        {
+            return Err(ApiError::Conflict(format!(
+                "server {id} was transferred to another instance, which manages it and deletes it \
+                 at {provider}: delete its row here without delete_cloud_server"
+            )));
+        }
         let said = body.as_ref().and_then(|Json(body)| body.delete_cloud_server);
         let Some(delete) = said else {
             return Err(ApiError::Validation {

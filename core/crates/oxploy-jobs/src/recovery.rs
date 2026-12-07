@@ -915,7 +915,10 @@ fn failure_notice(failed: &job::Model) -> Option<(NotificationEvent, Notificatio
         | JobKind::ServerReboot
         // The run of a server made at a cloud provider tells of its own
         // failure, naming the server the provider keeps until it is deleted.
-        | JobKind::CloudProvision => {
+        | JobKind::CloudProvision
+        // The giving away of a server tells of its own failure on the row of
+        // the server, which this instance still manages.
+        | JobKind::ServerTransfer => {
             return None;
         }
     };

@@ -1881,6 +1881,12 @@ const GITHUB_PAGES: &str = "https://github.com";
 /// (GIT-042, GIT-046, GIT-067). So a `file://` address is refused in either
 /// column, and no clone of the worker reads a path of its host.
 ///
+/// A `gitea` compose is cloned from the Gitea of its account where it names
+/// one ([`clone_through_account`]). Where it names none, the base of its
+/// address is the one its `custom_git_url` holds, taken only where it is a URL
+/// of its own and refused where it is none of the four addresses, as the clone
+/// spec of the API takes it (GIT-068), and else `https://gitea.example.com`.
+///
 /// `github_host` is where a `github` compose is cloned from: the pages of the
 /// GitHub its account is on ([`github_clone_host`]), and GitHub's own when it
 /// names none (GIT-029).
@@ -1913,11 +1919,22 @@ pub(crate) fn build_compose_git_url(
         SourceTypeCompose::Gitea => {
             let owner = columns.owner.unwrap_or_default();
             let repo = columns.repository.unwrap_or_default();
-            let base = compose
-                .custom_git_url
-                .as_deref()
-                .map_or("https://gitea.example.com", |u| u.trim_end_matches('/'));
-            Ok(format!("{base}/{owner}/{repo}.git"))
+            // Where the compose names an account, its clone goes to the Gitea
+            // of that account (`clone_through_account`) and this address is
+            // left; where it names none, the base is the one its
+            // `custom_git_url` holds, and only where it is a URL of its own.
+            let names_account = compose.gitea_id.as_deref().is_some_and(|id| !id.is_empty());
+            let base = match compose.custom_git_url.as_deref().filter(|base| !base.is_empty()) {
+                Some(base) if is_own_url(base) => base,
+                Some(_) if names_account => "https://gitea.example.com",
+                Some(_) => {
+                    return Err(JobError::Other(
+                        "gitea compose has no Gitea account and its custom_git_url is not an http://, https://, ssh:// or git@ address".to_owned(),
+                    ));
+                }
+                None => "https://gitea.example.com",
+            };
+            Ok(format!("{}/{owner}/{repo}.git", base.trim_end_matches('/')))
         }
         SourceTypeCompose::Git => compose
             .custom_git_url

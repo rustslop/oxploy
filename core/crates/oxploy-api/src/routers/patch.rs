@@ -499,12 +499,26 @@ async fn resolve_gitea_auth_and_url(
         Some(id) => gitea::Entity::find_by_id(id.to_owned()).one(db).await?,
         None => None,
     };
-    let base = provider
-        .as_ref()
-        .and_then(|p| non_empty(p.gitea_internal_url.as_deref()).or(Some(&p.gitea_url)))
-        .or_else(|| non_empty(fallback_base))
-        .unwrap_or("https://gitea.example.com")
-        .trim_end_matches('/');
+    let base = match provider.as_ref() {
+        Some(account) => {
+            non_empty(account.gitea_internal_url.as_deref()).unwrap_or(&account.gitea_url)
+        }
+        // Where it names no account, the base of the address is the one its
+        // `custom_git_url` holds, taken only where it is a URL of its own
+        // (`is_own_url`), as the deploy of a `git` application reads its
+        // address: a `file://` one is refused, and no clone of the API reads a
+        // path of the Oxploy host named as a Git URL (GIT-068).
+        None => match non_empty(fallback_base) {
+            Some(base) if oxploy_jobs::deploy::is_own_url(base) => base,
+            Some(_) => {
+                return Err(ApiError::BadRequest(format!(
+                    "gitea {entity_label} has no Gitea account and its custom_git_url is not an http://, https://, ssh:// or git@ address"
+                )));
+            }
+            None => "https://gitea.example.com",
+        },
+    }
+    .trim_end_matches('/');
     let owner =
         owner.ok_or_else(|| ApiError::BadRequest(format!("gitea {entity_label} has no owner")))?;
     let repo = repo

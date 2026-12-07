@@ -115,6 +115,9 @@ ring = "0.17"
 # RSA signing for the Domain Connect apply URL (DNS-007); `sha2` turns on
 # the PKCS#1 v1.5 SHA-256 signer.
 rsa = { version = "0.9", features = ["sha2"] }
+# X.509 certificates of the internal CA of a server (DNS-009): P-256 keys,
+# signed and read by `ring`.
+rcgen = "0.14"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

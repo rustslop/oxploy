@@ -131,3 +131,11 @@ from `TUNNEL_TOKEN`, answering `cloudflared tunnel ready` on
 `cloudflared access ssh --hostname`, as app/Helpers/SshMultiplexingHelper.php
 runs it), Copyright Coolify Contributors, licensed under the Apache License,
 Version 2.0. No code was taken; the behaviour was read and rebuilt.
+
+The internal CA of a server (core/crates/oxploy-infra/src/server/ca.rs) takes
+its design from Coolify (https://github.com/coollabsio/coolify,
+app/Helpers/SslHelper.php and app/Jobs/RegenerateSslCertJob.php: a CA per
+server, valid ten years, that signs a certificate valid a year for each
+service, and is replaced by a new one that issues them all again), Copyright
+Coolify Contributors, licensed under the Apache License, Version 2.0. No code
+was taken; the behaviour was read and rebuilt.

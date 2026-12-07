@@ -209,3 +209,21 @@ its provider before it is stored, and app/Rules/ValidCloudInitYaml.php: what
 a cloud-init script may be), Copyright Coolify Contributors, licensed under
 the Apache License, Version 2.0. No code was taken; the behaviour was read and
 rebuilt, and the answers of the provider from its public API reference.
+
+The clients for Vultr, DigitalOcean and Hostinger (core/crates/oxploy-cloud/
+src/vultr.rs, digitalocean.rs and hostinger.rs) follow the behaviour of the
+clients of Coolify (https://github.com/coollabsio/coolify,
+app/Services/VultrService.php, DigitalOceanService.php and HostingerService.php,
+app/Http/Controllers/Api/VultrController.php, DigitalOceanController.php and
+HostingerController.php, and app/Actions/Server/DeleteServer.php: a token asked
+of its provider by reading the account or the list of its servers, the cloud-init
+script sent base64-encoded to Vultr and as it is to DigitalOcean, a droplet or
+an instance tagged so that it can be found again, the KVM plans alone of the
+Hostinger catalog, a hostname sent to Hostinger only when it is fully
+qualified, a machine Hostinger bought without its answer told from the others
+by the ids the account had before, and a Hostinger server deleted by asking
+that its subscription not be renewed), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0. No code was taken; the
+behaviour was read and rebuilt, and the answers of each provider from its
+public OpenAPI specification (Vultr's from its public API reference and its
+Terraform provider).

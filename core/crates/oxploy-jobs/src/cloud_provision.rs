@@ -1,5 +1,12 @@
 //! Creating a server at a cloud provider and making it one of Oxploy's
-//! (CLD-002, CLD-007; P11.S07).
+//! (CLD-002 to CLD-005, CLD-007; P11.S07, P11.S08).
+//!
+//! Hetzner, Vultr and DigitalOcean mark the server they make for Oxploy, and
+//! one whose answer was lost is found by that mark. Hostinger marks nothing:
+//! [`oxploy_cloud`] tells a machine bought without its answer from the others
+//! by the ids the account had before, and an order that is still being paid
+//! for fails the job saying that a machine may still be made and billed.
+//! Deleting a server there asks only that it not be renewed.
 //!
 //! [`CloudProvisionJob`] does it as a job, in this order. The row of the
 //! server is written by the request before anything is asked of the
@@ -25,11 +32,12 @@
 //! `coolify/app/Jobs/ServerCloudProviderStatusCheckJob.php`
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use oxploy_cloud::{
     CloudClient, CloudError, CloudProvider, CloudServer, CloudServerStatus, CreateServer,
-    hetzner::LABEL_SERVER_ID,
+    LABEL_SERVER_ID,
 };
 use oxploy_infra::db::entities::cloud_init_script as init_script;
 use oxploy_infra::db::entities::cloud_provider_token as provider_token;
@@ -157,7 +165,9 @@ pub async fn run(
     let name = server.name.as_str();
     log.write(&format!("Making \"{name}\" one of Oxploy's servers")).await;
 
-    let made = Box::pin(steps(db, &server, &client, &job.data_dir, &log)).await;
+    // Set where the provider took an order whose server it has not made.
+    let unmade_order = AtomicBool::new(false);
+    let made = Box::pin(steps(db, &server, &client, &job.data_dir, &log, &unmade_order)).await;
     match made {
         Ok(outcome) => {
             log.write("The server is ready").await;
@@ -165,7 +175,14 @@ pub async fn run(
             Ok(outcome)
         }
         Err(error) => {
-            let reason = format!("{error}{}", what_stays(db, &job.server_id).await);
+            // Of an order the provider took nothing says that no server will
+            // be billed: the error says what may still be made instead.
+            let stays = if unmade_order.load(Ordering::Relaxed) {
+                String::new()
+            } else {
+                what_stays(db, &job.server_id).await
+            };
+            let reason = format!("{error}{stays}");
             Box::pin(keep(db, &job.server_id, STATUS_FAILED, Some(reason.clone()))).await?;
             log.write(&format!("Provisioning failed: {reason}")).await;
             if let Some(server) = find_server_by_id(db, &job.server_id).await.ok().flatten() {
@@ -280,6 +297,7 @@ async fn steps(
     client: &CloudClient,
     data_dir: &str,
     log: &JobLog,
+    unmade_order: &AtomicBool,
 ) -> JobResult<ProvisionOutcome> {
     let id = server.server_id.as_str();
     keep(db, id, STATUS_CREATING, None).await?;
@@ -300,7 +318,7 @@ async fn steps(
                 Err(error) => return Err(JobError::Other(error.to_string())),
             }
         }
-        None => Box::pin(create(db, server, client, log)).await?,
+        None => Box::pin(create(db, server, client, log, unmade_order)).await?,
     };
 
     let started = Instant::now();
@@ -354,6 +372,7 @@ async fn create(
     server: &server::Model,
     client: &CloudClient,
     log: &JobLog,
+    unmade_order: &AtomicBool,
 ) -> JobResult<CloudServer> {
     let id = server.server_id.as_str();
     let key_id = server.ssh_key_id.as_deref().ok_or_else(|| {
@@ -388,24 +407,37 @@ async fn create(
         Ok(cloud) => cloud,
         Err(error) if error.is_definitive() => return Err(JobError::Other(error.to_string())),
         Err(error) => {
+            // An order the provider took may still make a server: nothing is
+            // known of one yet, and nothing says none will be billed.
+            if error.is_accepted() {
+                unmade_order.store(true, Ordering::Relaxed);
+            }
+            let marked = client.provider().marked(id);
             log.write(&format!(
-                "The answer to the create was lost ({error}): looking for the server by its label"
+                "The answer to the create was not heard in full ({error}): looking for the server, \
+                 {marked}"
             ))
             .await;
             let found = client.find_servers(LABEL_SERVER_ID, id).await;
             match found {
                 Ok(found) => found.into_iter().next().ok_or_else(|| {
                     JobError::Other(format!(
-                        "{error}; the provider has no server labelled {LABEL_SERVER_ID}={id}, so none \
-                         was made"
+                        "{error}; the provider has no {marked}, so none was made"
                     ))
                 })?,
+                Err(CloudError::NoLabels { .. }) if error.is_accepted() => {
+                    return Err(JobError::Other(order_taken(&error.to_string(), &marked)));
+                }
                 Err(second) => {
-                    return Err(JobError::Other(format!(
-                        "{error}; and whether the provider made the server could not be checked \
-                         ({second}): look for a server labelled {LABEL_SERVER_ID}={id} at {provider} and \
-                         delete it by hand if it is there"
-                    )));
+                    return Err(JobError::Other(if error.is_accepted() {
+                        order_taken(&error.to_string(), &marked)
+                    } else {
+                        format!(
+                            "{error}; and whether the provider made the server could not be checked \
+                             ({second}): look for {marked} at {provider} and delete it by hand if it is \
+                             there"
+                        )
+                    }));
                 }
             }
         }
@@ -416,6 +448,15 @@ async fn create(
     row.cloud_status_checked_at = Set(Some(time::OffsetDateTime::now_utc().unix_timestamp()));
     server::Entity::update(row).exec(db).await?;
     Ok(made)
+}
+
+/// What the job fails with where the provider took the order and has made
+/// no server yet.
+fn order_taken(said: &str, marked: &str) -> String {
+    format!(
+        "{said}. The provider took the order: a server may still be made once it is complete, \
+         and is billed from then. Look for {marked} and delete it by hand if it is not wanted"
+    )
 }
 
 /// The cloud-init script the server was made with, read from its row.

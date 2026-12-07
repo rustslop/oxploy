@@ -642,7 +642,9 @@ pub struct DeleteServerRequest {
 /// request is refused, so that none is deleted by a request that did not
 /// think of it; with `false` the row goes and the server stays at the
 /// provider, and is billed there. Where it is deleted there and the provider
-/// does not do it, the row stays and the request fails.
+/// does not do it, the row stays and the request fails. Hostinger has no
+/// call that deletes a virtual machine: it is asked not to renew it, and the
+/// answer's `cloud_server_note` says so.
 #[instrument(skip_all)]
 pub async fn delete_server(
     auth: AuthUser,
@@ -695,6 +697,8 @@ pub async fn delete_server(
     // The server a cloud provider made is deleted there only where the
     // request says so.
     let mut cloud_server_deleted = false;
+    // What deleting did, where the provider does not delete a server now.
+    let mut cloud_server_note = None;
     if let Some(provider) = row.cloud_provider.as_deref() {
         if super::proxy_ops::proxy_job_in_flight(
             &state.db,
@@ -722,6 +726,8 @@ pub async fn delete_server(
         };
         if delete {
             cloud_server_deleted = super::cloud::delete_at_provider(&state, &row).await?;
+            cloud_server_note = oxploy_cloud::CloudProvider::parse(provider)
+                .and_then(oxploy_cloud::CloudProvider::delete_note);
         }
     }
 
@@ -730,7 +736,11 @@ pub async fn delete_server(
         return Err(ApiError::NotFound(format!("server {id} not found")));
     }
     oxploy_infra::ssh::SshPool::global().evict(&id).await;
-    Ok(Json(serde_json::json!({"ok": true, "cloud_server_deleted": cloud_server_deleted})))
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "cloud_server_deleted": cloud_server_deleted,
+        "cloud_server_note": cloud_server_note,
+    })))
 }
 
 /// What deploys on the server `id` (SRV-015): one entry per kind that has

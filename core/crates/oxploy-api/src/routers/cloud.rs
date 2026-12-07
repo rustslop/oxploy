@@ -1,6 +1,11 @@
-//! Cloud providers (CLD-001, CLD-002, CLD-006, CLD-007; P11.S07): the
-//! tokens that reach an account, the cloud-init scripts a new server runs as
-//! it starts, and the servers made at a provider.
+//! Cloud providers (CLD-001 to CLD-007; P11.S07, P11.S08): the tokens that
+//! reach an account, the cloud-init scripts a new server runs as it starts,
+//! and the servers made at a provider.
+//!
+//! The providers are Hetzner, Vultr, DigitalOcean and Hostinger, each behind
+//! the `CloudProvider` enum of `oxploy_cloud` and asked through the same
+//! routes. What differs is known to the crate and to the job: Hostinger runs
+//! a shell script alone, and it deletes a server only by not renewing it.
 //!
 //! A token and a script are stored `enc:`-encrypted, and a token is never
 //! sent in an answer. A token is asked of its provider before it is stored.
@@ -28,7 +33,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use oxploy_cloud::{CloudClient, CloudError, CloudProvider, hetzner::LABEL_SERVER_ID};
+use oxploy_cloud::{CloudClient, CloudError, CloudProvider, LABEL_SERVER_ID};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::cloud_init_script as script;
 use oxploy_infra::db::entities::cloud_provider_token as token;
@@ -46,7 +51,8 @@ use tracing::instrument;
 const NAMED_AT_MOST: usize = 30;
 
 /// The most a cloud-init script may hold, before it is encoded for the
-/// provider: what Hetzner takes.
+/// provider: the least the providers take, which is Hetzner's and Vultr's
+/// 32 KiB.
 const SCRIPT_MAX_BYTES: usize = 32 * 1024;
 
 /// A token, as an answer sends it.
@@ -744,12 +750,27 @@ pub async fn create_cloud_server(
     let script_id =
         match body.cloud_init_script_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
             Some(id) => {
-                script_by_id(&state, id).await.map_err(|error| match error {
+                let script = script_by_id(&state, id).await.map_err(|error| match error {
                     ApiError::NotFound(_) => {
                         refuse("cloud_init_script_id", "names no cloud-init script")
                     }
                     other => other,
                 })?;
+                // Hostinger runs a shell script alone: a cloud-config is
+                // refused here, before a row is written, and not at the
+                // provider once the order is placed.
+                if !provider.takes_cloud_config()
+                    && !script_of(&script, &state)?.script.trim_start().starts_with("#!")
+                {
+                    return Err(refuse(
+                        "cloud_init_script_id",
+                        &format!(
+                            "is a cloud-config, which {label} cannot run: its post-install script \
+                             must be a script that starts with #!",
+                            label = provider.label()
+                        ),
+                    ));
+                }
                 Some(id.to_owned())
             }
             None => None,

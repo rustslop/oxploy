@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use tracing::instrument;
 
+use super::registry::PullCredentials;
+
 /// One server an application deploys to (RUN-025).
 #[derive(Debug, Clone, Serialize)]
 pub struct ApplicationServerResponse {
@@ -3231,7 +3233,8 @@ impl Lifecycle {
     }
 }
 
-/// [`Lifecycle::Stop`] on the server `ctx` reaches.
+/// [`Lifecycle::Stop`] on the server `ctx` reaches. Scaling to zero starts
+/// no task, so the update carries no registry credentials.
 async fn stop_on(
     ctx: &oxploy_infra::server::ServerContext,
     service_name: &str,
@@ -3239,7 +3242,8 @@ async fn stop_on(
 ) -> Result<(), ApiError> {
     match ctx.runtime_target() {
         oxploy_domain::RuntimeTarget::Swarm => {
-            match Box::pin(scale(ctx.docker(), service_name, 0)).await {
+            match Box::pin(scale(ctx.docker(), service_name, 0, &PullCredentials::default())).await
+            {
                 Ok(Scaled::Taken) => Ok(()),
                 Ok(Scaled::NoService(status)) => {
                     tracing::info!(service = %service_name, status, "service absent, nothing to stop");
@@ -3265,16 +3269,18 @@ async fn stop_on(
     }
 }
 
-/// [`Lifecycle::Start`] on the server `ctx` reaches.
+/// [`Lifecycle::Start`] on the server `ctx` reaches. The tasks it starts
+/// pull the image with `pull` (DCK-022).
 async fn start_on(
     ctx: &oxploy_infra::server::ServerContext,
     service_name: &str,
     app_name: &str,
     replicas: i32,
+    pull: &PullCredentials,
 ) -> Result<(), ApiError> {
     match ctx.runtime_target() {
         oxploy_domain::RuntimeTarget::Swarm => {
-            match Box::pin(scale(ctx.docker(), service_name, replicas.max(1) as u64)).await {
+            match Box::pin(scale(ctx.docker(), service_name, replicas.max(1) as u64, pull)).await {
                 Ok(Scaled::Taken) => Ok(()),
                 Ok(Scaled::NoService(status)) => {
                     tracing::info!(service = %service_name, status, "no swarm service to scale, recording running status");
@@ -3363,23 +3369,29 @@ async fn unpause_on(
     Ok(())
 }
 
-/// [`Lifecycle::Reload`] on the server `ctx` reaches.
+/// [`Lifecycle::Reload`] on the server `ctx` reaches. The tasks the restart
+/// starts pull the image with `pull` (DCK-022).
 async fn reload_on(
     ctx: &oxploy_infra::server::ServerContext,
     service_name: &str,
     app_name: &str,
     replicas: i32,
+    pull: &PullCredentials,
 ) -> Result<(), ApiError> {
     match ctx.runtime_target() {
         oxploy_domain::RuntimeTarget::Swarm => {
             match ctx.docker().inspect_service(service_name).await {
-                Ok(_) => {
+                Ok(current) => {
                     // Force a rolling restart by scaling to 0 then back to replicas
                     if let Err(e) = ctx.docker().scale_service(service_name, 0).await {
                         Err(ApiError::Internal(format!("failed to reload service: {e}")))
                     } else {
                         ctx.docker()
-                            .scale_service(service_name, replicas.max(1) as u64)
+                            .scale_service_with_auth(
+                                service_name,
+                                replicas.max(1) as u64,
+                                pull.of_service(&current),
+                            )
                             .await
                             .map_err(|e| {
                                 ApiError::Internal(format!("failed to restart service: {e}"))
@@ -3482,23 +3494,50 @@ async fn lifecycle_on_targets(
     for target in targets {
         let result = match state.resolve_server(target.server_id.as_deref()).await {
             Ok(ctx) => {
-                let result = match action {
-                    Lifecycle::Stop => Box::pin(stop_on(&ctx, &service_name, &app.app_name)).await,
-                    Lifecycle::Start => {
-                        Box::pin(start_on(&ctx, &service_name, &app.app_name, app.replicas)).await
+                // The registry credentials the tasks that start pull the
+                // image with (DCK-022); a stop and a teardown start none.
+                let pull = match action {
+                    Lifecycle::Start | Lifecycle::Reload => {
+                        PullCredentials::of_application(state, ctx.server_id(), app).await
                     }
-                    Lifecycle::Reload => {
-                        Box::pin(reload_on(&ctx, &service_name, &app.app_name, app.replicas)).await
-                    }
-                    Lifecycle::TearDown => {
-                        Box::pin(teardown_on(&ctx, &service_name, &app.app_name)).await
-                    }
-                    Lifecycle::Pause => {
-                        Box::pin(pause_on(&ctx, &service_name, &app.app_name)).await
-                    }
-                    Lifecycle::Unpause => {
-                        Box::pin(unpause_on(&ctx, &service_name, &app.app_name)).await
-                    }
+                    _ => Ok(PullCredentials::default()),
+                };
+                let result = match pull {
+                    Err(e) => Err(e),
+                    Ok(pull) => match action {
+                        Lifecycle::Stop => {
+                            Box::pin(stop_on(&ctx, &service_name, &app.app_name)).await
+                        }
+                        Lifecycle::Start => {
+                            Box::pin(start_on(
+                                &ctx,
+                                &service_name,
+                                &app.app_name,
+                                app.replicas,
+                                &pull,
+                            ))
+                            .await
+                        }
+                        Lifecycle::Reload => {
+                            Box::pin(reload_on(
+                                &ctx,
+                                &service_name,
+                                &app.app_name,
+                                app.replicas,
+                                &pull,
+                            ))
+                            .await
+                        }
+                        Lifecycle::TearDown => {
+                            Box::pin(teardown_on(&ctx, &service_name, &app.app_name)).await
+                        }
+                        Lifecycle::Pause => {
+                            Box::pin(pause_on(&ctx, &service_name, &app.app_name)).await
+                        }
+                        Lifecycle::Unpause => {
+                            Box::pin(unpause_on(&ctx, &service_name, &app.app_name)).await
+                        }
+                    },
                 };
                 ctx.close().await;
                 result
@@ -4220,7 +4259,9 @@ enum Scaled {
     NoService(u16),
 }
 
-/// Scale `service` to `replicas`, asking again when the daemon fails on it.
+/// Scale `service` to `replicas`, asking again when the daemon fails on it,
+/// with the registry credentials `pull` gives for the image of the service
+/// (DCK-022).
 ///
 /// One try asks whether the service is there, then scales it, which reads
 /// it again for its version and spec and sends the update with that version.
@@ -4237,11 +4278,18 @@ enum Scaled {
 /// # Errors
 ///
 /// The last failure of the daemon, after every try.
-async fn scale(docker: &DockerClient, service: &str, replicas: u64) -> Result<Scaled, InfraError> {
+async fn scale(
+    docker: &DockerClient,
+    service: &str,
+    replicas: u64,
+    pull: &PullCredentials,
+) -> Result<Scaled, InfraError> {
     let began = Instant::now();
     let mut try_no = 1;
     loop {
-        match scale_once(docker, service, replicas).await {
+        // Boxed: with the registry credentials a try carries, its future
+        // inlined is over the size `clippy::large_futures` allows.
+        match Box::pin(scale_once(docker, service, replicas, pull)).await {
             Ok(scaled) => return Ok(scaled),
             Err(error) if try_again(try_no, began.elapsed()) => {
                 tracing::warn!(
@@ -4275,8 +4323,10 @@ fn try_again(try_no: usize, so_far: Duration) -> bool {
 }
 
 /// Scale `service` to `replicas` once: ask whether it is there, then
-/// [`DockerClient::scale_service`]. A 404 or a 503 says there is no service
-/// to scale, wherever it comes in that, and is the status it comes back as.
+/// [`DockerClient::scale_service_with_auth`] with the credentials `pull`
+/// gives for the image the service names. A 404 or a 503 says there is no
+/// service to scale, wherever it comes in that, and is the status it comes
+/// back as.
 ///
 /// # Errors
 ///
@@ -4285,6 +4335,7 @@ async fn scale_once(
     docker: &DockerClient,
     service: &str,
     replicas: u64,
+    pull: &PullCredentials,
 ) -> Result<Scaled, InfraError> {
     /// The status the daemon said there is no service by: 404, it was never
     /// deployed; 503, the daemon is no Swarm manager, so no service can exist.
@@ -4299,13 +4350,16 @@ async fn scale_once(
     }
 
     match docker.inspect_service(service).await {
-        Ok(_) => match docker.scale_service(service, replicas).await {
-            Ok(()) => Ok(Scaled::Taken),
-            Err(error) => match no_service(&error) {
-                Some(status) => Ok(Scaled::NoService(status)),
-                None => Err(error),
-            },
-        },
+        Ok(current) => {
+            match docker.scale_service_with_auth(service, replicas, pull.of_service(&current)).await
+            {
+                Ok(()) => Ok(Scaled::Taken),
+                Err(error) => match no_service(&error) {
+                    Some(status) => Ok(Scaled::NoService(status)),
+                    None => Err(error),
+                },
+            }
+        }
         Err(error) => match no_service(&error) {
             Some(status) => Ok(Scaled::NoService(status)),
             None => Err(error),
@@ -5998,7 +6052,8 @@ mod tests {
             tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).finish();
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        let error = scale(&docker, "oxploy-dead", 0).await.unwrap_err();
+        let error =
+            scale(&docker, "oxploy-dead", 0, &PullCredentials::default()).await.unwrap_err();
 
         assert_eq!(asks.load(Ordering::SeqCst), SCALE_TRIES);
         assert!(error.to_string().contains(SAID), "{error}");

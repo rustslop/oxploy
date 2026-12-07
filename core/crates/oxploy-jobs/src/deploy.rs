@@ -2673,7 +2673,10 @@ pub(crate) async fn attached_registries(
 /// The credentials to pull `image` with: the registry the application
 /// names, else the one attached to the server that serves `image`
 /// (SRV-023).
-pub(crate) fn auth_for_image<'a>(
+///
+/// The API picks the credentials it hands a Swarm service it updates with
+/// the same rule (DCK-022).
+pub fn auth_for_image<'a>(
     application: Option<&'a RegistryAuth>,
     attached: &'a [RegistryAuth],
     image: &str,

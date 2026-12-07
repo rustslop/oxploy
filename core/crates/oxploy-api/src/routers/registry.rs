@@ -11,8 +11,11 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
+use bollard::auth::DockerCredentials;
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::{application, registry};
+use oxploy_jobs::deploy::{RegistryAuth, auth_for_image};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -329,6 +332,182 @@ pub async fn attach_server_registries(
     )
     .await?;
     Ok(Json(attached(&state, &server_id).await?))
+}
+
+// ---------------------------------------------------------------------------
+// The credentials a Swarm service update hands the nodes (DCK-022)
+// ---------------------------------------------------------------------------
+
+/// The image of a Swarm service, where its spec names one.
+fn image_of(service: &bollard::models::Service) -> Option<&str> {
+    service.spec.as_ref()?.task_template.as_ref()?.container_spec.as_ref()?.image.as_deref()
+}
+
+/// The name of a service, falling back to its id.
+fn service_name_of(service: &bollard::models::Service) -> String {
+    service
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.name.clone())
+        .or_else(|| service.id.clone())
+        .unwrap_or_default()
+}
+
+/// A registry of the panel with its password, read with the key of the API.
+fn registry_auth(state: &AppState, registry: &registry::Model) -> Result<RegistryAuth, ApiError> {
+    let password = crypto::decrypt_value(state.encryption_key.as_deref(), &registry.password)
+        .map_err(|e| {
+            ApiError::Internal(format!(
+                "failed to decrypt the password of registry {}: {e}",
+                registry.registry_name
+            ))
+        })?;
+    Ok(RegistryAuth::new(registry.registry_url.clone(), registry.username.clone(), password)
+        .with_image_prefix(registry.image_prefix.clone()))
+}
+
+/// The registries attached to the server `server_id`, as a deploy on it
+/// logs into them (SRV-023). The panel host has none.
+async fn attached_registries(
+    state: &AppState,
+    server_id: Option<&str>,
+) -> Result<Vec<RegistryAuth>, ApiError> {
+    let Some(id) = server_id.filter(|id| !id.is_empty() && *id != "local") else {
+        return Ok(Vec::new());
+    };
+    oxploy_infra::db::services::infra::find_registries_of_server(&state.db, id)
+        .await?
+        .iter()
+        .map(|registry| registry_auth(state, registry))
+        .collect()
+}
+
+/// The registry an application names, as a deploy of it logs into: the one
+/// its build pushes to, else its own, else the username and the password
+/// kept on the application for a `docker` source. A registry that is gone
+/// gives none, as it does on a deploy.
+async fn application_registry(
+    state: &AppState,
+    app: &application::Model,
+) -> Result<Option<RegistryAuth>, ApiError> {
+    let named = app
+        .build_registry_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .or_else(|| app.registry_id.as_deref().filter(|id| !id.is_empty()));
+    if let Some(id) = named {
+        if let Some(registry) =
+            oxploy_infra::db::services::infra::find_registry_by_id(&state.db, id).await?
+        {
+            return registry_auth(state, &registry).map(Some);
+        }
+        tracing::warn!(
+            application = %app.app_name,
+            registry_id = %id,
+            "registry not found, its services are updated without its credentials"
+        );
+        return Ok(None);
+    }
+    let (Some(username), Some(stored)) = (
+        app.username.as_deref().filter(|u| !u.is_empty()),
+        app.password.as_deref().filter(|p| !p.is_empty()),
+    ) else {
+        return Ok(None);
+    };
+    let password = crypto::decrypt_value(state.encryption_key.as_deref(), stored).map_err(|e| {
+        ApiError::Internal(format!(
+            "failed to decrypt the registry password of application {}: {e}",
+            app.app_name
+        ))
+    })?;
+    let registry_url = app
+        .registry_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .unwrap_or("https://index.docker.io/v1/");
+    Ok(Some(RegistryAuth::new(registry_url.to_owned(), username.to_owned(), password)))
+}
+
+/// The registry credentials the nodes of a server pull an image with, as a
+/// deploy on it finds them (SRV-023): the registry the application names,
+/// else one attached to the server.
+#[derive(Debug, Default)]
+pub(crate) struct PullCredentials {
+    application: Option<RegistryAuth>,
+    attached: Vec<RegistryAuth>,
+}
+
+impl PullCredentials {
+    /// For the services of `application` on the server `server_id`, which
+    /// names no remote server for the panel host.
+    pub(crate) async fn of_application(
+        state: &AppState,
+        server_id: Option<&str>,
+        app: &application::Model,
+    ) -> Result<Self, ApiError> {
+        Ok(Self {
+            application: application_registry(state, app).await?,
+            attached: attached_registries(state, server_id).await?,
+        })
+    }
+
+    /// For the services of no application of Oxploy on the server
+    /// `server_id`: the registries attached to it alone.
+    pub(crate) async fn of_server(
+        state: &AppState,
+        server_id: Option<&str>,
+    ) -> Result<Self, ApiError> {
+        Ok(Self { application: None, attached: attached_registries(state, server_id).await? })
+    }
+
+    /// For each of `services`, by name: those of the application of Oxploy a
+    /// service runs for, as its name is `oxploy-{app_name}`, else the
+    /// registries attached to the server alone.
+    pub(crate) async fn of_services(
+        state: &AppState,
+        server_id: Option<&str>,
+        services: &[bollard::models::Service],
+    ) -> Result<std::collections::HashMap<String, Self>, ApiError> {
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        let attached = attached_registries(state, server_id).await?;
+        let mut of = std::collections::HashMap::with_capacity(services.len());
+        for service in services {
+            let name = service_name_of(service);
+            if of.contains_key(&name) {
+                continue;
+            }
+            let application = match name.strip_prefix("oxploy-") {
+                Some(app_name) => application::Entity::find()
+                    .filter(application::Column::AppName.eq(app_name))
+                    .one(&state.db)
+                    .await
+                    .map_err(|e| {
+                        ApiError::Internal(format!("failed to look up application {app_name}: {e}"))
+                    })?,
+                None => None,
+            };
+            let application = match application {
+                Some(app) => application_registry(state, &app).await?,
+                None => None,
+            };
+            of.insert(name, Self { application, attached: attached.clone() });
+        }
+        Ok(of)
+    }
+
+    /// The credentials to pull the image of `service` with, picked as a
+    /// deploy picks them with `auth_for_image`: `None` where the service
+    /// names no image or no registry of the panel serves one it names.
+    pub(crate) fn of_service(
+        &self,
+        service: &bollard::models::Service,
+    ) -> Option<DockerCredentials> {
+        let image = image_of(service)?;
+        auth_for_image(self.application.as_ref(), &self.attached, image)
+            .filter(|ra| ra.is_valid())
+            .map(RegistryAuth::to_auth_config)
+    }
 }
 
 #[cfg(test)]

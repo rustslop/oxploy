@@ -16,6 +16,8 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrde
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use super::registry::PullCredentials;
+
 /// Response for compose resources.
 #[derive(Debug, Serialize)]
 pub struct ComposeResponse {
@@ -2469,11 +2471,16 @@ fn set_service_replicas(spec: &mut bollard::models::ServiceSpec, replicas: i64) 
 /// `start` scales it back to that count. `restart` is a forced update, which
 /// rolls only this service's tasks; a service scaled to zero is started
 /// instead, as a restart of a stopped container starts it.
+///
+/// The tasks a `start` and a `restart` start pull the image with the
+/// registry credentials `pull` gives for the service (DCK-022); a `stop`
+/// scales to zero and carries none.
 async fn stack_service_action(
     ctx: &oxploy_infra::server::ServerContext,
     compose: &oxploy_infra::db::entities::compose::Model,
     service: &str,
     action: ServiceAction,
+    pull: &PullCredentials,
 ) -> Result<(), ApiError> {
     use bollard::models::TaskSpec;
     use oxploy_infra::error::InfraError;
@@ -2492,10 +2499,11 @@ async fn stack_service_action(
         return Err(ApiError::Upstream(format!("service {service_name} has no spec")));
     };
     let replicas = service_replicas(spec);
+    let auth = pull.of_service(&current);
 
     if action == ServiceAction::Restart && replicas != Some(0) {
         return docker
-            .update_service_from(&service_name, &current, |spec| {
+            .update_service_from(&service_name, &current, auth, |spec| {
                 let task = spec.task_template.get_or_insert_with(TaskSpec::default);
                 task.force_update = Some(task.force_update.unwrap_or(0).saturating_add(1));
             })
@@ -2517,7 +2525,7 @@ async fn stack_service_action(
     match action {
         ServiceAction::Stop if replicas == 0 => Ok(()),
         ServiceAction::Stop => docker
-            .update_service_from(&service_name, &current, move |spec| {
+            .update_service_from(&service_name, &current, None, move |spec| {
                 let labels = spec.labels.get_or_insert_with(std::collections::HashMap::new);
                 labels.insert(REPLICAS_BEFORE_STOP_LABEL.to_owned(), replicas.to_string());
                 set_service_replicas(spec, 0);
@@ -2536,7 +2544,7 @@ async fn stack_service_action(
                 .unwrap_or(1)
                 .max(1);
             docker
-                .update_service_from(&service_name, &current, move |spec| {
+                .update_service_from(&service_name, &current, auth, move |spec| {
                     if let Some(labels) = spec.labels.as_mut() {
                         labels.remove(REPLICAS_BEFORE_STOP_LABEL);
                     }
@@ -2571,12 +2579,26 @@ async fn service_action(
     let ctx = state.resolve_server(compose.server_id.as_deref()).await?;
     // The two mode-specific actions are boxed, as the application lifecycle
     // boxes its per-server actions: inlined, each route's future is 17 KB,
-    // over the size `clippy::large_futures` allows.
+    // over the size `clippy::large_futures` allows. A stack service that
+    // starts or restarts pulls its image with the registries attached to the
+    // server (DCK-022); a stop scales to zero.
     let result = match compose.compose_type {
         ComposeType::DockerCompose => {
             Box::pin(compose_service_action(&ctx, &compose, service, action)).await
         }
-        ComposeType::Stack => Box::pin(stack_service_action(&ctx, &compose, service, action)).await,
+        ComposeType::Stack => {
+            let pull = if matches!(action, ServiceAction::Start | ServiceAction::Restart) {
+                PullCredentials::of_server(state, ctx.server_id()).await
+            } else {
+                Ok(PullCredentials::default())
+            };
+            match pull {
+                Ok(pull) => {
+                    Box::pin(stack_service_action(&ctx, &compose, service, action, &pull)).await
+                }
+                Err(e) => Err(e),
+            }
+        }
     };
     ctx.close().await;
     result?;

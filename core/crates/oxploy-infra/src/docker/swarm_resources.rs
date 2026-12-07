@@ -33,6 +33,12 @@ const STACK_TASK_WAIT: Duration = Duration::from_secs(60);
 /// How often a stack removal looks at its tasks again.
 const STACK_TASK_POLL: Duration = Duration::from_secs(1);
 
+/// The registry credentials the nodes pull the image of a service with, for
+/// a service a rotation is about to move (DCK-022): `None` where none is
+/// known for it.
+pub type ServicePullAuth<'a> =
+    &'a (dyn Fn(&Service) -> Option<bollard::auth::DockerCredentials> + Send + Sync);
+
 /// What went wrong with a secret, a config or a stack, beyond what Docker
 /// said.
 #[derive(Debug, thiserror::Error)]
@@ -361,11 +367,16 @@ impl DockerClient {
     /// some do, a temporary secret `name-tmp` carries the data while the
     /// services are moved onto it and back, so that Docker, which refuses to
     /// remove a secret a service uses, lets the old one go.
+    ///
+    /// Each move starts a new task, so it goes with the registry credentials
+    /// `pull_auth` gives for the service (DCK-022), and a node which lacks
+    /// the image pulls it.
     #[instrument(skip_all)]
     pub async fn rotate_secret(
         &self,
         name: &str,
         data: &str,
+        pull_auth: ServicePullAuth<'_>,
     ) -> Result<Rotation, SwarmResourceError> {
         let old = self.inspect_secret(name).await?;
         let old_id = old
@@ -416,7 +427,7 @@ impl DockerClient {
         let temporary_id = created_id(&response, "secret", &temporary_name)?;
         for service in &users {
             let service_name = service_name(service);
-            self.update_service_from(&service_name, service, |spec| {
+            self.update_service_from(&service_name, service, pull_auth(service), |spec| {
                 repoint_secrets(spec, &old_id, &temporary_id, &temporary_name);
             })
             .await
@@ -436,7 +447,7 @@ impl DockerClient {
                 .inspect_service(&service_name)
                 .await
                 .map_err(failed(format!("reading service {service_name} again")))?;
-            self.update_service_from(&service_name, &current, |spec| {
+            self.update_service_from(&service_name, &current, pull_auth(&current), |spec| {
                 repoint_secrets(spec, &temporary_id, &new_id, name);
             })
             .await
@@ -532,12 +543,14 @@ impl DockerClient {
     }
 
     /// Give the config `name` new `data`, base64-encoded, under the same
-    /// name, as [`Self::rotate_secret`] does for a secret.
+    /// name, with the registry credentials `pull_auth` gives for each service
+    /// it moves, as [`Self::rotate_secret`] does for a secret.
     #[instrument(skip_all)]
     pub async fn rotate_config(
         &self,
         name: &str,
         data: &str,
+        pull_auth: ServicePullAuth<'_>,
     ) -> Result<Rotation, SwarmResourceError> {
         let old = self.inspect_config(name).await?;
         let old_id = old
@@ -588,7 +601,7 @@ impl DockerClient {
         let temporary_id = created_id(&response, "config", &temporary_name)?;
         for service in &users {
             let service_name = service_name(service);
-            self.update_service_from(&service_name, service, |spec| {
+            self.update_service_from(&service_name, service, pull_auth(service), |spec| {
                 repoint_configs(spec, &old_id, &temporary_id, &temporary_name);
             })
             .await
@@ -608,7 +621,7 @@ impl DockerClient {
                 .inspect_service(&service_name)
                 .await
                 .map_err(failed(format!("reading service {service_name} again")))?;
-            self.update_service_from(&service_name, &current, |spec| {
+            self.update_service_from(&service_name, &current, pull_auth(&current), |spec| {
                 repoint_configs(spec, &temporary_id, &new_id, name);
             })
             .await

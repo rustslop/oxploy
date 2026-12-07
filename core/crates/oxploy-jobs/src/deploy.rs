@@ -1887,6 +1887,12 @@ const GITHUB_PAGES: &str = "https://github.com";
 /// of its own and refused where it is none of the four addresses, as the clone
 /// spec of the API takes it (GIT-068), and else `https://gitea.example.com`.
 ///
+/// The repository of a `gitlab`, `gitea` or `bitbucket` compose that is a URL
+/// of its own is answered as it is written, before the base of its host and
+/// its `custom_git_url` are asked for, as the deploy of an application answers
+/// it ([`build_git_url`], GIT-071): the base, the owner and `.git` are put
+/// around a name alone.
+///
 /// `github_host` is where a `github` compose is cloned from: the pages of the
 /// GitHub its account is on ([`github_clone_host`]), and GitHub's own when it
 /// names none (GIT-029).
@@ -1896,6 +1902,13 @@ pub(crate) fn build_compose_git_url(
 ) -> JobResult<String> {
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
     let columns = compose_source_columns(compose);
+    let of_a_host = matches!(
+        compose.source_type,
+        SourceTypeCompose::Gitlab | SourceTypeCompose::Gitea | SourceTypeCompose::Bitbucket
+    );
+    if of_a_host && let Some(url) = columns.repository.filter(|url| is_own_url(url)) {
+        return Ok(url.to_owned());
+    }
     match compose.source_type {
         SourceTypeCompose::Github => {
             let owner = compose.owner.as_deref().unwrap_or_default();

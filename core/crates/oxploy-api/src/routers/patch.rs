@@ -23,7 +23,7 @@ use oxploy_infra::error::InfraError;
 use oxploy_infra::git::{
     CloneOptions, CloneResult, GitAuth, PatchEntityKind, RepoDirectoryEntry, clone_repository,
     contain_repo_file_path, list_repo_directory, normalize_patch_file_path, patch_repo_code_dir,
-    patch_repo_entity_dir, patch_repos_root, read_repo_file_contained,
+    patch_repo_entity_dir, patch_repos_root, read_repo_file_contained, same_http_host,
 };
 use sea_orm::{EntityTrait, Set};
 use serde::{Deserialize, Serialize};
@@ -426,6 +426,29 @@ fn cloned_git_url(custom_git_url: Option<&str>, repository: Option<&str>) -> Opt
         .map(str::to_owned)
 }
 
+/// The address a repository of GitLab, Gitea or Bitbucket is cloned from
+/// (GIT-071): as it is written where it is a URL of its own
+/// (`oxploy_jobs::deploy::is_own_url`), and else `{base}/{owner}/{repository}.git`,
+/// as the deploy of an application answers it (`build_git_url`) and as the
+/// worker builds the address of a compose (`build_compose_git_url`).
+fn repository_url(base: &str, owner: &str, repository: &str) -> String {
+    if oxploy_jobs::deploy::is_own_url(repository) {
+        repository.to_owned()
+    } else {
+        format!("{}/{owner}/{repository}.git", base.trim_end_matches('/'))
+    }
+}
+
+/// Whether a clone of `url` is on the GitLab or Gitea of an account: on the
+/// host of its internal URL or of its URL, read as the credentials of a clone
+/// read it (`same_http_host`), as the worker asks of a clone through an
+/// account (`oxploy_jobs::deploy`, GIT-025). This is where the token of the
+/// account may be given.
+fn on_instance(url: &str, internal: Option<&str>, public: &str) -> bool {
+    non_empty(internal).is_some_and(|internal| same_http_host(url, internal))
+        || same_http_host(url, public)
+}
+
 async fn load_ssh_key_content(
     db: &sea_orm::DatabaseConnection,
     ssh_key_id: Option<&str>,
@@ -460,7 +483,7 @@ async fn resolve_gitlab_auth_and_url(
         owner.ok_or_else(|| ApiError::BadRequest(format!("gitlab {entity_label} has no owner")))?;
     let repo = repo
         .ok_or_else(|| ApiError::BadRequest(format!("gitlab {entity_label} has no repository")))?;
-    let url = format!("{base}/{owner}/{repo}.git");
+    let url = repository_url(base, owner, repo);
     // The token is refreshed first when it is expired or close to be, one
     // refresh at a time for the account (P10.S03).
     let password = match provider {
@@ -480,6 +503,13 @@ async fn resolve_gitlab_auth_and_url(
         }
         None => None,
     };
+    // The token goes to a clone on the GitLab of the account alone: a
+    // repository that is a URL of its own on another host is cloned from as it
+    // is written and without it, as the worker clones it (GIT-025).
+    let given = provider
+        .as_ref()
+        .is_some_and(|row| on_instance(&url, row.gitlab_internal_url.as_deref(), &row.gitlab_url));
+    let password = password.filter(|_| given);
     let username =
         password.as_ref().map(|_| "oauth2".to_owned()).or_else(|| Some(owner.to_owned()));
     let auth = GitAuth { ssh_key_path: None, ssh_key_content: None, username, password };
@@ -499,10 +529,14 @@ async fn resolve_gitea_auth_and_url(
         Some(id) => gitea::Entity::find_by_id(id.to_owned()).one(db).await?,
         None => None,
     };
+    // A repository that is a URL of its own is cloned from as it is written
+    // and is built on no base (GIT-071): the base is asked for a name alone.
+    let own_url = repo.is_some_and(oxploy_jobs::deploy::is_own_url);
     let base = match provider.as_ref() {
         Some(account) => {
             non_empty(account.gitea_internal_url.as_deref()).unwrap_or(&account.gitea_url)
         }
+        None if own_url => "",
         // Where it names no account, the base of the address is the one its
         // `custom_git_url` holds, taken only where it is a URL of its own
         // (`is_own_url`), as the deploy of a `git` application reads its
@@ -523,7 +557,7 @@ async fn resolve_gitea_auth_and_url(
         owner.ok_or_else(|| ApiError::BadRequest(format!("gitea {entity_label} has no owner")))?;
     let repo = repo
         .ok_or_else(|| ApiError::BadRequest(format!("gitea {entity_label} has no repository")))?;
-    let url = format!("{base}/{owner}/{repo}.git");
+    let url = repository_url(base, owner, repo);
     // The token is refreshed first when it is expired or close to be, one
     // refresh at a time for the account (P10.S03).
     let password = match provider {
@@ -543,11 +577,17 @@ async fn resolve_gitea_auth_and_url(
         }
         None => None,
     };
+    // The token goes to a clone on the Gitea of the account alone: a
+    // repository that is a URL of its own on another host is cloned from as it
+    // is written and without it, as the worker clones it (GIT-025).
+    let given = provider
+        .as_ref()
+        .is_some_and(|row| on_instance(&url, row.gitea_internal_url.as_deref(), &row.gitea_url));
     let auth = GitAuth {
         ssh_key_path: None,
         ssh_key_content: None,
         username: Some(owner.to_owned()),
-        password,
+        password: password.filter(|_| given),
     };
     Ok((url, auth))
 }
@@ -569,6 +609,7 @@ async fn resolve_bitbucket_auth_and_url(
     let repo = repo.ok_or_else(|| {
         ApiError::BadRequest(format!("bitbucket {entity_label} has no repository"))
     })?;
+    let url = repository_url("https://bitbucket.org", owner, repo);
     let username = provider
         .as_ref()
         .and_then(|p| p.bitbucket_username.clone())
@@ -581,12 +622,16 @@ async fn resolve_bitbucket_auth_and_url(
         Some(account) => super::git_provider_account::bitbucket_credentials(key, account)?,
         None => super::git_provider_account::BitbucketCredentials::default(),
     };
+    // The credential goes to a clone on bitbucket.org alone: a repository that
+    // is a URL of its own on another host is cloned from as it is written and
+    // without it, as the worker clones it (GIT-025).
+    let given = same_http_host(&url, "https://bitbucket.org");
     let (username, password) = match credentials.api_token {
-        Some(token) => (Some(oxploy_providers::CLONE_TOKEN_USER.to_owned()), Some(token)),
-        None => (username, credentials.app_password),
+        Some(token) if given => (Some(oxploy_providers::CLONE_TOKEN_USER.to_owned()), Some(token)),
+        _ => (username, credentials.app_password.filter(|_| given)),
     };
     let auth = GitAuth { ssh_key_path: None, ssh_key_content: None, username, password };
-    Ok((format!("https://bitbucket.org/{owner}/{repo}.git"), auth))
+    Ok((url, auth))
 }
 
 /// Where a `github` application or compose is cloned from, and pushed to
@@ -680,7 +725,9 @@ async fn github_app_credentials(
 /// are stored, the blanks around them included: as the clone of the worker
 /// reads them (`oxploy_jobs::deploy::source_columns`) and `repo_url` of its
 /// answer (`super::github::application_repo_url`), so that the two clones are
-/// handed the same owner and the same repository.
+/// handed the same owner and the same repository. A repository that is a URL
+/// of its own is cloned from as it is written, for a source of GitLab, Gitea
+/// or Bitbucket too, as its deploy is (`repository_url`, GIT-071).
 pub(crate) async fn resolve_app_clone_spec(
     db: &sea_orm::DatabaseConnection,
     key: Option<&Vec<u8>>,
@@ -814,7 +861,9 @@ pub(crate) async fn resolve_app_clone_spec(
 /// reads them (`oxploy_jobs::deploy::compose_source_columns`) and `repo_url` of
 /// its answer (`super::github::compose_repo_url`), so that the clone made
 /// before a deploy is queued and the clone of its worker are handed the same
-/// owner and the same repository.
+/// owner and the same repository. A repository that is a URL of its own is
+/// cloned from as it is written, for a compose of GitLab, Gitea or Bitbucket
+/// too, as its deploy is (`repository_url`, GIT-071).
 pub(crate) async fn resolve_compose_clone_spec(
     db: &sea_orm::DatabaseConnection,
     key: Option<&Vec<u8>>,

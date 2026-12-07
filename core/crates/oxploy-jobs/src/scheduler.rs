@@ -210,6 +210,12 @@ impl JobScheduler {
             warn!(error = %e, "failed to register database certificate renewal cron");
         }
 
+        // The updates waiting on every server (SRV-010): once a day, each server
+        // that has a row is checked and the channels are told of a change.
+        if let Err(e) = self.register_server_patching_cron().await {
+            warn!(error = %e, "failed to register server patch check cron");
+        }
+
         Ok(count)
     }
 
@@ -263,6 +269,31 @@ impl JobScheduler {
             JobError::Other(format!("failed to add database certificate renewal cron: {e}"))
         })?;
         info!("registered database certificate renewal cron ({})", crate::db_tls::RENEW_CRON);
+        Ok(())
+    }
+
+    /// Register the check of the updates waiting on every server, on
+    /// [`crate::server_patching::CHECK_CRON`] (SRV-010).
+    ///
+    /// Each run checks every server that has a row, keeps what it found on the
+    /// row, and tells the channels of a change. Not tracked in `job_ids`, so no
+    /// sweep or remove path touches it.
+    #[instrument(skip(self))]
+    pub async fn register_server_patching_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+
+        let job = Job::new_async(crate::server_patching::CHECK_CRON, move |_uuid, _l| {
+            let db = db.clone();
+            Box::pin(async move { crate::server_patching::check_pass(&db).await })
+        })
+        .map_err(|e| {
+            JobError::Other(format!("failed to build the server patch check cron: {e}"))
+        })?;
+
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add the server patch check cron: {e}"))
+        })?;
+        info!("registered server patch check cron ({})", crate::server_patching::CHECK_CRON);
         Ok(())
     }
 

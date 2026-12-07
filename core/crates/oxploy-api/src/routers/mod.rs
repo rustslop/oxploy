@@ -438,6 +438,17 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             delete(server_security::remove_authorized_key),
         )
         .route("/servers/{id}/security/updates", get(server_security::pending_updates))
+        // The patching of a server (SRV-010 to SRV-012, P11.S04): its updates
+        // as jobs, automatic security updates, and a reboot that waits.
+        .route("/servers/{id}/security/updates/package", post(server_security::update_package))
+        .route("/servers/{id}/security/updates/all", post(server_security::update_all_packages))
+        .route(
+            "/servers/{id}/security/updates/automatic",
+            get(server_security::automatic_security_updates)
+                .put(server_security::configure_automatic_security_updates),
+        )
+        .route("/servers/{id}/security/reboot", post(server_security::reboot_server))
+        .route("/servers/{id}/security/jobs/{job_id}/logs", get(server_security::read_job_logs))
         .route("/servers/{id}/security/activity", get(server_security::server_activity))
         .route(
             "/servers/{id}/security/sessions/{terminal}/disconnect",

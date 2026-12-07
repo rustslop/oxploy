@@ -269,6 +269,24 @@ impl QueueDispatcher {
                     })?;
                 Ok(output(Box::pin(crate::proxy_reconcile::run(db, &payload)).await?)?)
             }
+            JobKind::ServerUpdate => {
+                let payload: crate::server_patching::ServerUpdateJob =
+                    serde_json::from_value(job.payload.clone()).map_err(|e| {
+                        JobError::Other(format!("invalid server_update payload: {e}"))
+                    })?;
+                Ok(output(
+                    Box::pin(crate::server_patching::run_update(db, &job.id, &payload)).await?,
+                )?)
+            }
+            JobKind::ServerReboot => {
+                let payload: crate::server_patching::ServerRebootJob =
+                    serde_json::from_value(job.payload.clone()).map_err(|e| {
+                        JobError::Other(format!("invalid server_reboot payload: {e}"))
+                    })?;
+                Ok(output(
+                    Box::pin(crate::server_patching::run_reboot(db, &job.id, &payload)).await?,
+                )?)
+            }
             JobKind::DatabaseImport => {
                 let payload: DatabaseImportJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| {

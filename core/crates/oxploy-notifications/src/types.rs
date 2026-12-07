@@ -96,6 +96,9 @@ pub enum NotificationEvent {
     /// or Docker restarted it on its own (PRX-019, emitted by the proxy
     /// watchdog).
     ProxyDown,
+    /// A server has package updates waiting (SRV-010, emitted by the daily
+    /// patch check).
+    ServerUpdatesPending,
 }
 
 impl NotificationEvent {
@@ -116,6 +119,7 @@ impl NotificationEvent {
             Self::ImageUpdateAvailable => "Image Update",
             Self::ProxyOutdated => "Proxy Outdated",
             Self::ProxyDown => "Proxy Down",
+            Self::ServerUpdatesPending => "Server Updates",
         }
     }
 
@@ -136,6 +140,7 @@ impl NotificationEvent {
             Self::ImageUpdateAvailable => "image_update_available",
             Self::ProxyOutdated => "proxy_outdated",
             Self::ProxyDown => "proxy_down",
+            Self::ServerUpdatesPending => "server_updates_pending",
         }
     }
 }

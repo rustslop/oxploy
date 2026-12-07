@@ -47,6 +47,7 @@ pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool 
         NotificationEvent::ImageUpdateAvailable => n.image_update_available,
         NotificationEvent::ProxyOutdated => n.proxy_outdated,
         NotificationEvent::ProxyDown => n.proxy_down,
+        NotificationEvent::ServerUpdatesPending => n.server_updates_pending,
     }
 }
 
@@ -461,6 +462,49 @@ pub fn proxy_restarted_message(server: &str, proxy: &str, count: i64) -> Notific
     .field("restart_count", count.to_string())
 }
 
+/// Server updates pending message (SRV-010).
+///
+/// The daily check found `total` updates waiting on `server`, `security` of
+/// them from a security repository, and the server asks for a reboot where
+/// `reboot_required` is set. Sent when that number changes, not on every
+/// check that finds the same updates.
+#[must_use]
+pub fn server_updates_pending_message(
+    server: &str,
+    total: usize,
+    security: usize,
+    reboot_required: bool,
+) -> NotificationMessage {
+    let reboot =
+        if reboot_required { " The server asks for a reboot to finish an update." } else { "" };
+    NotificationMessage::new(
+        "Server Updates",
+        format!("{total} update(s) are waiting on {server}, {security} of them from a security repository.{reboot}"),
+    )
+    .severity(Severity::Warn)
+    .field("server", server.to_owned())
+    .field("event", NotificationEvent::ServerUpdatesPending.as_str().to_owned())
+    .field("total_updates", total.to_string())
+    .field("security_updates", security.to_string())
+    .field("reboot_required", reboot_required.to_string())
+}
+
+/// Server patch check failed message (SRV-010).
+///
+/// The check of the updates waiting on `server` could not be run for
+/// `reason`. Sent when a check starts failing, not on every run after that.
+#[must_use]
+pub fn server_patch_check_failed_message(server: &str, reason: &str) -> NotificationMessage {
+    NotificationMessage::new(
+        "Server Updates Check Failed",
+        format!("The updates waiting on {server} could not be checked: {reason}"),
+    )
+    .severity(Severity::Error)
+    .field("server", server.to_owned())
+    .field("event", NotificationEvent::ServerUpdatesPending.as_str().to_owned())
+    .field("reason", reason.to_owned())
+}
+
 /// Database backup completion message (`database-backup.ts`).
 #[must_use]
 pub fn database_backup_message(
@@ -558,6 +602,7 @@ mod tests {
             image_update_available: false,
             proxy_outdated: false,
             proxy_down: false,
+            server_updates_pending: false,
             notification_type: enums::NotificationType::Slack,
             created_at: String::new(),
             updated_at: String::new(),

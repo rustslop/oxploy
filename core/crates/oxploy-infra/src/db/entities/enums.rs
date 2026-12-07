@@ -426,6 +426,14 @@ pub enum JobKind {
     /// `oxploy_jobs::proxy_reconcile::ProxyReconcileJob` (PRX-020).
     #[sea_orm(string_value = "proxy_reconcile")]
     ProxyReconcile,
+    /// Packages updated on a server: `oxploy_jobs::server_patching::ServerUpdateJob`
+    /// (SRV-010).
+    #[sea_orm(string_value = "server_update")]
+    ServerUpdate,
+    /// A server rebooted: `oxploy_jobs::server_patching::ServerRebootJob`
+    /// (SRV-012).
+    #[sea_orm(string_value = "server_reboot")]
+    ServerReboot,
 }
 
 impl JobKind {
@@ -446,6 +454,8 @@ impl JobKind {
             Self::DatabaseImport => "database_import",
             Self::ProxyUpgrade => "proxy_upgrade",
             Self::ProxyReconcile => "proxy_reconcile",
+            Self::ServerUpdate => "server_update",
+            Self::ServerReboot => "server_reboot",
         }
     }
 }

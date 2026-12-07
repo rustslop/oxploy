@@ -9,7 +9,8 @@
 //! A change to `sshd` is committed only after a session opened after the
 //! change reached the server again, and the server reverts it by itself
 //! otherwise, so nobody locks Oxploy out by it. The key Oxploy reaches a
-//! server with is never removed from its authorized keys.
+//! server with is never removed from its authorized keys. The updates waiting
+//! are read by [`super::patching`], for every package manager (SRV-010).
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -30,7 +31,8 @@ use crate::ssh::{SshClient, SshPool, resolve_hop_chain};
 
 /// The head of every script: `SUDO` is nothing for root and `sudo -n` for
 /// any other user, as the scripts of upstream decide it.
-const SUDO_PREAMBLE: &str = r#"SUDO=""; if [ "$(id -u)" -ne 0 ]; then SUDO="sudo -n"; fi"#;
+pub(super) const SUDO_PREAMBLE: &str =
+    r#"SUDO=""; if [ "$(id -u)" -ne 0 ]; then SUDO="sudo -n"; fi"#;
 
 const FAIL2BAN_JAIL_PATH: &str = "/etc/fail2ban/jail.d/oxploy.local";
 const FAIL2BAN_DAEMON_PATH: &str = "/etc/fail2ban/fail2ban.d/oxploy.local";
@@ -75,7 +77,7 @@ async fn exec(ctx: &ServerContext, script: &str) -> Result<ProcessOutput, InfraE
 }
 
 /// The last line a command wrote to stderr, or its exit code.
-fn reason(output: &ProcessOutput) -> String {
+pub(super) fn reason(output: &ProcessOutput) -> String {
     output
         .stderr
         .lines()
@@ -97,7 +99,7 @@ async fn run(ctx: &ServerContext, script: &str) -> Result<String, SecurityError>
 }
 
 /// Split the output of a script on its `<<section` markers.
-fn split_sections(output: &str) -> HashMap<&str, Vec<&str>> {
+pub(super) fn split_sections(output: &str) -> HashMap<&str, Vec<&str>> {
     let mut sections: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut current: Option<&str> = None;
     for line in output.split('\n') {
@@ -119,7 +121,10 @@ fn split_sections(output: &str) -> HashMap<&str, Vec<&str>> {
 }
 
 /// The first line of a section of a script's output.
-fn first_line<'a>(sections: &HashMap<&str, Vec<&'a str>>, section: &str) -> Option<&'a str> {
+pub(super) fn first_line<'a>(
+    sections: &HashMap<&str, Vec<&'a str>>,
+    section: &str,
+) -> Option<&'a str> {
     sections.get(section)?.first().copied().map(str::trim)
 }
 
@@ -1344,71 +1349,6 @@ rm -f "$tmp"
 "#;
     run(ctx, &REMOVE.replace("__FINGERPRINT__", fingerprint)).await?;
     Ok(())
-}
-
-/// The updates a package manager of a server has waiting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PendingUpdates {
-    /// Whether the server has a package manager this reads: `apt`.
-    pub supported: bool,
-    /// Whether the server asks for a reboot to finish an update.
-    pub reboot_required: bool,
-    /// Whether the lists of packages could be read.
-    pub check_succeeded: bool,
-    /// When the lists of packages were last refreshed, as a Unix time in
-    /// seconds.
-    pub lists_updated_at: Option<i64>,
-    /// The packages with an update from the security repository.
-    pub pending_security_updates: Vec<String>,
-    /// The packages whose update needs the reboot.
-    pub reboot_required_by: Vec<String>,
-}
-
-const PENDING_UPDATES_SCRIPT: &str = r#"
-APT_OK=true
-APT_OUT=""
-if command -v apt-get >/dev/null 2>&1; then
-    APT_OUT=$(apt list --upgradable 2>/dev/null) || APT_OK=false
-fi
-echo "<<status"
-command -v apt-get >/dev/null 2>&1 && echo "supported=true" || echo "supported=false"
-[ -f /var/run/reboot-required ] && echo "rebootRequired=true" || echo "rebootRequired=false"
-echo "checkSucceeded=$APT_OK"
-echo "listsUpdatedAt=$(find /var/lib/apt/lists -maxdepth 1 -type f -name '*Packages*' -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1 | cut -d. -f1)"
-echo "<<pending"
-printf '%s\n' "$APT_OUT" | grep -- "-security" | cut -d/ -f1 || true
-echo "<<reboot"
-cat /var/run/reboot-required.pkgs 2>/dev/null | sort -u || true
-"#;
-
-/// Read the updates waiting on the server of `ctx`.
-///
-/// Only `apt` is read here, from its lists of packages as they stand: the
-/// lists are not refreshed. A server without `apt` says so in `supported`.
-#[instrument(skip_all)]
-#[allow(clippy::future_not_send)]
-pub async fn pending_updates(ctx: &ServerContext) -> Result<PendingUpdates, SecurityError> {
-    let output = run(ctx, PENDING_UPDATES_SCRIPT).await?;
-    let sections = split_sections(&output);
-    let flag = |key: &str| has_line(&sections, "status", key, "true");
-    let lines = |section: &str| {
-        sections.get(section).map_or_else(Vec::new, |lines| {
-            lines.iter().map(|line| line.trim().to_owned()).collect()
-        })
-    };
-    Ok(PendingUpdates {
-        supported: flag("supported"),
-        reboot_required: flag("rebootRequired"),
-        check_succeeded: flag("checkSucceeded"),
-        lists_updated_at: sections
-            .get("status")
-            .into_iter()
-            .flatten()
-            .find_map(|line| line.trim().strip_prefix("listsUpdatedAt="))
-            .and_then(|at| at.parse::<i64>().ok()),
-        pending_security_updates: lines("pending"),
-        reboot_required_by: lines("reboot"),
-    })
 }
 
 /// A session logged in on a server now.

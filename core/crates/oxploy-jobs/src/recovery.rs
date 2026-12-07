@@ -904,7 +904,12 @@ fn failure_notice(failed: &job::Model) -> Option<(NotificationEvent, Notificatio
         | JobKind::Build
         | JobKind::DatabaseImport
         | JobKind::ProxyUpgrade
-        | JobKind::ProxyReconcile => {
+        | JobKind::ProxyReconcile
+        // Neither runs again after its worker died (`runs_again`): a second
+        // reboot is never wanted, and an upgrade cut in half is left to an
+        // admin. Neither is told of here either: they are no backup.
+        | JobKind::ServerUpdate
+        | JobKind::ServerReboot => {
             return None;
         }
     };

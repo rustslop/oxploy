@@ -38,6 +38,10 @@ pub struct Model {
     /// it on.
     #[sea_orm(column_name = "proxyDown")]
     pub proxy_down: bool,
+    /// A server has package updates waiting (SRV-010). Off until a channel
+    /// turns it on.
+    #[sea_orm(column_name = "serverUpdatesPending")]
+    pub server_updates_pending: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

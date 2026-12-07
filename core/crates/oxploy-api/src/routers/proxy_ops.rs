@@ -206,7 +206,7 @@ pub struct UpgradeProxyRequest {
     pub confirm: bool,
 }
 
-async fn proxy_job_in_flight(
+pub(crate) async fn proxy_job_in_flight(
     db: &DatabaseConnection,
     kind: JobKind,
     server_id: Option<&str>,

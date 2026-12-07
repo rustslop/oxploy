@@ -174,3 +174,15 @@ app/Actions/Database/StartPostgresql.php, StartMysql.php, StartMariadb.php,
 StartMongodb.php, StartRedis.php and StartKeydb.php), Copyright Coolify
 Contributors, licensed under the Apache License, Version 2.0. No code was
 taken; the behaviour was read and rebuilt.
+
+The patching of a server (core/crates/oxploy-infra/src/server/patching.rs and
+core/crates/oxploy-jobs/src/server_patching.rs) follows the behaviour of
+Coolify (https://github.com/coollabsio/coolify, app/Actions/Server/
+CheckUpdates.php, UpdatePackage.php, ConfigureAutomaticSecurityUpdates.php
+and RebootServer.php, and app/Jobs/ServerPatchCheckJob.php), Copyright
+Coolify Contributors, licensed under the Apache License, Version 2.0: the
+commands that update packages without waiting for an answer, the file that
+lets `unattended-upgrades` install the security origins alone, the settings
+of `dnf-automatic`, and a reboot started a few seconds after it is asked
+for. The files written on the server are named after Oxploy, and the daily
+check tells the channels of a change alone.

@@ -39,7 +39,9 @@
 | SRV-025 | Start, stop, restart or pause everything on a server | K | 🟡 | Implemented in the commit of P11.S11 on 2026-12-07: `POST /servers/{id}/containers/actions` (`core/crates/oxploy-api/src/routers/server_host.rs`) takes `start_all`, `stop_all`, `restart_all`, `pause_all` or `unpause_all` and does it to every container of the server through `ServerContext` (`act_on_all_containers`, `core/crates/oxploy-infra/src/server/containers.rs`), answering each container with its state before and after, and `502` where Docker did it for none. `stop_all`, `restart_all` and `pause_all` need `confirm` to be the name of the server, or the answer is `422`; on a Swarm server a pause and an unpause answer `422`, the other three leave the containers of the Swarm services alone and say how many, and the local host answers `409` where the action would stop the container Oxploy itself runs in. Not yet verified: that is the final pass (D-21). | P11.S11 |
 | SRV-026 | Process list | K | 🟡 | Implemented in the commit of P11.S11 on 2026-12-07: `GET /servers/{id}/processes?limit=` (`processes`, `core/crates/oxploy-infra/src/server/host.rs`) reads `/proc` twice, a second apart, on the server of the context and answers the processes that used the most CPU first, each with its parent, user, state, name, command, share of a CPU, memory, threads and CPU time; 200 by default, 1000 at most. Not yet verified: that is the final pass (D-21). | P11.S11 |
 | SRV-027 | Host system logs in the panel | P | 🟡 | Implemented in the commit of P11.S11 on 2026-12-07: `GET /servers/{id}/logs/units` and `GET /servers/{id}/logs?unit=&lines=` read the journal of a server through `ServerContext` with `journalctl -o json`, the oldest line first, for the units of a fixed allow-list alone (`LOG_UNITS`, `core/crates/oxploy-infra/src/server/host.rs`: docker, containerd, ssh, sshd, fail2ban, ufw, unattended-upgrades, dnf-automatic, cloudflared, traefik, caddy, nginx, cloud-init, cloud-final), the first route with what systemd says of each. A unit off the allow-list, or none, is a `422` on `unit`, and no name from a request reaches the server. Not yet verified: that is the final pass (D-21). | P11.S11 |
-| SRV-028 | Persistent shared terminal sessions, history and a run-command API | K | ❌ | `ref/komodo/docsite/docs/terminals.md` | P11.S12 |
+| SRV-029 | Resize the terminal behind a terminal socket | O | ❌ | The admin's terminal sends `{"type":"resize"}` as text (`admin/src/lib/components/Terminal.svelte`) and every terminal socket writes it into the shell as typed input (`core/crates/oxploy-api/src/ws.rs`): the server half of the control message was dropped with `terminal-protocol` in P00.S07 as no row asked for it. Found in P11.S12. | P11.S14 |
+| SRV-030 | A command run through the API is held in check while it runs | O | ❌ | `POST /terminals/execute` (`core/crates/oxploy-api/src/routers/terminals.rs`) keeps the first 64 KiB of each stream in its answer, but the executor it goes through collects all that the command writes before that (`ProcessExecutor::exec`, `core/crates/oxploy-infra/src/process.rs`), on the server and in the container alike, and a command the API stops waiting for goes on running. Found in P11.S12. | P11.S15 |
+| SRV-028 | Persistent shared terminal sessions, history and a run-command API | K | 🟡 | Implemented in the commit of P11.S12 on 2026-12-07: `POST`, `GET` and `DELETE /terminals` and `GET /terminals/{id}` (`core/crates/oxploy-api/src/routers/terminals.rs`) start, list, read and delete named terminal sessions that the panel holds in memory (`core/crates/oxploy-api/src/terminal_sessions.rs`), each a shell on a remote server over its pooled SSH session, a shell started in a container, or the main process of a container, run by a task of the panel that goes on when the browser leaves, keeps the last 1 MiB of what it wrote and gives what comes next to every browser attached at `GET /ws/terminals/{id}`, which reads that past first; a name is unique on its target, at most 64 sessions are held, an ended one stays listed with what it wrote until `DELETE` with `confirm: true` removes it, and none survives a restart of the panel. `POST /terminals/execute` runs one command in a shell on a server or with `docker exec` in a container through `ServerContext`, waits 30 seconds by default and 300 at most, and answers the exit code and the first 64 KiB of stdout and stderr, after writing one `terminal.execute` row to the audit log with the command, the exit code and how long it took, an answer being withheld where that row cannot be written. Every route needs `execute` on the server, or on Docker for a container, and the terminal controls of the server (SRV-020), so a role without them answers `403`, and a shell or a command on the local host answers `501`. Not yet verified: that is the final pass (D-21). | P11.S12 |
 
 ### Cloud providers
 
@@ -73,7 +75,7 @@
 | DCK-014 | Cluster-wide file upload | D | 🟡 | Implemented in the commit of P11.S10 on 2026-12-07: `is_safe_upload_path` and `sanitize_upload_filename`, the cluster upload validation of `implementation`, are in `core/crates/oxploy-infra/src/upload.rs` and `PUT /docker/containers/{id}/upload` uses them: a destination holding `..`, a null byte or a backslash answers `400`, and with `filename` the body is one file stored under that name in a container of any server; `upload.rs` itself arrived with P05.S04. Not yet verified: that is the final pass (D-21). | P11.S10 |
 | DCK-015 | Prune images, volumes, containers, builder | DC | ✅ | `POST /settings/clean-*` | — |
 | DCK-016 | Stop or kill container by the UI | C | ✅ | `POST /docker/containers/{id}/kill` | — |
-| DCK-017 | Attach to a container's main process | K | ❌ | `ref/komodo/docsite/docs/terminals.md` | P11.S12 |
+| DCK-017 | Attach to a container's main process | K | 🟡 | Implemented in the commit of P11.S12 on 2026-12-07: `/ws/docker-container-terminal/{id}?mode=attach` joins the main process of the container through `attach_container_tty` (`core/crates/oxploy-infra/src/docker/client.rs`), reading what it writes from then on and passing what the browser sends to its stdin, with `mode=exec` the default that starts a shell as before, and a named session of SRV-028 starts the same way with `mode: attach`. Not yet verified: that is the final pass (D-21). | P11.S12 |
 | DCK-018 | Image history and Buildx prune | K | ❌ | `ref/komodo/client/core/rs/src/api/read/docker.rs`, `ref/komodo/client/core/rs/src/api/execute/server.rs` | P11.S13 |
 | DCK-019 | Swarm configs and secrets: create, rotate, remove | K | ❌ | `ref/komodo/docsite/docs/swarm.md` | P11.S13 |
 | DCK-020 | Swarm stacks, services and tasks: list, inspect, remove; node update | K | ❌ | `ref/komodo/client/core/rs/src/api/read/swarm.rs`, `ref/komodo/client/core/rs/src/api/execute/swarm.rs`. Compare `implementation` branch in P00.S07 | P11.S13 |
@@ -196,6 +198,7 @@
 - **Acceptance:** A session survives a reconnect with its scrollback. Two clients see the same output. A role without terminal access gets `403`. Each API run is in the audit log.
 - **Verify:** `just e2e terminal_sessions`
 - **Size:** M
+- **Implemented:** 2026-12-07. Verification is deferred to the final pass (D-21). The `terminal_sessions` scenario the Verify line names is not written yet and nothing has run: no session was started, no socket joined one and no command went through the API. Check first that `POST /terminals` answers `201` for a remote test node and for a container on it, that two sockets at `GET /ws/terminals/{id}` both read what either types, that a socket opened after the first one closed reads the scrollback first, that a user whose role lacks `execute` on the server answers `403` on each route of the step, and that each `POST /terminals/execute` leaves one `terminal.execute` row in `GET /audit-logs`.
 
 ### P11.S13 — Swarm resources
 - **Features:** DCK-018, DCK-019, DCK-020
@@ -204,3 +207,19 @@
 - **Acceptance:** Rotating a secret updates a test service with no manual steps, and the old version is gone. Draining a node moves its tasks.
 - **Verify:** `just e2e swarm_resources`
 - **Size:** M
+
+### P11.S14 — Resize behind the terminal sockets
+- **Features:** SRV-029
+- **Depends on:** P11.S12
+- **Do:** Read the `resize` control message of the admin's terminal on every terminal socket, and resize the PTY or the exec behind it. A named session has one size: the last one a browser attached to it asked for. Until then the message is typed into the shell.
+- **Acceptance:** Resizing the browser window resizes the shell, and nothing is typed into it.
+- **Verify:** `just e2e terminal_resize`
+- **Size:** S
+
+### P11.S15 — A command run through the API, held in check
+- **Features:** SRV-030
+- **Depends on:** P11.S12
+- **Do:** Stream what a command run through the API writes and keep the first 64 KiB of each stream as it comes, on a server and in a container, and stop the command where the API stops waiting for it: close the channel of the session on the server, and end the exec in the container.
+- **Acceptance:** A command that writes more than the answer holds leaves the memory of the panel as it was, and one the API stops waiting for has ended on the server.
+- **Verify:** `just e2e terminal_execute_bounds`
+- **Size:** S

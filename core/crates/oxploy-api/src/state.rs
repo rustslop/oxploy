@@ -58,6 +58,8 @@ pub struct AppState {
     pub config: Arc<AppConfig>,
     /// Pub/sub bus for real-time deployment events.
     pub event_bus: Arc<DeploymentEventBus>,
+    /// The named terminal sessions the panel holds (SRV-028).
+    pub terminals: Arc<crate::terminal_sessions::TerminalSessions>,
     /// Optional cron scheduler handle for live schedule management.
     pub scheduler: Option<Arc<oxploy_jobs::scheduler::JobScheduler>>,
     /// AES-256-GCM encryption key for secrets at rest (parsed from `OXPLOY_DATA_KEY` hex).
@@ -122,6 +124,7 @@ impl AppState {
             db,
             config: Arc::new(config),
             event_bus: Arc::new(DeploymentEventBus::new()),
+            terminals: Arc::new(crate::terminal_sessions::TerminalSessions::default()),
             scheduler: None,
             encryption_key,
             local_docker: None,

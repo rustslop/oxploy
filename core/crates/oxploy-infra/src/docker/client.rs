@@ -926,6 +926,35 @@ impl DockerClient {
         self.docker.resize_exec(exec_id, options).await.map_err(InfraError::Docker)
     }
 
+    /// Attach to the main process of `container_id`, as `docker attach` does:
+    /// what the process writes from now on comes back, and what is written to
+    /// the input goes to its stdin (DCK-017).
+    ///
+    /// What the process wrote before is not sent again, and nothing is run in
+    /// the container. The handles are those of [`Self::start_exec_tty`], and
+    /// they last as long as this client does.
+    #[instrument(skip(self))]
+    pub async fn attach_container_tty(
+        &self,
+        container_id: &str,
+    ) -> Result<StartExecResults, InfraError> {
+        use bollard::query_parameters::AttachContainerOptionsBuilder;
+
+        let options = AttachContainerOptionsBuilder::default()
+            .stdin(true)
+            .stdout(true)
+            .stderr(true)
+            .stream(true)
+            .logs(false)
+            .build();
+        let bollard::container::AttachContainerResults { output, input } = self
+            .docker
+            .attach_container(container_id, Some(options))
+            .await
+            .map_err(InfraError::Docker)?;
+        Ok(StartExecResults::Attached { output, input })
+    }
+
     /// Upload a tar archive into a container at the specified path.
     ///
     /// The archive is extracted inside the container. The `dest_path` is the

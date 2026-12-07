@@ -6,7 +6,10 @@
 //! - `/ws/terminal` — interactive SSH terminal via russh PTY (bidirectional)
 //! - `/ws/docker-container-logs` — container log streaming via bollard (server -> client)
 //! - `/ws/compose-service-logs` — log stream of one service of a compose stack (server -> client)
-//! - `/ws/docker-container-terminal` — interactive container exec via bollard (bidirectional)
+//! - `/ws/docker-container-terminal` — interactive container exec via bollard (bidirectional),
+//!   or with `?mode=attach` the main process of the container (DCK-017)
+//! - `/ws/terminals/{id}` — a browser attached to a named terminal session: what the session
+//!   keeps of its past, then what comes, to every browser attached to it (SRV-028)
 //! - `/ws/listen-deployment` — deployment log file streaming (server -> client)
 //! - `/ws/listen-docker-stats-monitoring` — container stats via bollard (server -> client)
 //! - `/ws/drawer-logs` — arbitrary log file streaming (server -> client)
@@ -15,9 +18,10 @@
 //! Keep-alive: ping every 45 seconds.
 //!
 //! The two terminals, `/ws/terminal` and `/ws/docker-container-terminal`,
-//! open only where the server lets them: its terminal must be on and the
-//! address of the connection on its allow-list (SRV-020). Each session goes
-//! to the audit log when it opens, when it closes, and when it is refused.
+//! and the sockets of named sessions open only where the server lets them:
+//! its terminal must be on and the address of the connection on its
+//! allow-list (SRV-020). Each connection goes to the audit log when it
+//! opens, when it closes, and when it is refused.
 
 #![allow(
     clippy::match_wildcard_for_single_variants,
@@ -146,7 +150,7 @@ struct TerminalConnection {
 /// Only this address is read. `X-Forwarded-For` says what the client wants
 /// it to, so it is no ground to let a connection in by.
 #[derive(Clone, Copy, Debug)]
-pub struct PeerAddress(Option<std::net::IpAddr>);
+pub struct PeerAddress(pub(crate) Option<std::net::IpAddr>);
 
 impl<S: Send + Sync> FromRequestParts<S> for PeerAddress {
     type Rejection = Infallible;
@@ -166,13 +170,7 @@ impl<S: Send + Sync> FromRequestParts<S> for PeerAddress {
 ///
 /// A refused upgrade goes to the audit log and answers `403`.
 async fn check_before_upgrade(state: &AppState, session: &Session) -> Result<(), ApiError> {
-    match terminal::check(&state.db, session.named_server(), session.address()).await {
-        Ok(()) => Ok(()),
-        Err(refusal) => {
-            terminal::audit(&state.db, session, Event::Refused(&refusal)).await;
-            Err(ApiError::Forbidden(refusal.message()))
-        }
-    }
+    terminal::check_and_audit(&state.db, session).await
 }
 
 /// Read the controls of the server of a terminal after its upgrade, for a
@@ -192,7 +190,10 @@ async fn check_after_upgrade(
     match terminal::check(&state.db, ctx.server_id(), session.address()).await {
         Ok(()) => Ok(ctx),
         Err(refusal) => {
-            terminal::audit(&state.db, session, Event::Refused(&refusal)).await;
+            terminal::note(
+                terminal::audit(&state.db, session, Event::Refused(&refusal)).await,
+                "terminal.denied",
+            );
             close_with(socket, CLOSE_TERMINAL_REFUSED, &refusal.message()).await;
             ctx.close().await;
             Err(refusal.message())
@@ -202,7 +203,7 @@ async fn check_after_upgrade(
 
 /// Write to the audit log that a terminal opened, and say when.
 async fn audit_connected(db: &sea_orm::DatabaseConnection, session: &Session) -> Instant {
-    terminal::audit(db, session, Event::Connected).await;
+    terminal::note(terminal::audit(db, session, Event::Connected).await, "terminal.connect");
     Instant::now()
 }
 
@@ -213,12 +214,15 @@ async fn audit_disconnected(
     since: Instant,
     reason: &str,
 ) {
-    terminal::audit(
-        db,
-        session,
-        Event::Disconnected { seconds: since.elapsed().as_secs(), reason },
-    )
-    .await;
+    terminal::note(
+        terminal::audit(
+            db,
+            session,
+            Event::Disconnected { seconds: since.elapsed().as_secs(), reason },
+        )
+        .await,
+        "terminal.disconnect",
+    );
 }
 
 /// Why a terminal session ended.
@@ -231,6 +235,9 @@ const SHELL_GONE: &str = "the shell is gone";
 const SHELL_EXITED: &str = "the shell exited";
 /// Why a terminal session ended: the credential stopped validating.
 const SIGN_IN_ENDED: &str = "the sign-in ended or was revoked";
+/// Why a connection to a named session ended: the process of the session
+/// ended while the browser was attached to it.
+const SESSION_PROCESS_ENDED: &str = "the process of the terminal ended";
 
 #[cfg(test)]
 mod ws_reauth_tests {
@@ -332,6 +339,21 @@ pub struct ContainerTerminalQuery {
     pub cols: Option<u16>,
     /// Initial terminal height in rows.
     pub rows: Option<u16>,
+    /// `exec`, the default, starts a shell in the container; `attach` joins
+    /// the main process of the container (DCK-017).
+    #[serde(default)]
+    pub mode: Option<ContainerTerminalMode>,
+}
+
+/// How `/ws/docker-container-terminal/{id}` reaches the container.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerTerminalMode {
+    /// A shell started in the container, as `docker exec` does.
+    #[default]
+    Exec,
+    /// The main process of the container, as `docker attach` does (DCK-017).
+    Attach,
 }
 
 /// Query parameters for `/ws/listen-docker-stats-monitoring/{id}`.
@@ -465,7 +487,7 @@ async fn lookup_container_server_id(
 ///    checks the local daemon and then registered remote servers, closing any
 ///    probe tunnel that does not own the container and keeping the single
 ///    matching tunnel for the life of the WebSocket connection.
-async fn resolve_container_server(
+pub(crate) async fn resolve_container_server(
     db: &sea_orm::DatabaseConnection,
     container_id: &str,
     explicit_server_id: Option<&str>,
@@ -1107,47 +1129,70 @@ async fn handle_container_terminal(
 
     {
         let docker = ctx.docker();
-        // Create the exec instance in the container
-        let exec_id = match docker
-            .create_exec(
-                &container_id,
-                &["/bin/sh", "-c", "TERM=xterm-256color; export TERM; exec /bin/sh"],
-            )
-            .await
-        {
-            Ok(id) => id,
-            Err(e) => {
-                let _ = socket
-                    .send(Message::Text(
-                        serde_json::json!({ "error": format!("exec create failed: {e}") })
-                            .to_string()
-                            .into(),
-                    ))
-                    .await;
-                ctx.close().await;
-                return;
+        // `exec`, the default, starts a shell in the container. `attach`
+        // joins the main process of the container instead, and runs nothing
+        // (DCK-017).
+        let exec_result = match query.mode.unwrap_or_default() {
+            ContainerTerminalMode::Attach => {
+                match docker.attach_container_tty(&container_id).await {
+                    Ok(attached) => attached,
+                    Err(e) => {
+                        let _ = socket
+                            .send(Message::Text(
+                                serde_json::json!({ "error": format!("attach failed: {e}") })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await;
+                        ctx.close().await;
+                        return;
+                    }
+                }
             }
-        };
+            ContainerTerminalMode::Exec => {
+                // Create the exec instance in the container
+                let exec_id = match docker
+                    .create_exec(
+                        &container_id,
+                        &["/bin/sh", "-c", "TERM=xterm-256color; export TERM; exec /bin/sh"],
+                    )
+                    .await
+                {
+                    Ok(id) => id,
+                    Err(e) => {
+                        let _ = socket
+                            .send(Message::Text(
+                                serde_json::json!({ "error": format!("exec create failed: {e}") })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await;
+                        ctx.close().await;
+                        return;
+                    }
+                };
 
-        if query.cols.is_some() || query.rows.is_some() {
-            let _ = docker
-                .resize_exec(&exec_id, query.cols.unwrap_or(80), query.rows.unwrap_or(24))
-                .await;
-        }
+                if query.cols.is_some() || query.rows.is_some() {
+                    let _ = docker
+                        .resize_exec(&exec_id, query.cols.unwrap_or(80), query.rows.unwrap_or(24))
+                        .await;
+                }
 
-        // Start the exec with TTY enabled. Returns Attached { output, input }.
-        let exec_result = match docker.start_exec_tty(&exec_id).await {
-            Ok(result) => result,
-            Err(e) => {
-                let _ = socket
-                    .send(Message::Text(
-                        serde_json::json!({ "error": format!("exec start failed: {e}") })
-                            .to_string()
-                            .into(),
-                    ))
-                    .await;
-                ctx.close().await;
-                return;
+                // Start the exec with TTY enabled. Returns Attached { output, input }.
+                match docker.start_exec_tty(&exec_id).await {
+                    Ok(result) => result,
+                    Err(e) => {
+                        let _ = socket
+                            .send(Message::Text(
+                                serde_json::json!({ "error": format!("exec start failed: {e}") })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await;
+                        ctx.close().await;
+                        return;
+                    }
+                }
             }
         };
 
@@ -1163,6 +1208,171 @@ async fn handle_container_terminal(
     }
 
     ctx.close().await;
+}
+
+// ---------------------------------------------------------------------------
+// 3b. /ws/terminals/{id} — a browser attached to a named terminal session
+// ---------------------------------------------------------------------------
+
+/// Close code sent when the process of the session a browser is attached to
+/// has ended.
+const CLOSE_SESSION_ENDED: u16 = 4004;
+
+/// The past of a session is sent to a browser in pieces of this many bytes.
+const REPLAY_PIECE: usize = 64 * 1024;
+
+/// Clears the screen and puts the cursor home: sent before the past of a
+/// session is sent again to a browser that fell behind.
+const CLEAR_SCREEN: &[u8] = b"\x1b[2J\x1b[H";
+
+/// Send `lead`, then what a session keeps of its past, in pieces. Says
+/// whether the socket took all of it.
+async fn replay(socket: &mut WebSocket, lead: &[u8], scrollback: &[u8]) -> bool {
+    if !lead.is_empty() && socket.send(Message::Binary(lead.to_vec().into())).await.is_err() {
+        return false;
+    }
+    for piece in scrollback.chunks(REPLAY_PIECE) {
+        if socket.send(Message::Binary(piece.to_vec().into())).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Upgrade HTTP to WebSocket for a browser to join a named terminal session
+/// (SRV-028).
+///
+/// The browser first reads what the session keeps of what its process wrote,
+/// then what it writes from now on, as every browser attached to it does.
+/// What the browser sends goes to the process. The session goes on when the
+/// browser leaves. The user needs the terminal permission of the target of
+/// the session, and the server must let the terminal open, as for any
+/// terminal: a refusal before the upgrade answers `403` (SRV-020).
+#[instrument(skip(ws, state, auth, headers))]
+pub async fn terminal_session_ws(
+    auth: AuthUser,
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    PeerAddress(address): PeerAddress,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let session = state
+        .terminals
+        .get(&id)
+        .ok_or_else(|| ApiError::NotFound(format!("terminal session {id} is gone")))?;
+    session.target().require_terminal(&auth)?;
+    let audit = Session::new(
+        &auth,
+        session.server_id().map(str::to_owned),
+        session.target().container_id().map(str::to_owned),
+        address,
+    )
+    .named(Some(session.name().to_owned()));
+    check_before_upgrade(&state, &audit).await?;
+    let reauth = WsCredential::from_headers(&headers);
+    let connection = TerminalConnection { reauth, session: audit };
+    Ok(ws.on_upgrade(move |socket| relay_session(socket, state, session, connection)))
+}
+
+/// A browser attached to a named session: its past, then what comes, to the
+/// browser; what the browser sends, to the process of the session. Ends when
+/// the browser leaves, its credential stops validating, or the process of
+/// the session ends.
+async fn relay_session(
+    mut socket: WebSocket,
+    state: AppState,
+    session: Arc<crate::terminal_sessions::TerminalSession>,
+    connection: TerminalConnection,
+) {
+    use crate::terminal_sessions::{Live, State};
+    use tokio::sync::broadcast::error::RecvError;
+
+    let (_attachment, caught_up) = session.attach();
+    let mut caught_up = caught_up;
+    let opened = audit_connected(&state.db, &connection.session).await;
+
+    let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
+    let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
+    let mut resync = false;
+
+    let reason = 'attached: {
+        if !replay(&mut socket, &[], &caught_up.scrollback).await {
+            break 'attached CONNECTION_LOST;
+        }
+        if caught_up.state != State::Running {
+            close_with(&mut socket, CLOSE_SESSION_ENDED, SESSION_PROCESS_ENDED).await;
+            break 'attached SESSION_PROCESS_ENDED;
+        }
+        loop {
+            tokio::select! {
+                // Cancellation safety: broadcast::Receiver::recv is cancel-safe.
+                live = caught_up.live.recv() => match live {
+                    Ok(Live::Output { seq, data }) => {
+                        // What was written before the browser read the past is in it already.
+                        if seq > caught_up.seq
+                            && socket.send(Message::Binary(data.to_vec().into())).await.is_err()
+                        {
+                            break 'attached CONNECTION_LOST;
+                        }
+                    }
+                    Ok(Live::Exited) => {
+                        close_with(&mut socket, CLOSE_SESSION_ENDED, SESSION_PROCESS_ENDED).await;
+                        break 'attached SESSION_PROCESS_ENDED;
+                    }
+                    // The browser fell behind: it is brought up to date from what the session keeps.
+                    Err(RecvError::Lagged(_)) => resync = true,
+                    Err(RecvError::Closed) => break 'attached SHELL_GONE,
+                },
+                // Cancellation safety: WebSocket::recv is cancel-safe.
+                msg = socket.recv() => match msg {
+                    Some(Ok(Message::Binary(data))) => {
+                        if session.write(data.to_vec()).await.is_err() {
+                            break 'attached SHELL_GONE;
+                        }
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        if session.write(text.as_bytes().to_vec()).await.is_err() {
+                            break 'attached SHELL_GONE;
+                        }
+                    }
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break 'attached CLOSED_BY_CLIENT,
+                    Some(Ok(Message::Ping(data))) => {
+                        let _ = socket.send(Message::Pong(data)).await;
+                    }
+                    _ => {}
+                },
+                // Cancellation safety: Interval::tick is cancel-safe.
+                _ = ping_interval.tick() => {
+                    if socket.send(Message::Ping(vec![].into())).await.is_err() {
+                        break 'attached CONNECTION_LOST;
+                    }
+                }
+                // Cancellation safety: Interval::tick is cancel-safe.
+                _ = reauth_interval.tick() => {
+                    if let Some(cred) = connection.reauth.as_ref()
+                        && !ws_credential_still_valid(&state, cred).await
+                    {
+                        close_auth_expired(&mut socket).await;
+                        break 'attached SIGN_IN_ENDED;
+                    }
+                }
+            }
+            if resync {
+                resync = false;
+                caught_up = session.catch_up();
+                if !replay(&mut socket, CLEAR_SCREEN, &caught_up.scrollback).await {
+                    break 'attached CONNECTION_LOST;
+                }
+                if caught_up.state != State::Running {
+                    close_with(&mut socket, CLOSE_SESSION_ENDED, SESSION_PROCESS_ENDED).await;
+                    break 'attached SESSION_PROCESS_ENDED;
+                }
+            }
+        }
+    };
+
+    audit_disconnected(&state.db, &connection.session, opened, reason).await;
 }
 
 // ---------------------------------------------------------------------------

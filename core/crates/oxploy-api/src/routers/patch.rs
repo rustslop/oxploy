@@ -426,8 +426,8 @@ fn cloned_git_url(custom_git_url: Option<&str>, repository: Option<&str>) -> Opt
         .map(str::to_owned)
 }
 
-/// The address a repository of GitLab, Gitea or Bitbucket is cloned from
-/// (GIT-071): as it is written where it is a URL of its own
+/// The address a repository of GitHub, GitLab, Gitea or Bitbucket is cloned
+/// from (GIT-071, GIT-072): as it is written where it is a URL of its own
 /// (`oxploy_jobs::deploy::is_own_url`), and else `{base}/{owner}/{repository}.git`,
 /// as the deploy of an application answers it (`build_git_url`) and as the
 /// worker builds the address of a compose (`build_compose_git_url`).
@@ -639,7 +639,9 @@ async fn resolve_bitbucket_auth_and_url(
 ///
 /// The repository on the pages of the GitHub whose API the `github_url` of the
 /// account `github_id` names, and github.com when no account is named or its
-/// account is on GitHub's own.
+/// account is on GitHub's own. A repository that is a URL of its own is
+/// answered as it is written, as the deploy of an application answers it
+/// ([`repository_url`], GIT-072).
 async fn resolve_github_auth_and_url(
     db: &sea_orm::DatabaseConnection,
     github_id: Option<&str>,
@@ -659,7 +661,7 @@ async fn resolve_github_auth_and_url(
         username: Some(owner.to_owned()),
         password: None,
     };
-    Ok((format!("{base}/{owner}/{repo}.git"), auth))
+    Ok((repository_url(base, owner, repo), auth))
 }
 
 /// The credentials a GitHub compose or application is cloned with, and a
@@ -726,8 +728,9 @@ async fn github_app_credentials(
 /// reads them (`oxploy_jobs::deploy::source_columns`) and `repo_url` of its
 /// answer (`super::github::application_repo_url`), so that the two clones are
 /// handed the same owner and the same repository. A repository that is a URL
-/// of its own is cloned from as it is written, for a source of GitLab, Gitea
-/// or Bitbucket too, as its deploy is (`repository_url`, GIT-071).
+/// of its own is cloned from as it is written, for a `github` source as for
+/// one of GitLab, Gitea or Bitbucket, as its deploy is (`repository_url`,
+/// GIT-071, GIT-072).
 pub(crate) async fn resolve_app_clone_spec(
     db: &sea_orm::DatabaseConnection,
     key: Option<&Vec<u8>>,
@@ -862,8 +865,8 @@ pub(crate) async fn resolve_app_clone_spec(
 /// its answer (`super::github::compose_repo_url`), so that the clone made
 /// before a deploy is queued and the clone of its worker are handed the same
 /// owner and the same repository. A repository that is a URL of its own is
-/// cloned from as it is written, for a compose of GitLab, Gitea or Bitbucket
-/// too, as its deploy is (`repository_url`, GIT-071).
+/// cloned from as it is written, for a `github` compose as for one of GitLab,
+/// Gitea or Bitbucket, as its deploy is (`repository_url`, GIT-071, GIT-072).
 pub(crate) async fn resolve_compose_clone_spec(
     db: &sea_orm::DatabaseConnection,
     key: Option<&Vec<u8>>,

@@ -1506,6 +1506,8 @@ pub async fn create_server(
         sysbox_installed: Set(false),
         proxy_type: Set(oxploy_domain::constants::DEFAULT_PROXY_TYPE.to_owned()),
         wildcard_domain: Set(None),
+        cloudflare_tunnel_token: Set(None),
+        cloudflare_tunnel_ssh_hostname: Set(None),
     };
 
     model.insert(db).await

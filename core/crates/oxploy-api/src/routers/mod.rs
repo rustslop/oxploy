@@ -17,6 +17,7 @@ pub mod build;
 pub mod builder;
 pub mod certificate;
 pub mod ci_token;
+pub mod cloudflare_tunnel;
 pub mod cluster;
 pub mod compose;
 pub mod compose_databases;
@@ -382,6 +383,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/servers/{id}/wildcard-domain",
             get(server::get_server_wildcard_domain).put(server::update_server_wildcard_domain),
         )
+        // The Cloudflare Tunnel of a server (DNS-008, P09.S09): `cloudflared`
+        // as a container Oxploy manages, from an encrypted token.
+        .route("/servers/{id}/cloudflare-tunnel", get(cloudflare_tunnel::status))
+        .route("/servers/{id}/cloudflare-tunnel/enable", post(cloudflare_tunnel::enable))
+        .route("/servers/{id}/cloudflare-tunnel/disable", post(cloudflare_tunnel::disable))
+        .route("/servers/{id}/cloudflare-tunnel/update", post(cloudflare_tunnel::update))
         .route("/servers/{id}/proxy/version", get(proxy_ops::get_server_proxy_version))
         .route("/servers/{id}/proxy/upgrade", post(proxy_ops::upgrade_server_proxy))
         .route("/servers/{id}/proxy/overview", get(proxy_ops::get_server_proxy_overview))

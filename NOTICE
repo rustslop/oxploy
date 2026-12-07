@@ -119,3 +119,15 @@ apps/dokploy/pages/api/deploy/[refreshToken].ts: the `push_data.tag` and
 `repository.repo_name` of a Docker Hub webhook, and the `ref`, `after` and
 `commits` of a push with `x-softserve-event`), Copyright Dokploy Technology,
 Inc., licensed under the Apache License, Version 2.0.
+
+The Cloudflare Tunnel connector of a server
+(core/crates/oxploy-infra/src/server/cloudflared.rs and the route through
+`cloudflared access` of core/crates/oxploy-infra/src/ssh) takes its settings
+from Coolify (https://github.com/coollabsio/coolify,
+app/Actions/Server/ConfigureCloudflared.php and
+app/Actions/Server/UpdateCloudflared.php: `cloudflared` on the host network
+from `TUNNEL_TOKEN`, answering `cloudflared tunnel ready` on
+`127.0.0.1:60123`, and SSH to a server behind its tunnel through
+`cloudflared access ssh --hostname`, as app/Helpers/SshMultiplexingHelper.php
+runs it), Copyright Coolify Contributors, licensed under the Apache License,
+Version 2.0. No code was taken; the behaviour was read and rebuilt.

@@ -1550,6 +1550,8 @@ mod tests {
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
             wildcard_domain: None,
+            cloudflare_tunnel_token: None,
+            cloudflare_tunnel_ssh_hostname: None,
         }
     }
 

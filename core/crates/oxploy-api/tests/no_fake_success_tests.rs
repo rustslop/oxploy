@@ -404,6 +404,8 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
         sysbox_installed: Set(false),
         proxy_type: Set("traefik".to_string()),
         wildcard_domain: Set(None),
+        cloudflare_tunnel_token: Set(None),
+        cloudflare_tunnel_ssh_hostname: Set(None),
     };
     srv.insert(&state.db).await.unwrap();
 }

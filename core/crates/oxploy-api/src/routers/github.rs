@@ -527,19 +527,50 @@ fn manual_push_of(payload: &serde_json::Value) -> Option<(&str, &str, &str)> {
 /// The GitHub account whose App installation speaks for a repository of an
 /// application, with the client of that installation.
 ///
-/// It is the account the application names by `github_id`, else the first
-/// whose client can be built. `key` is the data key the private key of an
-/// account is stored under.
+/// It is the account the application names by `github_id`; where that one is
+/// gone or its client cannot be built, the first account whose client can be
+/// built among those on the host of the application alone (GIT-073): the pages
+/// of the GitHub of the account it names, and GitHub's own where it names none
+/// or the account is gone ([`application_pages`]), read as the pages of an
+/// account are read against the host a pull request came from
+/// ([`on_came_from`]). So the repository of an application is asked of GitHub
+/// through an account of its own instance alone, and never of another instance
+/// under the same names. `key` is the data key the private key of an account
+/// is stored under.
+///
+/// The error says that no account is configured on that host where none is, and
+/// else why the last account taken could not be used.
 pub(crate) async fn repository_account(
     key: Option<&Vec<u8>>,
     db: &sea_orm::DatabaseConnection,
     app: Option<&ApplicationModel>,
 ) -> Result<(String, oxploy_providers::GitHubClient), String> {
-    repository_account_among(key, db, app, |_| true, "no GitHub App is configured").await
+    let accounts = github_accounts(db).await?;
+    let pages = application_pages(app, &accounts);
+    let none = if accounts.is_empty() {
+        "no GitHub App is configured".to_owned()
+    } else {
+        format!("no GitHub App is configured on {pages}")
+    };
+    account_among(key, &accounts, app, |account| on_came_from(account, Some(pages)), &none)
 }
 
-/// [`repository_account`] among the accounts `among` takes alone: the account
-/// the application names where it is one of them, else the first of them whose
+/// The host of an application that goes by a GitHub account: the pages of the
+/// GitHub of the account it names among `accounts`
+/// ([`oxploy_jobs::deploy::github_pages_of`]), and GitHub's own where it names
+/// none or its account is gone, as a pull request on github.com then finds the
+/// application ([`SourceHosts::pages_of`], GIT-065).
+fn application_pages<'a>(app: Option<&ApplicationModel>, accounts: &'a [github::Model]) -> &'a str {
+    app.and_then(|app| {
+        accounts.iter().find(|account| Some(account.github_id.as_str()) == app.github_id.as_deref())
+    })
+    .map_or(GITHUB_PAGES, |account| {
+        oxploy_jobs::deploy::github_pages_of(&account.github_url).unwrap_or(GITHUB_PAGES)
+    })
+}
+
+/// [`repository_account`] among the accounts `among` takes: the account the
+/// application names, else the first of the others that `among` takes whose
 /// client can be built. The error says `none` where it takes none, and else why
 /// the last it took could not be used.
 async fn repository_account_among(
@@ -549,18 +580,34 @@ async fn repository_account_among(
     among: impl Fn(&github::Model) -> bool,
     none: &str,
 ) -> Result<(String, oxploy_providers::GitHubClient), String> {
+    let accounts = github_accounts(db).await?;
+    account_among(key, &accounts, app, among, none)
+}
+
+/// Every GitHub account that is configured.
+async fn github_accounts(db: &sea_orm::DatabaseConnection) -> Result<Vec<github::Model>, String> {
     use sea_orm::EntityTrait;
-    let accounts = github::Entity::find()
+    github::Entity::find()
         .all(db)
         .await
-        .map_err(|e| format!("failed to load the GitHub accounts: {e}"))?;
+        .map_err(|e| format!("failed to load the GitHub accounts: {e}"))
+}
+
+/// [`repository_account_among`] among `accounts`, which need no reading.
+fn account_among(
+    key: Option<&Vec<u8>>,
+    accounts: &[github::Model],
+    app: Option<&ApplicationModel>,
+    among: impl Fn(&github::Model) -> bool,
+    none: &str,
+) -> Result<(String, oxploy_providers::GitHubClient), String> {
     let own = |account: &github::Model| {
         app.is_some_and(|app| Some(account.github_id.as_str()) == app.github_id.as_deref())
     };
     let mut ordered: Vec<&github::Model> = accounts.iter().filter(|a| own(a)).collect();
     ordered.extend(accounts.iter().filter(|a| !own(a)));
     let mut last = none.to_owned();
-    for account in ordered.into_iter().filter(|account| among(account)) {
+    for account in ordered.into_iter().filter(|account| own(account) || among(account)) {
         match installation_client(key, account) {
             Ok(client) => return Ok((account.github_id.clone(), client)),
             Err(e) => last = detail_of(&e),
@@ -850,10 +897,14 @@ fn on_github_itself(account: &github::Model) -> bool {
         == oxploy_providers::github_app::GITHUB_API_BASE
 }
 
-/// Whether the App of an account is on the host a pull request came from
-/// (GIT-070): the pages of its GitHub stand on it, as the pages of the account
-/// an application names have to for a pull request of that host to queue its
-/// preview ([`super::git_provider::application_of_pull_request`], GIT-065).
+/// Whether the App of an account is on the host `came_from` names, as the
+/// pages of a GitHub (GIT-070): those of the host a pull request came from, as
+/// the pages of the account an application names have to for a pull request of
+/// that host to queue its preview
+/// ([`super::git_provider::application_of_pull_request`], GIT-065), or those
+/// of the GitHub of an application whose account is gone or cannot be used,
+/// which is asked of GitHub through an account of that host alone
+/// ([`repository_account`], GIT-073).
 ///
 /// The pages are GitHub's own where `github_url` names GitHub itself or
 /// nothing, and else those of the GitHub it names (GIT-029). An account whose

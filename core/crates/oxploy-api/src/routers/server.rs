@@ -1609,6 +1609,7 @@ mod tests {
             agent_interval_secs: 10,
             agent_last_push_at: None,
             agent_version: None,
+            log_drain: None,
         }
     }
 

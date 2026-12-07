@@ -1345,6 +1345,61 @@ pub fn add_domains_to_compose(
     Ok(())
 }
 
+/// Give every service of `spec` that opted into the log drain of its server
+/// the logging block that sends what its container writes there (OBS-014,
+/// P12.S04), and count them.
+///
+/// A service opts in with the label `com.oxploy.log-drain` set to `true`, on
+/// the service or under `deploy` as a stack writes it, in the list form or
+/// the map form. A service with a `logging` block of its own is left alone:
+/// the file wins.
+pub fn add_log_drain_to_compose(spec: &mut ComposeSpecification) -> usize {
+    let Some(services) = spec.services.as_mut() else {
+        return 0;
+    };
+    let logging = oxploy_infra::server::log_drain::resource_logging();
+    let Ok(logging) = serde_yaml::to_value(logging) else {
+        return 0;
+    };
+    let mut opted = 0;
+    for service in services.values_mut() {
+        if service.logging.is_some()
+            || !(opts_in(service.labels.as_ref()) || opts_in(service.deploy.as_ref()))
+        {
+            continue;
+        }
+        service.logging = Some(logging.clone());
+        opted += 1;
+    }
+    opted
+}
+
+/// Whether a `labels` value, or a `deploy` value holding one, carries the
+/// label of the log drain set to `true`.
+fn opts_in(value: Option<&serde_yaml::Value>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    if let Some(deploy) = value.get("labels") {
+        return opts_in(Some(deploy));
+    }
+    match value {
+        serde_yaml::Value::Sequence(labels) => labels.iter().any(|label| {
+            label.as_str().is_some_and(|label| {
+                label.trim().eq_ignore_ascii_case(&format!(
+                    "{}=true",
+                    oxploy_infra::server::log_drain::RESOURCE_LABEL
+                ))
+            })
+        }),
+        serde_yaml::Value::Mapping(labels) => labels
+            .get(oxploy_infra::server::log_drain::RESOURCE_LABEL)
+            .and_then(serde_yaml::Value::as_str)
+            .is_some_and(|value| value.eq_ignore_ascii_case("true")),
+        _ => false,
+    }
+}
+
 /// Remove domain labels from a raw `deploy:` yaml value (stack form).
 fn remove_domain_labels_yaml(
     deploy: &mut serde_yaml::Value,

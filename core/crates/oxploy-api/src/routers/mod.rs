@@ -46,6 +46,7 @@ pub mod github_manifest;
 pub mod gitlab;
 pub mod health;
 pub mod image_update;
+pub mod log_drain;
 pub mod managed_dns;
 pub mod metrics;
 pub mod monitoring;
@@ -379,6 +380,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/agent/upgrade", post(agent::upgrade))
         .route("/servers/{id}/agent/token/rotate", post(agent::rotate_token))
         .route("/servers/{id}/agent/token/revoke", post(agent::revoke_token))
+        // The log drain of a server (OBS-014, OBS-015, OBS-016, OBS-017): its
+        // settings, saved with its keys encrypted, and the Fluent Bit
+        // container it runs.
+        .route(
+            "/servers/{id}/log-drain",
+            get(log_drain::status).put(log_drain::save).delete(log_drain::remove),
+        )
         .route("/servers/{id}/security", get(server::security))
         .route("/servers/public-ip", get(server::public_ip))
         .route("/servers/{id}/build", post(server::build_servers))

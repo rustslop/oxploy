@@ -8,6 +8,7 @@ pub mod cloudflared;
 pub mod containers;
 pub mod context;
 pub mod host;
+pub mod log_drain;
 pub mod patching;
 pub mod provision;
 pub mod security;
@@ -27,6 +28,10 @@ pub use context::{
     resolve_server_runtime_target,
 };
 pub use host::{HostError, LOG_UNITS, LogUnit, log_unit};
+pub use log_drain::{
+    DrainContainer, Kind as LogDrainKind, LogDrain, RESOURCE_LABEL, Started as DrainStarted,
+    Stopped as DrainStopped,
+};
 pub use sysbox::{
     SYSBOX_RUNTIME, SYSBOX_VERSION, SysboxInstallResult, SysboxStatus, check_sysbox_installed,
     install_sysbox,

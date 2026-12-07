@@ -219,6 +219,48 @@ pub fn sanitize_extracted_path(path: &Path, base_dir: &Path) -> Option<PathBuf> 
     normalized.strip_prefix(&base_normalized).ok().map(|p| p.to_path_buf())
 }
 
+/// Characters a file name of an upload may not keep.
+const UPLOAD_UNSAFE_CHARS: &[char] = &['\0', '/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+
+/// Longest file name an upload may keep, in bytes.
+const UPLOAD_MAX_FILENAME: usize = 255;
+
+/// Check whether a path of an upload is safe under the directory it is written to (DCK-014).
+///
+/// The path is relative to that directory. It is refused when it is empty, holds a null byte or a
+/// backslash, starts with `/`, or has `..` as one of its parts.
+#[must_use]
+pub fn is_safe_upload_path(path: &str) -> bool {
+    if path.is_empty() || path.contains('\0') || path.starts_with('/') || path.contains('\\') {
+        return false;
+    }
+    !path.split('/').any(|part| part == "..")
+}
+
+/// Reduce a file name given by a client to one that is safe on the filesystem (DCK-014).
+///
+/// Only the last part of the name is kept, and each unsafe character in it becomes `_`. `None`
+/// comes back when nothing usable is left: the name was empty, only dots, only whitespace, or
+/// longer than 255 bytes.
+#[must_use]
+pub fn sanitize_upload_filename(filename: &str) -> Option<String> {
+    let basename = filename.rsplit('/').next().unwrap_or(filename);
+    let basename = basename.rsplit('\\').next().unwrap_or(basename);
+    if basename.is_empty() || basename.chars().all(|c| c == '.') {
+        return None;
+    }
+
+    let sanitized: String =
+        basename.chars().map(|c| if UPLOAD_UNSAFE_CHARS.contains(&c) { '_' } else { c }).collect();
+    let sanitized = sanitized.trim();
+    let sanitized = sanitized.trim_end_matches('.');
+    if sanitized.is_empty() || sanitized.len() > UPLOAD_MAX_FILENAME {
+        return None;
+    }
+
+    Some(sanitized.to_owned())
+}
+
 /// Normalize a path by resolving `.` and `..` components without touching the filesystem.
 fn normalize_path(path: &Path) -> PathBuf {
     let mut components = Vec::new();

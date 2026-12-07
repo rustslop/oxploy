@@ -32,6 +32,7 @@ use oxploy_infra::server::is_local_server_id;
 use sea_orm::prelude::Uuid;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use tracing::instrument;
 
 fn canonical_server_id(server_id: Option<&str>) -> Option<String> {
@@ -704,27 +705,452 @@ pub async fn remove_network(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+/// A network as Docker describes it, in the names of Oxploy (DCK-011).
+#[derive(Debug, Serialize)]
+pub struct NetworkDetail {
+    /// Name of the network.
+    pub name: String,
+    /// ID Docker gave the network.
+    pub id: Option<String>,
+    /// `bridge` or `overlay`.
+    pub driver: Option<String>,
+    /// `local`, `swarm` or `global`.
+    pub scope: Option<String>,
+    /// Whether standalone containers may join it.
+    pub attachable: Option<bool>,
+    /// Whether it is cut off from the outside.
+    pub internal: Option<bool>,
+    /// Whether it is the routing mesh of Swarm.
+    pub ingress: Option<bool>,
+    /// Whether it is only a configuration for other networks.
+    pub config_only: Option<bool>,
+    /// How its addresses are handed out.
+    pub ipam: IpamSummary,
+    /// The containers attached to it.
+    pub containers: Vec<ContainerEndpoint>,
+    /// Labels of the network.
+    pub labels: HashMap<String, String>,
+    /// Options of its driver.
+    pub options: HashMap<String, String>,
+    /// When it was made, as Docker says.
+    pub created: Option<String>,
+}
+
+/// How a network hands out its addresses.
+#[derive(Debug, Serialize)]
+pub struct IpamSummary {
+    /// Driver of the address management.
+    pub driver: Option<String>,
+    /// One entry per subnet.
+    pub configs: Vec<IpamConfigEntry>,
+}
+
+/// One subnet of a network.
+#[derive(Debug, Serialize)]
+pub struct IpamConfigEntry {
+    /// The subnet.
+    pub subnet: Option<String>,
+    /// Its gateway.
+    pub gateway: Option<String>,
+    /// The part of the subnet Docker hands out from.
+    pub ip_range: Option<String>,
+}
+
+/// A container attached to a network.
+#[derive(Debug, Serialize)]
+pub struct ContainerEndpoint {
+    /// ID of the container.
+    pub container_id: String,
+    /// Name of the container, where Docker says it.
+    pub name: Option<String>,
+    /// ID of its endpoint on the network.
+    pub endpoint_id: Option<String>,
+    /// Its address on the link.
+    pub mac_address: Option<String>,
+    /// Its IPv4 address.
+    pub ipv4_address: Option<String>,
+    /// Its IPv6 address.
+    pub ipv6_address: Option<String>,
+}
+
+impl NetworkDetail {
+    /// Build the detail from what the daemon said.
+    fn from_inspect(net: bollard::models::NetworkInspect) -> Self {
+        let ipam = IpamSummary {
+            driver: net.ipam.as_ref().and_then(|ipam| ipam.driver.clone()),
+            configs: net.ipam.as_ref().and_then(|ipam| ipam.config.as_ref()).map_or_else(
+                Vec::new,
+                |configs| {
+                    configs
+                        .iter()
+                        .map(|entry| IpamConfigEntry {
+                            subnet: entry.subnet.clone(),
+                            gateway: entry.gateway.clone(),
+                            ip_range: entry.ip_range.clone(),
+                        })
+                        .collect()
+                },
+            ),
+        };
+        let mut containers: Vec<ContainerEndpoint> = net
+            .containers
+            .iter()
+            .flatten()
+            .map(|(id, ep)| ContainerEndpoint {
+                container_id: id.clone(),
+                name: ep.name.clone(),
+                endpoint_id: ep.endpoint_id.clone(),
+                mac_address: ep.mac_address.clone(),
+                ipv4_address: ep.ipv4_address.clone(),
+                ipv6_address: ep.ipv6_address.clone(),
+            })
+            .collect();
+        containers.sort_by(|a, b| a.container_id.cmp(&b.container_id));
+        Self {
+            name: net.name.unwrap_or_default(),
+            id: net.id,
+            driver: net.driver,
+            scope: net.scope,
+            attachable: net.attachable,
+            internal: net.internal,
+            ingress: net.ingress,
+            config_only: net.config_only,
+            ipam,
+            containers,
+            labels: net.labels.unwrap_or_default(),
+            options: net.options.unwrap_or_default(),
+            created: net.created.map(|created| created.to_string()),
+        }
+    }
+}
+
+/// Load the row of a managed network, or answer `404`.
+async fn load_network(
+    state: &AppState,
+    id: &str,
+) -> Result<oxploy_infra::db::entities::network::Model, ApiError> {
+    oxploy_infra::db::entities::network::Entity::find_by_id(id)
+        .one(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load network: {e}")))?
+        .ok_or_else(|| ApiError::NotFound(format!("network {id} not found")))
+}
+
+/// Answer `400` for a daemon built-in network, even where a legacy row of one exists.
+fn refuse_system_network(name: &str) -> Result<(), ApiError> {
+    if is_system_network(name) {
+        return Err(ApiError::BadRequest(format!(
+            "refusing to change Docker system network {name}"
+        )));
+    }
+    Ok(())
+}
+
 /// Inspect a managed network's Docker-side state.
 #[instrument(skip_all)]
 pub async fn inspect_network(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<NetworkDetail>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
-    let row = oxploy_infra::db::entities::network::Entity::find_by_id(&id)
-        .one(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to load network: {e}")))?
-        .ok_or_else(|| ApiError::NotFound(format!("network {id} not found")))?;
-
+    let row = load_network(&state, &id).await?;
     let ctx = state.resolve_server(row.server_id.as_deref()).await?;
     let inspect_res = ctx.docker().inspect_network(&row.name).await;
     ctx.close().await;
     let inspect =
         inspect_res.map_err(|e| ApiError::Upstream(format!("failed to inspect network: {e}")))?;
-    Ok(Json(serde_json::to_value(&inspect).unwrap_or_default()))
+    Ok(Json(NetworkDetail::from_inspect(inspect)))
+}
+
+/// Request body for connecting a container to a network.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectNetworkRequest {
+    /// ID or name of the container.
+    #[garde(length(min = 1, max = 255))]
+    pub container_id: String,
+    /// Other names the container answers to on this network.
+    #[serde(default)]
+    #[garde(skip)]
+    pub aliases: Option<Vec<String>>,
+    /// A fixed IPv4 address on the network.
+    #[serde(default)]
+    #[garde(skip)]
+    pub ipv4_address: Option<String>,
+    /// A fixed IPv6 address on the network.
+    #[serde(default)]
+    #[garde(skip)]
+    pub ipv6_address: Option<String>,
+}
+
+/// Request body for disconnecting a container from a network.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct DisconnectNetworkRequest {
+    /// ID or name of the container.
+    #[garde(length(min = 1, max = 255))]
+    pub container_id: String,
+    /// Disconnect it although the container is running, without stopping it first.
+    #[serde(default)]
+    #[garde(skip)]
+    pub force: bool,
+}
+
+/// Request body for an operation that removes something: it has to say `confirm`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmNetworkRequest {
+    /// Must be `true`.
+    pub confirm: bool,
+}
+
+/// The answer of a mutation.
+fn network_done() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "ok": true }))
+}
+
+/// `POST /networks/{id}/connect`: attach a container of the network's server to it.
+#[instrument(skip_all)]
+pub async fn connect_network(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ConnectNetworkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    body.validate()?;
+
+    let row = load_network(&state, &id).await?;
+    refuse_system_network(&row.name)?;
+    let ctx = state.resolve_server(row.server_id.as_deref()).await?;
+    let result = ctx
+        .docker()
+        .connect_container_to_network_with_address(
+            &row.name,
+            &body.container_id,
+            body.aliases.unwrap_or_default(),
+            body.ipv4_address,
+            body.ipv6_address,
+        )
+        .await;
+    ctx.close().await;
+    result.map_err(|e| {
+        ApiError::Upstream(format!(
+            "failed to connect container {} to network {}: {e}",
+            body.container_id, row.name
+        ))
+    })?;
+
+    tracing::info!(
+        network = %row.name,
+        container = %body.container_id,
+        "connected container to network via API"
+    );
+    Ok(network_done())
+}
+
+/// `POST /networks/{id}/disconnect`: detach a container of the network's server from it.
+#[instrument(skip_all)]
+pub async fn disconnect_network(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<DisconnectNetworkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    body.validate()?;
+
+    let row = load_network(&state, &id).await?;
+    refuse_system_network(&row.name)?;
+    let ctx = state.resolve_server(row.server_id.as_deref()).await?;
+    let result = ctx
+        .docker()
+        .disconnect_container_from_network(&row.name, &body.container_id, body.force)
+        .await;
+    ctx.close().await;
+    result.map_err(|e| {
+        ApiError::Upstream(format!(
+            "failed to disconnect container {} from network {}: {e}",
+            body.container_id, row.name
+        ))
+    })?;
+
+    tracing::info!(
+        network = %row.name,
+        container = %body.container_id,
+        force = body.force,
+        "disconnected container from network via API"
+    );
+    Ok(network_done())
+}
+
+/// `POST /networks/prune`: remove every network of a server that nothing is attached to.
+///
+/// The request needs `confirm: true`: this also takes networks Docker made that
+/// are not rows of Oxploy.
+#[instrument(skip_all)]
+pub async fn prune_networks(
+    auth: AuthUser,
+    Query(server): Query<ServerQuery>,
+    State(state): State<AppState>,
+    Json(body): Json<ConfirmNetworkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    if !body.confirm {
+        return Err(super::field_validation_error(
+            "confirm",
+            "must be true: every unused network of the server is removed".to_owned(),
+        ));
+    }
+
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let result = ctx.docker().prune_networks().await;
+    ctx.close().await;
+    let deleted =
+        result.map_err(|e| ApiError::Upstream(format!("failed to prune networks: {e}")))?;
+
+    tracing::info!(count = deleted.len(), "pruned unused Docker networks");
+    Ok(Json(serde_json::json!({ "ok": true, "deleted": deleted })))
+}
+
+/// The names of Oxploy's reverse-proxy containers, which sit on every network
+/// applications are reached through.
+const PROXY_CONTAINERS: &[&str] = &["oxploy-traefik", "oxploy-caddy"];
+
+/// Whether a network's only containers may be the reverse proxies, which are
+/// detached and attached again around a change: not the proxies' own network,
+/// which they are never taken off.
+fn proxies_detach_from(name: &str) -> bool {
+    name != oxploy_domain::compose::OXPLOY_NETWORK
+}
+
+/// What is attached to a network, as its containers' names and its services'.
+fn attached_to(inspect: &bollard::models::NetworkInspect) -> Vec<String> {
+    let proxies_detached = proxies_detach_from(inspect.name.as_deref().unwrap_or_default());
+    let mut attached: Vec<String> = inspect
+        .containers
+        .iter()
+        .flatten()
+        .filter(|(_, endpoint)| {
+            let name = endpoint.name.as_deref().unwrap_or_default();
+            !(proxies_detached && PROXY_CONTAINERS.contains(&name))
+        })
+        .map(|(id, endpoint)| endpoint.name.clone().unwrap_or_else(|| format!("container {id}")))
+        .collect();
+    attached.extend(
+        inspect.services.iter().flatten().map(|(service, _)| format!("Swarm service {service}")),
+    );
+    attached.sort();
+    attached.dedup();
+    attached
+}
+
+/// Whether Docker said that there is no such network.
+fn is_docker_not_found(error: &oxploy_infra::error::InfraError) -> bool {
+    matches!(
+        error,
+        oxploy_infra::error::InfraError::Docker(
+            bollard::errors::Error::DockerResponseServerError { status_code: 404, .. }
+        )
+    )
+}
+
+/// `POST /networks/{id}/recreate`: make a network in Docker again from its row.
+///
+/// A network that is in Docker is removed and created again from what is
+/// stored of it, and the reverse proxies are attached to it again, as
+/// `create_network` does; one that is gone from Docker is only created. A
+/// network that a container or a Swarm service is attached to is left as it is
+/// and the answer is `409` naming them. The request needs `confirm: true`.
+#[instrument(skip_all)]
+pub async fn recreate_network(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ConfirmNetworkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    if !body.confirm {
+        return Err(super::field_validation_error(
+            "confirm",
+            "must be true: the network is removed and made again".to_owned(),
+        ));
+    }
+
+    let row = load_network(&state, &id).await?;
+    refuse_system_network(&row.name)?;
+
+    let ctx = state.resolve_server(row.server_id.as_deref()).await?;
+    let outcome = recreate_with_context(&state, &ctx, &row).await;
+    ctx.close().await;
+    outcome
+}
+
+/// What [`recreate_network`] does on the network's server.
+async fn recreate_with_context(
+    state: &AppState,
+    ctx: &oxploy_infra::server::ServerContext,
+    row: &oxploy_infra::db::entities::network::Model,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let existing = match ctx.docker().inspect_network(&row.name).await {
+        Ok(inspect) => Some(inspect),
+        Err(ref e) if is_docker_not_found(e) => None,
+        Err(e) => {
+            return Err(ApiError::Upstream(format!("failed to inspect network {}: {e}", row.name)));
+        }
+    };
+
+    let removed_first = if let Some(inspect) = existing {
+        let attached = attached_to(&inspect);
+        if !attached.is_empty() {
+            return Err(ApiError::Conflict(format!(
+                "network {} is in use by {} and was left as it is: {}",
+                row.name,
+                match attached.len() {
+                    1 => "one container or service".to_owned(),
+                    n => format!("{n} containers or services"),
+                },
+                attached.join(", ")
+            )));
+        }
+        ctx.docker().disconnect_proxy_containers_from_network(&row.name).await;
+        ctx.docker().remove_network(&row.name).await.map_err(|e| {
+            ApiError::Upstream(format!("failed to remove network {}: {e}", row.name))
+        })?;
+        true
+    } else {
+        false
+    };
+
+    let driver = match row.driver {
+        NetworkDriver::Overlay => "overlay",
+        NetworkDriver::Bridge => "bridge",
+    };
+    let docker_id = ctx
+        .docker()
+        .ensure_network(&row.name, driver, row.internal, row.attachable)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to recreate network {}: {e}", row.name)))?;
+    ctx.docker().connect_proxy_containers_to_network(&row.name).await;
+
+    if docker_id.is_some() {
+        let mut active: oxploy_infra::db::entities::network::ActiveModel = row.clone().into();
+        active.docker_id = Set(docker_id.clone());
+        active
+            .update(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to update network: {e}")))?;
+    }
+
+    tracing::info!(network = %row.name, removed_first, "recreated Docker network via API");
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "network_id": row.network_id,
+        "docker_id": docker_id,
+        "removed_first": removed_first,
+    })))
 }
 
 /// Find a managed network by its name column (helper used by tests).

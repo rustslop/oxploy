@@ -722,6 +722,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/docker/containers/{id}/pause", post(docker::pause_container))
         .route("/docker/containers/{id}/unpause", post(docker::unpause_container))
         .route("/docker/containers/{id}/kill", post(docker::kill_container))
+        // Containers by app name, by label, and of an application or a compose
+        // stack (DCK-004).
+        .route("/docker/containers/by-app-name", get(docker::get_containers_by_app_name))
+        .route("/docker/containers/by-app-label", get(docker::get_containers_by_app_label))
+        .route("/docker/containers/stack/{app_name}", get(docker::get_stack_containers))
+        .route("/docker/containers/service/{app_name}", get(docker::get_service_containers))
         .route("/docker/images", get(docker::list_images))
         .route("/docker/networks", get(docker::list_networks))
         .route("/docker/volumes", get(docker::list_volumes))
@@ -742,11 +748,25 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/docker/volumes/{name}/config", get(docker::get_volume_config))
         .route("/docker/volumes/{name}/size", get(docker::get_volume_size))
         .route("/docker/volumes/{name}", delete(docker::delete_volume))
+        // The file browser of a volume (DCK-007).
+        .route("/docker/volumes/{name}/files", get(docker::explore_volume_list))
+        .route(
+            "/docker/volumes/{name}/file",
+            get(docker::explore_volume_read)
+                .put(docker::explore_volume_write)
+                .delete(docker::explore_volume_delete),
+        )
         .route("/networks", get(network::list_networks).post(network::create_network))
         .route("/networks/sync", post(network::sync_networks))
         .route("/networks/resync", post(network::resync_networks))
         .route("/networks/import/{name}", post(network::import_network))
+        .route("/networks/prune", post(network::prune_networks))
         .route("/networks/{id}", get(network::inspect_network).delete(network::remove_network))
+        // A network again from its row, and a container attached to or detached
+        // from one (DCK-011).
+        .route("/networks/{id}/recreate", post(network::recreate_network))
+        .route("/networks/{id}/connect", post(network::connect_network))
+        .route("/networks/{id}/disconnect", post(network::disconnect_network))
         .route("/overview", get(overview::overview))
         // Domains
         .route("/domains", get(domain::list_domains).post(domain::create_domain))

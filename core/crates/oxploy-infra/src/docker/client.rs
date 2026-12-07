@@ -33,6 +33,12 @@ const EXEC_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(100
 /// Maximum time spent draining a non-following log tail stream.
 const LOG_TAIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a helper container of the volume file browser gets to end.
+const VOLUME_HELPER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// How much of a helper container's standard error is kept.
+const VOLUME_HELPER_STDERR_LIMIT: usize = 65_536;
+
 async fn collect_log_tail<S>(stream: S, max_bytes: usize) -> Result<String, InfraError>
 where
     S: Stream<Item = Result<LogOutput, bollard::errors::Error>>,
@@ -691,6 +697,49 @@ impl DockerClient {
             endpoint_config,
         };
         self.docker.connect_network(network, req).await.map_err(InfraError::Docker)
+    }
+
+    /// Attach a container to a Docker network with optional DNS aliases and
+    /// static addresses (DCK-011).
+    #[instrument(skip(self))]
+    pub async fn connect_container_to_network_with_address(
+        &self,
+        network: &str,
+        container_id: &str,
+        aliases: Vec<String>,
+        ipv4_address: Option<String>,
+        ipv6_address: Option<String>,
+    ) -> Result<(), InfraError> {
+        let ipam_config = (ipv4_address.is_some() || ipv6_address.is_some()).then(|| {
+            bollard::models::EndpointIpamConfig { ipv4_address, ipv6_address, ..Default::default() }
+        });
+        let endpoint_config = (!aliases.is_empty() || ipam_config.is_some()).then(|| {
+            bollard::models::EndpointSettings {
+                aliases: (!aliases.is_empty()).then_some(aliases),
+                ipam_config,
+                ..Default::default()
+            }
+        });
+        let req = bollard::models::NetworkConnectRequest {
+            container: container_id.to_owned(),
+            endpoint_config,
+        };
+        self.docker.connect_network(network, req).await.map_err(InfraError::Docker)
+    }
+
+    /// Detach a container from a Docker network (DCK-011).
+    #[instrument(skip(self))]
+    pub async fn disconnect_container_from_network(
+        &self,
+        network: &str,
+        container_id: &str,
+        force: bool,
+    ) -> Result<(), InfraError> {
+        let req = bollard::models::NetworkDisconnectRequest {
+            container: container_id.to_owned(),
+            force: Some(force),
+        };
+        self.docker.disconnect_network(network, req).await.map_err(InfraError::Docker)
     }
 
     /// Stop a container.
@@ -1659,6 +1708,132 @@ impl DockerClient {
         Ok(ExecResult { stdout, stderr, exit_code: exit_code? })
     }
 
+    /// Run one command in a throwaway container of the image of the volume file
+    /// browser (`volume_files::HELPER_IMAGE`) that has the Docker volume
+    /// `volume` mounted at `volume_files::VOLUME_MOUNT` and nothing else of the
+    /// host, and return how it ended and what it wrote, with whether its
+    /// standard output was cut at the limit the caller gave.
+    ///
+    /// The container has no network. Where `stdin` is given it is written to the
+    /// container's standard input, which is then closed. The container is
+    /// removed whatever happens, also when it has not ended within
+    /// [`VOLUME_HELPER_TIMEOUT`], when it is killed first.
+    #[instrument(skip_all)]
+    pub async fn run_volume_helper(
+        &self,
+        volume: &str,
+        read_only: bool,
+        argv: &[String],
+        stdin: Option<Vec<u8>>,
+        stdout_limit: usize,
+    ) -> Result<(ExecResult, bool), InfraError> {
+        use futures_util::StreamExt;
+        use tokio::io::AsyncWriteExt;
+
+        let mount = format!(
+            "{volume}:{}{}",
+            crate::docker::volume_files::VOLUME_MOUNT,
+            if read_only { ":ro" } else { "" }
+        );
+        let (program, arguments) = argv.split_first().ok_or_else(|| {
+            InfraError::OperationFailed("run_volume_helper needs a program".to_owned())
+        })?;
+        let host_config = bollard::service::HostConfig {
+            binds: Some(vec![mount]),
+            network_mode: Some("none".to_owned()),
+            auto_remove: Some(false),
+            ..Default::default()
+        };
+        let body = ContainerCreateBody {
+            image: Some(crate::docker::volume_files::HELPER_IMAGE.to_owned()),
+            entrypoint: Some(vec![program.clone()]),
+            cmd: Some(arguments.to_vec()),
+            attach_stdin: stdin.as_ref().map(|_| true),
+            open_stdin: stdin.as_ref().map(|_| true),
+            stdin_once: stdin.as_ref().map(|_| true),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(false),
+            host_config: Some(host_config),
+            ..Default::default()
+        };
+        let container_id =
+            self.create_helper_container(crate::docker::volume_files::HELPER_IMAGE, body).await?;
+        let mut attach = bollard::query_parameters::AttachContainerOptionsBuilder::default()
+            .stdout(true)
+            .stderr(true)
+            .stream(true);
+        if stdin.is_some() {
+            attach = attach.stdin(true);
+        }
+        let attach_opts = attach.build();
+        let attached = match self.docker.attach_container(&container_id, Some(attach_opts)).await {
+            Ok(attached) => attached,
+            Err(e) => {
+                let _ = self.remove_container(&container_id, true).await;
+                return Err(InfraError::Docker(e));
+            }
+        };
+        if let Err(e) = self.docker.start_container(&container_id, None).await {
+            let _ = self.remove_container(&container_id, true).await;
+            return Err(InfraError::Docker(e));
+        }
+
+        let run = async {
+            let feed = async {
+                if let Some(bytes) = stdin {
+                    let mut input = attached.input;
+                    let _ = input.write_all(&bytes).await;
+                    let _ = input.flush().await;
+                    let _ = input.shutdown().await;
+                }
+            };
+            let drain = async {
+                let mut stdout = String::new();
+                let mut stderr = String::new();
+                let mut truncated = false;
+                let mut stream = attached.output;
+                while let Some(item) = stream.next().await {
+                    let message = match item {
+                        Ok(LogOutput::StdErr { message }) => {
+                            if stderr.len() < VOLUME_HELPER_STDERR_LIMIT {
+                                stderr.push_str(&String::from_utf8_lossy(&message));
+                            }
+                            continue;
+                        }
+                        Ok(LogOutput::StdOut { message } | LogOutput::Console { message }) => {
+                            message
+                        }
+                        Ok(LogOutput::StdIn { .. }) | Err(_) => continue,
+                    };
+                    let room = stdout_limit.saturating_sub(stdout.len());
+                    if room == 0 {
+                        truncated = true;
+                        continue;
+                    }
+                    let text = String::from_utf8_lossy(&message);
+                    let cutoff = text.floor_char_boundary(room.min(text.len()));
+                    if cutoff < text.len() {
+                        truncated = true;
+                    }
+                    stdout.push_str(&text[..cutoff]);
+                }
+                (stdout, stderr, truncated)
+            };
+            let ((), (stdout, stderr, truncated)) = tokio::join!(feed, drain);
+            let exit_code = self.wait_container_exit_code(&container_id).await?;
+            Ok::<_, InfraError>((ExecResult { stdout, stderr, exit_code }, truncated))
+        };
+        let outcome = tokio::time::timeout(VOLUME_HELPER_TIMEOUT, run).await;
+        let _ = self.remove_container(&container_id, true).await;
+        outcome.unwrap_or_else(|_| {
+            Err(InfraError::OperationFailed(format!(
+                "the helper container on volume {volume} did not end within {} seconds",
+                VOLUME_HELPER_TIMEOUT.as_secs()
+            )))
+        })
+    }
+
     async fn wait_container_exit_code(&self, container_id: &str) -> Result<i64, InfraError> {
         use futures_util::StreamExt;
         let options = bollard::query_parameters::WaitContainerOptionsBuilder::default()
@@ -2197,6 +2372,16 @@ impl DockerClient {
     #[instrument(skip(self))]
     pub async fn remove_network(&self, name: &str) -> Result<(), InfraError> {
         self.docker.remove_network(name).await.map_err(InfraError::Docker)
+    }
+
+    /// Remove every network no container is attached to, and return their names (DCK-011).
+    #[instrument(skip(self))]
+    pub async fn prune_networks(&self) -> Result<Vec<String>, InfraError> {
+        self.docker
+            .prune_networks(None::<bollard::query_parameters::PruneNetworksOptions>)
+            .await
+            .map(|pruned| pruned.networks_deleted.unwrap_or_default())
+            .map_err(InfraError::Docker)
     }
 
     /// List Docker networks.

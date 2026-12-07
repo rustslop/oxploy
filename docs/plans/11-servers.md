@@ -60,17 +60,17 @@
 | DCK-001 | Containers: list, start, stop, restart, kill, remove | DC | ✅ | `core/crates/oxploy-api/src/routers/docker.rs`; local only until P03.S04 | — |
 | DCK-002 | Container file browser | D | ✅ | `GET /docker/containers/{id}/files` | — |
 | DCK-003 | Upload a file to a container | D | ✅ | `POST /docker/containers/{id}/upload` | — |
-| DCK-004 | Find containers by app, label or stack | D | 🟡 | Upstream has 4 lookups; `core/crates/oxploy-api/src/routers/application.rs` filters by name only | P11.S10 |
+| DCK-004 | Find containers by app, label or stack | D | 🟡 | Implemented in the commit of P11.S10 on 2026-12-07: `GET /docker/containers/by-app-name?app_name=`, `/docker/containers/by-app-label?label_key=&label_value=`, `/docker/containers/stack/{app_name}` (`com.docker.compose.project`) and `/docker/containers/service/{app_name}` (`com.oxploy.app-name`) answer the containers of the server `server_id` names, taken from `implementation` and re-homed through `ServerContext`; its two label lookups compared a key with `key=value` and never matched. Not yet verified: that is the final pass (D-21). | P11.S10 |
 | DCK-005 | Images: list, config, remove | DC | ✅ | `GET /docker/images`, `/image-config`, `POST /docker/images/remove` | — |
 | DCK-006 | Volumes: list, config, size, remove | DC | ✅ | `GET /docker/volumes/{name}/config`, `/size` | — |
-| DCK-007 | Volume file browser | D | ❌ | Upstream `listVolumeFiles`, `readVolumeFile`, `writeVolumeFile`, `deleteVolumeFile` | P11.S10 |
+| DCK-007 | Volume file browser | D | 🟡 | Implemented in the commit of P11.S10 on 2026-12-07: `GET /docker/volumes/{name}/files` and `GET`, `PUT` and `DELETE /docker/volumes/{name}/file` (`core/crates/oxploy-infra/src/docker/volume_files.rs`) each run one command in a throwaway `busybox:stable` container that mounts the volume alone, has no network and is removed when it has ended or after 120 seconds; a path that is relative or holds `..`, a null byte or a backslash, or that a symbolic link leads out of the volume, answers `400`, a file is read or written up to 512 KiB, and a delete needs `confirm=true` and refuses the root of the volume. Not yet verified: that is the final pass (D-21). | P11.S10 |
 | DCK-008 | Build cache and disk usage | D | ✅ | `GET /docker/build-cache`, `GET /settings/docker-disk-usage` | — |
 | DCK-009 | Events and health | D | ✅ | `GET /docker/events`, `/docker/health` | — |
 | DCK-010 | Networks: create, list, import, sync, remove | D | ✅ | `core/crates/oxploy-api/src/routers/network.rs:85` | — |
-| DCK-011 | Network inspect and recreate | D | ❌ | Upstream `network.inspect`, `recreate` | P11.S10 |
+| DCK-011 | Network inspect and recreate | D | 🟡 | Implemented in the commit of P11.S10 on 2026-12-07: `GET /networks/{id}` answers a network in snake_case with its IPAM and its containers, `POST /networks/{id}/connect`, `/networks/{id}/disconnect` and `/networks/prune` are taken from `implementation` and re-homed through `ServerContext`, and `POST /networks/{id}/recreate` (`recreate_network`, `core/crates/oxploy-api/src/routers/network.rs`) removes a network and makes it again from its row, answering `409` with the names of the containers or Swarm services on it; Oxploy's reverse proxies do not count, except on `oxploy-network`, and prune and recreate need `confirm=true`. Not yet verified: that is the final pass (D-21). | P11.S10 |
 | DCK-012 | Swarm: nodes, apps, stats | D | ✅ | `GET /swarm/nodes`, `/swarm/apps/{service_id}/stats` | — |
 | DCK-013 | Cluster: add, remove, join tokens | D | ✅ | `core/crates/oxploy-api/src/routers/cluster.rs:255` | — |
-| DCK-014 | Cluster-wide file upload | D | ❌ | Exists on `implementation`: P00.S07 | P11.S10 |
+| DCK-014 | Cluster-wide file upload | D | 🟡 | Implemented in the commit of P11.S10 on 2026-12-07: `is_safe_upload_path` and `sanitize_upload_filename`, the cluster upload validation of `implementation`, are in `core/crates/oxploy-infra/src/upload.rs` and `PUT /docker/containers/{id}/upload` uses them: a destination holding `..`, a null byte or a backslash answers `400`, and with `filename` the body is one file stored under that name in a container of any server; `upload.rs` itself arrived with P05.S04. Not yet verified: that is the final pass (D-21). | P11.S10 |
 | DCK-015 | Prune images, volumes, containers, builder | DC | ✅ | `POST /settings/clean-*` | — |
 | DCK-016 | Stop or kill container by the UI | C | ✅ | `POST /docker/containers/{id}/kill` | — |
 | DCK-017 | Attach to a container's main process | K | ❌ | `ref/komodo/docsite/docs/terminals.md` | P11.S12 |
@@ -178,6 +178,7 @@
 - **Acceptance:** A file written through the volume browser is visible in the container. A traversal path gets 400. Recreate on a network in use gets 409.
 - **Verify:** `just e2e docker_tools`
 - **Size:** M
+- **Implemented:** 2026-12-07. Verification is deferred to the final pass (D-21). The `docker_tools` scenario the Verify line names is not written yet and no helper container has run: check first that a file written through `PUT /docker/volumes/{name}/file` is read back inside a container that mounts the volume, that `path=/../../etc/passwd` answers `400`, and that `POST /networks/{id}/recreate` answers `409` on a network a container is attached to and makes the network again on one nothing is.
 
 ### P11.S11 — Bulk actions and host views
 - **Features:** SRV-025, SRV-026, SRV-027

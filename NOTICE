@@ -227,3 +227,16 @@ licensed under the Apache License, Version 2.0. No code was taken; the
 behaviour was read and rebuilt, and the answers of each provider from its
 public OpenAPI specification (Vultr's from its public API reference and its
 Terraform provider).
+
+The file browser of a volume (core/crates/oxploy-infra/src/docker/
+volume_files.rs and the four `explore_volume_*` handlers of
+core/crates/oxploy-api/src/routers/docker.rs) follows the behaviour of the
+volume procedures of Dokploy (https://github.com/Dokploy/dokploy,
+packages/server/src/services/docker-volume.ts: `listVolumeFiles`,
+`readVolumeFile`, `writeVolumeFile` and `deleteVolumeFile`, each one command
+in a throwaway Busybox container that has the volume mounted at `/__volume`),
+Copyright Dokploy Technology, Inc., licensed under the Apache License,
+Version 2.0. No code was taken; the behaviour was read and rebuilt, and what
+Oxploy adds is its own: the path is checked before anything is started and
+again in the container, the container has no network and is removed on a
+timeout, and a volume that does not exist is not made.

@@ -5,21 +5,25 @@
 //! on a fixed cron cadence (registered by the scheduler at startup), and:
 //!
 //! 1. collects container stats and appends each sample to the per-container
-//!    rolling JSONL store (rotated to 288 points — no unbounded disk growth);
+//!    rolling JSONL store (rotated to 288 points — no unbounded disk growth),
+//!    and, where the API shared its history, to the history of the local
+//!    server (OBS-009), the store the readings of every other server's
+//!    agent go to;
 //! 2. evaluates the persisted alert thresholds against current host metrics;
 //! 3. fans threshold alerts out through the notification dispatcher
 //!    (`ServerThreshold` event — the sanctioned area-5 interface).
 //!
-//! Remote servers run the monitoring agent container (deployed by
-//! `POST /servers/{id}/setup-monitoring`); its HTTP API is read by the
-//! server metrics endpoint, not by this sampler.
+//! Remote servers are read by their `oxploy-agent`, which pushes what it
+//! reads to the panel (OBS-006); this sampler does not reach them.
 
 use std::path::Path;
 
+use oxploy_domain::agent::ContainerReading;
 use sea_orm::DatabaseConnection;
 
 use oxploy_infra::docker::DockerClient;
 use oxploy_monitoring::alert::{AlertEvaluator, AlertThreshold};
+use oxploy_monitoring::history::{ContainerHistory, LOCAL_SERVER_ID, SERIES_ID_CHARS};
 use oxploy_monitoring::storage::{DEFAULT_MAX_POINTS, MonitoringSample, SampleStore};
 use oxploy_notifications::fanout;
 
@@ -38,14 +42,19 @@ pub const DEFAULT_DATA_DIR: &str = "/var/lib/oxploy";
 /// `PUT /monitoring/alert-thresholds`) and rolling samples at
 /// `{data_dir}/monitoring` (read by `GET /servers/{id}/metrics`).
 ///
+/// `history` is the history of containers the API holds, where it was
+/// shared with the scheduler: what this pass reads of the containers goes
+/// there under the local server.
+///
 /// Failures inside the sampler are logged and reported but never abort the
 /// caller's scheduler loop (a monitoring pass must not take down cron
 /// registration); errors are returned for tests and explicit callers.
-#[tracing::instrument(skip(db, docker), fields(data_dir = %data_dir))]
+#[tracing::instrument(skip(db, docker, history), fields(data_dir = %data_dir))]
 pub async fn run_monitoring_sample(
     db: &DatabaseConnection,
     docker: &DockerClient,
     data_dir: &str,
+    history: Option<&ContainerHistory>,
 ) -> JobResult<()> {
     let store = SampleStore::new(Path::new(data_dir).join("monitoring"));
 
@@ -64,6 +73,17 @@ pub async fn run_monitoring_sample(
             tracing::warn!(container = %m.name, error = %e, "failed to store monitoring sample");
         } else if let Err(e) = store.rotate(&m.name, DEFAULT_MAX_POINTS) {
             tracing::warn!(container = %m.name, error = %e, "failed to rotate monitoring data");
+        }
+    }
+    if let Some(history) = history {
+        let timestamp = chrono::Utc::now().timestamp_millis();
+        let readings: Vec<ContainerReading> =
+            metrics.iter().map(|m| reading_of(m, timestamp)).collect();
+        if let Err(e) = history.record(LOCAL_SERVER_ID, &readings) {
+            tracing::warn!(
+                error = %e,
+                "the containers of the local server could not be kept in the history"
+            );
         }
     }
 
@@ -111,6 +131,25 @@ pub async fn run_monitoring_sample(
     }
 
     Ok(())
+}
+
+/// One reading of a container as the history keeps it: the same shape an
+/// agent sends, known by the short id Docker prints, so that a container of
+/// the panel's own host and one of a remote server are kept alike.
+fn reading_of(
+    m: &oxploy_monitoring::metrics::ContainerMetrics,
+    timestamp: i64,
+) -> ContainerReading {
+    ContainerReading {
+        timestamp,
+        id: m.container_id.chars().take(SERIES_ID_CHARS).collect(),
+        name: m.name.clone(),
+        cpu_percent: m.cpu_percent,
+        memory_bytes: m.memory_bytes,
+        memory_limit_bytes: m.memory_limit_bytes,
+        network_rx_bytes: m.network_rx_bytes,
+        network_tx_bytes: m.network_tx_bytes,
+    }
 }
 
 /// Load alert thresholds from the same JSON file the

@@ -5,7 +5,8 @@
 //! keeps, for each server, the last readings of its host and the latest
 //! reading of each of its containers. It lives in the memory of the panel
 //! and goes when the panel restarts, to be filled again by the next tick;
-//! the durable history with retention is the step after this one (P12.S02).
+//! the history of the containers that survives that is
+//! [`crate::history::ContainerHistory`], on disk.
 //! A tick the panel has already is not kept twice, so an agent that cannot
 //! tell whether its last batch arrived may send it again.
 

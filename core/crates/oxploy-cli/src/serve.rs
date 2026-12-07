@@ -249,6 +249,10 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     .await
     .map_err(|e| anyhow::anyhow!("failed to create scheduler: {e}"))?;
 
+    // The monitoring sampler keeps the containers of the local server in the
+    // history the API answers from (OBS-009): one store for both.
+    scheduler.share_history(state.container_history.clone());
+
     let schedule_count = scheduler.load_from_db().await.unwrap_or(0);
     tracing::info!(schedule_count, "scheduler loaded");
 

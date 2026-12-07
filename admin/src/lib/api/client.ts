@@ -835,13 +835,100 @@ export interface HostStats {
 
 export const monitoringApi = {
 	hostStats: () => apiFetch<HostStats>("/monitoring/host"),
-	// R-n6: GET /monitoring/containers has NO backend route
-	// (routers/mod.rs:645-650 registers only /monitoring/host,
-	// alert-thresholds, test-alert, access-logs) and the per-container
-	// producer is a deferred USER-DECISION. The phantom containerStats()
-	// call was removed — Monitoring.svelte renders an explanatory
-	// empty-state instead.
+	// The fleet (OBS-010): GET /monitoring/fleet answers the latest values
+	// of every server and totals over those that report
+	// (routers/metrics.rs FleetResponse).
+	fleet: () => apiFetch<Fleet>("/monitoring/fleet"),
+	// The containers of one server the panel keeps readings of (OBS-009),
+	// and the readings of one of them, by its short id or its name.
+	containerHistory: (serverId: string) =>
+		apiFetch<ContainerHistoryList>(
+			`/servers/${encodeURIComponent(serverId)}/containers/metrics`,
+		),
+	containerPoints: (
+		serverId: string,
+		container: string,
+		range?: { from?: number; to?: number },
+	) => {
+		const query = new URLSearchParams();
+		if (range?.from !== undefined) query.set("from", String(range.from));
+		if (range?.to !== undefined) query.set("to", String(range.to));
+		const suffix = query.toString() ? `?${query.toString()}` : "";
+		return apiFetch<ContainerHistory>(
+			`/servers/${encodeURIComponent(serverId)}/containers/${encodeURIComponent(container)}/metrics${suffix}`,
+		);
+	},
 };
+
+// Backend wire format for GET /monitoring/fleet (routers/metrics.rs
+// FleetResponse). A server that does not report has `null` values.
+export interface FleetServer {
+	server_id: string;
+	name: string;
+	source: "agent" | "local";
+	reporting: boolean;
+	last_push_at: number | null;
+	agent_version: string | null;
+	cpu_percent: number | null;
+	memory_used_bytes: number | null;
+	memory_total_bytes: number | null;
+	memory_percent: number | null;
+	disk_used_bytes: number | null;
+	disk_total_bytes: number | null;
+	disk_percent: number | null;
+	load_1: number | null;
+	containers: number | null;
+	message: string | null;
+}
+
+export interface FleetTotals {
+	servers: number;
+	servers_reporting: number;
+	cpu_avg_percent: number;
+	memory_used_bytes: number;
+	memory_total_bytes: number;
+	memory_percent: number;
+	disk_used_bytes: number;
+	disk_total_bytes: number;
+	disk_percent: number;
+	containers: number;
+}
+
+export interface Fleet {
+	servers: FleetServer[];
+	totals: FleetTotals;
+}
+
+// Backend wire format for GET /servers/{id}/containers/metrics.
+export interface ContainerSeries {
+	id: string;
+	name: string;
+	points: number;
+	last_at: number;
+}
+
+export interface ContainerHistoryList {
+	server_id: string;
+	retention_secs: number;
+	containers: ContainerSeries[];
+	message: string | null;
+}
+
+// Backend wire format for GET /servers/{id}/containers/{container}/metrics.
+export interface ContainerPoint {
+	timestamp: number;
+	cpu_percent: number;
+	memory_bytes: number;
+	memory_limit_bytes: number;
+	network_rx_bytes: number;
+	network_tx_bytes: number;
+}
+
+export interface ContainerHistory {
+	server_id: string;
+	retention_secs: number;
+	history: { id: string; name: string; points: ContainerPoint[] };
+}
 
 // ── Access Logs ─────────────────────────────────────────────────────────
 

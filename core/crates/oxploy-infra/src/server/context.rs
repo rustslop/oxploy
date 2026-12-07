@@ -815,6 +815,32 @@ impl ServerContext {
         self.run_docker_image_transfer("pull", image, auth).await
     }
 
+    /// The BuildKit build-cache records of this server, as `docker builder
+    /// du --format json` reads them: one JSON object per line of its output,
+    /// given back verbatim.
+    ///
+    /// The command runs on this server through its executor, in a shell of
+    /// the panel host where this is the local server and over the SSH
+    /// session where it is another, so the records are those of the server
+    /// named and never those of the panel host.
+    ///
+    /// # Errors
+    ///
+    /// [`InfraError`] where the command cannot run or ends in anything but
+    /// success, saying what it wrote to its standard error.
+    #[instrument(skip_all, fields(local = self.is_local()))]
+    pub async fn list_build_cache(&self) -> Result<Vec<serde_json::Value>, InfraError> {
+        let output = self.executor().exec("docker builder du --format json").await?;
+        if output.exit_code != 0 {
+            return Err(InfraError::OperationFailed(format!(
+                "docker builder du failed (exit {}): {}",
+                output.exit_code,
+                output.stderr.trim()
+            )));
+        }
+        Ok(output.stdout.lines().filter_map(|line| serde_json::from_str(line).ok()).collect())
+    }
+
     /// Close the per-context Docker tunnel and release the SSH session handle.
     ///
     /// Pooled SSH sessions remain open in [`SshPool`] for reuse until idle

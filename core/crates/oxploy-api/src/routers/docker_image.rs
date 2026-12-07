@@ -140,7 +140,9 @@ pub async fn remove_image(
     Ok(Json(serde_json::json!({"ok": true, "removed": name})))
 }
 
-/// List BuildKit build-cache records (docker disk usage view).
+/// `GET /docker/build-cache`: the BuildKit build-cache records of the server
+/// `server_id` names, as `docker builder du` reads them on that server and
+/// not on the panel host.
 #[instrument(skip_all)]
 pub async fn get_build_cache(
     auth: AuthUser,
@@ -149,7 +151,7 @@ pub async fn get_build_cache(
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
-    let result = ctx.docker().list_build_cache().await;
+    let result = ctx.list_build_cache().await;
     ctx.close().await;
     let cache =
         result.map_err(|e| ApiError::Internal(format!("failed to list build cache: {e}")))?;

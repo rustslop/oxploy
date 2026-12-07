@@ -70,6 +70,7 @@ pub mod schedule;
 pub mod security;
 pub mod server;
 pub mod server_ca;
+pub mod server_host;
 pub mod server_security;
 pub mod server_transfer;
 pub mod settings;
@@ -464,6 +465,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/servers/{id}/security/sessions/{terminal}/disconnect",
             post(server_security::disconnect_session),
         )
+        // The server-wide container actions (SRV-025), and the host views of a
+        // server (SRV-026, SRV-027): its processes, and the journal of the
+        // units Oxploy allows reading.
+        .route("/servers/{id}/containers/actions", post(server_host::act_on_all_containers))
+        .route("/servers/{id}/processes", get(server_host::processes))
+        .route("/servers/{id}/logs/units", get(server_host::log_units))
+        .route("/servers/{id}/logs", get(server_host::unit_logs))
         // Cloud providers (CLD-001, CLD-002, CLD-006, CLD-007; P11.S07): the
         // tokens that reach an account and what they can order, cloud-init
         // scripts, and the servers made at a provider.

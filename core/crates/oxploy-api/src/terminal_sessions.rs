@@ -14,7 +14,9 @@
 //!
 //! One task runs the process of a session. It alone reads what the process
 //! writes and gives it to the session, which keeps it and hands it to every
-//! browser attached at the time.
+//! browser attached at the time. It alone resizes the process: a session has
+//! one size, the last one a browser attached to it asked for with the
+//! `resize` control message, or the one it started with (SRV-029).
 
 use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
@@ -150,6 +152,11 @@ pub struct TerminalView {
     pub attached: usize,
     /// How much of the past it keeps.
     pub scrollback_bytes: usize,
+    /// The one size of its terminal: the columns, as the last browser
+    /// attached to it asked, or as it started.
+    pub cols: u16,
+    /// The rows of that size.
+    pub rows: u16,
 }
 
 /// What the process of a session gave.
@@ -175,6 +182,8 @@ pub(crate) enum Process {
     },
     Container {
         ctx: ServerContext,
+        /// The container the process runs in.
+        container_id: String,
         /// The exec, for a shell started in the container.
         exec_id: Option<String>,
         output: ContainerOutput,
@@ -227,17 +236,18 @@ impl Process {
             .map_err(InfraError::Docker)?;
         let _ = ctx.docker().resize_exec(&exec.id, cols, rows).await;
         let started = ctx.docker().start_exec_tty(&exec.id).await?;
-        Self::container(ctx, Some(exec.id), started)
+        Self::container(ctx, container_id, Some(exec.id), started)
     }
 
     /// The main process of the container, as `docker attach` does.
     async fn attach(ctx: ServerContext, container_id: &str) -> Result<Self, InfraError> {
         let attached = ctx.docker().attach_container_tty(container_id).await?;
-        Self::container(ctx, None, attached)
+        Self::container(ctx, container_id, None, attached)
     }
 
     fn container(
         ctx: ServerContext,
+        container_id: &str,
         exec_id: Option<String>,
         started: bollard::exec::StartExecResults,
     ) -> Result<Self, InfraError> {
@@ -246,7 +256,7 @@ impl Process {
                 "the terminal in the container did not attach".to_owned(),
             ));
         };
-        Ok(Self::Container { ctx, exec_id, output, input })
+        Ok(Self::Container { ctx, container_id: container_id.to_owned(), exec_id, output, input })
     }
 
     /// Give the process something to read.
@@ -256,6 +266,20 @@ impl Process {
         match self {
             Self::Shell { pty, .. } => pty.write_stdin(data).await,
             Self::Container { input, .. } => input.write_all(data).await.map_err(InfraError::Io),
+        }
+    }
+
+    /// Give the terminal of the process a new size: the PTY on the server,
+    /// the TTY of the exec, or the TTY of the container for its main process.
+    async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), InfraError> {
+        match self {
+            Self::Shell { pty, .. } => pty.resize(cols, rows).await,
+            Self::Container { ctx, exec_id: Some(exec_id), .. } => {
+                ctx.docker().resize_exec(exec_id, cols, rows).await
+            }
+            Self::Container { ctx, container_id, exec_id: None, .. } => {
+                ctx.docker().resize_container_tty(container_id, cols, rows).await
+            }
         }
     }
 
@@ -356,7 +380,25 @@ struct Kept {
     state: State,
     scrollback: VecDeque<u8>,
     seq: u64,
+    /// The one size of its terminal: the last one a browser attached asked
+    /// for, or the one it started with.
+    cols: u16,
+    rows: u16,
 }
+
+/// What a session gives the process it runs, in the order it was asked.
+#[derive(Debug)]
+enum ToProcess {
+    /// Something to read.
+    Write(Vec<u8>),
+    /// A new size for its terminal.
+    Resize { cols: u16, rows: u16 },
+}
+
+/// Nothing reached the process of a session: it ended or the session was
+/// deleted, and the session no longer takes input.
+#[derive(Debug)]
+pub(crate) struct InputClosed;
 
 /// One terminal session.
 pub(crate) struct TerminalSession {
@@ -369,7 +411,7 @@ pub(crate) struct TerminalSession {
     created_at: chrono::DateTime<chrono::Utc>,
     kept: StdMutex<Kept>,
     live: broadcast::Sender<Live>,
-    input: StdMutex<Option<mpsc::Sender<Vec<u8>>>>,
+    input: StdMutex<Option<mpsc::Sender<ToProcess>>>,
     attached: AtomicUsize,
 }
 
@@ -439,7 +481,17 @@ impl TerminalSession {
             created_at: self.created_at,
             attached: self.attached.load(Ordering::Relaxed),
             scrollback_bytes: kept.scrollback.len(),
+            cols: kept.cols,
+            rows: kept.rows,
         }
+    }
+
+    /// Say the process was given the size `cols` by `rows`: it is the one
+    /// size of the session.
+    fn resized(&self, cols: u16, rows: u16) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        kept.cols = cols;
+        kept.rows = rows;
     }
 
     /// Take what the process wrote, keep it, and give it to the browsers
@@ -473,14 +525,23 @@ impl TerminalSession {
 
     /// Give the process `data` to read. Fails where the session is no longer
     /// taking input.
-    pub(crate) async fn write(&self, data: Vec<u8>) -> Result<(), mpsc::error::SendError<Vec<u8>>> {
-        let input = self
-            .input
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .ok_or_else(|| mpsc::error::SendError(data.clone()))?;
-        input.send(data).await
+    pub(crate) async fn write(&self, data: Vec<u8>) -> Result<(), InputClosed> {
+        self.give(ToProcess::Write(data)).await
+    }
+
+    /// Resize the terminal of the session: the session has one size, and
+    /// this becomes it, the last one a browser attached to it asked for.
+    /// Fails where the session is no longer taking input.
+    pub(crate) async fn resize(&self, cols: u16, rows: u16) -> Result<(), InputClosed> {
+        self.give(ToProcess::Resize { cols, rows }).await
+    }
+
+    /// Give something to the process of the session, behind what it was
+    /// given before. Fails where the session is no longer taking input.
+    async fn give(&self, to_process: ToProcess) -> Result<(), InputClosed> {
+        let input =
+            self.input.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or(InputClosed)?;
+        input.send(to_process).await.map_err(|_| InputClosed)
     }
 
     /// What a browser attached to the session reads first. It is told first
@@ -510,19 +571,28 @@ impl TerminalSession {
 }
 
 /// Run the process of a session until it ends: what the process writes goes
-/// to the session, and what the session is given goes to the process.
+/// to the session, and what the session is given goes to the process, in the
+/// order it was given.
 async fn drive(
     session: Arc<TerminalSession>,
-    mut input: mpsc::Receiver<Vec<u8>>,
+    mut input: mpsc::Receiver<ToProcess>,
     mut process: Process,
 ) {
     let exit_code = loop {
         tokio::select! {
             // Cancellation safety: mpsc::Receiver::recv is cancel-safe.
-            typed = input.recv() => match typed {
-                Some(data) => {
+            given = input.recv() => match given {
+                Some(ToProcess::Write(data)) => {
                     if process.write(&data).await.is_err() {
                         break None;
+                    }
+                }
+                Some(ToProcess::Resize { cols, rows }) => {
+                    session.resized(cols, rows);
+                    // The shell says on its own where it is gone, and a
+                    // container without a TTY has nothing to resize.
+                    if let Err(e) = process.resize(cols, rows).await {
+                        tracing::debug!(error = %e, "the terminal of a session was not resized");
                     }
                 }
                 // The session was closed: its process ends with it.
@@ -595,6 +665,8 @@ impl TerminalSessions {
                 state: State::Running,
                 scrollback: VecDeque::new(),
                 seq: 0,
+                cols: spec.cols,
+                rows: spec.rows,
             }),
             live,
             input: StdMutex::new(Some(input)),
@@ -651,6 +723,10 @@ pub(crate) struct SessionSpec {
     pub server_id: Option<String>,
     /// The user starting it.
     pub created_by: String,
+    /// The size its terminal starts with, as its process was opened.
+    pub cols: u16,
+    /// The rows of that size.
+    pub rows: u16,
 }
 
 impl std::fmt::Debug for SessionSpec {

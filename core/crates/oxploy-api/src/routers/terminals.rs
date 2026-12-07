@@ -311,16 +311,11 @@ pub async fn create_terminal(
     let session = terminal_of(&auth, &target, named, Some(&body.name), address);
     terminal::check_and_audit(&state.db, &session).await?;
 
-    let (process, server_id) = open_process(
-        &state.db,
-        &target,
-        mode,
-        body.command.as_deref(),
-        body.cols.unwrap_or(80),
-        body.rows.unwrap_or(24),
-    )
-    .await
-    .map_err(ApiError::from)?;
+    let (cols, rows) = (body.cols.unwrap_or(80), body.rows.unwrap_or(24));
+    let (process, server_id) =
+        open_process(&state.db, &target, mode, body.command.as_deref(), cols, rows)
+            .await
+            .map_err(ApiError::from)?;
     if server_id.as_deref() != named {
         let session = terminal_of(&auth, &target, server_id.as_deref(), Some(&body.name), address);
         if let Err(refused) = terminal::check_and_audit(&state.db, &session).await {
@@ -335,6 +330,8 @@ pub async fn create_terminal(
             mode,
             server_id,
             created_by: auth.user_id(),
+            cols,
+            rows,
         },
         process,
     )?;

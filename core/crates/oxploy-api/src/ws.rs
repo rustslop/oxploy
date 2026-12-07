@@ -22,6 +22,10 @@
 //! its terminal must be on and the address of the connection on its
 //! allow-list (SRV-020). Each connection goes to the audit log when it
 //! opens, when it closes, and when it is refused.
+//!
+//! Every terminal socket reads the `resize` control message of the admin's
+//! terminal, sent as text where typed input goes, and resizes what is behind
+//! it; the message is never typed into the shell (SRV-029).
 
 #![allow(
     clippy::match_wildcard_for_single_variants,
@@ -238,6 +242,53 @@ const SIGN_IN_ENDED: &str = "the sign-in ended or was revoked";
 /// Why a connection to a named session ended: the process of the session
 /// ended while the browser was attached to it.
 const SESSION_PROCESS_ENDED: &str = "the process of the terminal ended";
+
+/// What a text frame of a terminal socket is.
+#[derive(Debug, PartialEq, Eq)]
+enum TerminalInput {
+    /// Something typed, which goes to the shell as it is.
+    Typed,
+    /// The `resize` control message of the admin's terminal, with the size
+    /// its terminal has now.
+    Resize { cols: u16, rows: u16 },
+    /// A control message that asks nothing of the shell: a `resize` with no
+    /// size. It is not typed input either.
+    Nothing,
+}
+
+/// Read a text frame of a terminal socket (SRV-029).
+///
+/// The admin's terminal sends `{"type":"resize","cols":80,"rows":24}` as
+/// text, where what is typed goes too. A JSON object that says it is a
+/// resize is never typed into the shell; anything else is typed.
+fn read_terminal_input(text: &str) -> TerminalInput {
+    let Ok(serde_json::Value::Object(control)) = serde_json::from_str(text) else {
+        return TerminalInput::Typed;
+    };
+    if control.get("type").and_then(serde_json::Value::as_str) != Some("resize") {
+        return TerminalInput::Typed;
+    }
+    let size = |name: &str| {
+        control
+            .get(name)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|size| u16::try_from(size).ok())
+            .filter(|size| *size > 0)
+    };
+    match (size("cols"), size("rows")) {
+        (Some(cols), Some(rows)) => TerminalInput::Resize { cols, rows },
+        _ => TerminalInput::Nothing,
+    }
+}
+
+/// Resize what is behind a terminal socket, and say when it could not be.
+/// The shell says on its own where it is gone, and the main process of a
+/// container without a TTY has nothing to resize, so the socket goes on.
+async fn resize_terminal<E: std::fmt::Display>(asked: impl Future<Output = Result<(), E>>) {
+    if let Err(e) = asked.await {
+        tracing::debug!(error = %e, "the terminal behind a socket was not resized");
+    }
+}
 
 #[cfg(test)]
 mod ws_reauth_tests {
@@ -644,11 +695,17 @@ async fn handle_terminal(
             tokio::select! {
                 msg = socket.recv() => {
                     match msg {
-                        Some(Ok(Message::Text(text))) => {
-                            if pty.write_stdin(text.as_bytes()).await.is_err() {
-                                break 'session SHELL_GONE;
+                        Some(Ok(Message::Text(text))) => match read_terminal_input(&text) {
+                            TerminalInput::Typed => {
+                                if pty.write_stdin(text.as_bytes()).await.is_err() {
+                                    break 'session SHELL_GONE;
+                                }
                             }
-                        }
+                            TerminalInput::Resize { cols, rows } => {
+                                resize_terminal(pty.resize(cols, rows)).await;
+                            }
+                            TerminalInput::Nothing => {}
+                        },
                         Some(Ok(Message::Binary(data))) => {
                             if pty.write_stdin(&data).await.is_err() {
                                 break 'session SHELL_GONE;
@@ -701,11 +758,42 @@ async fn handle_terminal(
     audit_disconnected(&state.db, &session, opened, reason).await;
 }
 
+/// What a terminal socket has behind it in a container, that a `resize`
+/// control message resizes.
+#[derive(Clone, Copy)]
+enum Behind<'a> {
+    /// A shell started in the container.
+    Exec {
+        /// The Docker of the server of the container.
+        docker: &'a oxploy_infra::docker::DockerClient,
+        /// The exec.
+        exec_id: &'a str,
+    },
+    /// The main process of the container, whose TTY is the container's.
+    Container {
+        /// The Docker of the server of the container.
+        docker: &'a oxploy_infra::docker::DockerClient,
+        /// The container.
+        container_id: &'a str,
+    },
+}
+
+impl Behind<'_> {
+    async fn resize(self, cols: u16, rows: u16) -> Result<(), oxploy_infra::error::InfraError> {
+        match self {
+            Self::Exec { docker, exec_id } => docker.resize_exec(exec_id, cols, rows).await,
+            Self::Container { docker, container_id } => {
+                docker.resize_container_tty(container_id, cols, rows).await
+            }
+        }
+    }
+}
+
 /// Relay an attached Docker exec TTY stream over a WebSocket until either
 /// side closes or live credential re-validation fails.
 ///
 /// Writes the session to the audit log as it opens and as it ends, and says
-/// why it ended.
+/// why it ended. A `resize` control message resizes `behind` (SRV-029).
 async fn relay_exec_tty<O, I>(
     socket: &mut WebSocket,
     state: &AppState,
@@ -713,6 +801,7 @@ async fn relay_exec_tty<O, I>(
     input: I,
     connection: &TerminalConnection,
     send_close_on_eof: bool,
+    behind: Behind<'_>,
 ) -> &'static str
 where
     O: futures_util::Stream<Item = Result<bollard::container::LogOutput, bollard::errors::Error>>,
@@ -761,11 +850,17 @@ where
                                 break 'relay SHELL_GONE;
                             }
                         }
-                        Some(Ok(Message::Text(text))) => {
-                            if stdin_handle.write_all(text.as_bytes()).await.is_err() {
-                                break 'relay SHELL_GONE;
+                        Some(Ok(Message::Text(text))) => match read_terminal_input(&text) {
+                            TerminalInput::Typed => {
+                                if stdin_handle.write_all(text.as_bytes()).await.is_err() {
+                                    break 'relay SHELL_GONE;
+                                }
                             }
-                        }
+                            TerminalInput::Resize { cols, rows } => {
+                                resize_terminal(behind.resize(cols, rows)).await;
+                            }
+                            TerminalInput::Nothing => {}
+                        },
                         Some(Ok(Message::Close(_)) | Err(_)) | None => break 'relay CLOSED_BY_CLIENT,
                         Some(Ok(Message::Ping(data))) => {
                             let _ = socket.send(Message::Pong(data)).await;
@@ -868,7 +963,16 @@ async fn handle_docker_exec_terminal(
             }
         };
 
-        relay_exec_tty(socket, state, output, input, &connection, false).await;
+        relay_exec_tty(
+            socket,
+            state,
+            output,
+            input,
+            &connection,
+            false,
+            Behind::Exec { docker, exec_id: &exec_id },
+        )
+        .await;
     }
 
     ctx.close().await;
@@ -1131,7 +1235,8 @@ async fn handle_container_terminal(
         let docker = ctx.docker();
         // `exec`, the default, starts a shell in the container. `attach`
         // joins the main process of the container instead, and runs nothing
-        // (DCK-017).
+        // (DCK-017). `exec_id` says which one a `resize` is for.
+        let mut exec_id: Option<String> = None;
         let exec_result = match query.mode.unwrap_or_default() {
             ContainerTerminalMode::Attach => {
                 match docker.attach_container_tty(&container_id).await {
@@ -1151,7 +1256,7 @@ async fn handle_container_terminal(
             }
             ContainerTerminalMode::Exec => {
                 // Create the exec instance in the container
-                let exec_id = match docker
+                let created = match docker
                     .create_exec(
                         &container_id,
                         &["/bin/sh", "-c", "TERM=xterm-256color; export TERM; exec /bin/sh"],
@@ -1174,12 +1279,12 @@ async fn handle_container_terminal(
 
                 if query.cols.is_some() || query.rows.is_some() {
                     let _ = docker
-                        .resize_exec(&exec_id, query.cols.unwrap_or(80), query.rows.unwrap_or(24))
+                        .resize_exec(&created, query.cols.unwrap_or(80), query.rows.unwrap_or(24))
                         .await;
                 }
 
                 // Start the exec with TTY enabled. Returns Attached { output, input }.
-                match docker.start_exec_tty(&exec_id).await {
+                let started = match docker.start_exec_tty(&created).await {
                     Ok(result) => result,
                     Err(e) => {
                         let _ = socket
@@ -1192,8 +1297,15 @@ async fn handle_container_terminal(
                         ctx.close().await;
                         return;
                     }
-                }
+                };
+                exec_id = Some(created);
+                started
             }
+        };
+
+        let behind = match exec_id.as_deref() {
+            Some(exec_id) => Behind::Exec { docker, exec_id },
+            None => Behind::Container { docker, container_id: &container_id },
         };
 
         let bollard::exec::StartExecResults::Attached { output, input } = exec_result else {
@@ -1204,7 +1316,7 @@ async fn handle_container_terminal(
             return;
         };
 
-        relay_exec_tty(&mut socket, &state, output, input, &connection, true).await;
+        relay_exec_tty(&mut socket, &state, output, input, &connection, true, behind).await;
     }
 
     ctx.close().await;
@@ -1276,9 +1388,10 @@ pub async fn terminal_session_ws(
 }
 
 /// A browser attached to a named session: its past, then what comes, to the
-/// browser; what the browser sends, to the process of the session. Ends when
-/// the browser leaves, its credential stops validating, or the process of
-/// the session ends.
+/// browser; what the browser sends, to the process of the session. A
+/// `resize` from a browser gives the session its size. Ends when the browser
+/// leaves, its credential stops validating, or the process of the session
+/// ends.
 async fn relay_session(
     mut socket: WebSocket,
     state: AppState,
@@ -1331,11 +1444,21 @@ async fn relay_session(
                             break 'attached SHELL_GONE;
                         }
                     }
-                    Some(Ok(Message::Text(text))) => {
-                        if session.write(text.as_bytes().to_vec()).await.is_err() {
-                            break 'attached SHELL_GONE;
+                    // The session has one size: the last one a browser
+                    // attached to it asked for.
+                    Some(Ok(Message::Text(text))) => match read_terminal_input(&text) {
+                        TerminalInput::Typed => {
+                            if session.write(text.as_bytes().to_vec()).await.is_err() {
+                                break 'attached SHELL_GONE;
+                            }
                         }
-                    }
+                        TerminalInput::Resize { cols, rows } => {
+                            if session.resize(cols, rows).await.is_err() {
+                                break 'attached SHELL_GONE;
+                            }
+                        }
+                        TerminalInput::Nothing => {}
+                    },
                     Some(Ok(Message::Close(_)) | Err(_)) | None => break 'attached CLOSED_BY_CLIENT,
                     Some(Ok(Message::Ping(data))) => {
                         let _ = socket.send(Message::Pong(data)).await;

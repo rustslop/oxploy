@@ -926,6 +926,23 @@ impl DockerClient {
         self.docker.resize_exec(exec_id, options).await.map_err(InfraError::Docker)
     }
 
+    /// Resize the TTY of `container_id`, the main process of the container,
+    /// as `docker attach` does when the window of the one attached changes.
+    #[instrument(skip(self))]
+    pub async fn resize_container_tty(
+        &self,
+        container_id: &str,
+        width: u16,
+        height: u16,
+    ) -> Result<(), InfraError> {
+        use bollard::query_parameters::ResizeContainerTTYOptionsBuilder;
+        let options = ResizeContainerTTYOptionsBuilder::default()
+            .w(i32::from(width))
+            .h(i32::from(height))
+            .build();
+        self.docker.resize_container_tty(container_id, options).await.map_err(InfraError::Docker)
+    }
+
     /// Attach to the main process of `container_id`, as `docker attach` does:
     /// what the process writes from now on comes back, and what is written to
     /// the input goes to its stdin (DCK-017).

@@ -702,7 +702,7 @@ pub(crate) async fn resolve_app_clone_spec(
                 auth.username = Some(username);
                 auth.password = Some(token);
             }
-            (url, non_empty(app.branch.as_deref()).map(str::to_owned), auth)
+            (url, app.branch.clone(), auth)
         }
         SourceType::Gitlab => {
             let owner = non_empty(app.gitlab_path_namespace.as_deref())
@@ -720,8 +720,8 @@ pub(crate) async fn resolve_app_clone_spec(
             )
             .await?;
             let branch = non_empty(app.gitlab_branch.as_deref())
-                .or_else(|| non_empty(app.branch.as_deref()))
-                .map(str::to_owned);
+                .map(str::to_owned)
+                .or_else(|| app.branch.clone());
             (url, branch, auth)
         }
         SourceType::Gitea => {
@@ -740,8 +740,8 @@ pub(crate) async fn resolve_app_clone_spec(
             )
             .await?;
             let branch = non_empty(app.gitea_branch.as_deref())
-                .or_else(|| non_empty(app.branch.as_deref()))
-                .map(str::to_owned);
+                .map(str::to_owned)
+                .or_else(|| app.branch.clone());
             (url, branch, auth)
         }
         SourceType::Bitbucket => {
@@ -760,8 +760,8 @@ pub(crate) async fn resolve_app_clone_spec(
             )
             .await?;
             let branch = non_empty(app.bitbucket_branch.as_deref())
-                .or_else(|| non_empty(app.branch.as_deref()))
-                .map(str::to_owned);
+                .map(str::to_owned)
+                .or_else(|| app.branch.clone());
             (url, branch, auth)
         }
         SourceType::Docker | SourceType::Drop | SourceType::Dockerfile => {
@@ -829,7 +829,7 @@ pub(crate) async fn resolve_compose_clone_spec(
                 auth.username = Some(username);
                 auth.password = Some(token);
             }
-            (url, non_empty(comp.branch.as_deref()).map(str::to_owned), auth)
+            (url, comp.branch.clone(), auth)
         }
         SourceTypeCompose::Gitlab => {
             let owner = non_empty(comp.gitlab_path_namespace.as_deref())
@@ -847,8 +847,8 @@ pub(crate) async fn resolve_compose_clone_spec(
             )
             .await?;
             let branch = non_empty(comp.gitlab_branch.as_deref())
-                .or_else(|| non_empty(comp.branch.as_deref()))
-                .map(str::to_owned);
+                .map(str::to_owned)
+                .or_else(|| comp.branch.clone());
             (url, branch, auth)
         }
         SourceTypeCompose::Gitea => {
@@ -867,8 +867,8 @@ pub(crate) async fn resolve_compose_clone_spec(
             )
             .await?;
             let branch = non_empty(comp.gitea_branch.as_deref())
-                .or_else(|| non_empty(comp.branch.as_deref()))
-                .map(str::to_owned);
+                .map(str::to_owned)
+                .or_else(|| comp.branch.clone());
             (url, branch, auth)
         }
         SourceTypeCompose::Bitbucket => {
@@ -887,8 +887,8 @@ pub(crate) async fn resolve_compose_clone_spec(
             )
             .await?;
             let branch = non_empty(comp.bitbucket_branch.as_deref())
-                .or_else(|| non_empty(comp.branch.as_deref()))
-                .map(str::to_owned);
+                .map(str::to_owned)
+                .or_else(|| comp.branch.clone());
             (url, branch, auth)
         }
         SourceTypeCompose::Raw => {

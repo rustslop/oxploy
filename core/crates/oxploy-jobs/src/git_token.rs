@@ -469,8 +469,7 @@ pub enum ExchangeError {
     /// refused nothing. [`TokenError`] says why.
     #[error("the tokens the code was exchanged for were not stored: {0}")]
     NotStored(TokenError),
-    /// The account could not be read, has no OAuth application, or its
-    /// provider could not be unmarked once its tokens were stored.
+    /// The account could not be read, or has no OAuth application.
     #[error(transparent)]
     Token(#[from] TokenError),
 }
@@ -608,12 +607,15 @@ pub async fn refresh_now(
 /// `key` is the data key the secret of the account's OAuth application is
 /// read back with; [`None`] reads it with the one the process runs with.
 ///
+/// Where the broken mark cannot be taken off the provider once the tokens
+/// are stored, the exchange is answered all the same, the failure is logged,
+/// and the mark stays for the next store to take off (GIT-062).
+///
 /// # Errors
 ///
 /// [`ExchangeError::Refused`] when the host refused the code, or the secret
 /// of its OAuth application cannot be read back; [`ExchangeError::Token`]
-/// when the account has no OAuth application, could not be read, or its
-/// provider could not be unmarked once its tokens were stored; and
+/// when the account has no OAuth application or could not be read; and
 /// [`ExchangeError::NotStored`] when the host exchanged the code and its
 /// tokens were written to no row. That last is what a `PATCH` that changed
 /// the account meanwhile comes to (GIT-045), and it answers
@@ -688,7 +690,16 @@ pub async fn exchange_code(
         );
         return Err(ExchangeError::NotStored(not_written(db, host, account_id).await));
     }
-    unmark_broken(db, row.git_provider_id()).await.map_err(|_| not_stored())?;
+    if let Err(error) = unmark_broken(db, row.git_provider_id()).await {
+        warn!(
+            host = host.name(),
+            account = account_id,
+            provider = row.git_provider_id(),
+            %error,
+            "the tokens a code was exchanged for were stored, but the broken mark could not be \
+             taken off its provider: it stays for the next store to take off"
+        );
+    }
     Ok(())
 }
 

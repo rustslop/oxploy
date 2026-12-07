@@ -1233,17 +1233,24 @@ impl ClosedPreviews {
 /// `pull_request` webhook finds them for its previews (PRV-026), whatever the
 /// branch its clone reads: a preview made by hand of such an application goes
 /// with the pull request as one a webhook queued. No other source is matched,
-/// whatever an earlier source left in the shared two (GIT-050).
+/// whatever an earlier source left in the shared two (GIT-050). Each is matched
+/// only where the host its clone goes to is the one the pull request came from
+/// (`came_from`, GIT-065): the pages of the account a `github` source names,
+/// read in one query, and github.com for a `git` source.
 pub(crate) async fn close_pull_request_previews(
     state: &AppState,
     owner: &str,
     repo: &str,
+    came_from: Option<&str>,
     pr_number: u64,
 ) -> Result<ClosedPreviews, ApiError> {
     let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let hosts = super::git_provider::github_source_hosts(state, &apps).await?;
     let apps: Vec<ApplicationModel> = apps
         .into_iter()
-        .filter(|app| super::git_provider::application_of_repository(app, owner, repo))
+        .filter(|app| {
+            super::git_provider::application_of_repository(app, owner, repo, came_from, &hosts)
+        })
         .collect();
     close_previews_of(state, &apps, pr_number).await
 }

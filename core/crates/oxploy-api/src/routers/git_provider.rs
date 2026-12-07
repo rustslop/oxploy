@@ -691,7 +691,9 @@ pub(crate) fn application_of_push(
         SourceType::Github | SourceType::Gitlab | SourceType::Gitea | SourceType::Bitbucket => {
             let columns = oxploy_jobs::job::HostColumns::of(app);
             host.source_type() == Some(app.source_type)
-                && hosts.pages_of(app.into()).is_some_and(|pages| pages_on_push_host(pages, push))
+                && hosts
+                    .pages_of(app.into())
+                    .is_some_and(|pages| pages_on_push_host(pages, push.instance))
                 && columns.owner.as_deref().or(app.owner.as_deref()) == push.owner
                 && columns.repository.as_deref().or(app.repository.as_deref())
                     == Some(push.repository)
@@ -702,7 +704,8 @@ pub(crate) fn application_of_push(
 }
 
 /// Whether the pages of an application's host, which its clone goes to, stand
-/// on the host a push came from (GIT-061, [`push_host`]).
+/// on the host a push or a pull request came from (GIT-061, GIT-065,
+/// [`push_host`]).
 ///
 /// The pages are an `http` or an `https` address, and their host is read as
 /// the host of the push is ([`super::preview_deployment::git_url_host_and_path`]):
@@ -711,8 +714,8 @@ pub(crate) fn application_of_push(
 /// `gitea` source naming no account has none
 /// ([`super::github::SourceHosts::pages_of`]); and a push that names none
 /// matches nothing of the four sources, though only a Soft Serve push does.
-fn pages_on_push_host(pages: &str, push: &super::manual_webhook::Push<'_>) -> bool {
-    push.instance.is_some_and(|came_from| {
+fn pages_on_push_host(pages: &str, came_from: Option<&str>) -> bool {
+    came_from.is_some_and(|came_from| {
         url::Url::parse(pages)
             .ok()
             .filter(|pages| matches!(pages.scheme(), "http" | "https"))
@@ -734,6 +737,11 @@ fn pages_on_push_host(pages: &str, push: &super::manual_webhook::Push<'_>) -> bo
 /// of the host names by default: `github.com`, `gitlab.com`, `gitea.com` or
 /// `bitbucket.org`. A Soft Serve push names no host and has none to fall back
 /// on, so `None` is answered for it.
+///
+/// A GitHub `pull_request` payload is read the same way, and names the host
+/// its pull request came from: the applications it queues a preview of, and
+/// those whose previews it takes down, are matched by it
+/// ([`application_of_pull_request`], [`application_of_repository`], GIT-065).
 pub(crate) fn push_host(
     host: super::manual_webhook::ManualWebhookHost,
     payload: &serde_json::Value,
@@ -965,42 +973,65 @@ pub(crate) enum Vouched<'a> {
 }
 
 /// Whether `app` is one of the applications of the pull request of `owner/repo`
-/// whose base branch is `base_branch`, as [`spawn_matching_previews`] queues a
-/// preview for it (PRV-026).
+/// whose base branch is `base_branch`, come from the host `came_from`, as
+/// [`spawn_matching_previews`] queues a preview for it (PRV-026).
 ///
 /// The source of the application is asked first, as [`application_of_push`]
 /// asks it (GIT-044, GIT-050). A `github` source is matched by the shared
-/// `owner`, `repository` and `branch`. A `git` source is matched by the
-/// repository on github.com its clone goes to and by the branch it checks out,
-/// read as [`application_of_push`] reads them (GIT-051, GIT-059)
-/// ([`git_source_of_pull_request`]). No other source is
-/// matched: a `docker`, `dockerfile` or `drop` source clones no repository, and
-/// a `gitlab`, `gitea` or `bitbucket` source clones one of another host,
+/// `owner`, `repository` and `branch`, and only where it is of the instance
+/// the pull request came from (GIT-065): the pages of the account it names
+/// (`hosts.pages_of`, GIT-029), which its clone goes to and so does the clone
+/// of its preview, have to stand on that host ([`pages_on_push_host`]), as a
+/// push matches it since GIT-061. So a pull request to `acme/api` on github.com
+/// queues no preview of a `github` application of `acme/api` whose account is
+/// on GitHub Enterprise Server, which is cloned from that server. A `git`
+/// source is matched by the repository on github.com its clone goes to and by
+/// the branch it checks out, read as [`application_of_push`] reads them
+/// (GIT-051, GIT-059) ([`git_source_of_pull_request`]), and only by a pull
+/// request of github.com, for the same reason. No other source is matched: a
+/// `docker`, `dockerfile` or `drop` source clones no repository, and a
+/// `gitlab`, `gitea` or `bitbucket` source clones one of another host,
 /// whatever an earlier source left in the shared three.
+///
+/// `hosts` are the pages of the accounts the applications of the pull request
+/// name ([`github_source_hosts`]); one that names no account is on github.com,
+/// as its clone is.
 pub(crate) fn application_of_pull_request(
     app: &oxploy_infra::db::entities::application::Model,
     owner: &str,
     repo: &str,
     base_branch: &str,
+    came_from: Option<&str>,
+    hosts: &super::github::SourceHosts,
 ) -> bool {
     use oxploy_infra::db::entities::enums::SourceType;
     match app.source_type {
         SourceType::Github => {
-            app.owner.as_deref() == Some(owner)
+            hosts.pages_of(app.into()).is_some_and(|pages| pages_on_push_host(pages, came_from))
+                && app.owner.as_deref() == Some(owner)
                 && app.repository.as_deref() == Some(repo)
                 && app.branch.as_deref() == Some(base_branch)
         }
-        SourceType::Git => git_source_of_pull_request(app, owner, repo, base_branch),
+        SourceType::Git => {
+            pages_on_push_host(super::github::GITHUB_PAGES, came_from)
+                && git_source_of_pull_request(app, owner, repo, base_branch)
+        }
         _ => false,
     }
 }
 
-/// Whether `app` is one of the applications of the repository `owner/repo`, as
-/// a closed pull request takes their previews down
-/// ([`super::preview_deployment::close_pull_request_previews`]): a `github`
-/// source by the shared `owner` and `repository`, and a `git` source by the
-/// repository on github.com its clone goes to, read as [`git_source_of_push`]
-/// reads it (GIT-051, GIT-059), whatever its branch (PRV-027).
+/// Whether `app` is one of the applications of the repository `owner/repo`
+/// come from the host `came_from`, as a closed pull request takes their
+/// previews down ([`super::preview_deployment::close_pull_request_previews`]):
+/// a `github` source by the shared `owner` and `repository`, and a `git`
+/// source by the repository on github.com its clone goes to, read as
+/// [`git_source_of_push`] reads it (GIT-051, GIT-059), whatever its branch
+/// (PRV-027). Each is matched only where the host its clone goes to is the one
+/// the pull request came from, as [`application_of_pull_request`] matches it
+/// (GIT-065): the pages of the account a `github` source names, and github.com
+/// for a `git` source. So a pull request closed on github.com takes no preview
+/// of a `github` application of `acme/api` down whose account is on GitHub
+/// Enterprise Server.
 ///
 /// The source of the application is asked first, as [`application_of_pull_request`]
 /// asks it (GIT-044, GIT-050): no other source is matched, whatever an earlier
@@ -1009,15 +1040,45 @@ pub(crate) fn application_of_repository(
     app: &oxploy_infra::db::entities::application::Model,
     owner: &str,
     repo: &str,
+    came_from: Option<&str>,
+    hosts: &super::github::SourceHosts,
 ) -> bool {
     use oxploy_infra::db::entities::enums::SourceType;
     match app.source_type {
         SourceType::Github => {
-            app.owner.as_deref() == Some(owner) && app.repository.as_deref() == Some(repo)
+            hosts.pages_of(app.into()).is_some_and(|pages| pages_on_push_host(pages, came_from))
+                && app.owner.as_deref() == Some(owner)
+                && app.repository.as_deref() == Some(repo)
         }
-        SourceType::Git => git_source_of_repository(app, owner, repo),
+        SourceType::Git => {
+            pages_on_push_host(super::github::GITHUB_PAGES, came_from)
+                && git_source_of_repository(app, owner, repo)
+        }
         _ => false,
     }
+}
+
+/// The pages of the accounts the `github` applications among `apps` name
+/// ([`super::github::SourceHosts::read`]), read in one query: the host the
+/// clone of each goes to, which a pull request has to come from to queue its
+/// preview or to take one down (GIT-065). An application naming no account is
+/// on github.com, as its clone is, and none is read for it.
+///
+/// # Errors
+///
+/// [`ApiError::Internal`] when an account could not be read.
+pub(crate) async fn github_source_hosts(
+    state: &AppState,
+    apps: &[oxploy_infra::db::entities::application::Model],
+) -> Result<super::github::SourceHosts, ApiError> {
+    use oxploy_infra::db::entities::enums::SourceType;
+    super::github::SourceHosts::read(
+        &state.db,
+        apps.iter()
+            .filter(|app| app.source_type == SourceType::Github)
+            .map(super::github::RepositorySource::from),
+    )
+    .await
 }
 
 /// Spawn a preview deployment for a pull-request webhook
@@ -1036,18 +1097,22 @@ pub(crate) fn application_of_repository(
 /// and from the base branch, as its clone reads the two (PRV-026, GIT-059), as
 /// [`application_of_pull_request`] asks first what the source of each is: no
 /// other source is matched, whatever an earlier source left in the shared three
-/// (GIT-050). The latter name no GitHub account, so their preview is queued
-/// with the one whose App installation was asked of the pull request
-/// ([`super::github::webhook_account`], PRV-025), and its clone takes a token
-/// of it, as a preview made by hand does (PRV-022, PRV-023). Where no account
-/// answers, they get no preview, and the pull request is told why.
+/// (GIT-050). Each is matched only where the host its clone goes to is the one
+/// the pull request came from (`came_from`, GIT-065), so that an application
+/// of its own instance alone gets a preview. The latter name no GitHub account,
+/// so their preview is queued with the one whose App installation was asked of
+/// the pull request ([`super::github::webhook_account`], PRV-025), and its
+/// clone takes a token of it, as a preview made by hand does (PRV-022,
+/// PRV-023). Where no account answers, they get no preview, and the pull
+/// request is told why.
 ///
 /// `vouched` says what signed the webhook ([`Vouched`]). Where it is the manual
 /// secret of applications with no connected account (GIT-026), only those may
 /// get a preview, and no GitHub account is asked: a `git` source then clones
 /// with no token, as the deploys of its application do, and a pull request
 /// from a fork is judged without asking what its author may do in the
-/// repository ([`super::github::fork_preview_unasked`]).
+/// repository ([`super::github::fork_preview_unasked`]). No account is read for
+/// them either, as each names none ([`github_source_hosts`]).
 ///
 /// A pull request from a fork is built only for a collaborator of the
 /// repository, or when public pull request deployments are on (PRV-007,
@@ -1066,6 +1131,7 @@ pub(crate) async fn spawn_matching_previews(
     owner: &str,
     repo: &str,
     base_branch: &str,
+    came_from: Option<&str>,
     pr_number: u64,
     pr_branch: &str,
     pr_title: &str,
@@ -1081,11 +1147,15 @@ pub(crate) async fn spawn_matching_previews(
         Vouched::App => oxploy_infra::db::services::core::find_all_applications(&state.db).await?,
         Vouched::ManualSecret(signed) => signed.to_vec(),
     };
+    // The pages of the accounts the applications name (GIT-065), read where
+    // they name one: those the manual secret signed name none, so each of them
+    // is on github.com, as its clone is.
+    let hosts = github_source_hosts(state, &applications).await?;
     let matching: Vec<_> = applications
         .into_iter()
         .filter(|app| {
             app.is_preview_deployments_active == Some(true)
-                && application_of_pull_request(app, owner, repo, base_branch)
+                && application_of_pull_request(app, owner, repo, base_branch, came_from, &hosts)
         })
         .collect();
 

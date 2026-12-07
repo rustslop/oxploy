@@ -102,6 +102,10 @@ pub enum NotificationEvent {
     /// Making a server at a cloud provider failed, and the server stays
     /// there until it is deleted (CLD-007, emitted by the job that makes it).
     CloudProvisionFailed,
+    /// The health monitor restarted an application that kept failing, or
+    /// stopped restarting it at the limit of its policy (OBS-023, emitted by
+    /// the health monitor).
+    AppUnhealthy,
 }
 
 impl NotificationEvent {
@@ -124,6 +128,7 @@ impl NotificationEvent {
             Self::ProxyDown => "Proxy Down",
             Self::ServerUpdatesPending => "Server Updates",
             Self::CloudProvisionFailed => "Cloud Provision Failed",
+            Self::AppUnhealthy => "App Unhealthy",
         }
     }
 
@@ -146,6 +151,7 @@ impl NotificationEvent {
             Self::ProxyDown => "proxy_down",
             Self::ServerUpdatesPending => "server_updates_pending",
             Self::CloudProvisionFailed => "cloud_provision_failed",
+            Self::AppUnhealthy => "app_unhealthy",
         }
     }
 }

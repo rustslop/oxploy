@@ -49,6 +49,7 @@ pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool 
         NotificationEvent::ProxyDown => n.proxy_down,
         NotificationEvent::ServerUpdatesPending => n.server_updates_pending,
         NotificationEvent::CloudProvisionFailed => n.cloud_provision_failed,
+        NotificationEvent::AppUnhealthy => n.app_unhealthy,
     }
 }
 
@@ -533,6 +534,66 @@ pub fn cloud_provision_failed_message(
     .field("billed", billed.to_string())
 }
 
+/// Application restarted message (OBS-023).
+///
+/// The health monitor restarted the application `app` on `server` after
+/// `failures` checks in a row failed; it is restart number `restart` of the
+/// `max_restarts` the policy allows. `restart_error` says why the restart
+/// failed, where it did: the channels are told either way.
+#[must_use]
+pub fn app_restarted_message(
+    app: &str,
+    server: &str,
+    failures: i32,
+    restart: i32,
+    max_restarts: i32,
+    restart_error: Option<&str>,
+) -> NotificationMessage {
+    let mut message = NotificationMessage::new(
+        "Application Restarted",
+        format!(
+            "The health monitor restarted \"{app}\" on {server}: {failures} checks in a row failed. Restart {restart} of {max_restarts}."
+        ),
+    )
+    .severity(Severity::Warn)
+    .field("app", app.to_owned())
+    .field("server", server.to_owned())
+    .field("event", NotificationEvent::AppUnhealthy.as_str().to_owned())
+    .field("failures", failures.to_string())
+    .field("restart", restart.to_string())
+    .field("max_restarts", max_restarts.to_string());
+    if let Some(error) = restart_error {
+        message = message.field("restart_error", error.to_owned());
+    }
+    message
+}
+
+/// Application restart limit message (OBS-023).
+///
+/// The application `app` on `server` keeps failing after the monitor
+/// restarted it `restarts` times, the limit of its policy: the monitor
+/// stops restarting it until it answers again.
+#[must_use]
+pub fn app_restart_limit_message(
+    app: &str,
+    server: &str,
+    failures: i32,
+    restarts: i32,
+) -> NotificationMessage {
+    NotificationMessage::new(
+        "Application Still Unhealthy",
+        format!(
+            "The health monitor will not restart \"{app}\" on {server} again: {failures} checks in a row failed after {restarts} restart(s), the limit of its policy. It is restarted again only after it answers."
+        ),
+    )
+    .severity(Severity::Error)
+    .field("app", app.to_owned())
+    .field("server", server.to_owned())
+    .field("event", NotificationEvent::AppUnhealthy.as_str().to_owned())
+    .field("failures", failures.to_string())
+    .field("restarts", restarts.to_string())
+}
+
 /// Database backup completion message (`database-backup.ts`).
 #[must_use]
 pub fn database_backup_message(
@@ -632,6 +693,7 @@ mod tests {
             proxy_down: false,
             server_updates_pending: false,
             cloud_provision_failed: false,
+            app_unhealthy: false,
             notification_type: enums::NotificationType::Slack,
             created_at: String::new(),
             updated_at: String::new(),

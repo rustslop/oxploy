@@ -6,6 +6,8 @@ pub mod account;
 pub mod ai;
 pub mod api_key;
 pub mod application;
+pub mod application_health_monitor;
+pub mod application_health_result;
 pub mod application_server;
 pub mod audit_log;
 pub mod backup;

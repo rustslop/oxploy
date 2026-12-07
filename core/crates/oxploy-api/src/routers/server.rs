@@ -13,6 +13,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::enums::ServerTypeEnum;
 use oxploy_infra::process::{LocalExecutor, ProcessExecutor};
 use oxploy_infra::server::ServerExecutor;
 use oxploy_infra::server::provision::CheckStatus;
@@ -1362,7 +1363,15 @@ pub async fn build_servers(
     })))
 }
 
-/// Provision a remote server via SSH: install Docker, init Swarm, create network.
+/// Provision a remote server via SSH, as its type asks: install Docker, init
+/// Swarm, create network (SRV-003).
+///
+/// A server of type `build` gets the nixpacks, railpack and pack CLIs in the
+/// place of the Traefik layout. A deploy server gets its proxy on top: the
+/// one its `proxy_type` names, started on the server where none runs, so that
+/// what is deployed there is reachable. Provisioning a server again changes
+/// nothing. The answer says in `proxy_error` when the proxy could not be made
+/// to run; the server is otherwise ready then.
 #[instrument(skip_all)]
 pub async fn setup_server(
     auth: AuthUser,
@@ -1378,9 +1387,28 @@ pub async fn setup_server(
     let _port = super::valid_port(server.port)?;
     let client = connect_server_ssh(&state, &server).await?;
 
-    let result = oxploy_infra::server::provision::provision_server(&client)
+    let opts = oxploy_infra::server::provision::ProvisionOptions {
+        build_server: server.server_type == ServerTypeEnum::Build,
+    };
+    let mut result = oxploy_infra::server::provision::provision_server_full(&client, opts.clone())
         .await
         .map_err(|e| ApiError::Internal(format!("server provisioning failed: {e}")))?;
+
+    if !opts.build_server {
+        let proxy = oxploy_jobs::proxy_routes::ensure_proxy_container(
+            &state.db,
+            Some(&server.server_id),
+            &state.config.data_dir,
+        )
+        .await;
+        result.proxy_running = Some(match proxy {
+            Ok(running) => running,
+            Err(e) => {
+                result.proxy_error = Some(e);
+                false
+            }
+        });
+    }
 
     Ok(Json(result))
 }

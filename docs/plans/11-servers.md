@@ -14,7 +14,7 @@
 |---|---|---|---|---|---|
 | SRV-001 | Server create, read, update, delete | DC | ✅ | `core/crates/oxploy-api/src/routers/server.rs` | — |
 | SRV-002 | SSH keys: store, generate, encrypt | DC | ✅ | `core/crates/oxploy-api/src/routers/ssh_key.rs` | — |
-| SRV-003 | Provision a server, with logs | DC | 🟡 | 16-distro script: `core/crates/oxploy-infra/src/server/provision.rs:35`. Never run on a real distro in a test | P11.S02 |
+| SRV-003 | Provision a server, with logs | DC | 🟡 | Implemented in the commit of P11.S02 on 2026-12-07: `provision_server_full` (`core/crates/oxploy-infra/src/server/provision.rs`) is safe to run again and needs no systemd: the missing prerequisites come first (curl, wget, git, git-lfs, jq, openssl, unzip), then Docker, looked for through snap on every distro and removed where found, installed from the packages of the distro on Alpine and Arch and elsewhere by get.docker.com with the repository of Docker as the fallback, its daemon started by systemd, by OpenRC or by hand and waited for, Swarm only where the node is in none and the network only where a manager or a server outside any Swarm lacks it. `POST /servers/{id}/setup-server` provisions a `build` server with `nixpacks`, `railpack` and `pack` next to `git-lfs`, and a deploy server with its proxy, which `ensure_proxy_container` (`core/crates/oxploy-jobs/src/proxy_routes.rs`) starts where none runs. Not yet verified: that is the final pass (D-21). | P11.S02 |
 | SRV-004 | Validate prerequisites | DC | 🟡 | Implemented in the commit of P11.S01 on 2026-12-07: `POST /servers/{id}/validate` (`core/crates/oxploy-api/src/routers/server.rs:800`) answers `checks`, one entry per check with `passed` and what it saw: `ssh`, `sudo`, `docker_version`, `docker_group`, `swarm`, `network`, `directories`, `builders`, `disk`, `memory` and `rclone`, each reported on its own, from `check_prerequisites` (`core/crates/oxploy-infra/src/server/provision.rs:431`), which now runs on any executor and which `GET /servers/{id}/prerequisites` uses as before; where Docker is missing, `swarm` and `network` say they were not checked. `ssh`, `docker` and `valid` say whether a deploy can run there: the server is reached and its Docker daemon answers. Not yet verified: that is the final pass (D-21). | P11.S01 |
 | SRV-005 | Security audit | D | ✅ | `core/crates/oxploy-api/src/routers/server.rs:573` runs checks over SSH | — |
 | SRV-006 | fail2ban status, configure, ban and unban | D | ❌ | 12 `server-security` procedures upstream; no routes | P11.S03 |
@@ -99,6 +99,7 @@
 - **Acceptance:** A CI matrix of the six distros ends with a passing validate. Running provisioning twice changes nothing.
 - **Verify:** `just e2e provision_matrix`
 - **Size:** L
+- **Implemented:** 2026-12-07. Verification is deferred to the final pass (D-21). The `provision_matrix` scenario and its six images with `sshd` are not written yet: that is the test the Do text asks for. Check first that provisioning then `validate` pass on Ubuntu, Debian, Fedora, Alma, Rocky and Alpine, that a second provisioning changes nothing, that a `build` server ends with `git-lfs`, `nixpacks`, `railpack` and `pack`, and that a deploy server ends with its proxy running.
 
 ### P11.S03 — Server security tools
 - **Features:** SRV-006, SRV-007, SRV-008, SRV-009

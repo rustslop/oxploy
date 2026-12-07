@@ -11,6 +11,7 @@ pub mod history;
 pub mod metrics;
 pub mod prometheus_endpoint;
 pub mod storage;
+pub mod traffic;
 
 /// Monitoring error type.
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +28,9 @@ pub enum MonitorError {
     /// JSON serialization / deserialization error.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+    /// A GeoIP database cannot be read.
+    #[error("geoip error: {0}")]
+    GeoIp(String),
 }
 
 /// Result type for monitoring operations.

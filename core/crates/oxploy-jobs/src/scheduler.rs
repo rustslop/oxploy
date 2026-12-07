@@ -211,6 +211,11 @@ impl JobScheduler {
         if let Err(e) = self.register_proxy_watchdog_cron().await {
             warn!(error = %e, "failed to register proxy watchdog cron");
         }
+        // Traffic analytics (OBS-019): every minute, on the servers that
+        // turned it on.
+        if let Err(e) = self.register_traffic_cron().await {
+            warn!(error = %e, "failed to register traffic analytics collector cron");
+        }
 
         // What a GitHub App may do (GIT-016): every few hours, on every
         // account that is for an App. Not tracked in `job_ids` either, so no
@@ -392,6 +397,34 @@ impl JobScheduler {
             "registered proxy watchdog cron ({} s)",
             crate::proxy_watchdog::PROBE_INTERVAL.as_secs()
         );
+        Ok(())
+    }
+
+    /// Register the collector of traffic analytics, every
+    /// [`crate::traffic::COLLECT_CRON`].
+    ///
+    /// Reads the access log of every server whose analytics are on, keeps
+    /// the hours that closed, adds them up into days and prunes what is past
+    /// retention (OBS-019).
+    #[instrument(skip(self))]
+    pub async fn register_traffic_cron(&self) -> Result<(), JobError> {
+        let collector = Arc::new(crate::traffic::TrafficCollector::new());
+        let db = self.db.clone();
+        let data_dir = self.data_dir.clone();
+
+        let job = Job::new_async(crate::traffic::COLLECT_CRON, move |_uuid, _l| {
+            let collector = Arc::clone(&collector);
+            let db = db.clone();
+            let data_dir = data_dir.clone();
+            Box::pin(async move { collector.run_pass(&db, &data_dir).await })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build traffic analytics cron: {e}")))?;
+
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add traffic analytics cron: {e}")))?;
+        info!("registered traffic analytics collector cron ({})", crate::traffic::COLLECT_CRON);
         Ok(())
     }
 

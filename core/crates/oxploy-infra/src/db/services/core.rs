@@ -1514,6 +1514,8 @@ pub async fn create_server(
         patch_check_result: Set(None),
         patch_check_error: Set(None),
         patch_checked_at: Set(None),
+        terminal_enabled: Set(true),
+        terminal_allowed_ips: Set(None),
     };
 
     model.insert(db).await

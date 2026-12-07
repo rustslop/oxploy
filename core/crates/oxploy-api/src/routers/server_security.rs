@@ -10,6 +10,9 @@
 //! waiting, updating one package or every one as a job, automatic security
 //! updates, and a reboot as a job that waits for the server to come back.
 //!
+//! The controls of its terminal too (SRV-020): whether a terminal of the
+//! panel may open a shell on the server, and from which addresses.
+//!
 //! Maps to: `dokploy/apps/dokploy/server/api/routers/server-security.ts`
 
 use std::collections::HashMap;
@@ -29,6 +32,7 @@ use oxploy_infra::server::security::{
 };
 use oxploy_jobs::queue::Actor;
 use oxploy_jobs::server_patching::{self, JobLog, ServerRebootJob, ServerUpdateJob};
+use sea_orm::{ActiveModelTrait, Set};
 use serde::Deserialize;
 use tracing::{instrument, warn};
 
@@ -599,4 +603,91 @@ pub async fn server_activity(
     let activity = tools::server_activity(&ctx).await;
     ctx.close().await;
     Ok(Json(activity?))
+}
+
+/// The terminal controls of a server (SRV-020): whether its terminal is on,
+/// and the addresses a terminal may connect from.
+#[derive(Debug, serde::Serialize)]
+pub struct TerminalControls {
+    /// Whether a terminal of the panel may open a shell on the server.
+    pub enabled: bool,
+    /// The addresses a terminal may connect from, each an address or a
+    /// network; empty lets every address in.
+    pub allowed_ips: Vec<String>,
+}
+
+/// Request body for changing the terminal controls of a server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UpdateTerminalControlsRequest {
+    /// Whether a terminal of the panel may open a shell on the server.
+    pub enabled: Option<bool>,
+    /// The addresses a terminal may connect from, each an address or a
+    /// network; an empty list lets every address in.
+    pub allowed_ips: Option<Vec<String>>,
+}
+
+/// The most addresses the allow-list of a terminal holds.
+const MAX_TERMINAL_ALLOWED_IPS: usize = 100;
+
+/// Read the terminal controls of a server.
+#[instrument(skip_all)]
+pub async fn terminal_controls(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<TerminalControls>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server = find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    Ok(Json(controls_of(&server)))
+}
+
+/// Turn the terminal of a server on or off, and set the addresses it may
+/// connect from.
+///
+/// A field left out keeps its value. The change holds from the next
+/// connection on: it says whether a terminal opens, not whether one already
+/// open closes.
+#[instrument(skip_all)]
+pub async fn update_terminal_controls(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateTerminalControlsRequest>,
+) -> Result<Json<TerminalControls>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    let allowed_ips = body.allowed_ips.map(|list| {
+        list.into_iter()
+            .map(|entry| entry.trim().to_owned())
+            .filter(|entry| !entry.is_empty())
+            .collect::<Vec<_>>()
+    });
+    if allowed_ips.as_ref().is_some_and(|list| list.len() > MAX_TERMINAL_ALLOWED_IPS) {
+        return Err(refused("allowedIps", format!("at most {MAX_TERMINAL_ALLOWED_IPS} addresses")));
+    }
+    if let Some(bad) = allowed_ips.iter().flatten().find(|entry| !is_ip_or_cidr(entry)) {
+        return Err(refused("allowedIps", format!("{bad} is no IP address or network")));
+    }
+    let server = find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    let mut active: oxploy_infra::db::entities::server::ActiveModel = server.into();
+    if let Some(enabled) = body.enabled {
+        active.terminal_enabled = Set(enabled);
+    }
+    if let Some(list) = allowed_ips {
+        active.terminal_allowed_ips = Set(Some(serde_json::json!(list)));
+    }
+    let updated = active.update(&state.db).await?;
+    Ok(Json(controls_of(&updated)))
+}
+
+/// The terminal controls as a server row saves them.
+fn controls_of(server: &oxploy_infra::db::entities::server::Model) -> TerminalControls {
+    TerminalControls {
+        enabled: server.terminal_enabled,
+        allowed_ips: crate::terminal::allowed_ips_of(server),
+    }
 }

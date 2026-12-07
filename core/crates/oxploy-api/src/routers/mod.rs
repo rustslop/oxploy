@@ -451,6 +451,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/security/jobs/{job_id}/logs", get(server_security::read_job_logs))
         .route("/servers/{id}/security/activity", get(server_security::server_activity))
         .route(
+            "/servers/{id}/security/terminal",
+            get(server_security::terminal_controls).put(server_security::update_terminal_controls),
+        )
+        .route(
+            "/servers/{id}/registries",
+            get(registry::server_registries).put(registry::attach_server_registries),
+        )
+        .route(
             "/servers/{id}/security/sessions/{terminal}/disconnect",
             post(server_security::disconnect_session),
         )

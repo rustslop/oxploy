@@ -266,6 +266,71 @@ pub async fn test_registry_connection(
     }
 }
 
+/// Request body for the registries attached to a server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachServerRegistriesRequest {
+    /// The registries to attach. The ones attached before that are not
+    /// named here go.
+    pub registry_ids: Vec<String>,
+}
+
+/// The registries attached to a server, as the API sends them: without
+/// their passwords.
+async fn attached(state: &AppState, server_id: &str) -> Result<Vec<RegistryResponse>, ApiError> {
+    Ok(oxploy_infra::db::services::infra::find_registries_of_server(&state.db, server_id)
+        .await?
+        .into_iter()
+        .map(RegistryResponse::from)
+        .collect())
+}
+
+/// List the registries attached to a server (SRV-023): a deploy on the
+/// server logs into each of them.
+#[instrument(skip_all)]
+pub async fn server_registries(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+) -> Result<Json<Vec<RegistryResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    Ok(Json(attached(&state, &server_id).await?))
+}
+
+/// Attach exactly the registries named to a server (SRV-023).
+///
+/// A deploy on the server runs `docker login` for each registry attached to
+/// it, so an image of a private registry pulls there without the
+/// application naming the registry.
+#[instrument(skip_all)]
+pub async fn attach_server_registries(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+    Json(body): Json<AttachServerRegistriesRequest>,
+) -> Result<Json<Vec<RegistryResponse>>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    let mut registry_ids: Vec<String> =
+        body.registry_ids.into_iter().filter(|id| !id.is_empty()).collect();
+    registry_ids.sort();
+    registry_ids.dedup();
+    if oxploy_infra::db::services::core::find_server_by_id(&state.db, &server_id).await?.is_none() {
+        return Err(ApiError::NotFound(format!("server {server_id} not found")));
+    }
+    for id in &registry_ids {
+        if oxploy_infra::db::services::infra::find_registry_by_id(&state.db, id).await?.is_none() {
+            return Err(ApiError::NotFound(format!("registry {id} not found")));
+        }
+    }
+    oxploy_infra::db::services::infra::replace_server_registries(
+        &state.db,
+        &server_id,
+        &registry_ids,
+    )
+    .await?;
+    Ok(Json(attached(&state, &server_id).await?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

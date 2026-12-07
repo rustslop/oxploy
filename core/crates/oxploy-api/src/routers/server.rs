@@ -1574,6 +1574,8 @@ mod tests {
             patch_check_result: None,
             patch_check_error: None,
             patch_checked_at: None,
+            terminal_enabled: true,
+            terminal_allowed_ips: None,
         }
     }
 

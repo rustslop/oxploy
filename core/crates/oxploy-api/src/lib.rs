@@ -30,6 +30,7 @@ pub mod middleware;
 pub mod pagination;
 pub mod routers;
 pub mod state;
+pub mod terminal;
 pub mod ws;
 
 /// Build a restrictive CORS layer that only allows the configured admin origin.

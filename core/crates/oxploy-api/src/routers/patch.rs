@@ -671,6 +671,16 @@ async fn github_app_credentials(
     Ok(Some(("x-access-token".to_owned(), token)))
 }
 
+/// Where the working copy of an application is cloned from (GIT-069).
+///
+/// A `github` source reads its shared `owner` and `repository` as they are
+/// stored, as it has no column of its host. A `gitlab`, `gitea` or `bitbucket`
+/// source reads the columns of its host first, taken only where they hold
+/// something but blanks, and else the shared `owner` and `repository` as they
+/// are stored, the blanks around them included: as the clone of the worker
+/// reads them (`oxploy_jobs::deploy::source_columns`) and `repo_url` of its
+/// answer (`super::github::application_repo_url`), so that the two clones are
+/// handed the same owner and the same repository.
 pub(crate) async fn resolve_app_clone_spec(
     db: &sea_orm::DatabaseConnection,
     key: Option<&Vec<u8>>,
@@ -702,8 +712,8 @@ pub(crate) async fn resolve_app_clone_spec(
             let (url, mut auth) = resolve_github_auth_and_url(
                 db,
                 app.github_id.as_deref(),
-                non_empty(app.owner.as_deref()),
-                non_empty(app.repository.as_deref()),
+                app.owner.as_deref(),
+                app.repository.as_deref(),
                 "application",
             )
             .await?;
@@ -721,9 +731,8 @@ pub(crate) async fn resolve_app_clone_spec(
         SourceType::Gitlab => {
             let owner = non_empty(app.gitlab_path_namespace.as_deref())
                 .or_else(|| non_empty(app.gitlab_owner.as_deref()))
-                .or_else(|| non_empty(app.owner.as_deref()));
-            let repo = non_empty(app.gitlab_repository.as_deref())
-                .or_else(|| non_empty(app.repository.as_deref()));
+                .or(app.owner.as_deref());
+            let repo = non_empty(app.gitlab_repository.as_deref()).or(app.repository.as_deref());
             let (url, auth) = resolve_gitlab_auth_and_url(
                 db,
                 key,
@@ -739,10 +748,8 @@ pub(crate) async fn resolve_app_clone_spec(
             (url, branch, auth)
         }
         SourceType::Gitea => {
-            let owner =
-                non_empty(app.gitea_owner.as_deref()).or_else(|| non_empty(app.owner.as_deref()));
-            let repo = non_empty(app.gitea_repository.as_deref())
-                .or_else(|| non_empty(app.repository.as_deref()));
+            let owner = non_empty(app.gitea_owner.as_deref()).or(app.owner.as_deref());
+            let repo = non_empty(app.gitea_repository.as_deref()).or(app.repository.as_deref());
             let (url, auth) = resolve_gitea_auth_and_url(
                 db,
                 key,
@@ -759,11 +766,10 @@ pub(crate) async fn resolve_app_clone_spec(
             (url, branch, auth)
         }
         SourceType::Bitbucket => {
-            let owner = non_empty(app.bitbucket_owner.as_deref())
-                .or_else(|| non_empty(app.owner.as_deref()));
+            let owner = non_empty(app.bitbucket_owner.as_deref()).or(app.owner.as_deref());
             let repo = non_empty(app.bitbucket_repository_slug.as_deref())
                 .or_else(|| non_empty(app.bitbucket_repository.as_deref()))
-                .or_else(|| non_empty(app.repository.as_deref()));
+                .or(app.repository.as_deref());
             let (url, auth) = resolve_bitbucket_auth_and_url(
                 db,
                 key,
@@ -798,6 +804,17 @@ pub(crate) async fn resolve_app_clone_spec(
     Ok(PatchCloneSpec { repo_url, auth, options })
 }
 
+/// Where the working copy of a compose is cloned from (GIT-069).
+///
+/// A `github` compose reads its shared `owner` and `repository` as they are
+/// stored, as it has no column of its host. A `gitlab`, `gitea` or `bitbucket`
+/// compose reads the columns of its host first, taken only where they hold
+/// something but blanks, and else the shared `owner` and `repository` as they
+/// are stored, the blanks around them included: as the clone of the worker
+/// reads them (`oxploy_jobs::deploy::compose_source_columns`) and `repo_url` of
+/// its answer (`super::github::compose_repo_url`), so that the clone made
+/// before a deploy is queued and the clone of its worker are handed the same
+/// owner and the same repository.
 pub(crate) async fn resolve_compose_clone_spec(
     db: &sea_orm::DatabaseConnection,
     key: Option<&Vec<u8>>,
@@ -829,8 +846,8 @@ pub(crate) async fn resolve_compose_clone_spec(
             let (url, mut auth) = resolve_github_auth_and_url(
                 db,
                 comp.github_id.as_deref(),
-                non_empty(comp.owner.as_deref()),
-                non_empty(comp.repository.as_deref()),
+                comp.owner.as_deref(),
+                comp.repository.as_deref(),
                 "compose",
             )
             .await?;
@@ -848,9 +865,8 @@ pub(crate) async fn resolve_compose_clone_spec(
         SourceTypeCompose::Gitlab => {
             let owner = non_empty(comp.gitlab_path_namespace.as_deref())
                 .or_else(|| non_empty(comp.gitlab_owner.as_deref()))
-                .or_else(|| non_empty(comp.owner.as_deref()));
-            let repo = non_empty(comp.gitlab_repository.as_deref())
-                .or_else(|| non_empty(comp.repository.as_deref()));
+                .or(comp.owner.as_deref());
+            let repo = non_empty(comp.gitlab_repository.as_deref()).or(comp.repository.as_deref());
             let (url, auth) = resolve_gitlab_auth_and_url(
                 db,
                 key,
@@ -866,10 +882,8 @@ pub(crate) async fn resolve_compose_clone_spec(
             (url, branch, auth)
         }
         SourceTypeCompose::Gitea => {
-            let owner =
-                non_empty(comp.gitea_owner.as_deref()).or_else(|| non_empty(comp.owner.as_deref()));
-            let repo = non_empty(comp.gitea_repository.as_deref())
-                .or_else(|| non_empty(comp.repository.as_deref()));
+            let owner = non_empty(comp.gitea_owner.as_deref()).or(comp.owner.as_deref());
+            let repo = non_empty(comp.gitea_repository.as_deref()).or(comp.repository.as_deref());
             let (url, auth) = resolve_gitea_auth_and_url(
                 db,
                 key,
@@ -886,11 +900,10 @@ pub(crate) async fn resolve_compose_clone_spec(
             (url, branch, auth)
         }
         SourceTypeCompose::Bitbucket => {
-            let owner = non_empty(comp.bitbucket_owner.as_deref())
-                .or_else(|| non_empty(comp.owner.as_deref()));
+            let owner = non_empty(comp.bitbucket_owner.as_deref()).or(comp.owner.as_deref());
             let repo = non_empty(comp.bitbucket_repository_slug.as_deref())
                 .or_else(|| non_empty(comp.bitbucket_repository.as_deref()))
-                .or_else(|| non_empty(comp.repository.as_deref()));
+                .or(comp.repository.as_deref());
             let (url, auth) = resolve_bitbucket_auth_and_url(
                 db,
                 key,

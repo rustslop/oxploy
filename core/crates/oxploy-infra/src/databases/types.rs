@@ -398,6 +398,98 @@ pub enum Dump {
     ToFile,
 }
 
+/// What a client is told to ask of the connection to a database that speaks TLS (P07.S03).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SslMode {
+    /// The connection is encrypted, and the server is not checked.
+    Require,
+    /// The connection is encrypted, and the server's certificate is signed by the CA of its
+    /// server; the name it answers to is not checked.
+    VerifyCa,
+    /// The connection is encrypted, the certificate is signed by the CA, and it names the host
+    /// the client asked for.
+    VerifyFull,
+}
+
+impl SslMode {
+    /// The three modes, in the order the product lists them.
+    pub const ALL: [Self; 3] = [Self::Require, Self::VerifyCa, Self::VerifyFull];
+
+    /// The mode as a row and a request write it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Require => "require",
+            Self::VerifyCa => "verify-ca",
+            Self::VerifyFull => "verify-full",
+        }
+    }
+
+    /// The mode `raw` names, or why it names none.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        Self::ALL.into_iter().find(|mode| mode.as_str() == raw).ok_or_else(|| {
+            format!("unknown ssl_mode {raw:?} (expected require, verify-ca or verify-full)")
+        })
+    }
+
+    /// Whether the client checks the server's certificate against the CA.
+    pub const fn checks_certificate(self) -> bool {
+        !matches!(self, Self::Require)
+    }
+}
+
+/// Where a client is told to keep the CA of a server, which `GET /{engine}/{id}/ca` gives it:
+/// the connection string names this file (P07.S03).
+pub const CA_FILE: &str = "/etc/ssl/certs/oxploy-ca.crt";
+
+/// How an engine's server is made to speak TLS (P07.S03): the certificate the internal CA of
+/// its server issued, mounted read-only, and what the server needs to read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineTls {
+    /// The directory inside the container that holds the files, mounted read-only. They are
+    /// `server.crt`, `server.key`, `ca.crt`, and `server.pem` where [`Self::one_pem`] is set.
+    pub dir: &'static str,
+    /// What the server needs on its command line to speak TLS and read the files; `$dir` is
+    /// that directory.
+    pub args: &'static [&'static str],
+    /// The server reads its certificate and its key from one PEM file, the certificate first:
+    /// MongoDB.
+    pub one_pem: bool,
+    /// The port the server speaks TLS on, where it is a port of its own beside the engine's
+    /// own: the Redis family. `None` where TLS and plaintext share the engine's port.
+    pub port: Option<u16>,
+}
+
+/// The file names of the certificate files, in the directory [`EngineTls::dir`] names and under
+/// `tls/` of the database's directory on the server.
+pub mod tls_files {
+    /// The server's certificate, in PEM.
+    pub const CERTIFICATE: &str = "server.crt";
+    /// The server's key, in PEM.
+    pub const KEY: &str = "server.key";
+    /// The certificate and the key in one file, the certificate first.
+    pub const PAIR: &str = "server.pem";
+    /// The certificate of the CA, in PEM.
+    pub const CA: &str = "ca.crt";
+}
+
+/// Where a connection string goes, and with what.
+#[derive(Debug, Clone, Copy)]
+pub struct ConnectionTarget<'a> {
+    /// The host the client connects to.
+    pub host: &'a str,
+    /// The port there.
+    pub port: u16,
+    /// The user, where the engine has one.
+    pub user: Option<&'a str>,
+    /// The password.
+    pub password: &'a str,
+    /// The database, where the engine has one.
+    pub database: Option<&'a str>,
+    /// The mode to ask of the connection, where the server speaks TLS.
+    pub tls: Option<SslMode>,
+}
+
 impl Engine {
     /// Every engine, in the order the product lists them.
     pub const ALL: [Self; 14] = [
@@ -716,6 +808,161 @@ impl Engine {
             | Self::Sqlite
             | Self::Rustfs => return None,
         })
+    }
+
+    /// How a database of this engine is made to speak TLS (P07.S03), or `None` where it is not:
+    /// an engine whose server takes no certificate on its command line here.
+    ///
+    /// The servers of PostgreSQL, MySQL, MariaDB and MongoDB speak TLS on the port they always
+    /// did, beside plaintext; the Redis family speaks it on port 6380, beside its own port. None
+    /// is made to refuse a client that connects without TLS.
+    pub const fn tls(self) -> Option<EngineTls> {
+        Some(match self {
+            Self::Postgres | Self::Postgis | Self::Timescaledb => EngineTls {
+                dir: "/etc/postgresql/certs",
+                args: &[
+                    "-c",
+                    "ssl=on",
+                    "-c",
+                    "ssl_cert_file=$dir/server.crt",
+                    "-c",
+                    "ssl_key_file=$dir/server.key",
+                ],
+                one_pem: false,
+                port: None,
+            },
+            Self::Mysql | Self::Mariadb => EngineTls {
+                dir: "/etc/mysql/certs",
+                args: &[
+                    "--ssl-cert=$dir/server.crt",
+                    "--ssl-key=$dir/server.key",
+                    "--ssl-ca=$dir/ca.crt",
+                ],
+                one_pem: false,
+                port: None,
+            },
+            Self::Mongo => EngineTls {
+                dir: "/etc/mongo/certs",
+                args: &[
+                    "--tlsMode=preferTLS",
+                    "--tlsAllowConnectionsWithoutCertificates",
+                    "--tlsCAFile=$dir/ca.crt",
+                    "--tlsCertificateKeyFile=$dir/server.pem",
+                ],
+                one_pem: true,
+                port: None,
+            },
+            Self::Redis => EngineTls {
+                dir: "/usr/local/etc/redis/certs",
+                args: REDIS_TLS_ARGS,
+                one_pem: false,
+                port: Some(TLS_PORT),
+            },
+            Self::Keydb => EngineTls {
+                dir: "/etc/keydb/certs",
+                args: REDIS_TLS_ARGS,
+                one_pem: false,
+                port: Some(TLS_PORT),
+            },
+            Self::Valkey => EngineTls {
+                dir: "/usr/local/etc/valkey/certs",
+                args: REDIS_TLS_ARGS,
+                one_pem: false,
+                port: Some(TLS_PORT),
+            },
+            // Dragonfly takes one port for TLS and plaintext alike, which would leave the probe
+            // of it and every client of its own port without a way in; ClickHouse reads its TLS
+            // from an XML file; `sqld`, SQLite and RustFS are not done.
+            Self::Dragonfly | Self::Clickhouse | Self::Libsql | Self::Sqlite | Self::Rustfs => {
+                return None;
+            }
+        })
+    }
+
+    /// The port a client that speaks TLS connects to inside the container: the port of its own
+    /// where the engine has one, and else the engine's own.
+    pub fn tls_port(self) -> u16 {
+        match self {
+            Self::Redis | Self::Keydb | Self::Valkey => Some(TLS_PORT),
+            Self::Sqlite => None,
+            _ => self.internal_port(),
+        }
+        .unwrap_or_default()
+    }
+
+    /// The connection string of a database of this engine to `target`, as its clients write
+    /// it, or `None` where the engine has no address of that kind: SQLite is a file and RustFS
+    /// is spoken to as S3 (P07.S03).
+    ///
+    /// Where the server speaks TLS the string says which mode to ask for, and for the two modes
+    /// that check the certificate where the CA is kept ([`CA_FILE`]).
+    pub fn connection_url(self, target: &ConnectionTarget<'_>) -> Option<String> {
+        let redis_family =
+            matches!(self, Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey);
+        let (scheme, database) = match self {
+            Self::Postgres | Self::Postgis | Self::Timescaledb => ("postgresql", target.database),
+            Self::Mysql | Self::Mariadb => ("mysql", target.database),
+            Self::Mongo => ("mongodb", None),
+            Self::Clickhouse => ("clickhouse", target.database),
+            Self::Libsql => ("http", None),
+            Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey => {
+                (if target.tls.is_some() { "rediss" } else { "redis" }, Some(""))
+            }
+            Self::Sqlite | Self::Rustfs => return None,
+        };
+        // The Redis family has no user: the password stands alone after the colon.
+        let user = match target.user {
+            Some(user) => format!("{}:", urlencode(user)),
+            None if redis_family => ":".to_owned(),
+            None => String::new(),
+        };
+        let database = database.map_or_default(|database| format!("/{}", urlencode(database)));
+        let mut query = Vec::new();
+        if let Some(tls) = target.tls {
+            self.push_tls_query(tls, &mut query);
+        }
+        let query = if query.is_empty() { String::new() } else { format!("?{}", query.join("&")) };
+        // An address of IPv6 is written in brackets, which a URL needs to tell its colons from
+        // the port's.
+        let host = if target.host.contains(':') && !target.host.starts_with('[') {
+            format!("[{}]", target.host)
+        } else {
+            target.host.to_owned()
+        };
+        Some(format!(
+            "{scheme}://{user}{}@{host}:{}{database}{query}",
+            urlencode(target.password),
+            target.port
+        ))
+    }
+
+    /// What the connection string says of a connection that speaks TLS: the mode to ask for,
+    /// and, for the two modes that check the certificate, where the CA is kept ([`CA_FILE`]).
+    fn push_tls_query(self, tls: SslMode, query: &mut Vec<String>) {
+        match self {
+            Self::Postgres | Self::Postgis | Self::Timescaledb | Self::Mysql | Self::Mariadb => {
+                query.push(format!("sslmode={}", tls.as_str()));
+            }
+            Self::Mongo => {
+                query.push("tls=true".to_owned());
+                // The driver of MongoDB checks the certificate and the host by default, so each
+                // mode under `verify-full` says what it leaves out.
+                match tls {
+                    SslMode::Require => query.push("tlsAllowInvalidCertificates=true".to_owned()),
+                    SslMode::VerifyCa => query.push("tlsAllowInvalidHostnames=true".to_owned()),
+                    SslMode::VerifyFull => {}
+                }
+            }
+            _ => {}
+        }
+        if tls.checks_certificate() {
+            let name = match self {
+                Self::Mongo => "tlsCAFile",
+                Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey => "cacert",
+                _ => "sslrootcert",
+            };
+            query.push(format!("{name}={CA_FILE}"));
+        }
     }
 
     /// The config of a database of this engine as it is written to the file that is mounted,
@@ -1273,6 +1520,39 @@ fn sqld_http_auth(user: &str, password: &str) -> String {
     use base64::Engine;
     let credentials = format!("{user}:{password}");
     format!("basic:{}", base64::engine::general_purpose::STANDARD.encode(credentials))
+}
+
+/// The port the servers of the Redis family speak TLS on, beside port 6379 (P07.S03).
+pub const TLS_PORT: u16 = 6380;
+
+/// What a server of the Redis family needs to speak TLS on [`TLS_PORT`]: its certificate, its
+/// key and the CA, and no certificate asked of the client.
+const REDIS_TLS_ARGS: &[&str] = &[
+    "--tls-port",
+    "6380",
+    "--tls-cert-file",
+    "$dir/server.crt",
+    "--tls-key-file",
+    "$dir/server.key",
+    "--tls-ca-cert-file",
+    "$dir/ca.crt",
+    "--tls-auth-clients",
+    "no",
+];
+
+/// `text` as a URL keeps its bytes: everything but the unreserved characters of RFC 3986 is
+/// written as `%XX`.
+fn urlencode(text: &str) -> String {
+    use std::fmt::Write as _;
+
+    text.bytes().fold(String::with_capacity(text.len()), |mut out, byte| {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+        out
+    })
 }
 
 impl std::fmt::Display for DatabaseType {

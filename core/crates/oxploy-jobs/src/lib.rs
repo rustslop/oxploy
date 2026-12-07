@@ -14,6 +14,7 @@ pub mod compose_magic;
 pub mod concurrency;
 pub mod db_deploy;
 pub mod db_import;
+pub mod db_tls;
 pub mod dependencies;
 pub mod deploy;
 mod deploy_hooks;

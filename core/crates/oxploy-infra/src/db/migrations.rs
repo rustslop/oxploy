@@ -87,6 +87,7 @@ mod m20261206_000006_add_manual_webhook_secrets;
 mod m20261206_000007_create_webhook_delivery;
 mod m20261207_000001_add_cloudflare_tunnel;
 mod m20261207_000002_create_server_certificate;
+mod m20261207_000003_add_database_tls;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -175,6 +176,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261206_000007_create_webhook_delivery::Migration),
             Box::new(m20261207_000001_add_cloudflare_tunnel::Migration),
             Box::new(m20261207_000002_create_server_certificate::Migration),
+            Box::new(m20261207_000003_add_database_tls::Migration),
         ]
     }
 }

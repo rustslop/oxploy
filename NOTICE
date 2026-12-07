@@ -139,3 +139,13 @@ server, valid ten years, that signs a certificate valid a year for each
 service, and is replaced by a new one that issues them all again), Copyright
 Coolify Contributors, licensed under the Apache License, Version 2.0. No code
 was taken; the behaviour was read and rebuilt.
+
+How a managed database is made to speak TLS (core/crates/oxploy-infra/src/
+databases/types.rs: the TLS options of each engine's server and port 6380 for
+the Redis family; core/crates/oxploy-jobs/src/db_tls.rs: the key made over to
+user 999 and a certificate issued again 30 days before it runs out) follows
+the behaviour of Coolify (https://github.com/coollabsio/coolify,
+app/Actions/Database/StartPostgresql.php, StartMysql.php, StartMariadb.php,
+StartMongodb.php, StartRedis.php and StartKeydb.php), Copyright Coolify
+Contributors, licensed under the Apache License, Version 2.0. No code was
+taken; the behaviour was read and rebuilt.

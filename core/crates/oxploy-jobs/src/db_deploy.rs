@@ -6,7 +6,8 @@
 //! and the job gives it the command, the extra arguments, the config file, the init scripts and
 //! the mounts the database stored (P07.S04, P07.S08). A MySQL database whose image would not keep
 //! the passwords of its row at its first start is given them once the image has made its users
-//! (DBS-042).
+//! (DBS-042). A database with TLS on gets the certificate the CA of its server issues for it
+//! (P07.S03).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -215,7 +216,7 @@ fn container_command(
 
 /// Where the files a deploy mounts for `app_name` are written on the server, under the data
 /// directory. The name is the database's own, so it may hold nothing that makes a path.
-fn database_dir(data_dir: &str, app_name: &str) -> JobResult<PathBuf> {
+pub(crate) fn database_dir(data_dir: &str, app_name: &str) -> JobResult<PathBuf> {
     let mut components = Path::new(app_name).components();
     let plain = matches!(
         (components.next(), components.next()),
@@ -497,7 +498,7 @@ fn health_check(engine: Engine) -> HealthConfig {
 /// With [`JobError::DeployFailed`] when the container stopped before it was healthy, which is a
 /// first start that failed; when it was still not healthy [`START_TIMEOUT`] after it started; or
 /// when it carries no health check and so can never be.
-async fn wait_healthy(docker: &DockerClient, app_name: &str) -> JobResult<()> {
+pub(crate) async fn wait_healthy(docker: &DockerClient, app_name: &str) -> JobResult<()> {
     let deadline = tokio::time::Instant::now() + START_TIMEOUT;
     let mut last_probe = String::from("no probe has run yet");
     loop {
@@ -850,9 +851,17 @@ async fn start_container(
     labels.insert("com.oxploy.serviceId".into(), id.to_owned());
 
     let mut port_bindings: Vec<(u16, u16, &'static str)> = Vec::new();
-    if let (Some(host), Some(internal)) =
+    if let (Some(host), Some(mut internal)) =
         (published_port(item.external_port), engine.internal_port())
     {
+        // Where TLS is on and the server speaks it on a port of its own, the published port is
+        // that one: a client from outside is given TLS, and the server's own port stays for the
+        // shared network (P07.S03).
+        if item.enable_ssl
+            && let Some(port) = engine.tls().and_then(|tls| tls.port)
+        {
+            internal = port;
+        }
         port_bindings.push((host, internal, "tcp"));
     }
     // A replica has no gRPC listener: what is written to it goes to its primary's.
@@ -886,9 +895,20 @@ async fn start_container(
     .await?;
     binds.extend(files);
 
+    // The certificate the CA of the server issues for the database, written under its directory
+    // and mounted where its server reads it (P07.S03). Boxed, as the files above are.
+    let tls = if item.enable_ssl {
+        let tls = Box::pin(crate::db_tls::issue_and_write(db, &server_ctx, data_dir, engine, item))
+            .await?;
+        binds.push(tls.bind.clone());
+        Some(tls)
+    } else {
+        None
+    };
+
     // The command the database stored, and the arguments that come after it: what makes the
-    // server read its config file, then the extra arguments the database stored, which come last
-    // so that they win.
+    // server read its config file, what makes it speak TLS, then the extra arguments the
+    // database stored, which come last so that they win.
     let stored_args = item.args.as_ref().filter(|_| engine.has_args());
     let (stored_command, extra_args) =
         match parse_db_command_and_args(item.command.as_deref(), stored_args) {
@@ -898,6 +918,9 @@ async fn start_container(
     let mut after: Vec<String> = engine.config().map_or_else(Vec::new, |config| {
         config.args.iter().map(|part| part.replace("$config", config.path)).collect::<Vec<_>>()
     });
+    if let Some(tls) = &tls {
+        after.extend(tls.args.iter().cloned());
+    }
     after.extend(extra_args);
     let command = container_command(engine, stored_command, &password, after);
 

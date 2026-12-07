@@ -9,7 +9,9 @@
 //! command, and the Redis family a flush (P07.S04). A dump is imported into a database of an
 //! engine that has a dump tool (P07.S05). The logical databases and users of a PostgreSQL,
 //! MySQL or MariaDB server are in [`super::database_admin`], and a dump goes into one of them
-//! through [`import_logical`] (P07.S07).
+//! through [`import_logical`] (P07.S07). A database speaks TLS with a certificate the internal CA
+//! of its server issues (P07.S03): its row says whether and in which mode, the CA is downloaded
+//! from the database's own route, and [`connection`] writes the connection string.
 
 #![allow(missing_docs)]
 
@@ -18,6 +20,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use axum::response::IntoResponse as _;
 use axum::{
     Json,
     extract::{Multipart, Path, Query, State},
@@ -27,12 +30,14 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_domain::service_dependency::{ServiceKind, ServiceRef};
 use oxploy_infra::databases::{
-    DatabaseRecord, Engine, EngineActive, EngineStore, FILE_MAX_BYTES, IMPORT_MAX_BYTES,
-    InitScript, NewDatabase, check_init_scripts, extra_env_pairs, parse_init_scripts,
-    probe_password_line,
+    CA_FILE, ConnectionTarget, DatabaseRecord, Engine, EngineActive, EngineStore, FILE_MAX_BYTES,
+    IMPORT_MAX_BYTES, InitScript, NewDatabase, SslMode, check_init_scripts, extra_env_pairs,
+    parse_init_scripts, probe_password_line,
 };
 use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
+use oxploy_infra::db::entities::server_certificate;
 use oxploy_infra::server::ServerContext;
+use oxploy_infra::server::ca;
 use oxploy_jobs::job::ImportSource;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -96,6 +101,10 @@ pub struct DatabaseResponse {
     /// The init scripts the image runs on the first start, where it runs any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub init_scripts: Option<serde_json::Value>,
+    /// Whether the server speaks TLS (P07.S03).
+    pub enable_ssl: bool,
+    /// What a client is told to ask of the connection: `require`, `verify-ca` or `verify-full`.
+    pub ssl_mode: String,
     pub cpu_limit: Option<String>,
     pub cpu_reservation: Option<String>,
     pub memory_limit: Option<String>,
@@ -121,6 +130,8 @@ fn response(engine: Engine, row: DatabaseRecord) -> DatabaseResponse {
         args: engine.has_args().then_some(row.args),
         config: row.config.filter(|_| engine.config().is_some()),
         init_scripts: engine.init_directory().and(row.init_scripts),
+        enable_ssl: row.enable_ssl && engine.tls().is_some(),
+        ssl_mode: row.ssl_mode,
         cpu_limit: row.cpu_limit,
         cpu_reservation: row.cpu_reservation,
         memory_limit: row.memory_limit,
@@ -163,6 +174,8 @@ pub fn routes<S: EngineStore>() -> axum::Router<AppState> {
         .route("/{id}/move", post(move_database::<S>))
         .route("/{id}/update", post(update::<S>))
         .route("/{id}/flush", post(flush::<S>))
+        .route("/{id}/ca", get(download_ca::<S>))
+        .route("/{id}/connection", get(connection::<S>))
         .merge(super::database_admin::routes::<S>())
 }
 
@@ -225,6 +238,15 @@ pub struct CreateDatabaseRequest {
     /// `[{ "filename": ..., "content": ... }]`, which the image runs on the first start alone.
     #[garde(skip)]
     pub init_scripts: Option<serde_json::Value>,
+    /// Whether the server speaks TLS, with a certificate the internal CA of its server issues
+    /// (P07.S03). Off where absent.
+    #[garde(skip)]
+    #[serde(default)]
+    pub enable_ssl: Option<bool>,
+    /// What a client is told to ask of the connection: `require`, `verify-ca` or `verify-full`
+    /// (P07.S03). `verify-full` where absent.
+    #[garde(skip)]
+    pub ssl_mode: Option<String>,
 }
 
 /// The config a request stores, or why it is not stored: blank is none, and a file over
@@ -247,6 +269,35 @@ fn checked_config(engine: Engine, raw: &str) -> Result<Option<String>, ApiError>
         ));
     }
     Ok(Some(config.to_owned()))
+}
+
+/// Refuse TLS for an engine that is not made to speak it, a mode that is not one of the three,
+/// and TLS where no data key is configured, as the certificate of the database could not be
+/// issued (P07.S03).
+fn checked_tls(
+    state: &AppState,
+    engine: Engine,
+    enable_ssl: Option<bool>,
+    ssl_mode: Option<&str>,
+) -> Result<(), ApiError> {
+    if enable_ssl == Some(true) && engine.tls().is_none() {
+        return Err(super::field_validation_error(
+            "enable_ssl",
+            format!(
+                "a {} database is not made to speak TLS: its server takes no certificate here",
+                engine.label()
+            ),
+        ));
+    }
+    if let Some(raw) = ssl_mode
+        && let Err(e) = SslMode::parse(raw.trim())
+    {
+        return Err(super::field_validation_error("ssl_mode", e));
+    }
+    if enable_ssl == Some(true) {
+        super::server_ca::data_key(state)?;
+    }
+    Ok(())
 }
 
 /// The init scripts a request stores, checked against what the engine's image runs.
@@ -444,6 +495,7 @@ pub async fn create<S: EngineStore>(
     body.validate()?;
     let engine = S::ENGINE;
     check_create_fields(engine, &body)?;
+    checked_tls(&state, engine, body.enable_ssl, body.ssl_mode.as_deref())?;
     let (resolved_server_id, resolved_network_id) =
         super::network::resolve_and_validate_target_network(
             &state.db,
@@ -504,9 +556,17 @@ pub async fn create<S: EngineStore>(
         || body.external_grpc_port.is_some()
         || body.external_admin_port.is_some()
         || config.is_some()
-        || init_scripts.is_some();
+        || init_scripts.is_some()
+        || body.enable_ssl.is_some()
+        || body.ssl_mode.is_some();
     let item = if extras {
         S::edit(&state.db, &id, |row| {
+            if let Some(enabled) = body.enable_ssl {
+                row.set_enable_ssl(enabled && engine.tls().is_some());
+            }
+            if let Some(mode) = &body.ssl_mode {
+                row.set_ssl_mode(mode.trim().to_owned());
+            }
             if let Some(description) = body.description {
                 row.set_description(Some(description));
             }
@@ -1841,6 +1901,10 @@ pub struct UpdateDatabaseRequest {
     pub config: Option<String>,
     /// The init scripts; `[]` removes them.
     pub init_scripts: Option<serde_json::Value>,
+    /// Whether the server speaks TLS (P07.S03). Takes effect on the next deploy.
+    pub enable_ssl: Option<bool>,
+    /// What a client is told to ask of the connection (P07.S03).
+    pub ssl_mode: Option<String>,
     /// Soft memory reservation (Docker format, e.g. "256m").
     pub memory_reservation: Option<String>,
     /// Hard memory limit (Docker format, e.g. "512m").
@@ -1927,6 +1991,7 @@ pub async fn update<S: EngineStore>(
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
     let engine = S::ENGINE;
     check_update_fields(engine, &body)?;
+    checked_tls(&state, engine, body.enable_ssl, body.ssl_mode.as_deref())?;
     let existing = load::<S>(&state.db, &id).await?;
 
     let requested_network_id = match body.network_id.as_ref() {
@@ -2024,6 +2089,12 @@ pub async fn update<S: EngineStore>(
         if body.init_scripts.is_some() {
             row.set_init_scripts(init_scripts.clone());
         }
+        if let Some(enabled) = body.enable_ssl {
+            row.set_enable_ssl(enabled && engine.tls().is_some());
+        }
+        if let Some(mode) = body.ssl_mode {
+            row.set_ssl_mode(mode.trim().to_owned());
+        }
         if let Some(value) = memory_reservation {
             row.set_memory_reservation(value);
         }
@@ -2056,6 +2127,144 @@ pub async fn update<S: EngineStore>(
         let _ = enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await?;
     }
     Ok(Json(response(engine, updated)))
+}
+
+/// The CA of the server the database is on, or why there is none to give (P07.S03).
+async fn database_ca(
+    state: &AppState,
+    item: &DatabaseRecord,
+) -> Result<server_certificate::Model, ApiError> {
+    let Some(server_id) = item.server_id.as_deref().filter(|id| !id.is_empty()) else {
+        return Err(ApiError::BadRequest(format!(
+            "{} is on no remote server, so it has no CA: the local host has none",
+            item.app_name
+        )));
+    };
+    ca::find_ca(&state.db, server_id).await?.ok_or_else(|| {
+        ApiError::NotFound(format!(
+            "the server of {} has no CA certificate; POST /servers/{server_id}/ca/generate makes \
+             one",
+            item.app_name
+        ))
+    })
+}
+
+/// `GET /{engine}/{id}/ca`: the certificate of the CA of the database's server, as a file, for a
+/// client to trust when it checks the certificate of the database (P07.S03).
+#[instrument(skip_all)]
+pub async fn download_ca<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
+    let item = load::<S>(&state.db, &id).await?;
+    let ca = database_ca(&state, &item).await?;
+
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/x-pem-file"),
+    );
+    let attachment =
+        format!("attachment; filename=\"{}\"", super::server_ca::file_name(ca.server_id.as_str()));
+    headers.insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        axum::http::HeaderValue::from_str(&attachment)
+            .map_err(|e| ApiError::Internal(e.to_string()))?,
+    );
+    headers.insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    Ok((axum::http::StatusCode::OK, headers, axum::body::Body::from(ca.certificate))
+        .into_response())
+}
+
+/// `GET /{engine}/{id}/connection`: how to reach the database (P07.S03).
+///
+/// `internal_url` goes to the container by its name on the shared network, and `external_url` to
+/// the address of its server through the published port, where there is one. Where the server
+/// speaks TLS each says which mode to ask for, and `ca` says where the CA of the server is
+/// downloaded from, where the string says to keep it, and the certificate itself.
+#[instrument(skip_all)]
+pub async fn connection<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
+    let engine = S::ENGINE;
+    let item = load::<S>(&state.db, &id).await?;
+    let password =
+        crate::crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)
+            .map_err(|e| {
+                ApiError::Internal(format!("failed to decrypt the database password: {e}"))
+            })?;
+    let mode = SslMode::parse(item.ssl_mode.trim()).unwrap_or(SslMode::VerifyFull);
+    let tls = (item.enable_ssl && engine.tls().is_some()).then_some(mode);
+    let slug = engine.slug();
+    let ca_url = format!("/{slug}/{id}/ca");
+
+    let internal = engine.connection_url(&ConnectionTarget {
+        host: &item.app_name,
+        port: engine.tls_port(),
+        user: item.database_user.as_deref().filter(|_| engine.has_database_user()),
+        password: &password,
+        database: item.database_name.as_deref().filter(|_| engine.has_database_name()),
+        tls,
+    });
+    let mut external = None;
+    let published_port = item
+        .external_port
+        .filter(|port| (1..=65535).contains(port))
+        .and_then(|port| u16::try_from(port).ok());
+    if let (Some(port), Some(server_id)) = (published_port, item.server_id.as_deref())
+        && let Some(server) =
+            oxploy_infra::db::services::core::find_server_by_id(&state.db, server_id).await?
+    {
+        external = engine.connection_url(&ConnectionTarget {
+            host: &server.ip_address,
+            port,
+            user: item.database_user.as_deref().filter(|_| engine.has_database_user()),
+            password: &password,
+            database: item.database_name.as_deref().filter(|_| engine.has_database_name()),
+            tls,
+        });
+    }
+
+    let ca = match database_ca(&state, &item).await {
+        Ok(ca) => Some(serde_json::json!({
+            "url": ca_url,
+            "file": CA_FILE,
+            "certificate": ca.certificate,
+        })),
+        // A database with TLS off on a server that has no CA yet has nothing to download.
+        Err(e) if tls.is_none() && matches!(e, ApiError::NotFound(_)) => None,
+        Err(e) => return Err(e),
+    };
+    let certificate = match item.server_id.as_deref() {
+        Some(server_id) => ca::find_issued(&state.db, server_id, "database", &item.id).await?,
+        None => None,
+    };
+    let certificate =
+        certificate.map(super::server_ca::IssuedCertificate::of).transpose()?.map(|issued| {
+            serde_json::json!({
+                "common_name": issued.common_name,
+                "subject_alternative_names": issued.subject_alternative_names,
+                "valid_until": issued.valid_until,
+                "issued_at": issued.issued_at,
+            })
+        });
+    Ok(Json(serde_json::json!({
+        "engine": slug,
+        "enable_ssl": tls.is_some(),
+        "ssl_mode": mode.as_str(),
+        "internal_url": internal,
+        "external_url": external,
+        "ca": ca,
+        "certificate": certificate,
+    })))
 }
 
 #[cfg(test)]

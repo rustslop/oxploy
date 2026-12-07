@@ -407,16 +407,23 @@ pub(crate) struct PatchCloneSpec {
     pub(crate) options: CloneOptions,
 }
 
-fn is_direct_git_url(url: &str) -> bool {
-    url.starts_with("http://")
-        || url.starts_with("https://")
-        || url.starts_with("git@")
-        || url.starts_with("ssh://")
-        || url.starts_with("file://")
-}
-
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The address a `git` application or compose is cloned from, as the deploy of
+/// a `git` application reads it (GIT-063): the URL its `custom_git_url` holds
+/// where that is not empty, and else the one its shared `repository` holds,
+/// each as it is stored, taken only where it is one of its own
+/// (`oxploy_jobs::deploy::is_own_url`), as `apply_custom_git` and
+/// `build_git_url` read them. So a `file://` address is refused in either
+/// column, and no clone of the API reads a path of the Oxploy host.
+fn cloned_git_url(custom_git_url: Option<&str>, repository: Option<&str>) -> Option<String> {
+    custom_git_url
+        .filter(|url| !url.is_empty())
+        .or(repository)
+        .filter(|url| oxploy_jobs::deploy::is_own_url(url))
+        .map(str::to_owned)
 }
 
 async fn load_ssh_key_content(
@@ -657,14 +664,12 @@ pub(crate) async fn resolve_app_clone_spec(
 ) -> Result<PatchCloneSpec, ApiError> {
     let (repo_url, branch, auth) = match app.source_type {
         SourceType::Git => {
-            let url = non_empty(app.custom_git_url.as_deref())
-                .or_else(|| non_empty(app.repository.as_deref()).filter(|u| is_direct_git_url(u)))
+            let url = cloned_git_url(app.custom_git_url.as_deref(), app.repository.as_deref())
                 .ok_or_else(|| {
                     ApiError::BadRequest(
                         "application has no git URL configured; set custom_git_url".to_owned(),
                     )
-                })?
-                .to_owned();
+                })?;
             let ssh_key_content =
                 load_ssh_key_content(db, app.custom_git_ssh_key_id.as_deref()).await?;
             let branch = oxploy_jobs::deploy::git_clone_branch(
@@ -786,15 +791,12 @@ pub(crate) async fn resolve_compose_clone_spec(
 ) -> Result<PatchCloneSpec, ApiError> {
     let (repo_url, branch, auth) = match comp.source_type {
         SourceTypeCompose::Git => {
-            let url = super::github::git_repo_url(
-                comp.custom_git_url.as_deref(),
-                comp.repository.as_deref(),
-            )
-            .ok_or_else(|| {
-                ApiError::BadRequest(
-                    "compose service has no git URL configured; set custom_git_url".to_owned(),
-                )
-            })?;
+            let url = cloned_git_url(comp.custom_git_url.as_deref(), comp.repository.as_deref())
+                .ok_or_else(|| {
+                    ApiError::BadRequest(
+                        "compose service has no git URL configured; set custom_git_url".to_owned(),
+                    )
+                })?;
             let ssh_key_content =
                 load_ssh_key_content(db, comp.custom_git_ssh_key_id.as_deref()).await?;
             let branch = oxploy_jobs::deploy::git_clone_branch(

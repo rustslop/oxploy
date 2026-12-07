@@ -103,8 +103,17 @@ pub fn app(state: state::AppState) -> axum::Router {
     // cloud-gated days, when nothing exercised it).
     axum::Router::new()
         .nest("/api/v1", api)
+        // What the panel measures of itself, for a scraper that has a token
+        // (OBS-013).
+        .route("/metrics", axum::routing::get(routers::prometheus::metrics))
         .merge(ws)
         .fallback(move |req| serve_admin_spa(req, admin_dir.clone()))
+        // Counts each request for `GET /metrics` (OBS-013). Of the layers
+        // that act, it is the outermost, so it times the whole of a request.
+        .layer(axum::middleware::from_fn_with_state(
+            state.metrics.clone(),
+            middleware::record_request_metrics,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             middleware::audit_middleware_with_state,

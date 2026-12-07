@@ -9,7 +9,12 @@
 //! never declared, so it had never compiled. P12.S05 rebuilds telemetry
 //! against actual requirements by deploying an OpenTelemetry Collector
 //! container per server.
+//!
+//! The request-metrics middleware counts each request the panel answers, by
+//! the pattern of its route, for `GET /metrics` (OBS-013).
 
 mod audit;
+mod request_metrics;
 
 pub use audit::audit_middleware_with_state;
+pub use request_metrics::record_request_metrics;

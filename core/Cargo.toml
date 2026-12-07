@@ -169,6 +169,9 @@ chrono-tz = "0.10"
 # System info
 sysinfo = "0.33"
 
+# Prometheus registry and text exposition of the panel's own metrics (OBS-013)
+prometheus = "0.14"
+
 # Rate limiting
 tower_governor = "0.8"
 

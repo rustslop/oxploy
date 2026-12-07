@@ -35,6 +35,7 @@ pub mod recovery;
 pub mod restore;
 pub mod restore_plan;
 pub mod rollback;
+pub mod schedule_history;
 pub mod scheduler;
 pub mod secrets;
 pub mod server_patching;

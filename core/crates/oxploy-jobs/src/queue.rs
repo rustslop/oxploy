@@ -558,6 +558,49 @@ pub async fn list_jobs<C: ConnectionTrait>(
     Ok(filtered(&filter).all(db).await?)
 }
 
+/// How many jobs the table holds in one kind and one state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobCount {
+    /// The kind of the jobs.
+    pub kind: JobKind,
+    /// The state they are in.
+    pub status: JobStatus,
+    /// How many rows there are.
+    pub count: i64,
+}
+
+/// How many jobs the table holds, for each kind and state that has a job.
+///
+/// `GET /metrics` reads the queue from this (OBS-013): the states of
+/// [`IN_QUEUE`] give its depth, and the others say how many jobs of each kind
+/// ended how.
+///
+/// # Errors
+///
+/// Returns [`QueueError::Database`] if the read fails.
+#[instrument(skip_all)]
+pub async fn count_jobs_by_kind_and_status<C: ConnectionTrait>(
+    db: &C,
+) -> Result<Vec<JobCount>, QueueError> {
+    let rows = db
+        .query_all(Statement::from_string(
+            DatabaseBackend::Postgres,
+            r#"SELECT "kind"::text, "status"::text, COUNT(*) FROM "job" GROUP BY "kind", "status""#,
+        ))
+        .await?;
+    let mut counts = Vec::with_capacity(rows.len());
+    for row in rows {
+        let kind = row.try_get_by_index::<String>(0).map_err(sea_orm::DbErr::from)?;
+        let status = row.try_get_by_index::<String>(1).map_err(sea_orm::DbErr::from)?;
+        counts.push(JobCount {
+            kind: JobKind::try_from_value(&kind)?,
+            status: JobStatus::try_from_value(&status)?,
+            count: row.try_get_by_index::<i64>(2).map_err(sea_orm::DbErr::from)?,
+        });
+    }
+    Ok(counts)
+}
+
 /// What [`cancel_jobs`] did.
 #[derive(Debug, Default)]
 pub struct Cancelled {

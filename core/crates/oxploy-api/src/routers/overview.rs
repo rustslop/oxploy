@@ -1,19 +1,32 @@
-//! Overview aggregates (admin Overview page feed).
+//! Overview aggregates and views (admin Overview page feed).
 //!
-//! Maps to: dokploy/packages/server/src/api/routers/overview.ts
+//! Maps to: dokploy/apps/dokploy/server/api/routers/overview.ts
 //!
-//! One endpoint that counts services (applications, composes, databases,
+//! `GET /overview` counts services (applications, composes, databases,
 //! backups, domains, servers) plus the running/queued deployment split —
-//! the single query set the admin Overview page consumes.
+//! the numbers the stat cards of the admin Overview page consume.
+//!
+//! Beside it are the three views upstream has instead of counts (OBS-020):
+//! `GET /overview/services`, every service with where it is;
+//! `GET /overview/backups`, the latest runs of backups; and
+//! `GET /overview/domains`, every domain with what serves it. Each takes
+//! `organization_id` to list only what belongs to the projects of one
+//! organization, and lists everything without it.
 
 #![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
-use axum::{Json, extract::State};
+use axum::{
+    Json,
+    extract::{Query, State},
+};
 use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QuerySelect};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use time::format_description::well_known::Rfc3339;
 use tracing::instrument;
 
 /// Response body for `GET /overview`.
@@ -132,6 +145,562 @@ pub async fn overview(
         servers,
         databases,
     }))
+}
+
+/// What a view of the overview is about: everything, or the projects of one
+/// organization.
+#[derive(Debug, Default, Deserialize)]
+pub struct OverviewQuery {
+    /// Only what belongs to the projects of this organization.
+    pub organization_id: Option<String>,
+}
+
+/// An enum as the API names it: its variant, in lower case.
+fn lower<T: std::fmt::Debug>(value: &T) -> String {
+    format!("{value:?}").to_lowercase()
+}
+
+/// An RFC 3339 time, or nothing where the value cannot be written that way.
+fn rfc3339(time: time::OffsetDateTime) -> String {
+    time.format(&Rfc3339).unwrap_or_default()
+}
+
+/// The places a service is in: its project (by id: the name and the
+/// organization), its environment (by id: the name and the project) and its
+/// server (by id: the name).
+struct Places {
+    projects: HashMap<String, (String, String)>,
+    environments: HashMap<String, (String, String)>,
+    servers: HashMap<String, String>,
+}
+
+impl Places {
+    async fn load(db: &sea_orm::DatabaseConnection) -> Result<Self, ApiError> {
+        use oxploy_infra::db::entities::{environment, project, server};
+
+        let projects = project::Entity::find()
+            .select_only()
+            .columns([
+                project::Column::ProjectId,
+                project::Column::Name,
+                project::Column::OrganizationId,
+            ])
+            .into_tuple::<(String, String, String)>()
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|(id, name, organization_id)| (id, (name, organization_id)))
+            .collect();
+        let environments = environment::Entity::find()
+            .select_only()
+            .columns([
+                environment::Column::EnvironmentId,
+                environment::Column::Name,
+                environment::Column::ProjectId,
+            ])
+            .into_tuple::<(String, String, String)>()
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|(id, name, project_id)| (id, (name, project_id)))
+            .collect();
+        let servers = server::Entity::find()
+            .select_only()
+            .columns([server::Column::ServerId, server::Column::Name])
+            .into_tuple::<(String, String)>()
+            .all(db)
+            .await?
+            .into_iter()
+            .collect();
+        Ok(Self { projects, environments, servers })
+    }
+
+    /// Where a service is, by the id of its environment: the environment's
+    /// name, the project's id and name, and the organization's id. `None`
+    /// where the environment or its project is gone, which the inner join of
+    /// upstream leaves out too.
+    fn at(&self, environment_id: &str) -> Option<(&str, &str, &str, &str)> {
+        let (environment_name, project_id) = self.environments.get(environment_id)?;
+        let (project_name, organization_id) = self.projects.get(project_id)?;
+        Some((environment_name, project_id, project_name, organization_id))
+    }
+
+    /// Whether the caller asked for this organization, or for none in
+    /// particular.
+    fn wanted(query: &OverviewQuery, organization_id: &str) -> bool {
+        query.organization_id.as_deref().is_none_or(|org| org == organization_id)
+    }
+}
+
+/// One service of the panel, as `GET /overview/services` lists it.
+#[derive(Debug, Serialize)]
+pub struct OverviewService {
+    pub id: String,
+    /// `application`, `compose`, `postgres`, `mysql`, `mariadb`, `mongo`,
+    /// `redis` or `libsql`; a database added on the engine path is named by
+    /// the slug of its engine.
+    pub service_type: String,
+    pub name: String,
+    pub app_name: String,
+    pub status: String,
+    pub created_at: String,
+    pub server_id: Option<String>,
+    pub server_name: Option<String>,
+    pub project_id: String,
+    pub project_name: String,
+    pub environment_id: String,
+    pub environment_name: String,
+    /// When it was last deployed, where it is an application or a compose
+    /// that was.
+    pub last_deploy_at: Option<String>,
+}
+
+/// A service before the places it is in are named.
+struct ServiceRow {
+    id: String,
+    service_type: String,
+    name: String,
+    app_name: String,
+    status: String,
+    created_at: String,
+    server_id: Option<String>,
+    environment_id: String,
+}
+
+/// Every service of every kind the panel runs.
+async fn service_rows(db: &sea_orm::DatabaseConnection) -> Result<Vec<ServiceRow>, ApiError> {
+    use oxploy_infra::db::entities::{
+        application, compose, engine_database, libsql, mariadb, mongo, mysql, postgres, redis,
+    };
+
+    let mut rows = Vec::new();
+
+    macro_rules! services {
+        ($entity:ident, $id:ident, $status:ident, $service_type:expr) => {
+            for row in $entity::Entity::find().all(db).await? {
+                let service_type: String = $service_type.to_owned();
+                rows.push(ServiceRow {
+                    id: row.$id,
+                    service_type,
+                    name: row.name,
+                    app_name: row.app_name,
+                    status: lower(&row.$status),
+                    created_at: row.created_at,
+                    server_id: row.server_id,
+                    environment_id: row.environment_id,
+                });
+            }
+        };
+    }
+
+    services!(application, application_id, application_status, "application");
+    services!(compose, compose_id, compose_status, "compose");
+    services!(postgres, postgres_id, application_status, "postgres");
+    services!(mysql, mysql_id, application_status, "mysql");
+    services!(mariadb, mariadb_id, application_status, "mariadb");
+    services!(mongo, mongo_id, application_status, "mongo");
+    services!(redis, redis_id, application_status, "redis");
+    services!(libsql, libsql_id, application_status, "libsql");
+    // A database added on the engine path is named by the slug of its engine.
+    for row in engine_database::Entity::find().all(db).await? {
+        rows.push(ServiceRow {
+            id: row.engine_database_id,
+            service_type: row.engine,
+            name: row.name,
+            app_name: row.app_name,
+            status: lower(&row.application_status),
+            created_at: row.created_at,
+            server_id: row.server_id,
+            environment_id: row.environment_id,
+        });
+    }
+    Ok(rows)
+}
+
+/// For each application and each compose that was deployed, when it was
+/// last: the latest `created_at` of its deployments, compared as written,
+/// which orders the times the table writes alike.
+async fn last_deploys(
+    db: &sea_orm::DatabaseConnection,
+) -> Result<HashMap<String, String>, ApiError> {
+    use oxploy_infra::db::entities::deployment;
+
+    let mut last: HashMap<String, String> = HashMap::new();
+    let rows = deployment::Entity::find()
+        .select_only()
+        .columns([
+            deployment::Column::ApplicationId,
+            deployment::Column::ComposeId,
+            deployment::Column::CreatedAt,
+        ])
+        .into_tuple::<(Option<String>, Option<String>, String)>()
+        .all(db)
+        .await?;
+    for (application_id, compose_id, created_at) in rows {
+        let owner = application_id.or(compose_id);
+        if let Some(owner) = owner {
+            let later = last.get(&owner).is_none_or(|kept| kept.as_str() < created_at.as_str());
+            if later {
+                last.insert(owner, created_at);
+            }
+        }
+    }
+    Ok(last)
+}
+
+/// `GET /overview/services`: every service with its project, its
+/// environment and its server.
+#[instrument(skip_all)]
+pub async fn services(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<OverviewQuery>,
+) -> Result<Json<Vec<OverviewService>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let db = &state.db;
+    let places = Places::load(db).await?;
+    let last = last_deploys(db).await?;
+
+    let mut services = Vec::new();
+    for row in service_rows(db).await? {
+        let Some((environment_name, project_id, project_name, organization_id)) =
+            places.at(&row.environment_id)
+        else {
+            continue;
+        };
+        if !Places::wanted(&query, organization_id) {
+            continue;
+        }
+        let last_deploy_at = if matches!(row.service_type.as_str(), "application" | "compose") {
+            last.get(&row.id).cloned()
+        } else {
+            None
+        };
+        services.push(OverviewService {
+            id: row.id,
+            service_type: row.service_type,
+            name: row.name,
+            app_name: row.app_name,
+            status: row.status,
+            created_at: row.created_at,
+            server_name: row.server_id.as_deref().and_then(|id| places.servers.get(id).cloned()),
+            server_id: row.server_id,
+            project_id: project_id.to_owned(),
+            project_name: project_name.to_owned(),
+            environment_id: row.environment_id,
+            environment_name: environment_name.to_owned(),
+            last_deploy_at,
+        });
+    }
+    Ok(Json(services))
+}
+
+/// One domain with what serves it, as `GET /overview/domains` lists it.
+#[derive(Debug, Serialize)]
+pub struct OverviewDomain {
+    pub id: String,
+    pub host: String,
+    pub path: Option<String>,
+    pub port: Option<i32>,
+    pub https: bool,
+    pub certificate_type: String,
+    pub created_at: String,
+    pub enabled: bool,
+    pub domain_type: Option<String>,
+    /// What serves it: `application` or `compose`. The domain of a preview
+    /// is served by the application of that preview.
+    pub service_type: &'static str,
+    pub service_id: String,
+    pub service_name: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub environment_id: String,
+    pub environment_name: String,
+}
+
+/// `GET /overview/domains`: every domain with the service that serves it. A
+/// domain nothing serves is left out.
+#[instrument(skip_all)]
+pub async fn domains(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<OverviewQuery>,
+) -> Result<Json<Vec<OverviewDomain>>, ApiError> {
+    use oxploy_infra::db::entities::{application, compose, domain, preview_deployment};
+
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let db = &state.db;
+    let places = Places::load(db).await?;
+
+    let applications = application::Entity::find()
+        .select_only()
+        .columns([
+            application::Column::ApplicationId,
+            application::Column::Name,
+            application::Column::EnvironmentId,
+        ])
+        .into_tuple::<(String, String, String)>()
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|(id, name, environment_id)| (id, (name, environment_id)))
+        .collect::<HashMap<_, _>>();
+    let composes = compose::Entity::find()
+        .select_only()
+        .columns([
+            compose::Column::ComposeId,
+            compose::Column::Name,
+            compose::Column::EnvironmentId,
+        ])
+        .into_tuple::<(String, String, String)>()
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|(id, name, environment_id)| (id, (name, environment_id)))
+        .collect::<HashMap<_, _>>();
+    let previews = preview_deployment::Entity::find()
+        .select_only()
+        .columns([
+            preview_deployment::Column::PreviewDeploymentId,
+            preview_deployment::Column::ApplicationId,
+        ])
+        .into_tuple::<(String, String)>()
+        .all(db)
+        .await?
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+
+    let mut domains = Vec::new();
+    for domain in domain::Entity::find().all(db).await? {
+        // What serves the domain: its application, its compose, or the
+        // application of its preview.
+        let served_by = if let Some(id) = domain.application_id.as_deref() {
+            Some(("application", id.to_owned()))
+        } else if let Some(id) = domain.compose_id.as_deref() {
+            Some(("compose", id.to_owned()))
+        } else {
+            domain
+                .preview_deployment_id
+                .as_deref()
+                .and_then(|id| previews.get(id))
+                .map(|application_id| ("application", application_id.clone()))
+        };
+        let Some((service_type, service_id)) = served_by else {
+            continue;
+        };
+        let owner = if service_type == "application" {
+            applications.get(&service_id)
+        } else {
+            composes.get(&service_id)
+        };
+        let Some((service_name, environment_id)) = owner else {
+            continue;
+        };
+        let Some((environment_name, project_id, project_name, organization_id)) =
+            places.at(environment_id)
+        else {
+            continue;
+        };
+        if !Places::wanted(&query, organization_id) {
+            continue;
+        }
+        domains.push(OverviewDomain {
+            id: domain.domain_id,
+            host: domain.host,
+            path: domain.path,
+            port: domain.port,
+            https: domain.https,
+            certificate_type: lower(&domain.certificate_type),
+            created_at: domain.created_at,
+            enabled: domain.enabled,
+            domain_type: domain.domain_type.as_ref().map(lower),
+            service_type,
+            service_id,
+            service_name: service_name.clone(),
+            project_id: project_id.to_owned(),
+            project_name: project_name.to_owned(),
+            environment_id: environment_id.to_owned(),
+            environment_name: environment_name.to_owned(),
+        });
+    }
+    Ok(Json(domains))
+}
+
+/// One run of a backup, as `GET /overview/backups` lists it.
+#[derive(Debug, Serialize)]
+pub struct OverviewBackup {
+    /// `backup`: a database or a compose; `volume_backup`: the volumes of a
+    /// service.
+    pub kind: &'static str,
+    /// The job that ran a `backup`; the deployment that ran a `volume_backup`.
+    pub id: String,
+    pub status: String,
+    pub created_at: String,
+    pub destination_name: String,
+    /// The kind of service backed up, where its row names one.
+    pub service_type: Option<String>,
+    /// The service backed up, as its row names it.
+    pub service_name: String,
+    pub service_id: Option<String>,
+    pub size_bytes: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
+/// How many runs of each kind the view lists at most.
+const BACKUP_RUNS: u64 = 500;
+
+/// `GET /overview/backups`: the latest runs of the backups, newest first,
+/// then the latest runs of the volume backups, newest first.
+#[instrument(skip_all)]
+pub async fn backups(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<OverviewQuery>,
+) -> Result<Json<Vec<OverviewBackup>>, ApiError> {
+    use oxploy_infra::db::entities::{
+        backup, backup_execution, deployment, destination, volume_backup,
+    };
+    use sea_orm::QueryOrder;
+
+    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    let db = &state.db;
+
+    // Every destination by id: its name and its organization.
+    let destinations = destination::Entity::find()
+        .select_only()
+        .columns([
+            destination::Column::DestinationId,
+            destination::Column::Name,
+            destination::Column::OrganizationId,
+        ])
+        .into_tuple::<(String, String, String)>()
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|(id, name, organization_id)| (id, (name, organization_id)))
+        .collect::<HashMap<_, _>>();
+    // The name of the destination of a row, and whether the caller wants it.
+    let destination_of = |destination_id: &str| -> Option<(String, bool)> {
+        destinations
+            .get(destination_id)
+            .map(|(name, organization_id)| (name.clone(), Places::wanted(&query, organization_id)))
+    };
+
+    // The runs of backups: what the `backup` jobs did.
+    let executions = backup_execution::Entity::find()
+        .order_by_desc(backup_execution::Column::CreatedAt)
+        .limit(BACKUP_RUNS)
+        .all(db)
+        .await?;
+    let backups = if executions.is_empty() {
+        HashMap::new()
+    } else {
+        backup::Entity::find()
+            .filter(
+                backup::Column::BackupId.is_in(executions.iter().map(|run| run.backup_id.as_str())),
+            )
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|backup| (backup.backup_id.clone(), backup))
+            .collect::<HashMap<_, _>>()
+    };
+
+    let mut runs = Vec::new();
+    for run in executions {
+        let Some(backup) = backups.get(&run.backup_id) else {
+            continue;
+        };
+        let Some((destination_name, wanted)) = destination_of(&backup.destination_id) else {
+            continue;
+        };
+        if !wanted {
+            continue;
+        }
+        // The service backed up: the one owner the row names.
+        let (service_type, service_id) = [
+            ("compose", backup.compose_id.as_deref()),
+            ("postgres", backup.postgres_id.as_deref()),
+            ("mariadb", backup.mariadb_id.as_deref()),
+            ("mysql", backup.mysql_id.as_deref()),
+            ("mongo", backup.mongo_id.as_deref()),
+            ("libsql", backup.libsql_id.as_deref()),
+        ]
+        .into_iter()
+        .find_map(|(kind, id)| id.map(|id| (kind, id.to_owned())))
+        .unzip();
+        runs.push(OverviewBackup {
+            kind: "backup",
+            id: run.job_id,
+            status: run.status.as_str().to_owned(),
+            created_at: rfc3339(run.created_at),
+            destination_name,
+            service_type: service_type.map(str::to_owned),
+            service_name: backup.app_name.clone(),
+            service_id,
+            size_bytes: run.size_bytes,
+            duration_ms: Some(run.duration_ms),
+        });
+    }
+
+    // The runs of volume backups: the deployments that ran one.
+    let deployments = deployment::Entity::find()
+        .filter(deployment::Column::VolumeBackupId.is_not_null())
+        .order_by_desc(deployment::Column::CreatedAt)
+        .limit(BACKUP_RUNS)
+        .all(db)
+        .await?;
+    let volumes = if deployments.is_empty() {
+        HashMap::new()
+    } else {
+        volume_backup::Entity::find()
+            .filter(volume_backup::Column::VolumeBackupId.is_in(
+                deployments.iter().filter_map(|deployment| deployment.volume_backup_id.as_deref()),
+            ))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|volume| (volume.volume_backup_id.clone(), volume))
+            .collect::<HashMap<_, _>>()
+    };
+    for deployment in deployments {
+        let Some(volume) = deployment.volume_backup_id.as_deref().and_then(|id| volumes.get(id))
+        else {
+            continue;
+        };
+        let Some((destination_name, wanted)) = destination_of(&volume.destination_id) else {
+            continue;
+        };
+        if !wanted {
+            continue;
+        }
+        let (service_type, service_id) = [
+            ("application", volume.application_id.as_deref()),
+            ("postgres", volume.postgres_id.as_deref()),
+            ("mariadb", volume.mariadb_id.as_deref()),
+            ("mysql", volume.mysql_id.as_deref()),
+            ("mongo", volume.mongo_id.as_deref()),
+            ("redis", volume.redis_id.as_deref()),
+            ("libsql", volume.libsql_id.as_deref()),
+            ("compose", volume.compose_id.as_deref()),
+        ]
+        .into_iter()
+        .find_map(|(kind, id)| id.map(|id| (kind, id.to_owned())))
+        .unzip();
+        runs.push(OverviewBackup {
+            kind: "volume_backup",
+            id: deployment.deployment_id,
+            status: deployment.status.map_or_else(String::new, |status| lower(&status)),
+            created_at: deployment.created_at,
+            destination_name,
+            service_type: service_type.map(str::to_owned),
+            service_name: volume.app_name.clone(),
+            service_id,
+            size_bytes: None,
+            duration_ms: None,
+        });
+    }
+    Ok(Json(runs))
 }
 
 #[cfg(test)]

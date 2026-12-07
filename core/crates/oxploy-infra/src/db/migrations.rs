@@ -94,6 +94,7 @@ mod m20261207_000006_add_terminal_controls_and_server_registries;
 mod m20261207_000007_add_cloud_provisioning;
 mod m20261207_000008_add_server_transfer;
 mod m20261207_000009_add_server_agent;
+mod m20261207_000010_create_schedule_execution;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -189,6 +190,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261207_000007_add_cloud_provisioning::Migration),
             Box::new(m20261207_000008_add_server_transfer::Migration),
             Box::new(m20261207_000009_add_server_agent::Migration),
+            Box::new(m20261207_000010_create_schedule_execution::Migration),
         ]
     }
 }

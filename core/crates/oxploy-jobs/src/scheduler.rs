@@ -59,6 +59,7 @@ use oxploy_infra::docker::DockerClient;
 
 use crate::catchup::{self, CronEntry};
 use crate::queue::Actor;
+use crate::schedule_history::RunOutput;
 use crate::timezone::{ZoneRegistration, resolve_instance_timezone};
 use crate::{JobError, JobResult};
 
@@ -1289,6 +1290,10 @@ struct ScheduleContext {
 ///
 /// Maps to: dokploy/apps/schedules/src/utils.ts `runJobs()`
 /// and dokploy/packages/server/src/utils/schedules/utils.ts `runCommand()`
+///
+/// The run is written to the history of the schedule around it (OBS-022): a
+/// row when it starts, how it ended and what it wrote when it ends. A run
+/// whose row cannot be written still runs, and is logged and lost.
 async fn dispatch_scheduled_job(
     db: &DatabaseConnection,
     docker: &DockerClient,
@@ -1301,13 +1306,50 @@ async fn dispatch_scheduled_job(
         "cron job fired"
     );
 
+    let run = match crate::schedule_history::start(db, &ctx.schedule_id).await {
+        Ok(run) => Some(run),
+        Err(e) => {
+            warn!(
+                schedule_id = %ctx.schedule_id,
+                error = %e,
+                "the run of the schedule could not be written to its history"
+            );
+            None
+        }
+    };
+
+    let output = run_schedule(db, docker, ctx).await;
+    if let Ok(output) = &output
+        && (output.exit_code != Some(0) || output.error.is_some())
+    {
+        warn!(
+            schedule_id = %ctx.schedule_id,
+            exit_code = ?output.exit_code,
+            error = ?output.error,
+            "scheduled command did not end well"
+        );
+    }
+    if let Some(run) = &run
+        && let Err(e) = crate::schedule_history::finish(db, run, output.as_ref()).await
+    {
+        warn!(
+            schedule_id = %ctx.schedule_id,
+            error = %e,
+            "the end of the run could not be written to the history of the schedule"
+        );
+    }
+    output.map(|_| ())
+}
+
+/// The run itself: the command of the schedule, by what the schedule is for.
+async fn run_schedule(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    ctx: &ScheduleContext,
+) -> JobResult<crate::schedule_history::RunOutput> {
     match ctx.schedule_type {
-        ScheduleType::Application => {
-            dispatch_application_schedule(db, docker, ctx).await?;
-        }
-        ScheduleType::Compose => {
-            dispatch_compose_schedule(db, docker, ctx).await?;
-        }
+        ScheduleType::Application => dispatch_application_schedule(db, docker, ctx).await,
+        ScheduleType::Compose => dispatch_compose_schedule(db, docker, ctx).await,
         ScheduleType::Server => {
             dispatch_server_schedule(
                 db,
@@ -1316,14 +1358,10 @@ async fn dispatch_scheduled_job(
                 ctx.server_id.as_deref(),
                 &ctx.data_dir,
             )
-            .await?;
+            .await
         }
-        ScheduleType::LocalServer => {
-            dispatch_local_command(&ctx.schedule_id, &ctx.command).await?;
-        }
+        ScheduleType::LocalServer => run_local_command(&ctx.schedule_id, &ctx.command).await,
     }
-
-    Ok(())
 }
 
 /// Execute an Application schedule: find the running container and exec the command.
@@ -1334,10 +1372,12 @@ async fn dispatch_application_schedule(
     db: &DatabaseConnection,
     docker: &DockerClient,
     ctx: &ScheduleContext,
-) -> JobResult<()> {
+) -> JobResult<RunOutput> {
     if ctx.command.is_empty() {
         warn!(schedule_id = %ctx.schedule_id, "application schedule has empty command, skipping");
-        return Ok(());
+        return Ok(RunOutput::without_a_command(
+            "the schedule has an empty command: nothing was run",
+        ));
     }
 
     let shell = shell_to_str(ctx.shell_type);
@@ -1398,9 +1438,16 @@ async fn dispatch_application_schedule(
         );
         DeploymentStatus::Error
     };
+    let exit_code = i32::try_from(result.exit_code).unwrap_or(-1);
 
     let _ = update_deployment_status(db, &deployment.deployment_id, status).await;
-    Ok(())
+    Ok(RunOutput {
+        stdout: result.stdout,
+        stderr: result.stderr,
+        exit_code: Some(exit_code),
+        error: None,
+        deployment_id: Some(deployment.deployment_id),
+    })
 }
 
 /// Execute a Compose schedule: find the running container and exec the command.
@@ -1411,10 +1458,12 @@ async fn dispatch_compose_schedule(
     db: &DatabaseConnection,
     docker: &DockerClient,
     ctx: &ScheduleContext,
-) -> JobResult<()> {
+) -> JobResult<RunOutput> {
     if ctx.command.is_empty() {
         warn!(schedule_id = %ctx.schedule_id, "compose schedule has empty command, skipping");
-        return Ok(());
+        return Ok(RunOutput::without_a_command(
+            "the schedule has an empty command: nothing was run",
+        ));
     }
 
     let shell = shell_to_str(ctx.shell_type);
@@ -1507,9 +1556,16 @@ async fn dispatch_compose_schedule(
         );
         DeploymentStatus::Error
     };
+    let exit_code = i32::try_from(result.exit_code).unwrap_or(-1);
 
     let _ = update_deployment_status(db, &deployment.deployment_id, status).await;
-    Ok(())
+    Ok(RunOutput {
+        stdout: result.stdout,
+        stderr: result.stderr,
+        exit_code: Some(exit_code),
+        error: None,
+        deployment_id: Some(deployment.deployment_id),
+    })
 }
 
 /// Convert ShellType enum to shell binary name.
@@ -1534,10 +1590,12 @@ async fn dispatch_server_schedule(
     command: &str,
     server_id: Option<&str>,
     data_dir: &str,
-) -> JobResult<()> {
+) -> JobResult<RunOutput> {
     if command.is_empty() {
         warn!(schedule_id, "server schedule has empty command, skipping");
-        return Ok(());
+        return Ok(RunOutput::without_a_command(
+            "the schedule has an empty command: nothing was run",
+        ));
     }
 
     match server_id.filter(|sid| !sid.is_empty()) {
@@ -1561,22 +1619,24 @@ async fn dispatch_server_schedule(
                     stderr = %output.stderr,
                     "remote scheduled command exited with error"
                 );
-                return Err(JobError::Other(format!(
-                    "scheduled command on server {server_id} exited with code {}: {}",
-                    output.exit_code, output.stderr
-                )));
             }
-            Ok(())
+            Ok(RunOutput {
+                stdout: output.stdout,
+                stderr: output.stderr,
+                exit_code: Some(output.exit_code),
+                error: None,
+                deployment_id: None,
+            })
         }
-        None => dispatch_local_command(schedule_id, command).await,
+        None => run_local_command(schedule_id, command).await,
     }
 }
 
-/// Execute a shell command locally via `tokio::process::Command`.
-///
-/// A non-zero exit code is returned as an error so callers record the
-/// failure (wiring-fixes task 14).
-async fn dispatch_local_command(schedule_id: &str, command: &str) -> JobResult<()> {
+/// Run a shell command locally via `tokio::process::Command`, and say what it
+/// wrote and how it ended (wiring-fixes task 14: a non-zero exit is kept as
+/// how it ended, so the caller records the failure in the history of the
+/// schedule).
+async fn run_local_command(schedule_id: &str, command: &str) -> JobResult<RunOutput> {
     info!(schedule_id, command, "executing scheduled command");
 
     let output = tokio::process::Command::new("sh")
@@ -1588,16 +1648,13 @@ async fn dispatch_local_command(schedule_id: &str, command: &str) -> JobResult<(
         .await
         .map_err(|e| JobError::Other(format!("failed to execute scheduled command: {e}")))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        warn!(schedule_id, stderr = %stderr, "scheduled command exited with error");
-        return Err(JobError::Other(format!(
-            "scheduled command exited with code {}: {stderr}",
-            output.status.code().unwrap_or(-1)
-        )));
-    }
-
-    Ok(())
+    Ok(RunOutput {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        exit_code: Some(output.status.code().unwrap_or(-1)),
+        error: None,
+        deployment_id: None,
+    })
 }
 
 /// Enabled backups that carry a cron schedule (the rows
@@ -2338,16 +2395,20 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_local_command_runs_echo() {
-        let result = dispatch_local_command("test-schedule", "echo hello").await;
+        let result = run_local_command("test-schedule", "echo hello").await;
         assert!(result.is_ok());
     }
 
     #[tokio::test]
     async fn dispatch_local_command_handles_failure() {
-        // wiring-fixes task 14: a non-zero exit is an error so callers record
-        // the failure — `false` always exits with code 1.
-        let result = dispatch_local_command("test-schedule", "false").await;
-        assert!(result.is_err(), "non-zero exit must surface as an error");
+        // wiring-fixes task 14: a non-zero exit is kept as how the command
+        // ended, so the caller records the failure — `false` always exits
+        // with code 1.
+        let result = run_local_command("test-schedule", "false").await;
+        assert!(
+            matches!(&result, Ok(output) if output.exit_code == Some(1)),
+            "non-zero exit must be kept: {result:?}"
+        );
     }
 
     #[test]

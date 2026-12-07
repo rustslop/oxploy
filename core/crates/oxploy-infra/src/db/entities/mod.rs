@@ -74,6 +74,7 @@ pub mod resource_status;
 pub mod resource_transfer;
 pub mod rollback;
 pub mod schedule;
+pub mod schedule_execution;
 pub mod scim_provider;
 pub mod security;
 pub mod server;

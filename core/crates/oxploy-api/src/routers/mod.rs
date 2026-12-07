@@ -60,6 +60,7 @@ pub mod port;
 pub mod preset;
 pub mod preview_deployment;
 pub mod project;
+pub mod prometheus;
 pub mod proxy_discovery;
 pub mod proxy_ops;
 pub mod proxy_sync;
@@ -798,6 +799,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/networks/{id}/connect", post(network::connect_network))
         .route("/networks/{id}/disconnect", post(network::disconnect_network))
         .route("/overview", get(overview::overview))
+        // The three views of the overview (OBS-020): every service, the
+        // history of backups, and every domain with what it serves.
+        .route("/overview/services", get(overview::services))
+        .route("/overview/backups", get(overview::backups))
+        .route("/overview/domains", get(overview::domains))
         // Domains
         .route("/domains", get(domain::list_domains).post(domain::create_domain))
         .route("/domains/detect-cdn", get(domain::detect_cdn_provider))
@@ -992,6 +998,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(schedule::delete_schedule),
         )
         .route("/schedules/{id}/run", post(schedule::run_schedule_manually))
+        // The history of the runs of a schedule (OBS-022).
+        .route("/schedules/{id}/executions", get(schedule::list_executions))
         // Settings
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
         .route("/settings/enterprise", get(settings::get_enterprise_status))

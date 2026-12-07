@@ -717,7 +717,9 @@ pub(crate) fn application_of_push(
 ///
 /// The pages of a GitHub account are asked the same way, to say whether the
 /// account is on the host a pull request came from
-/// ([`super::github::webhook_account`], GIT-070).
+/// ([`super::github::webhook_account`], GIT-070), or on the host of an
+/// application, which is the pages of the GitHub of its account
+/// ([`super::github::repository_account`], GIT-073).
 pub(crate) fn pages_on_push_host(pages: &str, came_from: Option<&str>) -> bool {
     came_from.is_some_and(|came_from| {
         url::Url::parse(pages)

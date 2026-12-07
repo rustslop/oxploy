@@ -1559,9 +1559,11 @@ pub(crate) fn sql_quote(s: &str) -> String {
 /// but do not block the row delete (mirrors the application delete teardown).
 ///
 /// The directory under `data_dir` that the deploy wrote the database's config file and init
-/// scripts to goes with the container (P07.S04).
+/// scripts to goes with the container (P07.S04), and the TLS listener of an engine that has one
+/// with it (P07.S22).
 pub(crate) async fn remove_engine_container(
     db: &sea_orm::DatabaseConnection,
+    engine: oxploy_infra::databases::Engine,
     server_id: Option<&str>,
     app_name: &str,
     data_dir: &str,
@@ -1578,19 +1580,25 @@ pub(crate) async fn remove_engine_container(
             return;
         }
     };
-    if let Err(e) = ctx.docker().remove_container(app_name, true).await {
-        match e {
-            oxploy_infra::error::InfraError::Docker(
-                bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
-            ) => {
-                tracing::info!(container = %app_name, "container absent, nothing to remove");
-            }
-            other => {
-                tracing::warn!(
-                    container = %app_name,
-                    error = %other,
-                    "failed to remove engine container during delete (continuing)"
-                );
+    let mut gone = vec![app_name.to_owned()];
+    if engine.tls_listener().is_some() {
+        gone.push(oxploy_infra::databases::tls_listener_name(app_name));
+    }
+    for container in gone {
+        if let Err(e) = ctx.docker().remove_container(&container, true).await {
+            match e {
+                oxploy_infra::error::InfraError::Docker(
+                    bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+                ) => {
+                    tracing::info!(container = %container, "container absent, nothing to remove");
+                }
+                other => {
+                    tracing::warn!(
+                        container = %container,
+                        error = %other,
+                        "failed to remove engine container during delete (continuing)"
+                    );
+                }
             }
         }
     }

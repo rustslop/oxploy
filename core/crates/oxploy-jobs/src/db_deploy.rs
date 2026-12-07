@@ -441,6 +441,20 @@ struct ContainerSpec<'a> {
     /// The passwords a MySQL database's image would not keep at its first start, with what the
     /// container was given for them (DBS-042); `None` for every other database.
     first_start: Option<FirstStart>,
+    /// The listener that speaks TLS for a port of the database (P07.S22); `None` where the
+    /// database does not speak TLS through one.
+    listener: Option<ListenerSpec<'a>>,
+}
+
+/// What the TLS listener of a database is given (P07.S22).
+struct ListenerSpec<'a> {
+    engine: Engine,
+    /// The directory of the certificate files on the server.
+    files: &'a Path,
+    /// The network the database's container is on, which the listener hands requests over.
+    network: &'a str,
+    /// The port Docker publishes on the listener's port, where the database publishes one.
+    host_port: Option<u16>,
 }
 
 /// The passwords of a MySQL database that its image would not keep at its first start (DBS-042).
@@ -470,9 +484,19 @@ pub const START_TIMEOUT: Duration = Duration::from_secs(600);
 /// How often a deploy reads its container's health while it waits.
 const HEALTH_POLL: Duration = Duration::from_secs(2);
 
-/// How many log lines a failed first start repeats, and how long each of them is.
-const FAILED_START_LOG_LINES: u64 = 3;
+/// How many log lines a failed start repeats, and how long each of them is.
+pub(crate) const FAILED_START_LOG_LINES: u64 = 3;
 const FAILED_START_LOG_CHARS: usize = 160;
+
+/// The last lines of what a container wrote to its log, trimmed and cut to what a failure
+/// repeats.
+pub(crate) fn last_log_lines(log: &str) -> Vec<String> {
+    log.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| line.chars().take(FAILED_START_LOG_CHARS).collect::<String>())
+        .collect()
+}
 
 /// The ports `sqld` listens on for the inter-node gRPC and the admin API; its HTTP port is the
 /// engine's own.
@@ -512,12 +536,7 @@ pub(crate) async fn wait_healthy(docker: &DockerClient, app_name: &str) -> JobRe
                 .container_log_tail(app_name, FAILED_START_LOG_LINES)
                 .await
                 .unwrap_or_default();
-            let last: Vec<String> = log
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(|line| line.chars().take(FAILED_START_LOG_CHARS).collect::<String>())
-                .collect();
+            let last: Vec<String> = last_log_lines(&log);
             return Err(JobError::DeployFailed(format!(
                 "the first start of {app_name} failed: its container stopped with exit code {} \
                  before it was healthy; its last log lines: {}",
@@ -570,6 +589,7 @@ async fn pull_start_and_wait_healthy(
 ) -> JobResult<()> {
     ensure_db_network(docker, spec.target_network).await;
     docker.pull_image_blocking(spec.docker_image).await?;
+    let listener = spec.listener;
     // The image is there now, so its command can be read.
     let cmd = match spec.command {
         Command::Fixed(cmd) => cmd,
@@ -624,7 +644,30 @@ async fn pull_start_and_wait_healthy(
     if let Some(first) = first_start {
         set_first_start_passwords(docker, app_name, first).await?;
     }
-    wait_healthy(docker, app_name).await
+    // The listener speaks TLS for a port of the database (P07.S22). It starts here, so that one
+    // which refused its files has long stopped by the time the database is healthy. Both calls
+    // are boxed, as the deploy is one step of a move between servers, whose future has a size to
+    // keep.
+    if let Some(listener) = &listener {
+        Box::pin(crate::db_tls::start_listener(
+            docker,
+            listener.engine,
+            app_name,
+            listener.network,
+            listener.files,
+            listener.host_port,
+        ))
+        .await?;
+    }
+    wait_healthy(docker, app_name).await?;
+    if listener.is_some() {
+        return Box::pin(crate::db_tls::check_listener(
+            docker,
+            &oxploy_infra::databases::tls_listener_name(app_name),
+        ))
+        .await;
+    }
+    Ok(())
 }
 
 /// Give the users of a MySQL database the passwords of its row, once its image has made them
@@ -793,6 +836,10 @@ async fn start_container(
     let id = item.id.as_str();
     let target_server_id = job_server_id.or(item.server_id.as_deref());
     let server_ctx = ServerContext::resolve(db, target_server_id).await?;
+    // A database that spoke TLS through a listener and no longer does loses it (P07.S22).
+    if !item.enable_ssl {
+        Box::pin(crate::db_tls::remove_listener(server_ctx.docker(), engine, &item.app_name)).await;
+    }
     let password = decrypt_secret(&item.database_password)?;
     let root_password = match item.database_root_password.as_deref() {
         Some(stored) => Some(decrypt_secret(stored)?),
@@ -857,9 +904,11 @@ async fn start_container(
     {
         // Where TLS is on and the server speaks it on a port of its own, the published port is
         // that one: a client from outside is given TLS, and the server's own port stays for the
-        // shared network (P07.S03).
+        // shared network (P07.S03). Where a listener of Oxploy's own speaks it, that publishes
+        // the port and the container publishes none, as nothing of it listens there (P07.S22).
         if item.enable_ssl
-            && let Some(port) = engine.tls().and_then(|tls| tls.port)
+            && let Some(tls) = engine.tls()
+            && let (Some(port), None) = (tls.port, tls.extra.listener)
         {
             internal = port;
         }
@@ -951,6 +1000,16 @@ async fn start_container(
     )
     .await?;
 
+    // The listener speaks TLS for a port the server takes no certificate for (P07.S22): it gets
+    // the certificate files, the network of the container, and the port the database publishes.
+    let listener =
+        tls.as_ref().filter(|_| engine.tls_listener().is_some()).map(|tls| ListenerSpec {
+            engine,
+            files: &tls.files,
+            network: &target_network.name,
+            host_port: published_port(item.external_port),
+        });
+
     pull_start_and_wait_healthy(
         server_ctx.docker(),
         ContainerSpec {
@@ -969,6 +1028,7 @@ async fn start_container(
             target_network: &target_network,
             health_check: health_check(engine, item.enable_ssl),
             first_start,
+            listener,
         },
     )
     .await

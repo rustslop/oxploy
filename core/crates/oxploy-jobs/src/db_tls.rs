@@ -8,14 +8,22 @@
 //! every day, for each database whose certificate runs out within
 //! [`RENEW_BEFORE_DAYS`] days and for each one whose files on the server are
 //! not those its row holds, which is what a rotation of the CA leaves behind.
+//!
+//! Where the server of an engine takes no certificate for a port of its own,
+//! a listener of Oxploy's own beside it speaks TLS for that port
+//! ([`start_listener`], P07.S22): the same files, mounted into a second
+//! container, and every request handed to the server over plaintext.
 
 use std::path::{Path, PathBuf};
 
+use bollard::models::{ContainerCreateBody, HostConfig, Mount, MountTypeEnum, PortBinding};
 use oxploy_infra::databases::{
-    DatabaseRecord, Engine, EngineTls, find_databases_with_tls, tls_certificate_names, tls_files,
+    DatabaseRecord, Engine, EngineTls, TLS_LISTENER_CONFIG_FILE, TlsListener,
+    find_databases_with_tls, tls_certificate_names, tls_files, tls_listener_name,
 };
 use oxploy_infra::db::entities::enums::SqldNode;
 use oxploy_infra::db::services::core::find_server_by_id;
+use oxploy_infra::docker::DockerClient;
 use oxploy_infra::process::ProcessExecutor as _;
 use oxploy_infra::server::ca::{self, Subject};
 use oxploy_infra::server::{FileApi, ServerContext};
@@ -50,6 +58,9 @@ pub(crate) struct DeployTls {
     pub binds: Vec<String>,
     /// What the server needs on its command line, for the engine's own paths.
     pub args: Vec<String>,
+    /// The directory of the certificate files on the server, which the listener of the database
+    /// mounts as the server does (P07.S22).
+    pub files: PathBuf,
 }
 
 /// What one run of the pass came to.
@@ -114,13 +125,19 @@ fn data_key() -> Result<Vec<u8>, JobError> {
 /// certificate answers to, and the data key.
 ///
 /// The names are the address of its server, which a client from outside connects to through
-/// the published port. Its container's name is the certificate's common name.
+/// the published port, and, where the engine has a listener, the name of the listener's
+/// container, which a client on the shared network connects to (P07.S22). Its container's name
+/// is the certificate's common name.
 ///
 /// # Errors
 ///
 /// With [`JobError::DeployFailed`] where the database is on the local host, which has no CA,
 /// and where no data key is configured; with [`JobError::NotFound`] where its server is gone.
-async fn locate(db: &DatabaseConnection, item: &DatabaseRecord) -> JobResult<Located> {
+async fn locate(
+    db: &DatabaseConnection,
+    engine: Engine,
+    item: &DatabaseRecord,
+) -> JobResult<Located> {
     let Some(server_id) = item.server_id.as_deref().filter(|id| !id.is_empty()) else {
         return Err(JobError::DeployFailed(format!(
             "{} has TLS on and no remote server: the CA of a server issues its certificate, and \
@@ -133,11 +150,14 @@ async fn locate(db: &DatabaseConnection, item: &DatabaseRecord) -> JobResult<Loc
         resource_type: "server".to_owned(),
         id: server_id.to_owned(),
     })?;
-    Ok(Located {
-        server_id: server_id.to_owned(),
-        names: tls_certificate_names(&item.app_name, Some(&server.ip_address)),
-        key,
-    })
+    let mut names = tls_certificate_names(&item.app_name, Some(&server.ip_address));
+    if engine.tls_listener().is_some() {
+        let listener = tls_listener_name(&item.app_name);
+        if !names.contains(&listener) {
+            names.push(listener);
+        }
+    }
+    Ok(Located { server_id: server_id.to_owned(), names, key })
 }
 
 /// The TLS description of `engine`, or why a database of it is not made to speak TLS.
@@ -234,7 +254,41 @@ pub(crate) async fn write_files(
         server_ctx.set_file_mode(&file, 0o644).await.map_err(failed)?;
         binds.push(format!("{}:{}:ro", file.display(), config.path));
     }
+
+    // What the listener of the database reads, beside the certificate files it mounts with it
+    // (P07.S22).
+    if let Some(listener) = tls.extra.listener {
+        let file = files.join(TLS_LISTENER_CONFIG_FILE);
+        server_ctx
+            .write_file_atomic(&file, listener_config(engine, dir, listener)?.as_bytes())
+            .await
+            .map_err(failed)?;
+        server_ctx.set_file_mode(&file, 0o644).await.map_err(failed)?;
+    }
     Ok(binds)
+}
+
+/// What the listener of the database in `dir` is told (P07.S22).
+///
+/// # Errors
+///
+/// With [`JobError::DeployFailed`] where the directory has no name to hand requests to.
+fn listener_config(engine: Engine, dir: &Path, listener: TlsListener) -> JobResult<String> {
+    let Some(app_name) = dir.file_name().and_then(|name| name.to_str()) else {
+        return Err(JobError::DeployFailed(
+            "the directory of the database has no name, so there is no address to hand the \
+             requests of its listener to"
+                .to_owned(),
+        ));
+    };
+    Ok(listener
+        .config
+        .replace("$port", &listener.port.to_string())
+        .replace("$dir", listener.dir)
+        .replace(
+            "$upstream",
+            &format!("{app_name}:{}", engine.internal_port().unwrap_or_default()),
+        ))
 }
 
 /// Write the key of the database `name` to `file`, for the user its server runs as alone, and
@@ -292,7 +346,7 @@ pub(crate) async fn issue_and_write(
     item: &DatabaseRecord,
 ) -> JobResult<DeployTls> {
     let tls = tls_of(engine)?;
-    let located = locate(db, item).await?;
+    let located = locate(db, engine, item).await?;
     let issued = ca::issue_for(
         db,
         &located.server_id,
@@ -313,7 +367,129 @@ pub(crate) async fn issue_and_write(
     // of its own to give the server's arguments to.
     let replica = !tls.extra.replica_args.is_empty() && matches!(item.sqld_node, SqldNode::Replica);
     let args = if replica { tls.extra.replica_args } else { tls.args };
-    Ok(DeployTls { binds, args: args.iter().map(|part| part.replace("$dir", tls.dir)).collect() })
+    Ok(DeployTls {
+        binds,
+        args: args.iter().map(|part| part.replace("$dir", tls.dir)).collect(),
+        files: dir.join("tls"),
+    })
+}
+
+/// The labels of the container of the listener of a database: the engine it speaks TLS for,
+/// and the name of the database's own container. They do not name the id of the database, so
+/// nothing that lists a resource's containers by that takes the listener for one of them.
+fn listener_labels(engine: Engine, app_name: &str) -> std::collections::HashMap<String, String> {
+    std::collections::HashMap::from([
+        ("com.oxploy.type".to_owned(), format!("{}-tls", engine.slug())),
+        ("com.oxploy.tlsOf".to_owned(), app_name.to_owned()),
+    ])
+}
+
+/// Start the listener of the database `app_name` (P07.S22): a container of the listener's image
+/// on `network`, with the certificate files in `files` mounted where it reads them, publishing
+/// `host_port` on its port where the database has one. A listener an earlier deploy left is
+/// replaced, as its files, its network or its port may have changed.
+///
+/// The listener has no health check: [`check_listener`] says whether it is still running once
+/// the database is healthy, which is long after a listener that refused its files has stopped.
+///
+/// # Errors
+///
+/// With [`JobError::Infra`] where the image cannot be pulled or the container not made and
+/// started.
+pub(crate) async fn start_listener(
+    docker: &DockerClient,
+    engine: Engine,
+    app_name: &str,
+    network: &str,
+    files: &Path,
+    host_port: Option<u16>,
+) -> JobResult<()> {
+    let Some(listener) = engine.tls_listener() else {
+        return Ok(());
+    };
+    let name = tls_listener_name(app_name);
+    let _ = docker.remove_container(&name, true).await;
+    docker.pull_image_blocking(listener.image).await?;
+    let cmd: Vec<String> =
+        listener.args.iter().map(|part| part.replace("$dir", listener.dir)).collect();
+    let port = format!("{}/tcp", listener.port);
+    // The image keeps its configuration and its data in two directories it declares as volumes;
+    // they are a temporary file system here, so that each listener leaves no anonymous volume
+    // behind. It reads the key as root, which its image runs it as, while the server reads it as
+    // the user it was made over to.
+    let scratch = ["/config", "/data"].map(|target| Mount {
+        typ: Some(MountTypeEnum::TMPFS),
+        target: Some(target.to_owned()),
+        ..Default::default()
+    });
+    let host_config = HostConfig {
+        binds: Some(vec![format!("{}:{}:ro", files.display(), listener.dir)]),
+        port_bindings: host_port.map(|host_port| {
+            std::collections::HashMap::from([(
+                port.clone(),
+                Some(vec![PortBinding {
+                    host_ip: Some("0.0.0.0".to_owned()),
+                    host_port: Some(host_port.to_string()),
+                }]),
+            )])
+        }),
+        network_mode: Some(network.to_owned()),
+        mounts: Some(scratch.to_vec()),
+        ..Default::default()
+    };
+    docker
+        .create_and_start_container_body(
+            &name,
+            ContainerCreateBody {
+                image: Some(listener.image.to_owned()),
+                labels: Some(listener_labels(engine, app_name)),
+                exposed_ports: host_port.map(|_| vec![port]),
+                host_config: Some(host_config),
+                cmd: Some(cmd),
+                ..Default::default()
+            },
+        )
+        .await?;
+    info!(container = %name, "the TLS listener of the database was started");
+    Ok(())
+}
+
+/// Whether the listener `name` is still running, or why it has stopped, with its last log lines
+/// (P07.S22).
+///
+/// # Errors
+///
+/// With [`JobError::DeployFailed`] where it has stopped, and with [`JobError::Infra`] where it
+/// cannot be read.
+pub(crate) async fn check_listener(docker: &DockerClient, name: &str) -> JobResult<()> {
+    let inspect = docker.inspect_container(name).await?;
+    let state = inspect.state.ok_or_else(|| {
+        JobError::DeployFailed(format!("the TLS listener {name} reports no state"))
+    })?;
+    if state.running.unwrap_or(false) {
+        return Ok(());
+    }
+    let log = docker
+        .container_log_tail(name, db_deploy::FAILED_START_LOG_LINES)
+        .await
+        .unwrap_or_default();
+    Err(JobError::DeployFailed(format!(
+        "the TLS listener {name} stopped with exit code {} before the database was healthy; \
+         its last log lines: {}",
+        state.exit_code.unwrap_or_default(),
+        db_deploy::last_log_lines(&log).join(" | ")
+    )))
+}
+
+/// Remove the listener of the database `app_name`, where its engine has one and it is there
+/// (P07.S22).
+pub(crate) async fn remove_listener(docker: &DockerClient, engine: Engine, app_name: &str) {
+    if engine.tls_listener().is_none() {
+        return;
+    }
+    if let Err(error) = docker.remove_container(&tls_listener_name(app_name), true).await {
+        debug!(container = %app_name, %error, "no TLS listener of the database to remove");
+    }
 }
 
 /// Whether the certificate `row` has [`RENEW_BEFORE_DAYS`] days or more to go, and answers to
@@ -350,7 +526,7 @@ async fn renew_one(
     if engine.tls().is_none() {
         return Ok((false, false));
     }
-    let located = locate(db, item).await?;
+    let located = locate(db, engine, item).await?;
     let subject = Subject {
         kind: RESOURCE_KIND,
         id: &item.id,
@@ -388,6 +564,13 @@ async fn renew_one(
     if running {
         docker.restart_container(&item.app_name, Some(30)).await?;
         db_deploy::wait_healthy(docker, &item.app_name).await?;
+        // The listener reads the files where it starts, as the server does (P07.S22).
+        if engine.tls_listener().is_some()
+            && let Err(error) =
+                docker.restart_container(&tls_listener_name(&item.app_name), Some(10)).await
+        {
+            debug!(container = %item.app_name, %error, "no TLS listener of the database to start again");
+        }
     }
     Ok((true, running))
 }

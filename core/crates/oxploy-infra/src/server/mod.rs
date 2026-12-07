@@ -4,7 +4,9 @@
 
 pub mod ca;
 pub mod cloudflared;
+pub mod containers;
 pub mod context;
+pub mod host;
 pub mod patching;
 pub mod provision;
 pub mod security;
@@ -16,11 +18,13 @@ pub use cloudflared::{
     CONTAINER_NAME as CLOUDFLARED_CONTAINER_NAME, Started, Stopped, TunnelState,
     image as cloudflared_image, start, status, stop, stored_token,
 };
+pub use containers::{AllContainersAction, AllContainersReport, ContainerOutcome, ContainersError};
 pub use context::{
     DockerAuthSession, FileApi, LocalFileApi, RemoteFileApi, ServerContext, ServerExecutor,
     ServerFiles, build_and_target_servers_differ, is_local_server_id,
     resolve_server_runtime_target,
 };
+pub use host::{HostError, LOG_UNITS, LogUnit, log_unit};
 pub use sysbox::{
     SYSBOX_RUNTIME, SYSBOX_VERSION, SysboxInstallResult, SysboxStatus, check_sysbox_installed,
     install_sysbox,

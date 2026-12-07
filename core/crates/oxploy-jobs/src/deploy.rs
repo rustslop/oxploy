@@ -1876,7 +1876,10 @@ const GITHUB_PAGES: &str = "https://github.com";
 ///
 /// A `git` compose is cloned from the address its `repo_url` names: the URL its
 /// `custom_git_url` holds where that is not empty, and else the URL its shared
-/// `repository` holds where it is one of its own (GIT-042, GIT-046).
+/// `repository` holds, each as it is stored and taken only where it is one of
+/// its own ([`is_own_url`]), as the deploy of a `git` application reads them
+/// (GIT-042, GIT-046, GIT-067). So a `file://` address is refused in either
+/// column, and no clone of the worker reads a path of its host.
 ///
 /// `github_host` is where a `github` compose is cloned from: the pages of the
 /// GitHub its account is on ([`github_clone_host`]), and GitHub's own when it
@@ -1920,7 +1923,8 @@ pub(crate) fn build_compose_git_url(
             .custom_git_url
             .as_deref()
             .filter(|url| !url.is_empty())
-            .or_else(|| compose.repository.as_deref().filter(|url| is_own_url(url)))
+            .or(compose.repository.as_deref())
+            .filter(|url| is_own_url(url))
             .map(str::to_owned)
             .ok_or_else(|| JobError::Other("git-sourced compose has no custom git URL".to_owned())),
         SourceTypeCompose::Raw => {

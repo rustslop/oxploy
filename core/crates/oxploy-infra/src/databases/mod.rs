@@ -19,7 +19,8 @@ pub use store::{DatabaseTls, find_databases_with_tls, set_database_tls, tls_cert
 pub use types::{
     CA_FILE, ConnectionInfo, ConnectionTarget, DatabaseConfig, Dump, Engine, EngineConfig,
     EngineSecrets, EngineTls, FILE_MAX_BYTES, HealthCheck, IMPORT_MAX_BYTES, InitDirectory,
-    InitScript, PROBE_PASSWORD_FILE, SqldSecrets, SslMode, TLS_PORT, check_init_scripts,
-    engine_internal_port, engine_volume_path, extra_env_pairs, parse_init_scripts,
-    probe_password_line, sql_account, sql_literal, tls_files,
+    InitScript, PROBE_PASSWORD_FILE, SqldSecrets, SslMode, TLS_LISTENER_CONFIG_FILE, TLS_PORT,
+    TlsListener, check_init_scripts, engine_internal_port, engine_volume_path, extra_env_pairs,
+    parse_init_scripts, probe_password_line, sql_account, sql_literal, tls_files,
+    tls_listener_name,
 };

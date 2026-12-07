@@ -32,7 +32,7 @@ use oxploy_domain::service_dependency::{ServiceKind, ServiceRef};
 use oxploy_infra::databases::{
     CA_FILE, ConnectionTarget, DatabaseRecord, Engine, EngineActive, EngineStore, FILE_MAX_BYTES,
     IMPORT_MAX_BYTES, InitScript, NewDatabase, SslMode, check_init_scripts, extra_env_pairs,
-    parse_init_scripts, probe_password_line,
+    parse_init_scripts, probe_password_line, tls_listener_name,
 };
 use oxploy_infra::db::entities::enums::{ApplicationStatus, SqldNode};
 use oxploy_infra::db::entities::server_certificate;
@@ -658,6 +658,7 @@ pub async fn delete<S: EngineStore>(
     let item = load::<S>(&state.db, &id).await?;
     crate::routers::remove_engine_container(
         &state.db,
+        S::ENGINE,
         item.server_id.as_deref(),
         &item.app_name,
         &state.config.data_dir,
@@ -769,6 +770,45 @@ pub async fn deploy<S: EngineStore>(
     enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await
 }
 
+/// The container of the TLS listener of a database that speaks TLS through one (P07.S22), or
+/// `None` where it does not: it goes with the container of the database wherever that is
+/// started or stopped by hand.
+fn tls_listener(engine: Engine, item: &DatabaseRecord) -> Option<String> {
+    (item.enable_ssl && engine.tls_listener().is_some()).then(|| tls_listener_name(&item.app_name))
+}
+
+/// Stop the container of the database and, where it has one, its TLS listener, which answers
+/// nothing while the database is stopped (P07.S22).
+async fn stop_database(
+    ctx: &ServerContext,
+    engine: Engine,
+    item: &DatabaseRecord,
+) -> Result<(), ApiError> {
+    ctx.docker().stop_container(&item.app_name, Some(30)).await?;
+    if let Some(listener) = tls_listener(engine, item)
+        && let Err(e) = ctx.docker().stop_container(&listener, Some(30)).await
+    {
+        tracing::debug!(container = %listener, error = %e, "the TLS listener of the database was not stopped");
+    }
+    Ok(())
+}
+
+/// Start the container of the database again and its TLS listener with it, where it has one
+/// (P07.S22).
+async fn start_database(
+    ctx: &ServerContext,
+    engine: Engine,
+    item: &DatabaseRecord,
+) -> Result<(), ApiError> {
+    ctx.docker().start_container_by_name(&item.app_name).await?;
+    if let Some(listener) = tls_listener(engine, item)
+        && let Err(e) = ctx.docker().start_container_by_name(&listener).await
+    {
+        tracing::debug!(container = %listener, error = %e, "the TLS listener of the database was not started");
+    }
+    Ok(())
+}
+
 /// `POST /{engine}/{id}/stop`: stop the container and mark the database idle.
 #[instrument(skip_all)]
 pub async fn stop<S: EngineStore>(
@@ -779,7 +819,7 @@ pub async fn stop<S: EngineStore>(
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
     let item = load::<S>(&state.db, &id).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
-    ctx.docker().stop_container(&item.app_name, Some(30)).await?;
+    stop_database(&ctx, S::ENGINE, &item).await?;
     S::edit(&state.db, &id, |row| row.set_status(ApplicationStatus::Idle))
         .await?
         .ok_or_else(|| missing::<S>(&id))?;
@@ -798,7 +838,7 @@ pub async fn start<S: EngineStore>(
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
     let item = load::<S>(&state.db, &id).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
-    ctx.docker().start_container_by_name(&item.app_name).await?;
+    start_database(&ctx, S::ENGINE, &item).await?;
     S::edit(&state.db, &id, |row| row.set_status(ApplicationStatus::Done))
         .await?
         .ok_or_else(|| missing::<S>(&id))?;
@@ -1795,14 +1835,8 @@ pub async fn reload<S: EngineStore>(
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
     let item = load::<S>(&state.db, &id).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
-    ctx.docker()
-        .stop_container(&item.app_name, Some(10))
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to stop database: {e}")))?;
-    ctx.docker()
-        .start_container_by_name(&item.app_name)
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to start database: {e}")))?;
+    stop_database(&ctx, S::ENGINE, &item).await?;
+    start_database(&ctx, S::ENGINE, &item).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -2186,7 +2220,8 @@ pub async fn download_ca<S: EngineStore>(
 /// `internal_url` goes to the container by its name on the shared network, and `external_url` to
 /// the address of its server through the published port, where there is one. Where the server
 /// speaks TLS each says which mode to ask for, and `ca` says where the CA of the server is
-/// downloaded from, where the string says to keep it, and the certificate itself.
+/// downloaded from, where the string says to keep it, and the certificate itself. A database
+/// that speaks TLS through a listener is reached inside by the listener's name (P07.S22).
 #[instrument(skip_all)]
 pub async fn connection<S: EngineStore>(
     auth: AuthUser,
@@ -2206,9 +2241,14 @@ pub async fn connection<S: EngineStore>(
     let slug = engine.slug();
     let ca_url = format!("/{slug}/{id}/ca");
 
+    // The listener speaks TLS for the database, so it is the one reached on the shared network,
+    // and where TLS is on the port is the one that speaks it; where it is off, the engine's own.
+    let internal_host = tls_listener(engine, &item).unwrap_or_else(|| item.app_name.clone());
+    let internal_port =
+        if tls.is_some() { engine.tls_port() } else { engine.internal_port().unwrap_or_default() };
     let internal = engine.connection_url(&ConnectionTarget {
-        host: &item.app_name,
-        port: engine.tls_port(),
+        host: &internal_host,
+        port: internal_port,
         user: item.database_user.as_deref().filter(|_| engine.has_database_user()),
         password: &password,
         database: item.database_name.as_deref().filter(|_| engine.has_database_name()),

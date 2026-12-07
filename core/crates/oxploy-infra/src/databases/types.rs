@@ -452,6 +452,58 @@ pub struct TlsConfigFile {
     pub content: &'static str,
 }
 
+/// A TLS listener of Oxploy's own (P07.S22).
+///
+/// A container of [`Self::image`] run beside the engine's, on its network, which speaks TLS on
+/// [`Self::port`] with the certificate files of [`EngineTls::dir`] mounted read-only at
+/// [`Self::dir`], and hands every request to the engine's server over plaintext. It stands
+/// where the engine's server takes no certificate for a port of its own: `sqld` for its HTTP
+/// API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TlsListener {
+    /// The image of the listener.
+    pub image: &'static str,
+    /// The port the listener speaks TLS on, in its own container.
+    pub port: u16,
+    /// Where the certificate files are mounted, read-only, in the listener's container. It holds
+    /// the file of [`Self::config`] as `Caddyfile` beside them.
+    pub dir: &'static str,
+    /// The command the listener runs after its image's entrypoint; `$dir` is that directory.
+    pub args: &'static [&'static str],
+    /// What the listener is told, a Caddyfile: `$port` is its port, `$dir` the directory, and
+    /// `$upstream` the address of the engine's server, host and port.
+    pub config: &'static str,
+}
+
+/// The file the listener reads, in the directory of the certificate files.
+pub const TLS_LISTENER_CONFIG_FILE: &str = "Caddyfile";
+
+/// The end of the name of a listener's container, after the name of the database's own.
+const TLS_LISTENER_SUFFIX: &str = "-tls";
+
+/// What Caddy is told as the listener of a database (P07.S22). It is given the certificate and
+/// the key and no CA, so no client is asked for a certificate, and it names no host, so automatic
+/// HTTPS has nothing to do. The response is flushed as it comes, as the stream of hrana over HTTP
+/// is one long response.
+const TLS_LISTENER_CONFIG: &str = "\
+{
+	admin off
+	persist_config off
+}
+
+https://:$port {
+	tls $dir/server.crt $dir/server.key
+	reverse_proxy http://$upstream {
+		flush_interval -1
+	}
+}
+";
+
+/// The name of the container of the TLS listener of the database `app_name` (P07.S22).
+pub fn tls_listener_name(app_name: &str) -> String {
+    format!("{app_name}{TLS_LISTENER_SUFFIX}")
+}
+
 /// What an engine needs of its TLS besides the two certificate files on its command line
 /// (P07.S21). An engine that needs none has [`TlsExtra::NONE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -466,11 +518,15 @@ pub struct TlsExtra {
     pub pair_names: Option<(&'static str, &'static str)>,
     /// A file the server reads its TLS from, mounted where its image reads its configuration.
     pub config_file: Option<TlsConfigFile>,
+    /// A listener of Oxploy's own that speaks TLS for a port the engine's server speaks
+    /// plaintext, which is then [`EngineTls::port`] (P07.S22).
+    pub listener: Option<TlsListener>,
 }
 
 impl TlsExtra {
     /// Nothing of it.
-    pub const NONE: Self = Self { replica_args: &[], pair_names: None, config_file: None };
+    pub const NONE: Self =
+        Self { replica_args: &[], pair_names: None, config_file: None, listener: None };
 }
 
 /// How an engine's server is made to speak TLS (P07.S03, P07.S21): the certificate the internal
@@ -486,9 +542,9 @@ pub struct EngineTls {
     /// The server reads its certificate and its key from one PEM file, the certificate first:
     /// MongoDB.
     pub one_pem: bool,
-    /// The port the server speaks TLS on, where it is a port of its own beside the engine's
-    /// own: the Redis family, and the native protocol of ClickHouse. `None` where the server
-    /// speaks TLS on the engine's own port.
+    /// The port a client that speaks TLS connects to: the port of its own where the engine has
+    /// one, and else the engine's own. Where the engine has a listener ([`TlsExtra::listener`]),
+    /// the port is inside the listener's container.
     pub port: Option<u16>,
     /// The id of the user the image runs its server as, which the key is made over to.
     pub files_uid: u32,
@@ -873,13 +929,16 @@ impl Engine {
     ///   ports 9000 and 8123 stay as they were.
     /// - `sqld` has TLS for its inter-node gRPC alone (`--grpc-tls`), with the CA to ask every
     ///   client for a certificate (`AllowAnyAuthenticatedClient` in `rpc/mod.rs`): its HTTP API
-    ///   on 8080 is bound with no TLS at all (`make_user_api_config` in `main.rs`), so a client
-    ///   of that port is never on TLS.
+    ///   on 8080 is bound with no TLS at all (`make_user_api_config` in `main.rs`). A listener
+    ///   of Oxploy's own ([`TlsExtra::listener`]) speaks TLS on 8443 for it, from the
+    ///   certificate files, and hands each request to port 8080 over plaintext (P07.S22); the
+    ///   probe of the container asks that port as before.
     /// - RustFS takes `--tls-path`, a directory, and reads `rustfs_cert.pem` and `rustfs_key.pem`
     ///   from it; its port 9000 then speaks HTTPS alone (`server/http.rs`).
     ///
     /// The key is made over to the user the image runs its server as: 999 for nine engines, 101
-    /// for ClickHouse, 666 for `sqld` and 10001 for RustFS.
+    /// for ClickHouse, 666 for `sqld` and 10001 for RustFS. The listener reads the files as the
+    /// user of its image, root.
     pub const fn tls(self) -> Option<EngineTls> {
         Some(match self {
             Self::Postgres | Self::Postgis | Self::Timescaledb => EngineTls {
@@ -977,9 +1036,12 @@ impl Engine {
                         path: "/etc/clickhouse-server/config.d/oxploy-tls.xml",
                         content: CLICKHOUSE_TLS_XML,
                     }),
+                    listener: None,
                 },
             },
-            // The image runs `sqld` as `sqld`, 666.
+            // `sqld` takes TLS for its inter-node gRPC alone; the HTTP API on 8080 gets it from
+            // a listener of Oxploy's own on 8443 (P07.S22), the image being the one of the
+            // proxy of a server (D-08). The image runs `sqld` as `sqld`, 666.
             Self::Libsql => EngineTls {
                 dir: "/etc/sqld/certs",
                 args: &[
@@ -992,7 +1054,7 @@ impl Engine {
                     "$dir/ca.crt",
                 ],
                 one_pem: false,
-                port: None,
+                port: Some(8443),
                 files_uid: 666,
                 extra: TlsExtra {
                     replica_args: &[
@@ -1006,6 +1068,20 @@ impl Engine {
                     ],
                     pair_names: None,
                     config_file: None,
+                    listener: Some(TlsListener {
+                        image: "caddy:2-alpine",
+                        port: 8443,
+                        dir: "/etc/oxploy-tls",
+                        args: &[
+                            "run",
+                            "--config",
+                            // [`TLS_LISTENER_CONFIG_FILE`], which a `const fn` cannot spell by name.
+                            "$dir/Caddyfile",
+                            "--adapter",
+                            "caddyfile",
+                        ],
+                        config: TLS_LISTENER_CONFIG,
+                    }),
                 },
             },
             // The image runs `rustfs` as `rustfs`, 10001.
@@ -1019,10 +1095,22 @@ impl Engine {
                     replica_args: &[],
                     pair_names: Some((tls_files::RUSTFS_CERTIFICATE, tls_files::RUSTFS_KEY)),
                     config_file: None,
+                    listener: None,
                 },
             },
             Self::Sqlite => return None,
         })
+    }
+
+    /// The listener of Oxploy's own that speaks TLS for a port of this engine (P07.S22), or
+    /// `None` where its server speaks TLS itself.
+    pub const fn tls_listener(self) -> Option<TlsListener> {
+        match self.tls() {
+            Some(EngineTls { extra: TlsExtra { listener: Some(listener), .. }, .. }) => {
+                Some(listener)
+            }
+            _ => None,
+        }
     }
 
     /// The port a client that speaks TLS connects to inside the container: the port of its own
@@ -1045,7 +1133,9 @@ impl Engine {
             Self::Mysql | Self::Mariadb => ("mysql", target.database),
             Self::Mongo => ("mongodb", None),
             Self::Clickhouse => ("clickhouse", target.database),
-            Self::Libsql => ("http", None),
+            // The HTTP API of `sqld` is spoken to over TLS through the listener of the database
+            // (P07.S22).
+            Self::Libsql => (if target.tls.is_some() { "https" } else { "http" }, None),
             Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey => {
                 (if target.tls.is_some() { "rediss" } else { "redis" }, Some(""))
             }
@@ -1080,14 +1170,17 @@ impl Engine {
     /// What the connection string says of a connection that speaks TLS: the mode to ask for,
     /// and, for the two modes that check the certificate, where the CA is kept ([`CA_FILE`]).
     ///
-    /// The address of a LibSQL database is its HTTP API, which `sqld` speaks never on TLS
-    /// (P07.S21): the string says nothing of TLS, whatever the row.
+    /// The address of a LibSQL database is its HTTP API, which the listener of the database
+    /// speaks TLS for (P07.S22): its clients read no mode from the string, which says one as
+    /// the SQL engines do, for a client that does.
     fn push_tls_query(self, tls: SslMode, query: &mut Vec<String>) {
-        if self == Self::Libsql {
-            return;
-        }
         match self {
-            Self::Postgres | Self::Postgis | Self::Timescaledb | Self::Mysql | Self::Mariadb => {
+            Self::Postgres
+            | Self::Postgis
+            | Self::Timescaledb
+            | Self::Mysql
+            | Self::Mariadb
+            | Self::Libsql => {
                 query.push(format!("sslmode={}", tls.as_str()));
             }
             Self::Mongo => {
@@ -1457,7 +1550,8 @@ impl Engine {
     /// then speaks TLS alone speaks it too, on loopback, and checks no name against the
     /// certificate: Dragonfly and RustFS. The probe of every other engine is the same with TLS
     /// on, as its port goes on answering a client without TLS: the server of ClickHouse keeps
-    /// its ports 9000 and 8123, and the HTTP API of `sqld` port 8080.
+    /// its ports 9000 and 8123, and the HTTP API of `sqld` port 8080, for which a listener of
+    /// the database alone speaks TLS (P07.S22).
     pub fn health_check(self, tls: bool) -> HealthCheck {
         let shell = |line: String| vec!["CMD-SHELL".to_owned(), line];
         // `variable` in a double quote, with the password of the file ahead of the environment's.

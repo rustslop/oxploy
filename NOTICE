@@ -132,6 +132,20 @@ from `TUNNEL_TOKEN`, answering `cloudflared tunnel ready` on
 runs it), Copyright Coolify Contributors, licensed under the Apache License,
 Version 2.0. No code was taken; the behaviour was read and rebuilt.
 
+The Cloudflare Tunnel that a DNS provider makes for a server
+(core/crates/oxploy-api/src/routers/cloudflare_tunnel.rs and
+core/crates/oxploy-api/src/routers/cloudflare_tunnel/made.rs) follows the
+behaviour of Coolify's CloudflareTunnelService
+(https://github.com/coollabsio/coolify,
+app/Services/CloudflareTunnelService.php: a tunnel named for the server that
+is reused where the account has one and created where it has none, its
+configuration sent as an ingress list that ends in `http_status:404`, a
+proxied CNAME at `<tunnel id>.cfargotunnel.com`, a tunnel this run made
+taken away again when a later step fails, its connections let go of before
+it is deleted, and a token without the Tunnel permission named as such),
+Copyright Coolify Contributors, licensed under the Apache License, Version
+2.0. No code was taken; the behaviour was read and rebuilt.
+
 The internal CA of a server (core/crates/oxploy-infra/src/server/ca.rs) takes
 its design from Coolify (https://github.com/coollabsio/coolify,
 app/Helpers/SslHelper.php and app/Jobs/RegenerateSslCertJob.php: a CA per

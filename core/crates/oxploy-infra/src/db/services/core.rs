@@ -1508,6 +1508,9 @@ pub async fn create_server(
         wildcard_domain: Set(None),
         cloudflare_tunnel_token: Set(None),
         cloudflare_tunnel_ssh_hostname: Set(None),
+        cloudflare_tunnel_id: Set(None),
+        cloudflare_tunnel_account_id: Set(None),
+        cloudflare_tunnel_dns_provider_id: Set(None),
     };
 
     model.insert(db).await

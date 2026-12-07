@@ -406,6 +406,9 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
         wildcard_domain: Set(None),
         cloudflare_tunnel_token: Set(None),
         cloudflare_tunnel_ssh_hostname: Set(None),
+        cloudflare_tunnel_id: Set(None),
+        cloudflare_tunnel_account_id: Set(None),
+        cloudflare_tunnel_dns_provider_id: Set(None),
     };
     srv.insert(&state.db).await.unwrap();
 }

@@ -26,6 +26,10 @@ pub struct Model {
     /// Whether Oxploy created the record and may still change or delete it.
     /// False for one that was already there when a domain needed it.
     pub owned: bool,
+    /// The server whose SSH this record carries to its Cloudflare Tunnel
+    /// (DNS-015): a `CNAME` at `<tunnel id>.cfargotunnel.com`. `None` for the
+    /// record of a saved domain.
+    pub server_id: Option<String>,
     /// When the record was first tracked, as RFC 3339 text.
     pub created_at: String,
 }

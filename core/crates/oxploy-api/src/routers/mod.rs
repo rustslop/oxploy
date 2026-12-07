@@ -69,6 +69,7 @@ pub mod schedule;
 pub mod security;
 pub mod server;
 pub mod server_ca;
+pub mod server_security;
 pub mod settings;
 pub mod ssh_key;
 pub mod swarm;
@@ -417,6 +418,31 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/prerequisites", get(server::check_server_prerequisites))
         .route("/servers/{id}/sysbox/status", get(server::sysbox_status))
         .route("/servers/{id}/sysbox/install", post(server::install_sysbox))
+        // The security tools of a server (SRV-006 to SRV-009, P11.S03):
+        // fail2ban, the ports it exposes, its `sshd`, and its sessions.
+        .route(
+            "/servers/{id}/security/fail2ban",
+            get(server_security::fail2ban_status).put(server_security::configure_fail2ban),
+        )
+        .route(
+            "/servers/{id}/security/fail2ban/enabled",
+            post(server_security::set_fail2ban_enabled),
+        )
+        .route("/servers/{id}/security/fail2ban/ban", post(server_security::ban_ip))
+        .route("/servers/{id}/security/fail2ban/unban", post(server_security::unban_ip))
+        .route("/servers/{id}/security/exposed-ports", get(server_security::exposed_ports))
+        .route("/servers/{id}/security/ssh", get(server_security::ssh_security))
+        .route("/servers/{id}/security/ssh/settings", put(server_security::update_ssh_settings))
+        .route(
+            "/servers/{id}/security/ssh/authorized-keys/{fingerprint}",
+            delete(server_security::remove_authorized_key),
+        )
+        .route("/servers/{id}/security/updates", get(server_security::pending_updates))
+        .route("/servers/{id}/security/activity", get(server_security::server_activity))
+        .route(
+            "/servers/{id}/security/sessions/{terminal}/disconnect",
+            post(server_security::disconnect_session),
+        )
         // Applications
         .route(
             "/applications",

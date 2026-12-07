@@ -73,6 +73,17 @@ licensed under the Apache License, Version 2.0. `split_image`, which splits an
 image reference into its repository and its tag, is a translation of
 `splitImageReference`; the rest was read and rebuilt.
 
+The security tools of a server (core/crates/oxploy-infra/src/server/security.rs
+and core/crates/oxploy-api/src/routers/server_security.rs) are a translation
+of Dokploy (https://github.com/Dokploy/dokploy,
+packages/server/src/services/server-security.ts and
+apps/dokploy/server/api/routers/server-security.ts: the twelve procedures of
+`serverSecurity`), Copyright Dokploy Technology, Inc., licensed under the
+Apache License, Version 2.0. The files written on the server are named after
+Oxploy, the confirmation and the revert of a change to `sshd` live under
+/run, and the address the session of Oxploy came from takes the place of the
+address of the panel among the addresses fail2ban never bans.
+
 The daily check that tells the channels of an outdated Traefik, once for a
 pair of the running and the recommended version, follows the behaviour of
 Coolify (https://github.com/coollabsio/coolify,

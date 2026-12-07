@@ -71,6 +71,7 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | OXPLOY_THRESHOLD_RECEIVER_TOKEN | unset | Shared secret for the monitoring threshold receiver (notification router) |
 | OXPLOY_CLOUD_IPS | unset (empty list) | Cloud egress IP allowlist override (settings router) |
 | OXPLOY_AGENT_IMAGE | ghcr.io/oxploy/agent:latest | Image the metrics agent of a server runs from, as a stand-in on a test bed is (server/agent.rs) |
+| OXPLOY_OTEL_COLLECTOR_IMAGE | ghcr.io/open-telemetry/opentelemetry-collector-contrib/opentelemetry-collector-contrib:0.131.0 | Image the telemetry collector of a server runs from, as a stand-in on a test bed is (server/telemetry.rs) |
 | OXPLOY_OAUTH_{PROVIDER}_CLIENT_ID | unset | OAuth client id per provider, e.g. OXPLOY_OAUTH_GITHUB_CLIENT_ID (auth router) |
 | OXPLOY_OAUTH_{PROVIDER}_CLIENT_SECRET | unset | OAuth client secret per provider (auth router) |
 | STRIPE_WEBHOOK_SECRET | unset | Stripe webhook signature secret (billing router; billing is scheduled for removal at 1.0, decision O-2) |

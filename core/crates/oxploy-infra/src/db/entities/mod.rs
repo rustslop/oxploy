@@ -91,6 +91,7 @@ pub mod tag;
 pub mod task_template;
 pub mod teams;
 pub mod telegram;
+pub mod telemetry_provider;
 pub mod two_factor;
 pub mod user;
 pub mod vault_provider;

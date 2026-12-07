@@ -254,3 +254,16 @@ translation of `ValidFluentBitConfig`; the rest was read and rebuilt.
 CloudWatch goes through the `cloudwatch_logs` output of Fluent Bit, not
 through the `awslogs` driver of Docker as Coolify does.
 
+The telemetry providers (core/crates/oxploy-infra/src/server/telemetry.rs and
+core/crates/oxploy-api/src/routers/telemetry_provider.rs) take their design
+from Dokploy (https://github.com/Dokploy/dokploy,
+apps/dokploy/server/api/routers/telemetry-provider.ts and
+packages/server/src/services/logs-and-metrics/service.ts and providers/: the
+eleven procedures of `telemetryProvider`, the kinds of backend and which
+signals each takes, what the connection test of each sends, and a provider
+kept per organization with its keys encrypted and chosen per server),
+Copyright Dokploy Technology, Inc., licensed under the Apache License,
+Version 2.0. The connection tests are a translation of those of its adapters;
+the rest was read and rebuilt, and Oxploy ships through an OpenTelemetry
+Collector whose config it generates, where Dokploy ships through Vector.
+

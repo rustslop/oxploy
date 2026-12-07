@@ -1610,6 +1610,7 @@ mod tests {
             agent_last_push_at: None,
             agent_version: None,
             log_drain: None,
+            telemetry_provider_ids: None,
         }
     }
 

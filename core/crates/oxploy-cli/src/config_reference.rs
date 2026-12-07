@@ -84,6 +84,13 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               on a test bed is (server/agent.rs)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_OTEL_COLLECTOR_IMAGE",
+                default: "ghcr.io/open-telemetry/opentelemetry-collector-contrib/\
+                          opentelemetry-collector-contrib:0.131.0",
+                description: "Image the telemetry collector of a server runs from, as a \
+                              stand-in on a test bed is (server/telemetry.rs)",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_OAUTH_{PROVIDER}_CLIENT_ID",
                 default: "unset",
                 description: "OAuth client id per provider, e.g. OXPLOY_OAUTH_GITHUB_CLIENT_ID \

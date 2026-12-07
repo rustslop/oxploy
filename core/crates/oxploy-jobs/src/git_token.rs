@@ -410,7 +410,16 @@ impl TokenAccount for StoredAccount<'_> {
             );
             return Err(not_written(self.db, self.host, &self.account_id).await);
         }
-        unmark_broken(self.db, row.git_provider_id()).await.map_err(|_| not_stored())?;
+        if let Err(error) = unmark_broken(self.db, row.git_provider_id()).await {
+            warn!(
+                host = self.host.name(),
+                account = %self.account_id,
+                provider = row.git_provider_id(),
+                %error,
+                "the tokens a refresh gave were stored, but the broken mark could not be taken \
+                 off its provider: it stays for the next store to take off"
+            );
+        }
         Ok(())
     }
 
@@ -551,6 +560,10 @@ async fn use_token(
 /// `key` is the data key the secret of the account's OAuth application is
 /// read back with; [`None`] reads it with the one the process runs with.
 ///
+/// Where the broken mark cannot be taken off the provider once the tokens
+/// are stored, the refresh is answered all the same, the failure is logged,
+/// and the mark stays for the next store to take off (GIT-066).
+///
 /// # Errors
 ///
 /// [`TokenError::NotConfigured`] when the account holds no token at all,
@@ -575,7 +588,9 @@ pub async fn access_token(
 ///
 /// The tokens are renewed whatever the expiry of the one stored. The refresh
 /// waits for one already on its way, and marks the provider broken and tells
-/// the members when the host gives none. `key` is as for [`access_token`].
+/// the members when the host gives none. Where the tokens are stored and only
+/// the broken mark cannot be taken off the provider, the refresh is answered
+/// as stored all the same (GIT-066). `key` is as for [`access_token`].
 ///
 /// # Errors
 ///

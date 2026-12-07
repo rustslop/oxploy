@@ -183,7 +183,9 @@ pub trait TokenAccount: Send + Sync {
     ) -> impl Future<Output = Result<OAuthToken, RefreshError>> + Send;
 
     /// Store the new tokens, with the access token expiring at `expires_at`
-    /// when that is known, and take the broken mark off the provider.
+    /// when that is known, and take the broken mark off the provider. The
+    /// store is answered as stored where the tokens are stored and only the
+    /// mark could not be taken off: it stays for the next store to take off.
     fn store(
         &self,
         token: &OAuthToken,

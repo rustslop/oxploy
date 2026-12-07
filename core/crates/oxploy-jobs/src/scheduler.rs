@@ -216,6 +216,11 @@ impl JobScheduler {
         if let Err(e) = self.register_traffic_cron().await {
             warn!(error = %e, "failed to register traffic analytics collector cron");
         }
+        // The health monitor of the applications (OBS-023): every 15 seconds,
+        // each application that has a policy and is due.
+        if let Err(e) = self.register_app_health_cron().await {
+            warn!(error = %e, "failed to register application health monitor cron");
+        }
 
         // What a GitHub App may do (GIT-016): every few hours, on every
         // account that is for an App. Not tracked in `job_ids` either, so no
@@ -425,6 +430,33 @@ impl JobScheduler {
             .await
             .map_err(|e| JobError::Other(format!("failed to add traffic analytics cron: {e}")))?;
         info!("registered traffic analytics collector cron ({})", crate::traffic::COLLECT_CRON);
+        Ok(())
+    }
+
+    /// Register the health monitor of the applications, every
+    /// [`crate::app_health::TICK_CRON`].
+    ///
+    /// Checks each application that has a policy and is due, keeps what it
+    /// found, and restarts one that keeps failing up to the limit of its
+    /// policy (OBS-023).
+    #[instrument(skip(self))]
+    pub async fn register_app_health_cron(&self) -> Result<(), JobError> {
+        let monitor = Arc::new(crate::app_health::AppHealthMonitor::new());
+        let db = self.db.clone();
+
+        let job = Job::new_async(crate::app_health::TICK_CRON, move |_uuid, _l| {
+            let monitor = Arc::clone(&monitor);
+            let db = db.clone();
+            Box::pin(async move { monitor.run_pass(&db).await })
+        })
+        .map_err(|e| {
+            JobError::Other(format!("failed to build application health monitor cron: {e}"))
+        })?;
+
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add application health monitor cron: {e}"))
+        })?;
+        info!("registered application health monitor cron ({})", crate::app_health::TICK_CRON);
         Ok(())
     }
 

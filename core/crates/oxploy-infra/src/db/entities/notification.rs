@@ -46,6 +46,11 @@ pub struct Model {
     /// there until it is deleted (CLD-007). Off until a channel turns it on.
     #[sea_orm(column_name = "cloudProvisionFailed")]
     pub cloud_provision_failed: bool,
+    /// The health monitor restarted an application that kept failing, or
+    /// stopped restarting it at its limit (OBS-023). Off until a channel
+    /// turns it on.
+    #[sea_orm(column_name = "appUnhealthy")]
+    pub app_unhealthy: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

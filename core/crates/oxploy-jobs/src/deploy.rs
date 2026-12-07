@@ -2735,7 +2735,7 @@ fn resolve_inline_docker_registry_auth(
 /// Returns the first configured target port, or `None` when the application
 /// has no port configuration (callers fall back to 80).
 #[instrument(skip(db), fields(application_id = %application_id))]
-async fn resolve_internal_port(
+pub(crate) async fn resolve_internal_port(
     db: &DatabaseConnection,
     application_id: &str,
 ) -> JobResult<Option<i32>> {
@@ -4706,7 +4706,7 @@ fn build_resources(
     }
 }
 
-fn app_health_check_config(
+pub(crate) fn app_health_check_config(
     app: &oxploy_infra::db::entities::application::Model,
 ) -> oxploy_domain::health_check::AppHealthCheckConfig {
     use oxploy_domain::health_check::{AppHealthCheckConfig, HealthCheckType as DomainHcType};

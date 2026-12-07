@@ -7,6 +7,7 @@ pub mod adopt;
 pub mod agent;
 pub mod ai;
 pub mod api_key;
+pub mod app_health;
 pub mod application;
 pub mod audit_log;
 pub mod auth;
@@ -580,6 +581,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(application::delete_application),
         )
         .route("/applications/{id}/traffic", get(traffic::application_traffic))
+        // The health monitor of an application (OBS-023): its policy, and its checks.
+        .route(
+            "/applications/{id}/health-monitor",
+            get(app_health::status).put(app_health::update).delete(app_health::remove),
+        )
+        .route("/applications/{id}/health-monitor/results", get(app_health::results))
         .route("/applications/{id}/deploy", post(application::deploy))
         .route("/applications/{id}/stop", post(application::stop))
         .route("/applications/{id}/start", post(application::start))

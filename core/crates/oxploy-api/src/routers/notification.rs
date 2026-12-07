@@ -61,6 +61,8 @@ pub struct NotificationResponse {
     pub proxy_outdated: bool,
     /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
     pub proxy_down: bool,
+    /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
+    pub app_unhealthy: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -88,6 +90,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             cloud_provision_failed: m.cloud_provision_failed,
             proxy_outdated: m.proxy_outdated,
             proxy_down: m.proxy_down,
+            app_unhealthy: m.app_unhealthy,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -198,6 +201,10 @@ pub struct CreateNotificationRequest {
     #[garde(skip)]
     /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
     pub proxy_down: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
+    pub app_unhealthy: bool,
 }
 
 /// New channels get every event. A channel that silently receives nothing is a
@@ -241,6 +248,8 @@ pub struct EventFlags {
     pub proxy_outdated: Option<bool>,
     /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
     pub proxy_down: Option<bool>,
+    /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
+    pub app_unhealthy: Option<bool>,
 }
 
 /// Apply the event choices a channel was created with.
@@ -297,6 +306,9 @@ async fn apply_event_flags(
     }
     if let Some(v) = events.proxy_down {
         active.proxy_down = sea_orm::Set(v);
+    }
+    if let Some(v) = events.app_unhealthy {
+        active.app_unhealthy = sea_orm::Set(v);
     }
     Ok(sea_orm::ActiveModelTrait::update(active, &state.db).await?)
 }
@@ -364,6 +376,7 @@ pub async fn create_notification(
             cloud_provision_failed: Set(body.cloud_provision_failed),
             proxy_outdated: Set(body.proxy_outdated),
             proxy_down: Set(body.proxy_down),
+            app_unhealthy: Set(body.app_unhealthy),
             notification_type: Set(notification_type),
             created_at: Set(now.clone()),
             updated_at: Set(now),
@@ -431,6 +444,8 @@ pub struct UpdateNotificationRequest {
     pub proxy_outdated: Option<bool>,
     /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
     pub proxy_down: Option<bool>,
+    /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
+    pub app_unhealthy: Option<bool>,
 }
 
 /// Update a notification by ID.
@@ -497,6 +512,9 @@ pub async fn update_notification(
     }
     if let Some(proxy_down) = body.proxy_down {
         active.proxy_down = Set(proxy_down);
+    }
+    if let Some(app_unhealthy) = body.app_unhealthy {
+        active.app_unhealthy = Set(app_unhealthy);
     }
 
     let updated = oxploy_infra::db::services::infra::update_notification(&state.db, active).await?;
@@ -764,7 +782,8 @@ pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiE
             "server_threshold", "docker_cleanup", "build_success",
             "server_backup", "server_restart", "container_status_changed",
             "restart_limit_reached", "image_update_available", "proxy_outdated",
-            "proxy_down", "server_updates_pending", "cloud_provision_failed"
+            "proxy_down", "server_updates_pending", "cloud_provision_failed",
+            "app_unhealthy"
         ]
     })))
 }
@@ -2419,6 +2438,7 @@ mod tests {
             cloud_provision_failed: false,
             proxy_outdated: false,
             proxy_down: false,
+            app_unhealthy: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
         };
@@ -2465,6 +2485,7 @@ mod tests {
             cloud_provision_failed: false,
             proxy_outdated: false,
             proxy_down: false,
+            app_unhealthy: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };

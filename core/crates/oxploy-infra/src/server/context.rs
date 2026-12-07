@@ -211,6 +211,17 @@ pub fn is_local_server_id(server_id: Option<&str>) -> bool {
     matches!(server_id, None | Some("" | "local"))
 }
 
+/// The `known_hosts` file a session of the pool is opened with: the one in
+/// the data directory of `OXPLOY_DATA_DIR`, `/etc/oxploy` without it.
+///
+/// A session opened outside the pool, to prove that a server still lets
+/// Oxploy in, is held to the same hosts ([`crate::ssh::SshPool::connect_unpooled_for_server`]).
+#[must_use]
+pub fn configured_known_hosts_path() -> PathBuf {
+    let data_dir = std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_owned());
+    SshClient::default_known_hosts_path(&data_dir)
+}
+
 /// Resolve the [`RuntimeTarget`] configured for `server_id` without opening a
 /// Docker or SSH connection.
 ///
@@ -358,9 +369,7 @@ impl ServerContext {
             .and_then(|s| RuntimeTarget::parse(&s.runtime_target))
             .unwrap_or(RuntimeTarget::Swarm);
 
-        let data_dir =
-            std::env::var("OXPLOY_DATA_DIR").unwrap_or_else(|_| "/etc/oxploy".to_owned());
-        let known_hosts_path = SshClient::default_known_hosts_path(&data_dir);
+        let known_hosts_path = configured_known_hosts_path();
 
         let ssh = SshPool::global().acquire_for_server(db, id, &known_hosts_path).await?;
 

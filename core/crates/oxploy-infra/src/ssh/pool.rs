@@ -253,6 +253,34 @@ impl SshPool {
         self.acquire_chain(&chain).await
     }
 
+    /// A session to `server_id`, through its jump hosts, that no pool holds
+    /// and nobody shares: the session of this call alone, which its caller
+    /// disconnects.
+    ///
+    /// It proves what a pooled session cannot, that the server lets Oxploy in
+    /// now, as a session that was open before a change of `sshd` stays open
+    /// whatever the change (SRV-008). The jump hosts of the chain come from
+    /// the pool, as any session does; the last hop is dialed.
+    #[instrument(skip(self, db, known_hosts_path), fields(server_id = %server_id))]
+    pub async fn connect_unpooled_for_server(
+        &self,
+        db: &DatabaseConnection,
+        server_id: &str,
+        known_hosts_path: &Path,
+    ) -> Result<SshClient, InfraError> {
+        let chain = resolve_hop_chain(db, server_id, known_hosts_path).await?;
+        let target = chain.last().ok_or_else(|| {
+            InfraError::OperationFailed("SSH hop chain cannot be empty".to_owned())
+        })?;
+        let parent_chain = &chain[..chain.len() - 1];
+        let jump_client = if parent_chain.is_empty() {
+            None
+        } else {
+            Some(self.acquire_chain(parent_chain).await?)
+        };
+        dial_target(target, jump_client.as_ref()).await
+    }
+
     /// Acquire a healthy pooled SSH connection for the final hop in `chain`,
     /// tunneling through `chain[..chain.len() - 1]` when `chain.len() > 1`.
     ///
@@ -307,45 +335,7 @@ impl SshPool {
                 return Ok(client);
             }
 
-            let dial_res = match &target.route {
-                SshRoute::CloudflareTunnel { hostname } => {
-                    SshClient::connect_with_key_memory_via_cloudflared(
-                        hostname,
-                        &target.host,
-                        target.port,
-                        &target.username,
-                        &target.private_key,
-                        None,
-                        &target.known_hosts_path,
-                    )
-                    .await
-                }
-                SshRoute::Direct => match jump_client {
-                    Some(ref jump) => {
-                        SshClient::connect_with_key_memory_via_jump(
-                            &target.host,
-                            target.port,
-                            &target.username,
-                            &target.private_key,
-                            None,
-                            &target.known_hosts_path,
-                            Arc::clone(jump),
-                        )
-                        .await
-                    }
-                    None => {
-                        SshClient::connect_with_key_memory(
-                            &target.host,
-                            target.port,
-                            &target.username,
-                            &target.private_key,
-                            None,
-                            &target.known_hosts_path,
-                        )
-                        .await
-                    }
-                },
-            };
+            let dial_res = dial_target(target, jump_client.as_ref()).await;
 
             match dial_res {
                 Ok(client) => {
@@ -637,6 +627,53 @@ enum EvictReason {
 async fn disconnect_if_alive(client: Arc<SshClient>) {
     if !client.is_closed() {
         client.disconnect().await;
+    }
+}
+
+/// Dial the final hop of a chain: through the Cloudflare Tunnel that
+/// carries its SSH, through its jump host, or straight to its address.
+async fn dial_target(
+    target: &SshHopSpec,
+    jump_client: Option<&Arc<SshClient>>,
+) -> Result<SshClient, InfraError> {
+    match &target.route {
+        SshRoute::CloudflareTunnel { hostname } => {
+            SshClient::connect_with_key_memory_via_cloudflared(
+                hostname,
+                &target.host,
+                target.port,
+                &target.username,
+                &target.private_key,
+                None,
+                &target.known_hosts_path,
+            )
+            .await
+        }
+        SshRoute::Direct => match jump_client {
+            Some(jump) => {
+                SshClient::connect_with_key_memory_via_jump(
+                    &target.host,
+                    target.port,
+                    &target.username,
+                    &target.private_key,
+                    None,
+                    &target.known_hosts_path,
+                    Arc::clone(jump),
+                )
+                .await
+            }
+            None => {
+                SshClient::connect_with_key_memory(
+                    &target.host,
+                    target.port,
+                    &target.username,
+                    &target.private_key,
+                    None,
+                    &target.known_hosts_path,
+                )
+                .await
+            }
+        },
     }
 }
 

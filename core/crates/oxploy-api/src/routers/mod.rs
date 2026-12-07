@@ -79,6 +79,7 @@ pub mod swarm;
 pub mod tag;
 pub mod task;
 pub mod templates;
+pub mod terminals;
 pub mod transfer;
 pub mod user;
 pub mod vault_provider;
@@ -472,6 +473,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/processes", get(server_host::processes))
         .route("/servers/{id}/logs/units", get(server_host::log_units))
         .route("/servers/{id}/logs", get(server_host::unit_logs))
+        // The named terminal sessions (SRV-028): a session that goes on when
+        // the browser leaves it, shared by every browser attached to it; and
+        // the run of one command through the API, each run in the audit log.
+        // A browser joins a session at `/ws/terminals/{id}`.
+        .route("/terminals", get(terminals::list_terminals).post(terminals::create_terminal))
+        .route("/terminals/execute", post(terminals::execute))
+        .route("/terminals/{id}", get(terminals::get_terminal).delete(terminals::delete_terminal))
         // Cloud providers (CLD-001, CLD-002, CLD-006, CLD-007; P11.S07): the
         // tokens that reach an account and what they can order, cloud-init
         // scripts, and the servers made at a provider.
@@ -1613,6 +1621,7 @@ pub fn build_ws_router(state: AppState) -> Router<AppState> {
         .route("/ws/docker-container-logs/{id}", get(ws::container_logs_ws))
         .route("/ws/compose-service-logs/{id}", get(ws::compose_service_logs_ws))
         .route("/ws/docker-container-terminal/{id}", get(ws::container_terminal_ws))
+        .route("/ws/terminals/{id}", get(ws::terminal_session_ws))
         .route("/ws/listen-docker-stats-monitoring/{id}", get(ws::container_stats_ws))
         .route("/ws/drawer-logs", get(ws::drawer_logs_ws))
         .with_state(state)

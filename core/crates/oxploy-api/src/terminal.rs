@@ -19,6 +19,9 @@ use sea_orm::{ActiveModelTrait, DatabaseConnection, DbErr, EntityTrait, Set};
 
 use crate::extractors::AuthUser;
 
+/// The most of a command the audit log keeps.
+pub(crate) const AUDITED_COMMAND_CHARS: usize = 2000;
+
 /// Why a terminal connection was not opened.
 #[derive(Debug)]
 pub(crate) enum Refusal {
@@ -98,6 +101,21 @@ pub(crate) async fn check(
     }
 }
 
+/// [`check`] for a terminal `session`, with the refusal written to the
+/// audit log and answered as `403`.
+pub(crate) async fn check_and_audit(
+    db: &DatabaseConnection,
+    session: &Session,
+) -> Result<(), crate::error::ApiError> {
+    match check(db, session.named_server(), session.address()).await {
+        Ok(()) => Ok(()),
+        Err(refusal) => {
+            note(audit(db, session, Event::Refused(&refusal)).await, "terminal.denied");
+            Err(crate::error::ApiError::Forbidden(refusal.message()))
+        }
+    }
+}
+
 /// The allow-list of a server as it was saved, for the API to send back.
 pub(crate) fn allowed_ips_of(row: &server::Model) -> Vec<String> {
     row.terminal_allowed_ips
@@ -122,6 +140,9 @@ pub(crate) struct Session {
     container_id: Option<String>,
     /// The address the connection came from.
     address: Option<IpAddr>,
+    /// The name of the terminal session this is about, where it is one
+    /// (SRV-028).
+    terminal: Option<String>,
 }
 
 impl Session {
@@ -140,7 +161,14 @@ impl Session {
             server_id,
             container_id,
             address,
+            terminal: None,
         }
+    }
+
+    /// The same terminal, about the session of the name `terminal`.
+    pub(crate) fn named(mut self, terminal: Option<String>) -> Self {
+        self.terminal = terminal.filter(|name| !name.is_empty());
+        self
     }
 
     /// The server the terminal was asked for, when it was named.
@@ -173,6 +201,17 @@ pub(crate) enum Event<'a> {
     },
     /// The connection was not opened.
     Refused(&'a Refusal),
+    /// A command was run through the API (SRV-028).
+    Executed {
+        /// The command, as it was given.
+        command: &'a str,
+        /// How it ended: its exit code, `None` where it did not end in time.
+        exit_code: Option<i32>,
+        /// How long it took.
+        seconds: u64,
+        /// Whether the API stopped waiting before the command ended.
+        timed_out: bool,
+    },
 }
 
 impl Event<'_> {
@@ -181,6 +220,7 @@ impl Event<'_> {
             Self::Connected => "terminal.connect",
             Self::Disconnected { .. } => "terminal.disconnect",
             Self::Refused(_) => "terminal.denied",
+            Self::Executed { .. } => "terminal.execute",
         }
     }
 
@@ -190,6 +230,12 @@ impl Event<'_> {
             Self::Disconnected { seconds, reason } => {
                 serde_json::json!({ "duration_secs": seconds, "reason": reason })
             }
+            Self::Executed { command, exit_code, seconds, timed_out } => serde_json::json!({
+                "command": command.chars().take(AUDITED_COMMAND_CHARS).collect::<String>(),
+                "exit_code": exit_code,
+                "duration_secs": seconds,
+                "timed_out": timed_out,
+            }),
             Self::Refused(reason) => serde_json::json!({
                 "reason": match reason {
                     Refusal::Disabled => "terminal disabled",
@@ -202,14 +248,24 @@ impl Event<'_> {
     }
 }
 
-/// Write a terminal connection to the audit log.
+/// Write what happened to a terminal to the audit log.
 ///
-/// Best effort: a failure is traced, never surfaced to the connection.
-pub(crate) async fn audit(db: &DatabaseConnection, session: &Session, event: Event<'_>) {
+/// The connection events are noted on their own: [`note`] traces a failure
+/// and nothing reaches the connection. The run of a command through the API
+/// is held to more (SRV-028): its caller answers for a row that was not
+/// written.
+pub(crate) async fn audit(
+    db: &DatabaseConnection,
+    session: &Session,
+    event: Event<'_>,
+) -> Result<(), DbErr> {
     let action = event.action();
     let mut metadata = event.details();
     if let Some(container_id) = session.container_id.as_deref() {
         metadata["container_id"] = serde_json::json!(container_id);
+    }
+    if let Some(name) = session.terminal.as_deref() {
+        metadata["terminal"] = serde_json::json!(name);
     }
     if let Some(address) = session.address {
         metadata["ip"] = serde_json::json!(address.to_string());
@@ -227,7 +283,13 @@ pub(crate) async fn audit(db: &DatabaseConnection, session: &Session, event: Eve
         metadata: Set(Some(metadata.to_string())),
         created_at: Set(chrono::Utc::now().naive_utc()),
     };
-    if let Err(e) = row.insert(db).await {
-        tracing::warn!(error = %e, %action, "failed to write audit-log row");
+    row.insert(db).await.map(|_| ())
+}
+
+/// Trace a connection event the audit log did not take. Nothing reaches the
+/// connection over it.
+pub(crate) fn note(written: Result<(), DbErr>, action: &str) {
+    if let Err(e) = written {
+        tracing::warn!(error = %e, action, "failed to write audit-log row");
     }
 }

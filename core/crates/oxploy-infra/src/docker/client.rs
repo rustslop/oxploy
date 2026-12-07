@@ -3,6 +3,7 @@
 #![allow(clippy::cast_possible_wrap, clippy::map_unwrap_or, clippy::needless_pass_by_value)]
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::Path;
 
 use bollard::container::LogOutput;
@@ -29,6 +30,12 @@ const EXEC_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How often the daemon is asked whether an exec has ended.
 const EXEC_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The environment variable that marks a command [`DockerClient::start_exec_tagged`]
+/// started in a container, by which it is ended later.
+const EXEC_MARK: &str = "OXPLOY_EXEC_ID";
+
+use crate::ssh::client::STOP_GRACE;
 
 /// Maximum time spent draining a non-following log tail stream.
 const LOG_TAIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -1402,6 +1409,56 @@ impl DockerClient {
             }
         };
         Ok(AttachedExec { docker: self.clone(), exec_id: exec.id, output })
+    }
+
+    /// Run `cmd` inside a running container with no shell around it, marked
+    /// `OXPLOY_EXEC_ID=tag` in its environment, and return an [`AttachedExec`]
+    /// that streams what it writes without buffering it.
+    ///
+    /// [`Self::stop_tagged_exec`] ends the command through the mark.
+    #[instrument(skip_all)]
+    pub async fn start_exec_tagged(
+        &self,
+        container_id: &str,
+        cmd: &[&str],
+        tag: &str,
+    ) -> Result<AttachedExec, InfraError> {
+        self.start_exec_output_as(container_id, None, cmd, &[(EXEC_MARK, tag)]).await
+    }
+
+    /// End the exec `exec_id` in `container_id`, which `tag` marks, where what
+    /// waited for it has stopped waiting.
+    ///
+    /// The daemon has no call that ends an exec, and a closed stream leaves it
+    /// running. So every process carrying the mark is signalled from inside
+    /// the container: `TERM` first, and `KILL` where the exec still runs
+    /// [`STOP_GRACE`] later. Nothing else in the container is touched, and
+    /// nothing ends where it has no `/proc`, `sh`, `tr` and `grep`.
+    #[instrument(skip_all)]
+    pub async fn stop_tagged_exec(&self, container_id: &str, exec_id: &str, tag: &str) {
+        self.signal_marked(container_id, tag, "TERM").await;
+        let deadline = tokio::time::Instant::now() + STOP_GRACE;
+        while tokio::time::Instant::now() < deadline {
+            match self.docker.inspect_exec(exec_id).await {
+                Ok(inspect) if inspect.running.unwrap_or(false) => {}
+                _ => return,
+            }
+            tokio::time::sleep(EXEC_EXIT_POLL).await;
+        }
+        self.signal_marked(container_id, tag, "KILL").await;
+    }
+
+    /// Signal, from inside `container_id`, every process whose environment
+    /// holds `OXPLOY_EXEC_ID=tag`. The tag and the signal are arguments of the
+    /// script and never part of its text.
+    async fn signal_marked(&self, container_id: &str, tag: &str, signal: &str) {
+        const SCRIPT: &str = "for d in /proc/[0-9]*; do \
+            if tr '\\0' '\\n' <\"$d/environ\" 2>/dev/null | grep -qx \"OXPLOY_EXEC_ID=$1\"; then \
+            kill -s \"$2\" \"${d#/proc/}\" 2>/dev/null; fi; \
+            done";
+        let _ = self
+            .exec_output(container_id, &["/bin/sh", "-c", SCRIPT, "sh", tag, signal], &[])
+            .await;
     }
 
     /// Run a command inside a running container with no shell around it,
@@ -2905,6 +2962,23 @@ impl AttachedExec {
     /// Wait for the exec to finish and return its exit code.
     pub async fn finish(self) -> Result<i64, InfraError> {
         self.docker.exec_exit_code(&self.exec_id).await
+    }
+
+    /// The exit code of the exec once its output ended, leaving the handle
+    /// that can end it ([`DockerClient::stop_tagged_exec`]).
+    ///
+    /// The future owns what it needs and borrows nothing of the handle, so
+    /// the handle can be held through it by a future that must be `Send`.
+    pub fn exit_code(&self) -> impl Future<Output = Result<i64, InfraError>> + Send + 'static {
+        let docker = self.docker.clone();
+        let exec_id = self.exec_id.clone();
+        async move { docker.exec_exit_code(&exec_id).await }
+    }
+
+    /// The id the daemon gave the exec.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.exec_id
     }
 }
 

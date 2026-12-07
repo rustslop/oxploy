@@ -7,7 +7,9 @@
 //! `execute` on Docker for a container. A role without it answers `403`.
 //!
 //! `POST /terminals/execute` runs one command on a server or in a container
-//! through `ServerContext`, and every run is one row of the audit log.
+//! through `ServerContext`, and every run is one row of the audit log. What
+//! it writes is streamed and bounded, and it is ended where the API stops
+//! waiting for it (SRV-030).
 
 use std::time::{Duration, Instant};
 
@@ -15,9 +17,10 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use oxploy_infra::db::services::core::find_server_by_id;
+use oxploy_infra::docker::{AttachedExec, DockerClient, ExecChunk};
 use oxploy_infra::error::InfraError;
-use oxploy_infra::process::ProcessExecutor;
 use oxploy_infra::server::is_local_server_id;
+use oxploy_infra::ssh::{SshChunk, SshStreamExec};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -394,16 +397,117 @@ fn head_of(text: &mut String) -> bool {
     true
 }
 
+/// The start of what a command wrote to each of its streams, kept as it
+/// comes: the first [`ANSWER_BYTES`] of a stream, and of the rest only
+/// whether there was any (SRV-030).
+#[derive(Default)]
+struct Head {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    truncated: bool,
+}
+
+impl Head {
+    /// Keep what `written` holds of the start of its stream, and let the
+    /// rest go.
+    fn keep(&mut self, written: Written) {
+        let (head, more) = match written {
+            Written::Stdout(bytes) => (&mut self.stdout, bytes),
+            Written::Stderr(bytes) => (&mut self.stderr, bytes),
+        };
+        let room = ANSWER_BYTES.saturating_sub(head.len());
+        self.truncated |= more.len() > room;
+        head.extend_from_slice(&more[..room]);
+    }
+
+    /// Both streams as text, and whether more was written than they hold.
+    fn into_texts(self) -> (String, String, bool) {
+        let mut stdout = String::from_utf8_lossy(&self.stdout).into_owned();
+        let mut stderr = String::from_utf8_lossy(&self.stderr).into_owned();
+        // A character the limit cut may have become a wider one.
+        let truncated = self.truncated || head_of(&mut stdout) || head_of(&mut stderr);
+        (stdout, stderr, truncated)
+    }
+}
+
+/// One chunk of what a command wrote, from a server or from a container.
+enum Written {
+    Stdout(Vec<u8>),
+    Stderr(Vec<u8>),
+}
+
+impl From<SshChunk> for Written {
+    fn from(chunk: SshChunk) -> Self {
+        match chunk {
+            SshChunk::Stdout(bytes) => Self::Stdout(bytes),
+            SshChunk::Stderr(text) => Self::Stderr(text.into_bytes()),
+        }
+    }
+}
+
+impl From<ExecChunk> for Written {
+    fn from(chunk: ExecChunk) -> Self {
+        match chunk {
+            ExecChunk::Stdout(bytes) => Self::Stdout(bytes),
+            ExecChunk::Stderr(text) => Self::Stderr(text.into_bytes()),
+        }
+    }
+}
+
+/// A command as it runs: what streams what it writes, and what ends it where
+/// the API stops waiting for it.
+enum Run {
+    /// A command in a shell on a server, on the channel of the session.
+    Server(SshStreamExec),
+    /// A command in a container, started by an exec that `tag` marks.
+    Container { exec: AttachedExec, container_id: String, tag: String },
+}
+
+impl Run {
+    /// Read what the command writes until it ends, keeping the start of each
+    /// stream in `head`, and return how it ended. Nothing more is held.
+    async fn read(&mut self, head: &mut Head) -> Result<i32, InfraError> {
+        match self {
+            Self::Server(stream) => {
+                while let Some(chunk) = stream.next_chunk().await {
+                    head.keep(chunk.into());
+                }
+                Ok(stream.exit_code())
+            }
+            Self::Container { exec, .. } => {
+                while let Some(chunk) = exec.next_chunk().await? {
+                    head.keep(chunk.into());
+                }
+                Ok(i32::try_from(exec.exit_code().await?).unwrap_or(-1))
+            }
+        }
+    }
+
+    /// End the command, which is still running: on a server its process group
+    /// is told to end and the channel is closed, and in a container every
+    /// process of the exec is told to end.
+    async fn stop(&mut self, docker: &DockerClient) {
+        match self {
+            Self::Server(stream) => stream.stop().await,
+            Self::Container { exec, container_id, tag } => {
+                docker.stop_tagged_exec(container_id, exec.id(), tag).await;
+            }
+        }
+    }
+}
+
 /// `POST /terminals/execute`: run one command on a server or in a container,
 /// and answer what it wrote and how it ended.
 ///
 /// The command runs through `ServerContext`: in a shell on the server, or
-/// with `docker exec` and no terminal in the container. The server must let
-/// a terminal open (SRV-020). Every run is one `terminal.execute` row of the
-/// audit log, with the command, its exit code and how long it took; where
-/// that row cannot be written the answer is an error, never a result the
-/// audit log does not know of. The answer holds the first 64 KiB of each of
-/// stdout and stderr.
+/// with `docker exec` and no terminal in the container. What it writes is
+/// streamed and the first 64 KiB of each stream is kept as it comes, so a
+/// command that writes more does not grow the memory of the panel (SRV-030).
+/// Where the API stops waiting for it, the command is ended on the server and
+/// in the container. The server must let a terminal open (SRV-020). Every run
+/// is one `terminal.execute` row of the audit log, with the command, its exit
+/// code and how long it took; where that row cannot be written the answer is
+/// an error, never a result the audit log does not know of.
 #[instrument(skip_all)]
 pub async fn execute(
     auth: AuthUser,
@@ -451,41 +555,70 @@ pub async fn execute(
         ctx.close().await;
         return Err(refused);
     }
-    let run = async {
+
+    // The mark of the exec in a container, by which it is ended later.
+    let tag = {
+        use rand::RngCore as _;
+        let mut bytes = [0u8; 16];
+        rand::rng().fill_bytes(&mut bytes);
+        hex::encode(bytes)
+    };
+    let open = async {
         match &target {
             Target::Server { .. } => {
-                let output = ctx.executor().exec(&body.command).await?;
-                Ok::<_, InfraError>((output.stdout, output.stderr, Some(output.exit_code)))
+                let ssh = ctx.ssh().ok_or_else(|| {
+                    InfraError::OperationFailed(
+                        "a command on a server runs over its SSH session".to_owned(),
+                    )
+                })?;
+                Ok::<_, InfraError>(Run::Server(ssh.start_command_stream(&body.command).await?))
             }
             Target::Container { container_id, .. } => {
-                let output = ctx
+                let exec = ctx
                     .docker()
-                    .exec_output(container_id, &["/bin/sh", "-c", body.command.as_str()], &[])
+                    .start_exec_tagged(
+                        container_id,
+                        &["/bin/sh", "-c", body.command.as_str()],
+                        &tag,
+                    )
                     .await?;
-                Ok((
-                    String::from_utf8_lossy(&output.stdout).into_owned(),
-                    output.stderr,
-                    Some(i32::try_from(output.exit_code).unwrap_or(-1)),
-                ))
+                Ok(Run::Container { exec, container_id: container_id.clone(), tag: tag.clone() })
             }
         }
     };
-    let (exit_code, mut stdout, mut stderr, timed_out) =
-        match tokio::time::timeout(timeout, run).await {
-            Ok(Ok(run)) => {
-                let (stdout, stderr, exit_code) = run;
-                (exit_code, stdout, stderr, false)
+    let mut head = Head::default();
+    let mut run = match tokio::time::timeout(timeout, open).await {
+        Ok(Ok(run)) => Some(run),
+        Ok(Err(err)) => {
+            ctx.close().await;
+            return Err(err.into());
+        }
+        // Nothing is held that could be ended: the command was not heard to
+        // start.
+        Err(_) => None,
+    };
+    let mut exit_code = None;
+    let mut timed_out = true;
+    if let Some(run) = run.as_mut() {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        match tokio::time::timeout(remaining, run.read(&mut head)).await {
+            Ok(Ok(code)) => {
+                exit_code = Some(code);
+                timed_out = false;
             }
             Ok(Err(err)) => {
+                run.stop(ctx.docker()).await;
                 ctx.close().await;
                 return Err(err.into());
             }
-            Err(_) => (None, String::new(), String::new(), true),
-        };
+            Err(_) => run.stop(ctx.docker()).await,
+        }
+    }
+    drop(run);
     ctx.close().await;
+    let (stdout, stderr, truncated) =
+        if timed_out { (String::new(), String::new(), false) } else { head.into_texts() };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let truncated = head_of(&mut stdout);
-    let truncated = head_of(&mut stderr) || truncated;
     let written = terminal::audit(
         &state.db,
         &session,

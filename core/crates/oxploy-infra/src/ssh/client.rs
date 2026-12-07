@@ -24,6 +24,10 @@ const KEEPALIVE_MAX: usize = 3;
 /// Timeout for an active SSH health check ping.
 const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a command told to end has to end by itself before it is killed
+/// ([`SshStreamExec::stop`], and an exec in a container the same way).
+pub(crate) const STOP_GRACE: Duration = Duration::from_secs(2);
+
 /// SSH client handler with trust-on-first-use host key verification.
 ///
 /// On first connection to a host, the server's public key is stored in
@@ -200,6 +204,29 @@ impl SshStreamExec {
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         self.exit_code
+    }
+
+    /// End the command of this stream where what waited for it has stopped
+    /// waiting, and close its channel.
+    ///
+    /// A closed channel does not end a command that has no terminal: `sshd`
+    /// keeps it until it ends by itself, which it does on a write alone. So
+    /// the process group of the command is told to end first, as `timeout`
+    /// does, and killed where it has not [`STOP_GRACE`] later. What the
+    /// command writes meanwhile is let go.
+    ///
+    /// A server that does not know the `signal` request ignores it, and the
+    /// command then ends no sooner than on a write to the closed channel.
+    pub async fn stop(&mut self) {
+        let _ = self.channel.signal(russh::Sig::TERM).await;
+        let ended =
+            tokio::time::timeout(STOP_GRACE, async { while self.next_chunk().await.is_some() {} })
+                .await
+                .is_ok();
+        if !ended {
+            let _ = self.channel.signal(russh::Sig::KILL).await;
+        }
+        let _ = self.channel.close().await;
     }
 }
 

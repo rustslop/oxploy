@@ -1279,3 +1279,49 @@ impl fmt::Display for WebhookDeliveryOutcome {
         f.write_str(self.as_str())
     }
 }
+
+/// Where the run of the command of a schedule is (OBS-022): running, ended
+/// without an error, or failed.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "schedule_execution_status")]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleExecutionStatus {
+    /// The command is running. A run the panel was killed during is left here.
+    #[sea_orm(string_value = "running")]
+    Running,
+    /// The command ended with the exit code 0.
+    #[sea_orm(string_value = "success")]
+    Success,
+    /// The command ended with another exit code, could not run, or has nothing to run.
+    #[sea_orm(string_value = "failed")]
+    Failed,
+}
+
+impl ScheduleExecutionStatus {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Success => "success",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl fmt::Display for ScheduleExecutionStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}

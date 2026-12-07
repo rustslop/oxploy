@@ -19,6 +19,7 @@ thiserror = { workspace = true }
 chrono = { workspace = true }
 sea-orm = { workspace = true }
 futures = { workspace = true }
+prometheus = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

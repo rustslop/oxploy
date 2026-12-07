@@ -307,6 +307,57 @@ pub async fn delete_schedule(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+/// One run of a schedule, as `GET /schedules/{id}/executions` lists it.
+#[derive(Debug, Serialize)]
+pub struct ScheduleExecutionResponse {
+    pub id: String,
+    pub deployment_id: Option<String>,
+    /// `running`, `success` or `failed`.
+    pub status: String,
+    /// What the command wrote, cut at 64 KiB to a stream.
+    pub output: Option<String>,
+    /// Why the run failed, or ran no command.
+    pub error: Option<String>,
+    pub exit_code: Option<i32>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+impl ScheduleExecutionResponse {
+    fn from_model(m: oxploy_infra::db::entities::schedule_execution::Model) -> Self {
+        let written = |at: time::OffsetDateTime| {
+            at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+        };
+        Self {
+            id: m.schedule_execution_id,
+            deployment_id: m.deployment_id,
+            status: m.status.as_str().to_owned(),
+            output: m.output,
+            error: m.error,
+            exit_code: m.exit_code,
+            started_at: written(m.started_at),
+            finished_at: m.finished_at.map(written),
+        }
+    }
+}
+
+/// List the runs of a schedule, newest first (OBS-022).
+#[instrument(skip_all)]
+pub async fn list_executions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<ScheduleExecutionResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Schedule)?;
+    if oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id).await?.is_none() {
+        return Err(ApiError::NotFound(format!("schedule {id} not found")));
+    }
+    let runs = oxploy_jobs::schedule_history::list(&state.db, &id)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to read the runs of the schedule: {e}")))?;
+    Ok(Json(runs.into_iter().map(ScheduleExecutionResponse::from_model).collect()))
+}
+
 /// Notify the live scheduler that a schedule was created or updated.
 async fn notify_scheduler_upsert(
     state: &AppState,

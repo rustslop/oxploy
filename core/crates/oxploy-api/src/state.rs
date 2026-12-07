@@ -66,6 +66,9 @@ pub struct AppState {
     /// panel (OBS-009). One store serves the API and the sampler of the
     /// local server.
     pub container_history: Arc<oxploy_monitoring::history::ContainerHistory>,
+    /// What the panel measures of itself (OBS-013): one registry for the
+    /// layer that counts requests and for `GET /metrics`.
+    pub metrics: Arc<oxploy_monitoring::prometheus_endpoint::Metrics>,
     /// Optional cron scheduler handle for live schedule management.
     pub scheduler: Option<Arc<oxploy_jobs::scheduler::JobScheduler>>,
     /// AES-256-GCM encryption key for secrets at rest (parsed from `OXPLOY_DATA_KEY` hex).
@@ -120,6 +123,14 @@ fn resolve_encryption_key(raw: Option<&str>) -> Option<Arc<Vec<u8>>> {
     }
 }
 
+/// The registry of the panel's own metrics (OBS-013).
+#[allow(clippy::expect_used)] // a new registry and constant names cannot fail to register
+fn panel_metrics() -> Arc<oxploy_monitoring::prometheus_endpoint::Metrics> {
+    use oxploy_monitoring::prometheus_endpoint::Metrics;
+
+    Arc::new(Metrics::new().expect("the families of the panel's metrics register"))
+}
+
 impl AppState {
     /// Create a new application state.
     pub fn new(db: DatabaseConnection, config: AppConfig) -> Self {
@@ -136,6 +147,7 @@ impl AppState {
             container_history: Arc::new(oxploy_monitoring::history::ContainerHistory::new(
                 oxploy_monitoring::history::dir_under(&data_dir),
             )),
+            metrics: panel_metrics(),
             scheduler: None,
             encryption_key,
             local_docker: None,

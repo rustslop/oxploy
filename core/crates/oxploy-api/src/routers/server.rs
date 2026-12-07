@@ -614,6 +614,22 @@ pub async fn delete_server(
         )));
     }
 
+    // A tunnel Oxploy made at Cloudflare (DNS-015) is deleted there by
+    // `disable`, which needs the row of the server: without it the tunnel and
+    // the record pointing at it would stay for good.
+    let made_tunnel = oxploy_infra::db::entities::server::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to read the server: {e}")))?
+        .is_some_and(|server| server.cloudflare_tunnel_id.is_some());
+    if made_tunnel {
+        return Err(ApiError::Conflict(format!(
+            "server {id} has a Cloudflare Tunnel made at Cloudflare through a DNS provider; \
+             disable it (POST /servers/{id}/cloudflare-tunnel/disable) before deleting the \
+             server: that deletes the tunnel and its record there"
+        )));
+    }
+
     let res = oxploy_infra::db::services::core::delete_server(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("server {id} not found")));
@@ -1552,6 +1568,9 @@ mod tests {
             wildcard_domain: None,
             cloudflare_tunnel_token: None,
             cloudflare_tunnel_ssh_hostname: None,
+            cloudflare_tunnel_id: None,
+            cloudflare_tunnel_account_id: None,
+            cloudflare_tunnel_dns_provider_id: None,
         }
     }
 

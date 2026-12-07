@@ -87,12 +87,12 @@ struct RemoteZone {
 
 /// A record as the provider writes it.
 #[derive(Debug, Clone)]
-struct RemoteRecord {
-    id: String,
-    record_type: String,
-    name: String,
-    content: String,
-    comment: Option<String>,
+pub(super) struct RemoteRecord {
+    pub(super) id: String,
+    pub(super) record_type: String,
+    pub(super) name: String,
+    pub(super) content: String,
+    pub(super) comment: Option<String>,
 }
 
 fn text(value: &serde_json::Value, field: &str) -> Option<String> {
@@ -114,7 +114,7 @@ fn remote_zone(value: &serde_json::Value) -> Option<RemoteZone> {
     })
 }
 
-fn remote_record(value: &serde_json::Value) -> Option<RemoteRecord> {
+pub(super) fn remote_record(value: &serde_json::Value) -> Option<RemoteRecord> {
     Some(RemoteRecord {
         id: text(value, "id")?,
         record_type: text(value, "type")?,
@@ -125,15 +125,16 @@ fn remote_record(value: &serde_json::Value) -> Option<RemoteRecord> {
 }
 
 /// Calls to one Cloudflare account. The base is the Cloudflare API, or the
-/// stand-in [`AppState::dns_api_base`] names.
-struct Cloudflare {
+/// stand-in [`AppState::dns_api_base`] names. A tunnel made at Cloudflare
+/// (DNS-015) speaks to the same API through it.
+pub(super) struct Cloudflare {
     base: String,
     token: String,
     http: reqwest::Client,
 }
 
 impl Cloudflare {
-    fn new(base: String, token: String) -> Result<Self, ApiError> {
+    pub(super) fn new(base: String, token: String) -> Result<Self, ApiError> {
         let http = reqwest::Client::builder()
             .use_rustls_tls()
             .timeout(PROVIDER_TIMEOUT)
@@ -142,7 +143,7 @@ impl Cloudflare {
         Ok(Self { base, token, http })
     }
 
-    async fn call(
+    pub(super) async fn call(
         &self,
         method: reqwest::Method,
         path: &str,
@@ -169,7 +170,7 @@ impl Cloudflare {
     }
 
     /// The `result` of an answer that succeeded.
-    fn result(
+    pub(super) fn result(
         status: u16,
         body: &serde_json::Value,
         what: &str,
@@ -218,7 +219,7 @@ impl Cloudflare {
     }
 
     /// The records of `name` in a zone, of one type or of every type.
-    async fn records(
+    pub(super) async fn records(
         &self,
         zone: &str,
         name: &str,
@@ -620,7 +621,7 @@ pub async fn update_dns_record(
 // ---------------------------------------------------------------------------
 
 /// Serialize the creates and releases of one host.
-async fn lock_host(txn: &DatabaseTransaction, host: &str) -> Result<(), DbErr> {
+pub(super) async fn lock_host(txn: &DatabaseTransaction, host: &str) -> Result<(), DbErr> {
     txn.query_one(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':managed-dns:' || $1))",
@@ -890,6 +891,7 @@ async fn ensure_inner(
                         content: Set(remote.content.clone()),
                         owned: Set(false),
                         created_at: Set(chrono::Utc::now().to_rfc3339()),
+                        server_id: Set(None),
                     }
                     .insert(&txn)
                     .await?
@@ -945,6 +947,7 @@ async fn ensure_inner(
                 content: Set(created.content.clone()),
                 owned: Set(true),
                 created_at: Set(chrono::Utc::now().to_rfc3339()),
+                server_id: Set(None),
             }
             .insert(&txn)
             .await?;
@@ -1146,7 +1149,7 @@ async fn record_api(
 /// made it, is left alone, and the row stops tracking it either way. `Err`
 /// when the provider could not be asked or refused: the record then stays as
 /// it is, tracked.
-async fn retire_record(
+pub(super) async fn retire_record(
     state: &AppState,
     txn: &DatabaseTransaction,
     row: &managed_dns_record::Model,
@@ -1190,6 +1193,7 @@ async fn retire_other_records(
         .filter(managed_dns_record::Column::Name.eq(host))
         .filter(managed_dns_record::Column::RecordType.ne(made.as_str()))
         .filter(managed_dns_record::Column::Owned.eq(true))
+        .filter(managed_dns_record::Column::ServerId.is_null())
         .all(txn)
         .await?;
     let mut retired = Retired { notes: Vec::new(), failed: false };
@@ -1340,6 +1344,9 @@ pub(crate) async fn release_domain_record(
     let outcome = async {
         let rows = managed_dns_record::Entity::find()
             .filter(managed_dns_record::Column::Name.eq(&host))
+            // The record of a server's tunnel (DNS-015) goes when its tunnel is
+            // disabled, not with a domain that once shared the host.
+            .filter(managed_dns_record::Column::ServerId.is_null())
             .all(&state.db)
             .await?;
         let mut referenced = Vec::new();

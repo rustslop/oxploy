@@ -17,7 +17,7 @@ use axum::{
     extract::{Path, Query, State},
 };
 use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -286,7 +286,23 @@ pub async fn delete_dns_provider(
         super::managed_dns::tracked_record_count(&state.db, &existing.dns_provider_id).await?;
     if tracked > 0 {
         return Err(ApiError::Conflict(format!(
-            "this DNS provider manages {tracked} record(s); remove the domains that use them first"
+            "this DNS provider manages {tracked} record(s); remove the domains that use them, or \
+             disable the Cloudflare Tunnels whose hostname they carry, first"
+        )));
+    }
+    // The token of the provider is what deletes a tunnel it made at
+    // Cloudflare (DNS-015): without it the tunnel would stay there for good.
+    let tunnels = oxploy_infra::db::entities::server::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::server::Column::CloudflareTunnelDnsProviderId
+                .eq(&existing.dns_provider_id),
+        )
+        .count(&state.db)
+        .await?;
+    if tunnels > 0 {
+        return Err(ApiError::Conflict(format!(
+            "a Cloudflare Tunnel made through this DNS provider is still at Cloudflare, on \
+             {tunnels} server(s); disable it on its server first"
         )));
     }
     entity::Entity::delete_by_id(existing.dns_provider_id).exec(&state.db).await?;

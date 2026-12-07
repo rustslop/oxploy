@@ -66,6 +66,16 @@ pub struct Model {
     /// SSH. Where it is set, SSH to the server goes through `cloudflared
     /// access` and not to `ip_address` directly (DNS-008).
     pub cloudflare_tunnel_ssh_hostname: Option<String>,
+    /// The id at Cloudflare of the tunnel Oxploy made for this server through
+    /// a DNS provider, and the account it is in (DNS-015): `disable` deletes
+    /// it there. `None` while the tunnel is disabled, and for a tunnel whose
+    /// token was given by hand.
+    pub cloudflare_tunnel_id: Option<String>,
+    /// The Cloudflare account the tunnel `cloudflare_tunnel_id` names is in.
+    pub cloudflare_tunnel_account_id: Option<String>,
+    /// The DNS provider whose token made the tunnel, and whose zone carries
+    /// its record.
+    pub cloudflare_tunnel_dns_provider_id: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

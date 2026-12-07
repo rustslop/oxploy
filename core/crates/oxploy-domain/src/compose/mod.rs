@@ -118,6 +118,12 @@ pub struct ServiceDefinition {
     #[serde(rename = "labels", skip_serializing_if = "Option::is_none")]
     pub labels: Option<serde_yaml::Value>,
 
+    /// Logging driver of the service and its options: what the file says,
+    /// or the block a deploy gives a service that opted into the log drain
+    /// of its server (OBS-014, P12.S04)
+    #[serde(rename = "logging", skip_serializing_if = "Option::is_none")]
+    pub logging: Option<serde_yaml::Value>,
+
     /// Health check configuration
     #[serde(rename = "healthcheck", skip_serializing_if = "Option::is_none")]
     pub healthcheck: Option<serde_yaml::Value>,

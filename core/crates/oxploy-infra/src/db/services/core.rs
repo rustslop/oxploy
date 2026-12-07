@@ -1535,6 +1535,7 @@ pub async fn create_server(
         ),
         agent_last_push_at: Set(None),
         agent_version: Set(None),
+        log_drain: Set(None),
     };
 
     model.insert(db).await

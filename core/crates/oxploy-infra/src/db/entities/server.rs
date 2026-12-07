@@ -140,6 +140,12 @@ pub struct Model {
     /// The version the agent named in its last batch.
     #[sea_orm(column_name = "agentVersion")]
     pub agent_version: Option<String>,
+    /// The settings of the log drain of this server as one JSON object
+    /// (`oxploy_infra::server::log_drain::LogDrain`), with its keys
+    /// `enc:`-encrypted; `None` where none was saved (OBS-014, OBS-015,
+    /// OBS-016, OBS-017).
+    #[sea_orm(column_name = "logDrain")]
+    pub log_drain: Option<Json>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

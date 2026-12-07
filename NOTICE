@@ -240,3 +240,17 @@ Version 2.0. No code was taken; the behaviour was read and rebuilt, and what
 Oxploy adds is its own: the path is checked before anything is started and
 again in the container, the container has no network and is removed on a
 timeout, and a volume that does not exist is not made.
+
+The log drain of a server (core/crates/oxploy-infra/src/server/log_drain.rs and
+core/crates/oxploy-api/src/routers/log_drain.rs) takes its design from Coolify
+(https://github.com/coollabsio/coolify, app/Actions/Server/StartLogDrain.php
+and StopLogDrain.php, app/Rules/ValidFluentBitConfig.php, and
+bootstrap/helpers/shared.php, `generate_fluentd_configuration`), Copyright
+Coolify Contributors, licensed under the Apache License, Version 2.0: a Fluent
+Bit container fed by the Docker daemon over the `forward` input, the `http`
+output for Axiom and the `nrlogs` output for New Relic, and which sections,
+directives and plugins a custom config may use. `check_custom` is a
+translation of `ValidFluentBitConfig`; the rest was read and rebuilt.
+CloudWatch goes through the `cloudwatch_logs` output of Fluent Bit, not
+through the `awslogs` driver of Docker as Coolify does.
+

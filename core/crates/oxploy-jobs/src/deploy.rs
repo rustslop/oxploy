@@ -1586,6 +1586,24 @@ async fn run_compose_deploy_inner(
                 target_network: target_network.is_custom.then(|| target_network.name.clone()),
             },
         )?;
+        // A service that opted in with `com.oxploy.log-drain=true` sends what
+        // its container writes to the log drain of this server (OBS-014).
+        if let Some(server) = server_ctx.server_id()
+            && oxploy_infra::server::log_drain::enabled_in(
+                oxploy_infra::db::services::core::find_server_by_id(db, server)
+                    .await?
+                    .as_ref()
+                    .and_then(|server| server.log_drain.as_ref()),
+            )
+        {
+            let opted = crate::compose_builder::add_log_drain_to_compose(spec);
+            if opted > 0 {
+                info!(
+                    services = opted,
+                    "gave the services that opted in the logging block of the log drain"
+                );
+            }
+        }
     } else {
         let skipped = domains.iter().filter(|d| d.enabled).count();
         if skipped > 0 {

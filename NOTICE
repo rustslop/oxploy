@@ -186,3 +186,14 @@ lets `unattended-upgrades` install the security origins alone, the settings
 of `dnf-automatic`, and a reboot started a few seconds after it is asked
 for. The files written on the server are named after Oxploy, and the daily
 check tells the channels of a change alone.
+The controls of the terminal of a server and the registry an image comes
+from (core/crates/oxploy-api/src/terminal.rs, and `registry_host` and
+`registry_of_image` in core/crates/oxploy-infra/src/docker/registry_auth.rs)
+follow the behaviour of Coolify (https://github.com/coollabsio/coolify,
+database/migrations/2025_05_29_100258_add_terminal_enabled_to_server_settings.php,
+app/Models/Server.php `isTerminalEnabled` and app/Services/DockerRegistryLogins.php
+`normalizeRegistry` and `registryFromImage`: the terminal of a server on
+until it is turned off, the first part of the name of an image its registry
+when it has a dot or a port or is `localhost`, and the names Docker Hub is
+stored under), Copyright Coolify Contributors, licensed under the Apache
+License, Version 2.0. No code was taken; the behaviour was read and rebuilt.

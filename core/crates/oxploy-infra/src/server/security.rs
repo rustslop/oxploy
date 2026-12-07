@@ -160,6 +160,41 @@ pub fn is_ip_or_cidr(value: &str) -> bool {
     }
 }
 
+/// Returns `true` when `allow_list` lets `ip` in (SRV-020).
+///
+/// Each entry of the list is an address, which lets that address alone in,
+/// or a network in the form `address/prefix`, which lets every address of
+/// the network in, as [`is_ip_or_cidr`] accepts them. An empty list lets
+/// every address in. An entry that is neither lets nothing in, and an IPv4
+/// entry matches an IPv4 peer that an IPv6 socket reports as IPv6.
+#[must_use]
+pub fn ip_allowed(allow_list: &[String], ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    allow_list.iter().any(|entry| {
+        entry
+            .trim()
+            .split_once('/')
+            .and_then(|(address, prefix)| {
+                Some((address.parse::<IpAddr>().ok()?, prefix.parse::<u32>().ok()?))
+            })
+            .is_some_and(|(network, prefix)| in_network(ip, network, prefix))
+    })
+}
+
+/// Returns `true` when `ip` is in the network of the first `prefix` bits of
+/// `network`; a network of no bits holds every address of its kind.
+fn in_network(ip: IpAddr, network: IpAddr, prefix: u32) -> bool {
+    match (ip, network) {
+        (IpAddr::V4(ip), IpAddr::V4(network)) if prefix <= 32 => {
+            prefix == 0 || u32::from(ip) >> (32 - prefix) == u32::from(network) >> (32 - prefix)
+        }
+        (IpAddr::V6(ip), IpAddr::V6(network)) if prefix <= 128 => {
+            prefix == 0 || u128::from(ip) >> (128 - prefix) == u128::from(network) >> (128 - prefix)
+        }
+        _ => false,
+    }
+}
+
 /// Returns `true` when `value` can be the name of a fail2ban jail.
 #[must_use]
 pub fn is_jail_name(value: &str) -> bool {

@@ -532,7 +532,10 @@ async fn cli_registry_login(
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let _ = std::fs::remove_dir_all(&config_dir);
-        return Err(JobError::BuildFailed(format!("docker login to {host} failed: {stderr}")));
+        return Err(JobError::BuildFailed(format!(
+            "docker login to {host} failed: {}",
+            ra.redact(&stderr)
+        )));
     }
 
     info!(registry = %host, "docker registry login succeeded");

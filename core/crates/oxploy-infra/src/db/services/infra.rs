@@ -19,8 +19,8 @@ use crate::db::entities::{
     domain, email_notification, engine_database, git_provider, gitea, github, gitlab, gotify, lark,
     libsql, mariadb, mattermost, mongo, mount, mysql, notification, ntfy, organization, patch,
     port, postgres, preview_deployment, project_tag, pushover, redirect, redis, registry, resend,
-    resource_transfer, rollback, schedule, security, slack, ssh_key, tag, teams, telegram,
-    volume_backup, web_server_settings,
+    resource_transfer, rollback, schedule, security, server_registry, slack, ssh_key, tag, teams,
+    telegram, volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {
@@ -110,6 +110,48 @@ pub async fn find_all_registries(db: &DatabaseConnection) -> Result<Vec<registry
 #[instrument(skip(db), fields(registry_id = %id))]
 pub async fn delete_registry(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     registry::Entity::delete_by_id(id).exec(db).await
+}
+
+/// The registries attached to a server (SRV-023): a deploy on the server
+/// logs into each of them.
+#[instrument(skip(db), fields(server_id = %server_id))]
+pub async fn find_registries_of_server(
+    db: &DatabaseConnection,
+    server_id: &str,
+) -> Result<Vec<registry::Model>, DbErr> {
+    registry::Entity::find()
+        .join(JoinType::InnerJoin, registry::Relation::ServerRegistries.def())
+        .filter(server_registry::Column::ServerId.eq(server_id))
+        .all(db)
+        .await
+}
+
+/// Attach exactly the registries `registry_ids` names to a server (SRV-023).
+///
+/// One transaction takes away the registries attached before that are not
+/// named and adds the ones named, so the server is never left with none by
+/// a failure halfway.
+#[instrument(skip(db, registry_ids), fields(server_id = %server_id, count = registry_ids.len()))]
+pub async fn replace_server_registries(
+    db: &DatabaseConnection,
+    server_id: &str,
+    registry_ids: &[String],
+) -> Result<(), DbErr> {
+    let txn = db.begin().await?;
+    server_registry::Entity::delete_many()
+        .filter(server_registry::Column::ServerId.eq(server_id))
+        .exec(&txn)
+        .await?;
+    for registry_id in registry_ids {
+        server_registry::ActiveModel {
+            server_id: Set(server_id.to_owned()),
+            registry_id: Set(registry_id.clone()),
+            created_at: Set(now_rfc3339()),
+        }
+        .insert(&txn)
+        .await?;
+    }
+    txn.commit().await
 }
 
 // ===========================================================================

@@ -84,6 +84,12 @@ pub struct Model {
     pub patch_check_error: Option<String>,
     /// When the updates waiting were last checked, in seconds since the epoch.
     pub patch_checked_at: Option<i64>,
+    /// Whether a terminal of the panel may open a shell on this server
+    /// (SRV-020).
+    pub terminal_enabled: bool,
+    /// The addresses a terminal may connect from, each an address or a
+    /// network; `None` and an empty list let every address in (SRV-020).
+    pub terminal_allowed_ips: Option<Json>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

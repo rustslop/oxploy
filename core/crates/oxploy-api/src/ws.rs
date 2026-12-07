@@ -13,6 +13,11 @@
 //!
 //! Auth: session cookie or `Sec-WebSocket-Protocol: bearer.{api_key}`.
 //! Keep-alive: ping every 45 seconds.
+//!
+//! The two terminals, `/ws/terminal` and `/ws/docker-container-terminal`,
+//! open only where the server lets them: its terminal must be on and the
+//! address of the connection on its allow-list (SRV-020). Each session goes
+//! to the audit log when it opens, when it closes, and when it is refused.
 
 #![allow(
     clippy::match_wildcard_for_single_variants,
@@ -22,11 +27,15 @@
     clippy::single_match_else
 )]
 
+use std::convert::Infallible;
+use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
 use axum::response::IntoResponse;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -36,6 +45,7 @@ use tracing::instrument;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use crate::terminal::{self, Event, Session};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::server::{ServerContext, is_local_server_id};
 
@@ -51,6 +61,9 @@ const REAUTH_INTERVAL_SECS: u64 = 30;
 
 /// Close code sent when a live connection's credentials stop validating.
 const CLOSE_AUTH_EXPIRED: u16 = 4001;
+
+/// Close code sent when the server of a terminal does not let it open.
+const CLOSE_TERMINAL_REFUSED: u16 = 4003;
 
 /// Credential captured at upgrade time and re-validated periodically.
 #[derive(Clone)]
@@ -108,16 +121,116 @@ pub(crate) async fn ws_credential_still_valid(state: &AppState, cred: &WsCredent
     }
 }
 
-/// Send the auth-expired close frame and signal the loop to break.
-async fn close_auth_expired(socket: &mut WebSocket) {
-    use axum::extract::ws::CloseFrame;
+/// Send a close frame with `code` and `reason`.
+async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
     let _ = socket
-        .send(Message::Close(Some(CloseFrame {
-            code: CLOSE_AUTH_EXPIRED,
-            reason: "auth expired or revoked".into(),
-        })))
+        .send(Message::Close(Some(CloseFrame { code, reason: reason.to_owned().into() })))
         .await;
 }
+
+/// Send the auth-expired close frame.
+async fn close_auth_expired(socket: &mut WebSocket) {
+    close_with(socket, CLOSE_AUTH_EXPIRED, "auth expired or revoked").await;
+}
+
+/// What an upgraded terminal carries on from its upgrade: the credential
+/// that is checked again while it lives, and what the audit log keeps of it.
+struct TerminalConnection {
+    reauth: Option<WsCredential>,
+    session: Session,
+}
+
+/// The address of the TCP connection a request came from, where the server
+/// knows it: a router served without connection information gives none.
+///
+/// Only this address is read. `X-Forwarded-For` says what the client wants
+/// it to, so it is no ground to let a connection in by.
+#[derive(Clone, Copy, Debug)]
+pub struct PeerAddress(Option<std::net::IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for PeerAddress {
+    type Rejection = Infallible;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        let address =
+            parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(peer)| peer.ip());
+        std::future::ready(Ok(Self(address)))
+    }
+}
+
+/// Read the controls of the server of a terminal before its upgrade
+/// (SRV-020).
+///
+/// A refused upgrade goes to the audit log and answers `403`.
+async fn check_before_upgrade(state: &AppState, session: &Session) -> Result<(), ApiError> {
+    match terminal::check(&state.db, session.named_server(), session.address()).await {
+        Ok(()) => Ok(()),
+        Err(refusal) => {
+            terminal::audit(&state.db, session, Event::Refused(&refusal)).await;
+            Err(ApiError::Forbidden(refusal.message()))
+        }
+    }
+}
+
+/// Read the controls of the server of a terminal after its upgrade, for a
+/// container whose server was known only once it was found.
+///
+/// `Ok` gives the context back to open the shell on. `Err` carries what the
+/// socket was already told: a refusal goes to the audit log and ends the
+/// connection with a close frame, the context closed.
+async fn check_after_upgrade(
+    socket: &mut WebSocket,
+    state: &AppState,
+    connection: &mut TerminalConnection,
+    ctx: ServerContext,
+) -> Result<ServerContext, String> {
+    connection.session.on_server(ctx.server_id());
+    let session = &connection.session;
+    match terminal::check(&state.db, ctx.server_id(), session.address()).await {
+        Ok(()) => Ok(ctx),
+        Err(refusal) => {
+            terminal::audit(&state.db, session, Event::Refused(&refusal)).await;
+            close_with(socket, CLOSE_TERMINAL_REFUSED, &refusal.message()).await;
+            ctx.close().await;
+            Err(refusal.message())
+        }
+    }
+}
+
+/// Write to the audit log that a terminal opened, and say when.
+async fn audit_connected(db: &sea_orm::DatabaseConnection, session: &Session) -> Instant {
+    terminal::audit(db, session, Event::Connected).await;
+    Instant::now()
+}
+
+/// Write to the audit log that a terminal closed, and why.
+async fn audit_disconnected(
+    db: &sea_orm::DatabaseConnection,
+    session: &Session,
+    since: Instant,
+    reason: &str,
+) {
+    terminal::audit(
+        db,
+        session,
+        Event::Disconnected { seconds: since.elapsed().as_secs(), reason },
+    )
+    .await;
+}
+
+/// Why a terminal session ended.
+const CLOSED_BY_CLIENT: &str = "closed by the client";
+/// Why a terminal session ended: the socket stopped carrying.
+const CONNECTION_LOST: &str = "the connection was lost";
+/// Why a terminal session ended: the shell is no longer there.
+const SHELL_GONE: &str = "the shell is gone";
+/// Why a terminal session ended: the shell was ended from within.
+const SHELL_EXITED: &str = "the shell exited";
+/// Why a terminal session ended: the credential stopped validating.
+const SIGN_IN_ENDED: &str = "the sign-in ended or was revoked";
 
 #[cfg(test)]
 mod ws_reauth_tests {
@@ -402,19 +515,28 @@ async fn resolve_container_server(
 ///
 /// If `container_id` is provided, uses Docker exec instead of SSH.
 /// If `server_id` is "local", connects to the local machine's shell.
+///
+/// The server must let the terminal open: its terminal is on, and the
+/// address of the connection is on its allow-list. Otherwise the upgrade is
+/// refused with a `403` and nothing is opened (SRV-020).
 #[instrument(skip(ws, state, auth, headers))]
 pub async fn terminal_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
+    PeerAddress(address): PeerAddress,
     Query(query): Query<TerminalQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     // Interactive shell on a remote server — mirror the REST server terminal
     // routes (Execute/Server).
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     let reauth = WsCredential::from_headers(&headers);
-    Ok(ws.on_upgrade(move |socket| handle_terminal(socket, state, query, reauth)))
+    let session =
+        Session::new(&auth, Some(query.server_id.clone()), query.container_id.clone(), address);
+    check_before_upgrade(&state, &session).await?;
+    let connection = TerminalConnection { reauth, session };
+    Ok(ws.on_upgrade(move |socket| handle_terminal(socket, state, query, connection)))
 }
 
 /// Handle interactive SSH/Docker terminal session.
@@ -423,13 +545,13 @@ async fn handle_terminal(
     mut socket: WebSocket,
     state: AppState,
     query: TerminalQuery,
-    reauth: Option<WsCredential>,
+    connection: TerminalConnection,
 ) {
     let cols = query.cols.unwrap_or(80);
     let rows = query.rows.unwrap_or(24);
 
     // If container_id is provided, delegate to Docker exec terminal
-    if let Some(container_id) = &query.container_id {
+    if let Some(container_id) = query.container_id.as_deref() {
         handle_docker_exec_terminal(
             &mut socket,
             &state,
@@ -437,11 +559,12 @@ async fn handle_terminal(
             Some(query.server_id.as_str()),
             cols,
             rows,
-            reauth,
+            connection,
         )
         .await;
         return;
     }
+    let TerminalConnection { reauth, session } = connection;
 
     // Look up the server from DB to get SSH connection details
     let server = match oxploy_infra::db::services::core::find_server_by_id(
@@ -489,150 +612,166 @@ async fn handle_terminal(
         }
     };
 
+    let opened = audit_connected(&state.db, &session).await;
+
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
     let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
 
-    loop {
-        tokio::select! {
-            msg = socket.recv() => {
-                match msg {
-                    Some(Ok(Message::Text(text))) => {
-                        if pty.write_stdin(text.as_bytes()).await.is_err() {
-                            break;
+    let reason = 'session: {
+        loop {
+            tokio::select! {
+                msg = socket.recv() => {
+                    match msg {
+                        Some(Ok(Message::Text(text))) => {
+                            if pty.write_stdin(text.as_bytes()).await.is_err() {
+                                break 'session SHELL_GONE;
+                            }
                         }
-                    }
-                    Some(Ok(Message::Binary(data))) => {
-                        if pty.write_stdin(&data).await.is_err() {
-                            break;
+                        Some(Ok(Message::Binary(data))) => {
+                            if pty.write_stdin(&data).await.is_err() {
+                                break 'session SHELL_GONE;
+                            }
                         }
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => break 'session CLOSED_BY_CLIENT,
+                        Some(Ok(Message::Ping(data))) => {
+                            let _ = socket.send(Message::Pong(data)).await;
+                        }
+                        _ => {}
                     }
-                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
-                    Some(Ok(Message::Ping(data))) => {
-                        let _ = socket.send(Message::Pong(data)).await;
-                    }
-                    _ => {}
                 }
-            }
-            event = pty.recv() => {
-                match event {
-                    Some(oxploy_infra::ssh::PtyEvent::Stdout(data)) => {
-                        if socket.send(Message::Binary(data.into())).await.is_err() {
-                            break;
+                event = pty.recv() => {
+                    match event {
+                        Some(oxploy_infra::ssh::PtyEvent::Stdout(data)) => {
+                            if socket.send(Message::Binary(data.into())).await.is_err() {
+                                break 'session CONNECTION_LOST;
+                            }
                         }
-                    }
-                    Some(oxploy_infra::ssh::PtyEvent::Stderr(data)) => {
-                        if socket.send(Message::Binary(data.into())).await.is_err() {
-                            break;
+                        Some(oxploy_infra::ssh::PtyEvent::Stderr(data)) => {
+                            if socket.send(Message::Binary(data.into())).await.is_err() {
+                                break 'session CONNECTION_LOST;
+                            }
                         }
+                        Some(oxploy_infra::ssh::PtyEvent::Exit(_)) => break 'session SHELL_EXITED,
+                        Some(oxploy_infra::ssh::PtyEvent::Other) => {}
+                        None => break 'session SHELL_GONE,
                     }
-                    Some(oxploy_infra::ssh::PtyEvent::Exit(_)) => break,
-                    Some(oxploy_infra::ssh::PtyEvent::Other) => {}
-                    None => break,
                 }
-            }
-            _ = ping_interval.tick() => {
-                if socket.send(Message::Ping(vec![].into())).await.is_err() {
-                    break;
+                _ = ping_interval.tick() => {
+                    if socket.send(Message::Ping(vec![].into())).await.is_err() {
+                        break 'session CONNECTION_LOST;
+                    }
                 }
-            }
-            _ = reauth_interval.tick() => {
-                if let Some(cred) = &reauth
-                    && !ws_credential_still_valid(&state, cred).await
-                {
-                    close_auth_expired(&mut socket).await;
-                    break;
+                _ = reauth_interval.tick() => {
+                    if let Some(cred) = &reauth
+                        && !ws_credential_still_valid(&state, cred).await
+                    {
+                        close_auth_expired(&mut socket).await;
+                        break 'session SIGN_IN_ENDED;
+                    }
                 }
             }
         }
-    }
+    };
 
     drop(pty);
     drop(ssh_client);
     oxploy_infra::ssh::SshPool::global().touch(&server.server_id).await;
+    audit_disconnected(&state.db, &session, opened, reason).await;
 }
 
 /// Relay an attached Docker exec TTY stream over a WebSocket until either
 /// side closes or live credential re-validation fails.
+///
+/// Writes the session to the audit log as it opens and as it ends, and says
+/// why it ended.
 async fn relay_exec_tty<O, I>(
     socket: &mut WebSocket,
     state: &AppState,
     output: O,
     input: I,
-    reauth: Option<&WsCredential>,
+    connection: &TerminalConnection,
     send_close_on_eof: bool,
-) where
+) -> &'static str
+where
     O: futures_util::Stream<Item = Result<bollard::container::LogOutput, bollard::errors::Error>>,
     I: tokio::io::AsyncWrite,
 {
     use tokio::io::AsyncWriteExt;
+
+    let opened = audit_connected(&state.db, &connection.session).await;
 
     let mut exec_output = std::pin::pin!(output);
     let mut stdin_handle = std::pin::pin!(input);
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
     let mut reauth_interval = tokio::time::interval(Duration::from_secs(REAUTH_INTERVAL_SECS));
 
-    loop {
-        tokio::select! {
-            // Cancellation safety: StreamExt::next is cancel-safe.
-            chunk = exec_output.next() => {
-                match chunk {
-                    Some(Ok(
-                        bollard::container::LogOutput::StdOut { message }
-                        | bollard::container::LogOutput::StdErr { message }
-                        | bollard::container::LogOutput::Console { message },
-                    )) => {
-                        if !message.is_empty()
-                            && socket.send(Message::Binary(message)).await.is_err()
-                        {
-                            break;
+    let reason = 'relay: {
+        loop {
+            tokio::select! {
+                // Cancellation safety: StreamExt::next is cancel-safe.
+                chunk = exec_output.next() => {
+                    match chunk {
+                        Some(Ok(
+                            bollard::container::LogOutput::StdOut { message }
+                            | bollard::container::LogOutput::StdErr { message }
+                            | bollard::container::LogOutput::Console { message },
+                        )) => {
+                            if !message.is_empty()
+                                && socket.send(Message::Binary(message)).await.is_err()
+                            {
+                                break 'relay CONNECTION_LOST;
+                            }
                         }
-                    }
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) | None => {
-                        if send_close_on_eof {
-                            let _ = socket.send(Message::Close(None)).await;
+                        Some(Ok(_)) => {}
+                        Some(Err(_)) | None => {
+                            if send_close_on_eof {
+                                let _ = socket.send(Message::Close(None)).await;
+                            }
+                            break 'relay SHELL_EXITED;
                         }
-                        break;
                     }
                 }
-            }
-            // Cancellation safety: WebSocket::recv is cancel-safe.
-            msg = socket.recv() => {
-                match msg {
-                    Some(Ok(Message::Binary(data))) => {
-                        if stdin_handle.write_all(&data).await.is_err() {
-                            break;
+                // Cancellation safety: WebSocket::recv is cancel-safe.
+                msg = socket.recv() => {
+                    match msg {
+                        Some(Ok(Message::Binary(data))) => {
+                            if stdin_handle.write_all(&data).await.is_err() {
+                                break 'relay SHELL_GONE;
+                            }
                         }
-                    }
-                    Some(Ok(Message::Text(text))) => {
-                        if stdin_handle.write_all(text.as_bytes()).await.is_err() {
-                            break;
+                        Some(Ok(Message::Text(text))) => {
+                            if stdin_handle.write_all(text.as_bytes()).await.is_err() {
+                                break 'relay SHELL_GONE;
+                            }
                         }
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => break 'relay CLOSED_BY_CLIENT,
+                        Some(Ok(Message::Ping(data))) => {
+                            let _ = socket.send(Message::Pong(data)).await;
+                        }
+                        _ => {}
                     }
-                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
-                    Some(Ok(Message::Ping(data))) => {
-                        let _ = socket.send(Message::Pong(data)).await;
+                }
+                // Cancellation safety: Interval::tick is cancel-safe.
+                _ = ping_interval.tick() => {
+                    if socket.send(Message::Ping(vec![].into())).await.is_err() {
+                        break 'relay CONNECTION_LOST;
                     }
-                    _ => {}
                 }
-            }
-            // Cancellation safety: Interval::tick is cancel-safe.
-            _ = ping_interval.tick() => {
-                if socket.send(Message::Ping(vec![].into())).await.is_err() {
-                    break;
-                }
-            }
-            // Cancellation safety: Interval::tick is cancel-safe.
-            _ = reauth_interval.tick() => {
-                if let Some(cred) = reauth
-                    && !ws_credential_still_valid(state, cred).await
-                {
-                    close_auth_expired(socket).await;
-                    break;
+                // Cancellation safety: Interval::tick is cancel-safe.
+                _ = reauth_interval.tick() => {
+                    if let Some(cred) = connection.reauth.as_ref()
+                        && !ws_credential_still_valid(state, cred).await
+                    {
+                        close_auth_expired(socket).await;
+                        break 'relay SIGN_IN_ENDED;
+                    }
                 }
             }
         }
-    }
+    };
+
+    audit_disconnected(&state.db, &connection.session, opened, reason).await;
+    reason
 }
 
 /// Handle Docker exec terminal when container_id is provided.
@@ -643,7 +782,7 @@ async fn handle_docker_exec_terminal(
     server_id: Option<&str>,
     cols: u16,
     rows: u16,
-    reauth: Option<WsCredential>,
+    mut connection: TerminalConnection,
 ) {
     use bollard::exec::StartExecResults;
 
@@ -655,6 +794,17 @@ async fn handle_docker_exec_terminal(
                 .await;
             return;
         }
+    };
+
+    // The server was read before the upgrade where it was named. One found
+    // only now is read here, before a shell opens on it (SRV-020).
+    let ctx = if connection.session.named_server().is_none() {
+        match check_after_upgrade(socket, state, &mut connection, ctx).await {
+            Ok(ctx) => ctx,
+            Err(_) => return,
+        }
+    } else {
+        ctx
     };
 
     {
@@ -696,7 +846,7 @@ async fn handle_docker_exec_terminal(
             }
         };
 
-        relay_exec_tty(socket, state, output, input, reauth.as_ref(), false).await;
+        relay_exec_tty(socket, state, output, input, &connection, false).await;
     }
 
     ctx.close().await;
@@ -883,12 +1033,20 @@ pub async fn compose_service_logs_ws(
 // ---------------------------------------------------------------------------
 
 /// Upgrade HTTP to WebSocket for interactive container terminal.
+///
+/// The server of the container must let the terminal open: its terminal is
+/// on, and the address of the connection is on its allow-list. The server is
+/// the one `server_id` names, else the one of the container among the
+/// managed resources; a container that names no server before the upgrade
+/// is checked once its server is found, and the connection then ends with a
+/// close frame. A refusal before the upgrade answers `403` (SRV-020).
 #[instrument(skip(ws, state, auth, headers))]
 pub async fn container_terminal_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
+    PeerAddress(address): PeerAddress,
     Path(container_id): Path<String>,
     Query(query): Query<ContainerTerminalQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -896,8 +1054,15 @@ pub async fn container_terminal_ws(
     // (Execute/Docker).
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
     let reauth = WsCredential::from_headers(&headers);
+    let server_id = match query.server_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(id) => Some(id.to_owned()),
+        None => lookup_container_server_id(&state.db, &container_id).await?.flatten(),
+    };
+    let session = Session::new(&auth, server_id, Some(container_id.clone()), address);
+    check_before_upgrade(&state, &session).await?;
+    let connection = TerminalConnection { reauth, session };
     Ok(ws.on_upgrade(move |socket| {
-        handle_container_terminal(socket, state, container_id, query, reauth)
+        handle_container_terminal(socket, state, container_id, query, connection)
     }))
 }
 
@@ -909,7 +1074,7 @@ async fn handle_container_terminal(
     state: AppState,
     container_id: String,
     query: ContainerTerminalQuery,
-    reauth: Option<WsCredential>,
+    mut connection: TerminalConnection,
 ) {
     let ctx = match resolve_container_server(&state.db, &container_id, query.server_id.as_deref())
         .await
@@ -927,6 +1092,17 @@ async fn handle_container_terminal(
                 .await;
             return;
         }
+    };
+
+    // The server was read before the upgrade where the container named one.
+    // One found only now is read here, before a shell opens on it (SRV-020).
+    let ctx = if connection.session.named_server().is_none() {
+        match check_after_upgrade(&mut socket, &state, &mut connection, ctx).await {
+            Ok(ctx) => ctx,
+            Err(_) => return,
+        }
+    } else {
+        ctx
     };
 
     {
@@ -983,7 +1159,7 @@ async fn handle_container_terminal(
             return;
         };
 
-        relay_exec_tty(&mut socket, &state, output, input, reauth.as_ref(), true).await;
+        relay_exec_tty(&mut socket, &state, output, input, &connection, true).await;
     }
 
     ctx.close().await;

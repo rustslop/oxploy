@@ -30,6 +30,14 @@ pub enum Relation {
         to = "super::organization::Column::Id"
     )]
     Organization,
+    #[sea_orm(has_many = "super::server_registry::Entity")]
+    ServerRegistries,
+}
+
+impl Related<super::server_registry::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::ServerRegistries.def()
+    }
 }
 
 impl ActiveModelBehavior for ActiveModel {}

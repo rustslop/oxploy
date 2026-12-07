@@ -56,6 +56,7 @@ use oxploy_infra::db::services::infra::{
     find_ssh_key_by_id,
 };
 use oxploy_infra::docker::DockerClient;
+use oxploy_infra::docker::registry_auth::registry_serves_image;
 use oxploy_infra::docker::swarm_service_name;
 use oxploy_infra::error::InfraError;
 use oxploy_infra::git::{
@@ -74,7 +75,7 @@ use crate::proxy_routes;
 use crate::{JobError, JobResult};
 
 /// Optional registry auth configuration for pull/push operations.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RegistryAuth {
     /// The registry URL (server address).
     pub registry_url: String,
@@ -117,6 +118,30 @@ impl RegistryAuth {
     #[must_use]
     pub fn is_valid(&self) -> bool {
         !self.registry_url.is_empty() && !self.username.is_empty() && !self.password.is_empty()
+    }
+
+    /// `text` with the username and the password of these credentials
+    /// replaced by `***`: an error about a login may carry them back, and
+    /// the deploy log must never hold them (SRV-023).
+    #[must_use]
+    pub fn redact(&self, text: &str) -> String {
+        let redacted = if self.password.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(&self.password, "***")
+        };
+        if self.username.is_empty() { redacted } else { redacted.replace(&self.username, "***") }
+    }
+}
+
+impl std::fmt::Debug for RegistryAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegistryAuth")
+            .field("registry_url", &self.registry_url)
+            .field("image_prefix", &self.image_prefix)
+            .field("username", &self.username)
+            .field("password", &"***")
+            .finish()
     }
 }
 
@@ -501,6 +526,17 @@ async fn run_application_deploy_inner(
     let server_ctx =
         ServerContext::resolve(db, target_server_id.as_deref()).await.map_err(JobError::Infra)?;
 
+    // 2b. The registries attached to the server (SRV-023). A deploy on it
+    // logs into the one an image it pulls comes from, where the application
+    // names no registry.
+    let attached_registries = match attached_registries(db, server_ctx.server_id()).await {
+        Ok(registries) => registries,
+        Err(e) => {
+            server_ctx.close().await;
+            return Err(e);
+        }
+    };
+
     // 2b. A `git` source keeps its settings in the custom_git_* columns. They
     // win over the shared repository columns, which `repo_url` still sets.
     let job = apply_custom_git(
@@ -656,6 +692,7 @@ async fn run_application_deploy_inner(
         build_server_ctx.as_ref(),
         servers_differ,
         registry_auth.as_ref(),
+        &attached_registries,
         &image_tag,
         &env_vars,
         internal_port,
@@ -683,6 +720,7 @@ async fn run_application_deploy_with_contexts(
     build_server_ctx: Option<&ServerContext>,
     servers_differ: bool,
     registry_auth: Option<&RegistryAuth>,
+    attached_registries: &[RegistryAuth],
     image_tag: &str,
     env_vars: &HashMap<String, String>,
     internal_port: Option<i32>,
@@ -738,8 +776,14 @@ async fn run_application_deploy_with_contexts(
                 ),
             )
             .await;
-            pull_image_on_server(server_ctx, &restore.image, registry_auth, &job.log_path, cancel)
-                .await?;
+            pull_image_on_server(
+                server_ctx,
+                &restore.image,
+                auth_for_image(registry_auth, attached_registries, &restore.image),
+                &job.log_path,
+                cancel,
+            )
+            .await?;
         }
 
         (
@@ -759,8 +803,14 @@ async fn run_application_deploy_with_contexts(
         )
         .await;
         (
-            deploy_docker_image(server_ctx, registry_auth, &job.log_path, &followed.image, cancel)
-                .await?,
+            deploy_docker_image(
+                server_ctx,
+                auth_for_image(registry_auth, attached_registries, &followed.image),
+                &job.log_path,
+                &followed.image,
+                cancel,
+            )
+            .await?,
             None,
             None,
         )
@@ -786,8 +836,14 @@ async fn run_application_deploy_with_contexts(
                 )
                 .await;
                 cancel.check()?;
-                deploy_docker_image(server_ctx, registry_auth, &job.log_path, &image, cancel)
-                    .await?
+                deploy_docker_image(
+                    server_ctx,
+                    auth_for_image(registry_auth, attached_registries, &image),
+                    &job.log_path,
+                    &image,
+                    cancel,
+                )
+                .await?
             }
             _ => {
                 cancel.check()?;
@@ -1010,8 +1066,12 @@ async fn run_application_deploy_with_contexts(
             }
             docker.connect_proxy_containers_to_network(&target_network.name).await;
 
+            // The nodes pull the image with the registry the application
+            // names, else the one attached to the server (SRV-023).
             let swarm_registry_auth =
-                registry_auth.filter(|ra| ra.is_valid()).map(RegistryAuth::to_auth_config);
+                auth_for_image(registry_auth, attached_registries, &build_output.image_tag)
+                    .filter(|ra| ra.is_valid())
+                    .map(RegistryAuth::to_auth_config);
             let deploy_outcome = Box::pin(create_or_update_swarm_service(
                 db,
                 docker,
@@ -2578,6 +2638,49 @@ pub(crate) async fn resolve_registry_auth(
             Ok(None)
         }
     }
+}
+
+/// The registries attached to a server (SRV-023), as a deploy on it logs
+/// into them.
+///
+/// `server_id` naming no remote server gives none.
+pub(crate) async fn attached_registries(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+) -> JobResult<Vec<RegistryAuth>> {
+    let Some(id) = server_id.filter(|id| !id.is_empty() && *id != "local") else {
+        return Ok(Vec::new());
+    };
+    let rows = oxploy_infra::db::services::infra::find_registries_of_server(db, id)
+        .await
+        .map_err(JobError::Database)?;
+    let mut registries = Vec::with_capacity(rows.len());
+    for reg in rows {
+        let password = crate::secrets::decrypt_stored(&reg.password).map_err(|e| {
+            JobError::DeployFailed(format!(
+                "failed to decrypt password for registry {}: {e}",
+                reg.registry_id
+            ))
+        })?;
+        registries.push(
+            RegistryAuth::new(reg.registry_url, reg.username, password)
+                .with_image_prefix(reg.image_prefix),
+        );
+    }
+    Ok(registries)
+}
+
+/// The credentials to pull `image` with: the registry the application
+/// names, else the one attached to the server that serves `image`
+/// (SRV-023).
+pub(crate) fn auth_for_image<'a>(
+    application: Option<&'a RegistryAuth>,
+    attached: &'a [RegistryAuth],
+    image: &str,
+) -> Option<&'a RegistryAuth> {
+    application.or_else(|| {
+        attached.iter().find(|ra| ra.is_valid() && registry_serves_image(&ra.registry_url, image))
+    })
 }
 
 /// Resolve inline Docker registry credentials stored directly on an application
@@ -4155,6 +4258,25 @@ fn normalize_docker_image_tag(image: &str) -> String {
     if has_digest || has_tag { image.to_owned() } else { format!("{image}:latest") }
 }
 
+/// Run `docker login` on `server_ctx` with `ra`.
+///
+/// The log of the deploy says the registry and never the credentials: what
+/// Docker answers is stripped of the username and the password before it
+/// can reach it (SRV-023).
+async fn login_on_server(
+    server_ctx: &ServerContext,
+    ra: &RegistryAuth,
+    cancel: &crate::cancel::CancelScope,
+) -> Result<oxploy_infra::server::DockerAuthSession, JobError> {
+    cancel
+        .until_stopped(async {
+            server_ctx.docker_login(&ra.registry_url, &ra.username, &ra.password).await.map_err(
+                |e| JobError::Infra(InfraError::OperationFailed(ra.redact(&e.to_string()))),
+            )
+        })
+        .await
+}
+
 /// Authenticate on `server_ctx` (when credentials are provided), push `image`,
 /// and always log out and remove the temporary Docker config directory.
 #[instrument(skip(server_ctx, registry_auth, cancel), fields(image = %image, local = server_ctx.is_local()))]
@@ -4172,16 +4294,7 @@ pub(crate) async fn push_image_on_server(
                 &format!("Logging into registry {} on build server", ra.registry_url),
             )
             .await;
-            Some(
-                cancel
-                    .until_stopped(async {
-                        server_ctx
-                            .docker_login(&ra.registry_url, &ra.username, &ra.password)
-                            .await
-                            .map_err(JobError::Infra)
-                    })
-                    .await?,
-            )
+            Some(login_on_server(server_ctx, ra, cancel).await?)
         }
         None => None,
     };
@@ -4235,16 +4348,7 @@ async fn pull_image_on_server(
                 &format!("Logging into registry {} on target server", ra.registry_url),
             )
             .await;
-            Some(
-                cancel
-                    .until_stopped(async {
-                        server_ctx
-                            .docker_login(&ra.registry_url, &ra.username, &ra.password)
-                            .await
-                            .map_err(JobError::Infra)
-                    })
-                    .await?,
-            )
+            Some(login_on_server(server_ctx, ra, cancel).await?)
         }
         None => None,
     };

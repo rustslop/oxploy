@@ -412,6 +412,8 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
         patch_check_result: Set(None),
         patch_check_error: Set(None),
         patch_checked_at: Set(None),
+        terminal_enabled: Set(true),
+        terminal_allowed_ips: Set(None),
     };
     srv.insert(&state.db).await.unwrap();
 }

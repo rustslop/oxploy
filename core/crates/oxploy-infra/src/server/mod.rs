@@ -5,6 +5,7 @@
 pub mod ca;
 pub mod cloudflared;
 pub mod context;
+pub mod patching;
 pub mod provision;
 pub mod security;
 pub mod sysbox;

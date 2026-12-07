@@ -1571,6 +1571,9 @@ mod tests {
             cloudflare_tunnel_id: None,
             cloudflare_tunnel_account_id: None,
             cloudflare_tunnel_dns_provider_id: None,
+            patch_check_result: None,
+            patch_check_error: None,
+            patch_checked_at: None,
         }
     }
 

@@ -557,6 +557,7 @@ pub async fn create_notification(
         container_status_changed: Set(true),
         restart_limit_reached: Set(true),
         image_update_available: Set(false),
+        server_updates_pending: Set(false),
         proxy_outdated: Set(false),
         proxy_down: Set(false),
         notification_type: Set(notification_type),

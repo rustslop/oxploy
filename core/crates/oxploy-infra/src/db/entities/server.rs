@@ -76,6 +76,14 @@ pub struct Model {
     /// The DNS provider whose token made the tunnel, and whose zone carries
     /// its record.
     pub cloudflare_tunnel_dns_provider_id: Option<String>,
+    /// What the last check of the updates waiting found (SRV-010), as the
+    /// answer of `GET /servers/{id}/security/updates` sends it; `None` before
+    /// the first check that succeeded.
+    pub patch_check_result: Option<Json>,
+    /// Why the last check of the updates waiting failed; `None` when it did not.
+    pub patch_check_error: Option<String>,
+    /// When the updates waiting were last checked, in seconds since the epoch.
+    pub patch_checked_at: Option<i64>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

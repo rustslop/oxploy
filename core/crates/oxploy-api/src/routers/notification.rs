@@ -52,6 +52,8 @@ pub struct NotificationResponse {
     pub restart_limit_reached: bool,
     /// A newer image exists for an application that checks for one (NTF-027).
     pub image_update_available: bool,
+    /// A server has package updates waiting (SRV-010). Off until a channel turns it on.
+    pub server_updates_pending: bool,
     /// The proxy of a server runs an older version than the recommended one (PRX-011).
     pub proxy_outdated: bool,
     /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
@@ -79,6 +81,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             container_status_changed: m.container_status_changed,
             restart_limit_reached: m.restart_limit_reached,
             image_update_available: m.image_update_available,
+            server_updates_pending: m.server_updates_pending,
             proxy_outdated: m.proxy_outdated,
             proxy_down: m.proxy_down,
             created_at: m.created_at.clone(),
@@ -176,6 +179,10 @@ pub struct CreateNotificationRequest {
     pub image_update_available: bool,
     #[serde(default = "default_event_flag")]
     #[garde(skip)]
+    /// A server has package updates waiting (SRV-010). Off until a channel turns it on.
+    pub server_updates_pending: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
     /// The proxy of a server runs an older version than the recommended one (PRX-011).
     pub proxy_outdated: bool,
     #[serde(default = "default_event_flag")]
@@ -216,6 +223,8 @@ pub struct EventFlags {
     pub restart_limit_reached: Option<bool>,
     /// A newer image exists for an application that checks for one (NTF-027).
     pub image_update_available: Option<bool>,
+    /// A server has package updates waiting (SRV-010). Off until a channel turns it on.
+    pub server_updates_pending: Option<bool>,
     /// The proxy of a server runs an older version than the recommended one (PRX-011).
     pub proxy_outdated: Option<bool>,
     /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
@@ -264,6 +273,9 @@ async fn apply_event_flags(
     }
     if let Some(v) = events.image_update_available {
         active.image_update_available = sea_orm::Set(v);
+    }
+    if let Some(v) = events.server_updates_pending {
+        active.server_updates_pending = sea_orm::Set(v);
     }
     if let Some(v) = events.proxy_outdated {
         active.proxy_outdated = sea_orm::Set(v);
@@ -333,6 +345,7 @@ pub async fn create_notification(
             container_status_changed: Set(body.container_status_changed),
             restart_limit_reached: Set(body.restart_limit_reached),
             image_update_available: Set(body.image_update_available),
+            server_updates_pending: Set(body.server_updates_pending),
             proxy_outdated: Set(body.proxy_outdated),
             proxy_down: Set(body.proxy_down),
             notification_type: Set(notification_type),
@@ -393,6 +406,8 @@ pub struct UpdateNotificationRequest {
     pub restart_limit_reached: Option<bool>,
     /// A newer image exists for an application that checks for one (NTF-027).
     pub image_update_available: Option<bool>,
+    /// A server has package updates waiting (SRV-010). Off until a channel turns it on.
+    pub server_updates_pending: Option<bool>,
     /// The proxy of a server runs an older version than the recommended one (PRX-011).
     pub proxy_outdated: Option<bool>,
     /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
@@ -451,6 +466,9 @@ pub async fn update_notification(
     }
     if let Some(image_update_available) = body.image_update_available {
         active.image_update_available = Set(image_update_available);
+    }
+    if let Some(server_updates_pending) = body.server_updates_pending {
+        active.server_updates_pending = Set(server_updates_pending);
     }
     if let Some(proxy_outdated) = body.proxy_outdated {
         active.proxy_outdated = Set(proxy_outdated);
@@ -724,7 +742,7 @@ pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiE
             "server_threshold", "docker_cleanup", "build_success",
             "server_backup", "server_restart", "container_status_changed",
             "restart_limit_reached", "image_update_available", "proxy_outdated",
-            "proxy_down"
+            "proxy_down", "server_updates_pending"
         ]
     })))
 }
@@ -2375,6 +2393,7 @@ mod tests {
             container_status_changed: false,
             restart_limit_reached: false,
             image_update_available: false,
+            server_updates_pending: false,
             proxy_outdated: false,
             proxy_down: false,
             created_at: "2025-06-15T10:00:00Z".into(),
@@ -2419,6 +2438,7 @@ mod tests {
             container_status_changed: false,
             restart_limit_reached: false,
             image_update_available: false,
+            server_updates_pending: false,
             proxy_outdated: false,
             proxy_down: false,
             created_at: "2025-01-01T00:00:00Z".into(),

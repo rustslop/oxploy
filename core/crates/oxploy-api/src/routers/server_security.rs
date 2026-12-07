@@ -4,9 +4,11 @@
 //! by hand or unbanned. The ports a server exposes. The settings of `sshd`
 //! and the keys allowed to log in, a change to the settings being committed
 //! only when a session opened after it still reaches the server. The sessions
-//! logged in, the logins and the failed logins, and ending a session. The
-//! updates `apt` has waiting is read here too, as the twelfth procedure of
-//! upstream; the other package managers are SRV-010.
+//! logged in, the logins and the failed logins, and ending a session.
+//!
+//! The patching of a server is here as well (SRV-010 to SRV-012): the updates
+//! waiting, updating one package or every one as a job, automatic security
+//! updates, and a reboot as a job that waits for the server to come back.
 //!
 //! Maps to: `dokploy/apps/dokploy/server/api/routers/server-security.ts`
 
@@ -14,17 +16,23 @@ use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::enums::JobKind;
 use oxploy_infra::db::services::core::find_server_by_id;
 use oxploy_infra::server::ServerContext;
+use oxploy_infra::server::patching::{self, is_package_name, is_time_of_day};
 use oxploy_infra::server::security::{
     self as tools, Fail2banConfig, PermitRootLogin, SecurityError, SshSettings, is_fingerprint,
     is_ip, is_ip_or_cidr, is_jail_name,
 };
+use oxploy_jobs::queue::Actor;
+use oxploy_jobs::server_patching::{self, JobLog, ServerRebootJob, ServerUpdateJob};
 use serde::Deserialize;
-use tracing::instrument;
+use tracing::{instrument, warn};
 
+use super::proxy_ops::{proxy_job_in_flight, server_ref};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -123,9 +131,48 @@ pub struct DisconnectSessionRequest {
     pub ban_ip: Option<String>,
 }
 
+/// Request body for updating one package.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UpdatePackageRequest {
+    /// The package to update, by the name the check lists it under.
+    pub package: String,
+}
+
+/// Request body for rebooting a server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RebootServerRequest {
+    /// Must be `true`: a reboot stops every container on the server.
+    pub confirm: bool,
+}
+
+/// Request body for turning automatic security updates on or off.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ConfigureAutomaticUpdatesRequest {
+    /// Whether the server installs its security updates on its own.
+    pub enabled: bool,
+    /// The time of day it does, as `HH:MM`; left out where the timer of the
+    /// distribution keeps its own. It counts only when they are turned on.
+    pub time: Option<String>,
+}
+
 /// The answer of a mutation.
 fn done() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "ok": true }))
+}
+
+/// The answer of a request that put a job on the queue.
+fn accepted(job_id: String, server_id: Option<String>) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "job_id": job_id,
+            "status": "queued",
+            "server_id": server_id,
+        })),
+    )
 }
 
 /// Read fail2ban on a server: installed, running, its jails, the addresses
@@ -308,19 +355,212 @@ pub async fn remove_authorized_key(
     Ok(done())
 }
 
-/// Read the updates `apt` has waiting on a server, from its lists of
-/// packages as they stand.
+/// Read the updates waiting on a server.
+///
+/// They come from the package manager of its distribution, after its lists
+/// of packages are refreshed. What was found is kept on the row of a remote
+/// server, as the daily check keeps it.
 #[instrument(skip_all)]
 pub async fn pending_updates(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<tools::PendingUpdates>, ApiError> {
+) -> Result<Json<patching::PendingUpdates>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
     let ctx = context_of(&state, &id).await?;
-    let pending = tools::pending_updates(&ctx).await;
+    let found = patching::check_updates(&ctx).await;
+    let kept = match &found {
+        Ok(waiting) => server_patching::keep(&state.db, ctx.server_id(), Ok(waiting)).await,
+        Err(_) => Ok(()),
+    };
     ctx.close().await;
-    Ok(Json(pending?))
+    let pending = found?;
+    if let Err(e) = kept {
+        warn!(error = %e, "the result of the check could not be kept");
+    }
+    Ok(Json(pending))
+}
+
+/// `POST /servers/{id}/security/updates/package`: update one package on a
+/// server, as a job.
+///
+/// The job runs the update without waiting for an answer, writes what the
+/// package manager said to its log, and reads what is still waiting
+/// afterwards. Arch supports no partial upgrade: there every package is
+/// updated together or none.
+#[instrument(skip_all)]
+pub async fn update_package(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdatePackageRequest>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+    let package = body.package.trim();
+    if !is_package_name(package) {
+        return Err(refused("package", "holds letters, digits and . _ + : - alone"));
+    }
+    let server_id = server_ref(&state, &id).await?;
+    if job_in_flight(&state.db, server_id.as_deref()).await? {
+        return Err(in_flight("update"));
+    }
+    let payload = ServerUpdateJob {
+        server_id: server_id.clone(),
+        package: Some(package.to_owned()),
+        data_dir: state.config.data_dir.clone(),
+    };
+    let job_id = server_patching::enqueue_update(&state.db, &payload, Actor::User(auth.user_id()))
+        .await
+        .map_err(ApiError::from)?;
+    Ok(accepted(job_id, server_id))
+}
+
+/// `POST /servers/{id}/security/updates/all`: update every package on a
+/// server, as a job.
+#[instrument(skip_all)]
+pub async fn update_all_packages(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+    let server_id = server_ref(&state, &id).await?;
+    if job_in_flight(&state.db, server_id.as_deref()).await? {
+        return Err(in_flight("update"));
+    }
+    let payload = ServerUpdateJob {
+        server_id: server_id.clone(),
+        package: None,
+        data_dir: state.config.data_dir.clone(),
+    };
+    let job_id = server_patching::enqueue_update(&state.db, &payload, Actor::User(auth.user_id()))
+        .await
+        .map_err(ApiError::from)?;
+    Ok(accepted(job_id, server_id))
+}
+
+/// `POST /servers/{id}/security/reboot`: reboot a server, as a job.
+///
+/// The job starts the reboot, then waits until SSH answers again from
+/// another boot and until Docker answers after it, ten minutes at most for
+/// each. The request needs `confirm: true`, and the local host is refused:
+/// its reboot would end the job that waits for it.
+#[instrument(skip_all)]
+pub async fn reboot_server(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<RebootServerRequest>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+    if !body.confirm {
+        return Err(refused(
+            "confirm",
+            "must be true: a reboot stops every container on the server",
+        ));
+    }
+    if oxploy_infra::server::is_local_server_id(Some(id.as_str())) {
+        return Err(ApiError::Conflict(
+            "the local host cannot be rebooted from Oxploy: its reboot would end the job that              waits for it"
+                .to_owned(),
+        ));
+    }
+    let server = find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    if job_in_flight(&state.db, Some(&server.server_id)).await? {
+        return Err(in_flight("reboot or an update of the packages"));
+    }
+    let payload = ServerRebootJob {
+        server_id: server.server_id.clone(),
+        data_dir: state.config.data_dir.clone(),
+    };
+    let job_id = server_patching::enqueue_reboot(&state.db, &payload, Actor::User(auth.user_id()))
+        .await
+        .map_err(ApiError::from)?;
+    Ok(accepted(job_id, Some(server.server_id)))
+}
+
+/// `GET /servers/{id}/security/jobs/{job_id}/logs`: the log of the update or
+/// the reboot a job ran on a server.
+#[instrument(skip_all)]
+pub async fn read_job_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, job_id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server_id = server_ref(&state, &id).await?;
+    let job = oxploy_jobs::queue::find_job(&state.db, &job_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("job {job_id} not found")))?;
+    let patches = matches!(job.kind, JobKind::ServerUpdate | JobKind::ServerReboot);
+    if !patches || job.server_id != server_id {
+        return Err(ApiError::NotFound(format!(
+            "job {job_id} is not a patching job of this server"
+        )));
+    }
+    let log = JobLog::new(&state.config.data_dir, server_id.as_deref(), &job.id)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let logs = tokio::fs::read_to_string(log.path()).await.unwrap_or_default();
+    Ok(Json(serde_json::json!({ "logs": logs, "status": job.status.to_string() })))
+}
+
+/// Read what a server does about security updates on its own.
+#[instrument(skip_all)]
+pub async fn automatic_security_updates(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<patching::AutomaticSecurityUpdates>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let ctx = context_of(&state, &id).await?;
+    let read = patching::automatic_security_updates(&ctx).await;
+    ctx.close().await;
+    Ok(Json(read?))
+}
+
+/// `PUT /servers/{id}/security/updates/automatic`: turn automatic security
+/// updates on or off on a server.
+///
+/// On Debian and Ubuntu it is `unattended-upgrades` with a file of Oxploy's
+/// that allows the security origins alone; on Fedora and the RHEL family it
+/// is `dnf-automatic`. Another distribution is refused.
+#[instrument(skip_all)]
+pub async fn configure_automatic_security_updates(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ConfigureAutomaticUpdatesRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    if let Some(time) = body.time.as_deref()
+        && !is_time_of_day(time)
+    {
+        return Err(refused("time", "must be a time of day as HH:MM, 00:00 to 23:59"));
+    }
+    let ctx = context_of(&state, &id).await?;
+    let configured =
+        patching::configure_automatic_security_updates(&ctx, body.enabled, body.time.as_deref())
+            .await;
+    ctx.close().await;
+    configured?;
+    Ok(done())
+}
+
+/// Whether an update or a reboot is queued or running on `server_id`: the
+/// two exclude each other, as a reboot would cut an upgrade in half.
+async fn job_in_flight(
+    db: &sea_orm::DatabaseConnection,
+    server_id: Option<&str>,
+) -> Result<bool, ApiError> {
+    Ok(proxy_job_in_flight(db, JobKind::ServerUpdate, server_id).await?
+        || proxy_job_in_flight(db, JobKind::ServerReboot, server_id).await?)
+}
+
+/// The `409` of a second patching job on a server.
+fn in_flight(what: &str) -> ApiError {
+    ApiError::Conflict(format!("a {what} of this server is already queued or running"))
 }
 
 /// End a session logged in on a server, banning an address first where one

@@ -1511,6 +1511,9 @@ pub async fn create_server(
         cloudflare_tunnel_id: Set(None),
         cloudflare_tunnel_account_id: Set(None),
         cloudflare_tunnel_dns_provider_id: Set(None),
+        patch_check_result: Set(None),
+        patch_check_error: Set(None),
+        patch_checked_at: Set(None),
     };
 
     model.insert(db).await

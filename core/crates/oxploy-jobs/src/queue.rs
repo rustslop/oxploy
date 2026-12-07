@@ -217,6 +217,9 @@ fn target_of(kind: JobKind, payload: &serde_json::Value) -> Option<String> {
             Some(format!("proxy:v{}", text(payload, "version").unwrap_or_default()))
         }
         JobKind::ProxyReconcile => Some("proxy:reconcile".to_owned()),
+        JobKind::ServerUpdate | JobKind::ServerReboot => {
+            named("server", text(payload, "server_id"))
+        }
     }
 }
 

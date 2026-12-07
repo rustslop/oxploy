@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 use super::field_validation_error;
+use super::registry::PullCredentials;
 use crate::error::{ApiError, swarm_required_error};
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
@@ -441,6 +442,10 @@ pub async fn update_secret(
 /// removed and made again. The answer names the id it has now and the id
 /// that is gone. A secret whose data comes from a driver is refused: there is
 /// nothing to rotate here.
+///
+/// Each move starts a new task, which goes with the registry credentials of
+/// the image of its service, so that a node which lacks the image pulls it
+/// (DCK-022).
 #[instrument(skip_all)]
 pub async fn rotate_secret(
     auth: AuthUser,
@@ -453,7 +458,8 @@ pub async fn rotate_secret(
     body.validate()?;
     check_name("secret", &id)?;
     decoded_size(&body.data, SECRET_MAX_BYTES, "secret")?;
-    let rotation = on_server(&state, server.server_id.as_deref(), |_, docker| {
+    let server_id = server.server_id.clone();
+    let rotation = on_server(&state, server.server_id.as_deref(), move |state, docker| {
         Box::pin(async move {
             let existing = docker.inspect_secret(&id).await.map_err(docker_error)?;
             if existing.spec.as_ref().and_then(|spec| spec.driver.as_ref()).is_some() {
@@ -464,7 +470,15 @@ pub async fn rotate_secret(
                 ));
             }
             let name = secret_summary(&existing).name;
-            docker.rotate_secret(&name, &body.data).await.map_err(rotation_error)
+            let secret_id = existing.id.clone().unwrap_or_default();
+            let users = docker.services_using_secret(&secret_id).await.map_err(docker_error)?;
+            let pull = PullCredentials::of_services(state, server_id.as_deref(), &users).await?;
+            docker
+                .rotate_secret(&name, &body.data, &|service: &bollard::models::Service| {
+                    pull.get(&service_name_of(service)).and_then(|of| of.of_service(service))
+                })
+                .await
+                .map_err(rotation_error)
         })
     })
     .await?;
@@ -721,6 +735,10 @@ pub async fn update_config(
 /// `POST /swarm/configs/{id}/rotate`: give the config new data under its
 /// name and move the services that use it onto it, as
 /// [`rotate_secret`] does for a secret.
+///
+/// Each move starts a new task, which goes with the registry credentials of
+/// the image of its service, so that a node which lacks the image pulls it
+/// (DCK-022).
 #[instrument(skip_all)]
 pub async fn rotate_config(
     auth: AuthUser,
@@ -733,11 +751,20 @@ pub async fn rotate_config(
     body.validate()?;
     check_name("config", &id)?;
     decoded_size(&body.data, CONFIG_MAX_BYTES, "config")?;
-    let rotation = on_server(&state, server.server_id.as_deref(), |_, docker| {
+    let server_id = server.server_id.clone();
+    let rotation = on_server(&state, server.server_id.as_deref(), move |state, docker| {
         Box::pin(async move {
             let existing = docker.inspect_config(&id).await.map_err(docker_error)?;
             let name = config_summary(&existing).name;
-            docker.rotate_config(&name, &body.data).await.map_err(rotation_error)
+            let config_id = existing.id.clone().unwrap_or_default();
+            let users = docker.services_using_config(&config_id).await.map_err(docker_error)?;
+            let pull = PullCredentials::of_services(state, server_id.as_deref(), &users).await?;
+            docker
+                .rotate_config(&name, &body.data, &|service: &bollard::models::Service| {
+                    pull.get(&service_name_of(service)).and_then(|of| of.of_service(service))
+                })
+                .await
+                .map_err(rotation_error)
         })
     })
     .await?;

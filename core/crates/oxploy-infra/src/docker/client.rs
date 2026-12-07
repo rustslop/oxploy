@@ -2044,7 +2044,9 @@ impl DockerClient {
         self.docker.delete_service(name).await.map_err(InfraError::Docker)
     }
 
-    /// Scale a Swarm service to the given number of replicas.
+    /// Scale a Swarm service to the given number of replicas, without
+    /// registry credentials for its nodes; [`Self::scale_service_with_auth`]
+    /// gives them (DCK-022).
     ///
     /// Fetches the current service spec and version index, updates the replica
     /// count, and applies the change.
@@ -2067,15 +2069,55 @@ impl DockerClient {
         self.update_service(name, spec, version).await
     }
 
+    /// Scale a Swarm service to the given number of replicas, giving its
+    /// nodes `auth` to pull the image with (DCK-022).
+    ///
+    /// Fetches the current service spec and version index, updates the replica
+    /// count, and applies the change with `auth`, so that a node which lacks
+    /// the image pulls it with the credentials of its registry.
+    ///
+    /// This stands beside [`Self::scale_service`] with its own body, as
+    /// [`Self::update_service_with_auth`] does: the future of that one is
+    /// inlined into callers that sit just under the size `clippy::large_futures`
+    /// allows, and a wrapper would carry the credentials into each of them.
+    #[instrument(skip(self, auth))]
+    pub async fn scale_service_with_auth(
+        &self,
+        name: &str,
+        replicas: u64,
+        auth: Option<bollard::auth::DockerCredentials>,
+    ) -> Result<(), InfraError> {
+        let service = self.inspect_service(name).await?;
+        let version = service.version.and_then(|v| v.index).ok_or_else(|| {
+            InfraError::OperationFailed(format!("Service '{name}' has no version index"))
+        })?;
+
+        let mut spec: ServiceSpec = service
+            .spec
+            .ok_or_else(|| InfraError::OperationFailed(format!("Service '{name}' has no spec")))?;
+
+        spec.mode = Some(ServiceSpecMode {
+            replicated: Some(ServiceSpecModeReplicated { replicas: Some(replicas as i64) }),
+            ..Default::default()
+        });
+
+        self.update_service_with_auth(name, spec, version, auth).await
+    }
+
     /// Change a Swarm service from the spec it holds now, as `docker service
     /// update` does: `change` edits the spec of the `service` that was just
     /// inspected under the name `name`, and the result goes back under that
     /// service's version index, so an edit made in between is refused by
     /// Docker instead of overwritten.
+    ///
+    /// `auth` goes with the update (DCK-022): the credentials of the registry
+    /// the image of the service comes from, so that a node which lacks the
+    /// image pulls it, and `None` where a task cannot start from the change.
     pub async fn update_service_from<F>(
         &self,
         name: &str,
         service: &bollard::models::Service,
+        auth: Option<bollard::auth::DockerCredentials>,
         change: F,
     ) -> Result<(), InfraError>
     where
@@ -2089,7 +2131,7 @@ impl DockerClient {
             .clone()
             .ok_or_else(|| InfraError::OperationFailed(format!("Service '{name}' has no spec")))?;
         change(&mut spec);
-        self.update_service(name, spec, version).await
+        self.update_service_with_auth(name, spec, version, auth).await
     }
 
     /// List Swarm services, optionally filtered by label selectors.

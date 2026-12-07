@@ -12,6 +12,7 @@ use axum::{
     http::HeaderMap,
 };
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::docker::volume_files::{self, VolumeFile, VolumeFileError, VolumeListing};
 use oxploy_infra::process::ProcessExecutor;
 use oxploy_infra::server::ServerContext;
 use tracing::instrument;
@@ -349,6 +350,12 @@ pub async fn get_config(
 /// extracted in-place.
 ///
 /// `PUT /api/v1/docker/{id}/upload?path=/destination/dir`
+///
+/// With `filename`, the body is one file and is written under that name,
+/// reduced to what is safe on a filesystem, into `path`; the container may be
+/// on any server of the cluster (`server_id`). The destination is an absolute
+/// directory without `..`, a null byte or a backslash, or the answer is `400`
+/// (DCK-014).
 #[instrument(skip_all)]
 pub async fn upload_file_to_container(
     auth: AuthUser,
@@ -360,10 +367,26 @@ pub async fn upload_file_to_container(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
 
-    let dest_path = params.path.unwrap_or_else(|| "/tmp".to_string());
+    let dest_path = params.path.clone().unwrap_or_else(|| "/tmp".to_string());
+    if !is_upload_directory(&dest_path) {
+        return Err(ApiError::BadRequest(
+            "path has to be an absolute directory of the container, without ..".to_owned(),
+        ));
+    }
+    let file_name = params.filename.as_deref().map(oxploy_infra::upload::sanitize_upload_filename);
+    if matches!(file_name, Some(None)) {
+        return Err(ApiError::BadRequest(
+            "filename is empty, only dots, or longer than 255 bytes".to_owned(),
+        ));
+    }
 
     let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
-    let result = ctx.docker().upload_to_container(&id, &dest_path, body.to_vec()).await;
+    let result = match file_name {
+        Some(Some(name)) => {
+            ctx.docker().upload_file_to_container(&id, &dest_path, &name, &body, 0o644).await
+        }
+        _ => ctx.docker().upload_to_container(&id, &dest_path, body.to_vec()).await,
+    };
     ctx.close().await;
     result.map_err(|e| ApiError::Internal(format!("Failed to upload to container: {e}")))?;
 
@@ -375,6 +398,12 @@ pub async fn upload_file_to_container(
     })))
 }
 
+/// Whether `path` can be the destination of an upload inside a container: an
+/// absolute directory without `..`, a null byte or a backslash.
+fn is_upload_directory(path: &str) -> bool {
+    path == "/" || path.strip_prefix('/').is_some_and(oxploy_infra::upload::is_safe_upload_path)
+}
+
 /// Query parameters for file upload and container file explorer.
 #[derive(Debug, serde::Deserialize)]
 pub struct UploadParams {
@@ -383,6 +412,129 @@ pub struct UploadParams {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
     pub server_id: Option<String>,
+    /// For an upload: the name to store the body under, as one file.
+    #[serde(default)]
+    pub filename: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Container lookups (DCK-004): containers by app name, by label, and of an
+// application or a compose stack
+// ---------------------------------------------------------------------------
+
+/// The label an application's containers carry, with the application's name.
+const APP_NAME_LABEL: &str = "com.oxploy.app-name";
+
+/// The label the containers of a compose stack carry, with the stack's project name.
+const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
+
+/// Query parameters for finding containers by app name.
+#[derive(Debug, serde::Deserialize)]
+pub struct ContainersByAppNameQuery {
+    /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
+    #[serde(default)]
+    pub server_id: Option<String>,
+    /// The text a container's name has to hold.
+    pub app_name: String,
+}
+
+/// Query parameters for finding containers by label.
+#[derive(Debug, serde::Deserialize)]
+pub struct ContainersByAppLabelQuery {
+    /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
+    #[serde(default)]
+    pub server_id: Option<String>,
+    /// The label key, for example `com.oxploy.app-name`.
+    pub label_key: String,
+    /// The value the label has to have.
+    pub label_value: String,
+}
+
+/// The containers of a server whose names hold `app_name`, stopped ones too.
+#[instrument(skip_all)]
+pub async fn get_containers_by_app_name(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<ContainersByAppNameQuery>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = ctx.docker().list_containers().await;
+    ctx.close().await;
+    let containers =
+        result.map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
+
+    let matched = containers
+        .into_iter()
+        .filter(|c| c.names.iter().flatten().any(|name| name.contains(&params.app_name)))
+        .filter_map(|c| serde_json::to_value(c).ok())
+        .collect();
+    Ok(Json(matched))
+}
+
+/// The containers of a server that carry the label `label_key` with the value `label_value`.
+#[instrument(skip_all)]
+pub async fn get_containers_by_app_label(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(params): Query<ContainersByAppLabelQuery>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    if params.label_key.is_empty() {
+        return Err(ApiError::BadRequest("label_key is required".to_owned()));
+    }
+
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = ctx
+        .docker()
+        .list_containers_by_label(&format!("{}={}", params.label_key, params.label_value))
+        .await;
+    ctx.close().await;
+    let containers =
+        result.map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
+
+    Ok(Json(containers.into_iter().filter_map(|c| serde_json::to_value(c).ok()).collect()))
+}
+
+/// The containers of the compose stack `app_name` on a server.
+#[instrument(skip_all)]
+pub async fn get_stack_containers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(app_name): Path<String>,
+    Query(server): Query<ServerQuery>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    containers_with_label(&state, server.server_id.as_deref(), COMPOSE_PROJECT_LABEL, &app_name)
+        .await
+}
+
+/// The containers of the application `app_name` on a server.
+#[instrument(skip_all)]
+pub async fn get_service_containers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(app_name): Path<String>,
+    Query(server): Query<ServerQuery>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    containers_with_label(&state, server.server_id.as_deref(), APP_NAME_LABEL, &app_name).await
+}
+
+/// The containers of a server that carry `label` with the value `value`.
+async fn containers_with_label(
+    state: &AppState,
+    server_id: Option<&str>,
+    label: &str,
+    value: &str,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    let ctx = ServerContext::resolve(&state.db, server_id).await?;
+    let result = ctx.docker().list_containers_by_label(&format!("{label}={value}")).await;
+    ctx.close().await;
+    let containers =
+        result.map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
+    Ok(Json(containers.into_iter().filter_map(|c| serde_json::to_value(c).ok()).collect()))
 }
 
 // ---------------------------------------------------------------------------
@@ -722,6 +874,167 @@ pub async fn delete_volume(
         return Err(ApiError::Upstream(format!("failed to remove volume {name}: {e}")));
     }
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+// ---------------------------------------------------------------------------
+// Volume file browser (DCK-007): a short-lived helper container per request,
+// with every path held inside the volume
+// ---------------------------------------------------------------------------
+
+/// Query parameters of the volume file browser.
+#[derive(Debug, serde::Deserialize)]
+pub struct VolumeFileParams {
+    /// Path inside the volume, from its root (`/`).
+    pub path: Option<String>,
+    /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
+    #[serde(default)]
+    pub server_id: Option<String>,
+    /// For a delete: has to be `true`.
+    #[serde(default)]
+    pub confirm: Option<bool>,
+}
+
+/// Request body for writing a file inside a volume.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteVolumeFileRequest {
+    /// File content: plain text, or base64 where `base64` is `true`.
+    pub content: String,
+    /// Whether `content` is base64.
+    #[serde(default)]
+    pub base64: bool,
+}
+
+/// The HTTP error for a failure of the browser: a bad path or a path leading
+/// out of the volume is `400`, a missing one `404`, one of the wrong kind
+/// `422`, a file too large `413`, and what Docker or the helper said `502`.
+fn volume_file_error(error: VolumeFileError) -> ApiError {
+    match error {
+        VolumeFileError::InvalidInput(message) | VolumeFileError::OutsideVolume(message) => {
+            ApiError::BadRequest(message)
+        }
+        VolumeFileError::NotFound(message) => ApiError::NotFound(message),
+        VolumeFileError::WrongKind(message) => super::field_validation_error("path", message),
+        VolumeFileError::TooLarge => ApiError::PayloadTooLarge(error.to_string()),
+        VolumeFileError::Failed(message) => {
+            ApiError::Upstream(format!("failed to browse the volume: {message}"))
+        }
+        VolumeFileError::Infra(source) => {
+            ApiError::Upstream(format!("failed to browse the volume: {source}"))
+        }
+    }
+}
+
+/// The volume of the request, checked, with the path asked for (`/` where none).
+fn volume_path(name: &str, params: &VolumeFileParams) -> Result<String, ApiError> {
+    if !volume_files::is_volume_name(name) {
+        return Err(volume_file_error(VolumeFileError::InvalidInput(format!(
+            "{name} is not the name of a Docker volume"
+        ))));
+    }
+    let path = params.path.clone().unwrap_or_else(|| "/".to_string());
+    volume_files::contained_path(&path).map_err(volume_file_error)?;
+    Ok(path)
+}
+
+/// List a directory of a Docker volume.
+#[instrument(skip_all)]
+pub async fn explore_volume_list(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Query(params): Query<VolumeFileParams>,
+) -> Result<Json<VolumeListing>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    let path = volume_path(&name, &params)?;
+
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = volume_files::list_files(ctx.docker(), &name, &path).await;
+    ctx.close().await;
+    result.map(Json).map_err(volume_file_error)
+}
+
+/// Read a file of a Docker volume: its first 512 KiB, base64-encoded.
+#[instrument(skip_all)]
+pub async fn explore_volume_read(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Query(params): Query<VolumeFileParams>,
+) -> Result<Json<VolumeFile>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Docker)?;
+    let path = volume_path(&name, &params)?;
+
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = volume_files::read_file(ctx.docker(), &name, &path).await;
+    ctx.close().await;
+    result.map(Json).map_err(volume_file_error)
+}
+
+/// Write (create or truncate) a file of a Docker volume, at most 512 KiB.
+#[instrument(skip_all)]
+pub async fn explore_volume_write(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Query(params): Query<VolumeFileParams>,
+    Json(body): Json<WriteVolumeFileRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    let path = volume_path(&name, &params)?;
+    if path == "/" {
+        return Err(ApiError::BadRequest(
+            "path has to name a file, not the root of the volume".into(),
+        ));
+    }
+    let content = if body.base64 {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode(body.content.as_bytes())
+            .map_err(|e| ApiError::BadRequest(format!("content is not base64: {e}")))?
+    } else {
+        body.content.into_bytes()
+    };
+
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = volume_files::write_file(ctx.docker(), &name, &path, &content).await;
+    ctx.close().await;
+    result.map_err(volume_file_error)?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "volume": name,
+        "path": path,
+        "size": content.len(),
+    })))
+}
+
+/// Delete a file or a directory of a Docker volume. The request needs `confirm: true`;
+/// the root of the volume is refused.
+#[instrument(skip_all)]
+pub async fn explore_volume_delete(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Query(params): Query<VolumeFileParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    let path = volume_path(&name, &params)?;
+    if params.confirm != Some(true) {
+        return Err(super::field_validation_error(
+            "confirm",
+            "must be true: the file or directory is removed from the volume, a directory with everything in it".to_owned(),
+        ));
+    }
+
+    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
+    let result = volume_files::delete_file(ctx.docker(), &name, &path).await;
+    ctx.close().await;
+    result.map_err(volume_file_error)?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "volume": name,
+        "path": path,
+    })))
 }
 
 #[cfg(test)]

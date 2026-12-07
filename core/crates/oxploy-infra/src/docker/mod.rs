@@ -3,11 +3,13 @@
 pub mod client;
 pub mod recreate;
 pub mod registry_auth;
+pub mod volume_files;
 
 pub use client::{
     AttachedContainer, AttachedExec, ContainerResourceLimits, ContainerRunConfig, DockerClient,
     ExecChunk, ExecOutput, ExecResult, is_conflict,
 };
+pub use volume_files::{VolumeFile, VolumeFileEntry, VolumeFileError, VolumeListing};
 
 /// Single source of truth for the Swarm service name of an application.
 ///

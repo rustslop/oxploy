@@ -62,6 +62,10 @@ pub struct AppState {
     pub terminals: Arc<crate::terminal_sessions::TerminalSessions>,
     /// What the metrics agents of the servers pushed, by server (OBS-006).
     pub agent_metrics: Arc<oxploy_monitoring::agent::AgentMetrics>,
+    /// The history of the containers of every server, on the disk of the
+    /// panel (OBS-009). One store serves the API and the sampler of the
+    /// local server.
+    pub container_history: Arc<oxploy_monitoring::history::ContainerHistory>,
     /// Optional cron scheduler handle for live schedule management.
     pub scheduler: Option<Arc<oxploy_jobs::scheduler::JobScheduler>>,
     /// AES-256-GCM encryption key for secrets at rest (parsed from `OXPLOY_DATA_KEY` hex).
@@ -122,12 +126,16 @@ impl AppState {
         let encryption_key =
             resolve_encryption_key(std::env::var("OXPLOY_DATA_KEY").ok().as_deref());
 
+        let data_dir = std::path::PathBuf::from(&config.data_dir);
         Self {
             db,
             config: Arc::new(config),
             event_bus: Arc::new(DeploymentEventBus::new()),
             terminals: Arc::new(crate::terminal_sessions::TerminalSessions::default()),
             agent_metrics: Arc::new(oxploy_monitoring::agent::AgentMetrics::default()),
+            container_history: Arc::new(oxploy_monitoring::history::ContainerHistory::new(
+                oxploy_monitoring::history::dir_under(&data_dir),
+            )),
             scheduler: None,
             encryption_key,
             local_docker: None,

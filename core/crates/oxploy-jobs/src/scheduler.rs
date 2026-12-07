@@ -41,7 +41,7 @@
 //! [`crate::backup::queue_volume_backup`].
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use chrono::Utc;
 use sea_orm::DatabaseConnection;
@@ -109,6 +109,11 @@ pub struct JobScheduler {
     /// monitoring samples live under `{data_dir}/monitoring` and alert
     /// thresholds at `{data_dir}/alert-thresholds.json`.
     data_dir: String,
+    /// The history of the containers on the panel's disk (OBS-009), the one
+    /// the API holds, which the monitoring sampler writes the local server
+    /// to. [`Self::share_history`] sets it, before [`Self::load_from_db`]
+    /// registers the sampler.
+    history: OnceLock<Arc<oxploy_monitoring::history::ContainerHistory>>,
 }
 
 impl std::fmt::Debug for JobScheduler {
@@ -138,7 +143,16 @@ impl JobScheduler {
             db,
             docker,
             data_dir: data_dir.to_string(),
+            history: OnceLock::new(),
         })
+    }
+
+    /// Give the sampler the history the API holds, so that the containers
+    /// of the local server are kept where those of every other server are.
+    ///
+    /// It is set once: a later call changes nothing.
+    pub fn share_history(&self, history: Arc<oxploy_monitoring::history::ContainerHistory>) {
+        let _ = self.history.set(history);
     }
 
     /// Load all enabled schedules from DB and register them as cron jobs.
@@ -382,7 +396,8 @@ impl JobScheduler {
 
     /// Register the periodic monitoring sampler (every 5 minutes).
     ///
-    /// Collects container stats into the rolling JSONL store, rotates to
+    /// Collects container stats into the rolling JSONL store, into the
+    /// history of the local server where one was shared, rotates to
     /// 288 points, and fans threshold alerts out via the ServerThreshold
     /// notification event (servers-monitoring task 4).
     #[instrument(skip(self))]
@@ -390,14 +405,21 @@ impl JobScheduler {
         let docker = self.docker.clone();
         let db = self.db.clone();
         let data_dir = self.data_dir.clone();
+        let history = self.history.get().cloned();
 
         let job = Job::new_async("0 */5 * * * *", move |_uuid, _l| {
             let docker = docker.clone();
             let db = db.clone();
             let data_dir = data_dir.clone();
+            let history = history.clone();
             Box::pin(async move {
-                if let Err(e) =
-                    crate::monitoring::run_monitoring_sample(&db, &docker, &data_dir).await
+                if let Err(e) = crate::monitoring::run_monitoring_sample(
+                    &db,
+                    &docker,
+                    &data_dir,
+                    history.as_deref(),
+                )
+                .await
                 {
                     warn!(error = %e, "monitoring sample failed");
                 }
@@ -1903,6 +1925,7 @@ mod tz_refresh_tests {
             db,
             docker: DockerClient::connect_without_daemon().unwrap(),
             data_dir: "/tmp".to_string(),
+            history: OnceLock::new(),
         };
         (scheduler, live)
     }

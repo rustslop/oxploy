@@ -7,6 +7,7 @@ pub mod agent;
 pub mod alert;
 pub mod container_watcher;
 pub mod health;
+pub mod history;
 pub mod metrics;
 pub mod storage;
 

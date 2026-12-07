@@ -47,6 +47,7 @@ pub mod gitlab;
 pub mod health;
 pub mod image_update;
 pub mod managed_dns;
+pub mod metrics;
 pub mod monitoring;
 pub mod mount;
 pub mod network;
@@ -363,6 +364,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/test", post(server::test_connection))
         .route("/servers/{id}/validate", post(server::validate))
         .route("/servers/{id}/metrics", get(server::get_server_metrics))
+        .route("/servers/{id}/containers/metrics", get(metrics::container_histories))
+        .route("/servers/{id}/containers/{container}/metrics", get(metrics::container_history))
         .route("/servers/{id}/time", get(server::get_server_time))
         .route("/servers/{id}/default-command", get(server::get_default_command))
         .route("/servers/{id}/ssh-key", get(server::with_ssh_key))
@@ -1088,6 +1091,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/settings/openapi", get(settings::get_open_api_document))
         // Monitoring
         .route("/monitoring/host", get(monitoring::host_stats))
+        .route("/monitoring/fleet", get(metrics::fleet))
         .route("/monitoring/alert-thresholds", get(monitoring::get_alert_thresholds))
         .route("/monitoring/alert-thresholds", put(monitoring::update_alert_thresholds))
         .route("/monitoring/test-alert", post(monitoring::test_alert))

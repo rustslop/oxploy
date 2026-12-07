@@ -1860,6 +1860,15 @@ pub async fn clean_all(
         let _ = std::fs::create_dir_all(&monitoring_dir);
         results.insert("monitoring_cleaned".into(), serde_json::json!(true));
     }
+    // The readings of the containers are monitoring data too (OBS-009).
+    match state.container_history.clear() {
+        Ok(()) => {
+            results.insert("monitoring_history_cleaned".into(), serde_json::json!(true));
+        }
+        Err(e) => {
+            results.insert("monitoring_history_error".into(), serde_json::json!(e.to_string()));
+        }
+    }
 
     results.insert("status".into(), serde_json::json!("ok"));
     Ok(Json(serde_json::Value::Object(results)))
@@ -1877,6 +1886,10 @@ pub async fn clean_monitoring(
         let _ = std::fs::remove_dir_all(&monitoring_dir);
         let _ = std::fs::create_dir_all(&monitoring_dir);
     }
+    // The readings of the containers are monitoring data too (OBS-009).
+    state.container_history.clear().map_err(|e| {
+        ApiError::Internal(format!("the history of the containers could not be cleaned: {e}"))
+    })?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Monitoring data cleaned"})))
 }
 

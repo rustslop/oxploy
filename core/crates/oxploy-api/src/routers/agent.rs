@@ -585,6 +585,13 @@ fn bearer_credentials(authorization: Option<&str>) -> Option<&str> {
 /// same `401`: no bearer token, a server that does not exist, a server whose
 /// token was revoked, and a token that does not match. The answer says
 /// nothing about which it was, and neither does the log.
+///
+/// What is taken goes to two places: the memory of the panel
+/// ([`oxploy_monitoring::agent::AgentMetrics`]), which answers the live
+/// view, and the history on its disk
+/// ([`oxploy_monitoring::history::ContainerHistory`]), which keeps the
+/// readings of the containers. A batch the history cannot take is answered
+/// `500`, so that the agent sends it again.
 #[instrument(skip_all, fields(server_id = %id))]
 pub async fn ingest(
     State(state): State<AppState>,
@@ -640,6 +647,15 @@ pub async fn ingest(
     }
     let version: String = batch.agent_version.chars().take(MAX_VERSION_CHARS).collect();
     let ingested = state.agent_metrics.ingest(&id, &version, &batch.ticks);
+    // The history goes to disk before the batch is answered. Where it
+    // cannot, the batch is not taken: the agent keeps what it buffered and
+    // sends it again, and what the memory took is not kept twice there.
+    if let Err(e) = state.container_history.record_ticks(&id, &batch.ticks) {
+        tracing::error!(server_id = %id, error = %e, "the readings of the containers could not be kept");
+        return Err(ApiError::Internal(format!(
+            "the readings of the containers could not be kept: {e}"
+        )));
+    }
     agent::note_push(&state.db, &id, &version).await;
     Ok(Json(ingested))
 }

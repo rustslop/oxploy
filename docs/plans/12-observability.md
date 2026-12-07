@@ -18,8 +18,8 @@
 | OBS-006 | Metrics for remote servers | DC | 🟡 | Implemented in the commit of P12.S01 on 2026-12-07: `oxploy-agent` (`core/crates/oxploy-agent`) reads the host and its containers every `interval_secs`, keeps each reading in `spool.jsonl` on its volume until the panel has taken it, and posts batches to `POST /agent/servers/{id}/metrics` (`ingest` in `core/crates/oxploy-api/src/routers/agent.rs`), which the panel keeps in memory (`oxploy_monitoring::agent::AgentMetrics`) and `GET /servers/{id}/metrics` answers with `source: "agent"`, or `source: "none"` and how to install one; the poll of `http://{ip}:{port}/metrics` is gone. Not yet verified: that is the final pass (D-21). | P12.S01 |
 | OBS-007 | Metrics agent install on a server | DC | 🟡 | Implemented in the commit of P12.S01 on 2026-12-07: `POST /servers/{id}/agent/install`, `/agent/upgrade` and `DELETE /servers/{id}/agent?confirm=true` go through `ServerContext` to `install`, `upgrade` and `remove` (`core/crates/oxploy-infra/src/server/agent.rs`), which pull the image (`OXPLOY_AGENT_IMAGE`, else `ghcr.io/oxploy/agent:latest`, built by `core/crates/oxploy-agent/Dockerfile`), start `oxploy-agent` with the Docker socket read-only and a named buffer volume, replace an agent that is there, and remove it with its volume; the pull-model `POST /servers/{id}/setup-monitoring` is removed. Not yet verified: that is the final pass (D-21). | P12.S01 |
 | OBS-008 | Agent token management | D | 🟡 | Implemented in the commit of P12.S01 on 2026-12-07: each install, upgrade and `POST /servers/{id}/agent/token/rotate` makes a random `oag_` token and keeps only its SHA-256 in `agentTokenHash` on `server` (`m20261207_000009_add_server_agent.rs`), answering the token once; `POST /servers/{id}/agent/token/revoke` with `confirm: true` clears it without asking the server, and `server_for_token` answers every failure of the bearer gate alike with `401`. Not yet verified: that is the final pass (D-21). | P12.S01 |
-| OBS-009 | Per-container metrics history | DC | ❌ | Upstream `user.getContainerMetrics`, Coolify `SentinelMetricsClient` | P12.S02 |
-| OBS-010 | Fleet-wide metrics | C | ❌ | Coolify `FleetMetricsAggregator` and `Fleet/Metrics` | P12.S02 |
+| OBS-009 | Per-container metrics history | DC | 🟡 | Implemented in the commit of P12.S02 on 2026-12-07: every reading of a container the panel takes, pushed by an agent to `POST /agent/servers/{id}/metrics` or read by the five-minute sampler of the panel's own host, goes to `ContainerHistory` (`core/crates/oxploy-monitoring/src/history.rs`): one file per server under `{data_dir}/metrics-history`, of 256 fixed slots holding a ring of 1440 readings of 48 bytes each, so a file is 17,753,096 bytes at most whatever an agent sends, known by the short id so the history survives a restart of the container and of the panel, answered for a day by `GET /servers/{id}/containers/metrics` and `GET /servers/{id}/containers/{container}/metrics` (`core/crates/oxploy-api/src/routers/metrics.rs`), and cleared by `POST /settings/clean-monitoring`. A batch the history cannot take is answered 500, so the agent keeps it and sends it again; upstream is `user.getContainerMetrics` and Coolify `SentinelMetricsClient`. Not yet verified: that is the final pass (D-21). | P12.S02 |
+| OBS-010 | Fleet-wide metrics | C | 🟡 | Implemented in the commit of P12.S02 on 2026-12-07: `GET /monitoring/fleet` (`core/crates/oxploy-api/src/routers/metrics.rs`, on the shape of Coolify `FleetMetricsAggregator`) answers a row for every server with its latest CPU, memory, disk, load and container count where its agent pushed within three of its intervals and otherwise why it does not report, the host of the panel first and read when asked, and `totals` that add memory, disk and containers and average CPU over the servers that report; the admin Monitoring page shows the fleet and the readings of a container in plain tables (`admin/src/lib/pages/Monitoring.svelte`). Not yet verified: that is the final pass (D-21). | P12.S02 |
 | OBS-011 | Access logs and request tracking | D | ✅ | `core/crates/oxploy-api/src/routers/monitoring.rs:241`; `POST /settings/requests/toggle` | — |
 | OBS-012 | Log retention and cleanup | D | ✅ | `GET /settings/log-cleanup` | — |
 | OBS-013 | Prometheus endpoint for Oxploy | O | ❌ | `prometheus` was an unused workspace dependency until P00.S08 removed the declaration on 2026-11-23 (cargo 1.100 flagged it; add it back here with the route). No `/metrics` route for the panel | P12.S03 |
@@ -33,6 +33,7 @@
 | OBS-021 | Scheduled tasks on containers or hosts | DC | ✅ | `core/crates/oxploy-api/src/routers/schedule.rs:324` | — |
 | OBS-022 | Schedule run history | DC | ❌ | Coolify `ScheduledTaskExecution`; runs leave no history | P12.S03 |
 | OBS-023 | Per-app health monitor with history and auto-restart | TY | ❌ | `ref/ployer/crates/ployer-api/src/services/app_health_monitor.rs`, `ref/temps/crates/temps-runtime-health` | P12.S07 |
+| OBS-024 | CPU of the panel host measured, not averaged since boot | O | ❌ | `collect_host` (`core/crates/oxploy-monitoring/src/metrics.rs`) builds a `sysinfo::System` and refreshes its CPU once, and sysinfo 0.33.1 divides the work time by the whole time where it has no earlier sample to subtract (`set` in its `unix/linux/cpu.rs`), so `GET /monitoring/host` (OBS-001), the threshold check (OBS-005) and the local row of `GET /monitoring/fleet` (OBS-010) answer the average since boot as the CPU in use; the agent's `Sampler` keeps its `System` between two readings and measures it. Found while P12.S02 was implemented, which does not fix it | P12.S08 |
 
 ## Steps
 
@@ -54,6 +55,7 @@
 - **Acceptance:** A container's history survives restarts. Storage stays under its cap in a soak test.
 - **Verify:** `just e2e container_metrics_history`
 - **Size:** M
+- **Implemented:** 2026-12-07. Verification is deferred to the final pass (D-21). Check first that the `container_metrics_history` scenario, not written yet, posts readings of one container to `POST /agent/servers/{id}/metrics` with a `data_dir` the panel can write, restarts the panel and the container, and reads them back from `GET /servers/{id}/containers/{container}/metrics`, then that a soak of many readings leaves the file under `{data_dir}/metrics-history` at or under `ContainerHistory::cap_bytes()`.
 
 ### P12.S03 — Panel metrics, overview and schedule history
 - **Features:** OBS-013, OBS-020, OBS-022
@@ -97,3 +99,11 @@
 - **Acceptance:** A failing app restarts once per policy, then stops and alerts at the limit. Results are listed through the API.
 - **Verify:** `just e2e app_health_monitor`
 - **Size:** M
+
+### P12.S08 — CPU of the panel host from two samples
+- **Features:** OBS-024
+- **Depends on:** P12.S02
+- **Do:** `collect_host` builds a fresh `sysinfo::System` and refreshes its CPU once, which measures the average since boot. Keep one `System` in the panel and read it from two samples `MINIMUM_CPU_UPDATE_INTERVAL` apart, as the agent's sampler does, so that `GET /monitoring/host`, the threshold check and the local row of the fleet answer the CPU in use.
+- **Acceptance:** `GET /monitoring/host` answers a CPU usage that rises and falls with a load started and stopped between two calls.
+- **Verify:** `cargo test -p oxploy-monitoring collect_host`
+- **Size:** S

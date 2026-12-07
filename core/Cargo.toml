@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/oxploy-cli",
     "crates/oxploy-api",
+    "crates/oxploy-agent",
     "crates/oxploy-auth",
     "crates/oxploy-caddy",
     "crates/oxploy-cloud",

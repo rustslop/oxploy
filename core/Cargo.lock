@@ -4274,6 +4274,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
+name = "oxploy-agent"
+version = "0.1.0"
+dependencies = [
+ "bollard",
+ "futures-util",
+ "oxploy-domain",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "oxploy-api"
 version = "0.1.0"
 dependencies = [
@@ -4517,6 +4534,7 @@ dependencies = [
  "bollard",
  "chrono",
  "futures",
+ "oxploy-domain",
  "oxploy-notifications",
  "sea-orm",
  "serde",

@@ -14,7 +14,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ServerTypeEnum;
-use oxploy_infra::process::{LocalExecutor, ProcessExecutor};
+use oxploy_infra::process::LocalExecutor;
 use oxploy_infra::server::ServerExecutor;
 use oxploy_infra::server::provision::CheckStatus;
 use sea_orm::Set;
@@ -1006,11 +1006,13 @@ pub async fn validate(
     Ok(Json(answer))
 }
 
-/// Read monitoring metrics for a server's containers.
+/// Read monitoring metrics for a server (OBS-006).
 ///
-/// Servers-monitoring task 4: remote servers with an enabled metrics config
-/// are read from their monitoring-agent HTTP API; the local server (and any
-/// unreachable agent) falls back to the rolling JSONL sample store.
+/// A remote server answers what its agent pushed, as the panel keeps it
+/// ([`crate::routers::agent::metrics_of`]); where no agent pushed since the
+/// panel started, the answer says that and how to install one, instead of
+/// reading another server's store. The local server answers from the rolling
+/// JSONL store of the panel host, which its own sampler writes.
 #[instrument(skip_all)]
 pub async fn get_server_metrics(
     auth: AuthUser,
@@ -1022,31 +1024,14 @@ pub async fn get_server_metrics(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    // Remote agent path.
     if server.server_id != "local" {
-        let enabled = server
-            .metrics_config
-            .get("enabled")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        let port =
-            server.metrics_config.get("port").and_then(serde_json::Value::as_u64).unwrap_or(3000);
-        if enabled
-            && let Ok(resp) = reqwest::Client::new()
-                .get(format!("http://{}:{port}/metrics", server.ip_address))
-                .timeout(std::time::Duration::from_secs(3))
-                .send()
-                .await
-            && let Ok(payload) = resp.json::<serde_json::Value>().await
-        {
-            return Ok(Json(serde_json::json!({
-                "source": "agent",
-                "metrics": payload,
-            })));
-        }
+        let answer = crate::routers::agent::metrics_of(&state, &server);
+        let answer = serde_json::to_value(answer)
+            .map_err(|e| ApiError::Internal(format!("metrics could not be written: {e}")))?;
+        return Ok(Json(answer));
     }
 
-    // Local / fallback path: rolling JSONL store.
+    // Local: rolling JSONL store.
     let store = oxploy_monitoring::storage::SampleStore::new(
         std::path::PathBuf::from(&state.config.data_dir).join("monitoring"),
     );
@@ -1186,91 +1171,6 @@ pub async fn setup_with_logs(
         "status": "running"
     })))
 }
-
-/// Request body for setting up monitoring on a server.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetupMonitoringRequest {
-    pub refresh_rate: Option<u32>,
-    pub port: Option<u32>,
-}
-
-/// Configure monitoring on a remote server.
-///
-/// Servers-monitoring task 4: persists the metrics config (refresh rate,
-/// agent port) and, for remote servers with an SSH key, deploys the
-/// monitoring-agent container over SSH (docker.sock mounted read-only,
-/// restart policy always). Master plan §2 ruling 5 keeps oxploy's own
-/// metrics in rolling JSON; the agent is the remote-host data source the
-/// `GET /servers/{id}/metrics` endpoint reads via its HTTP API.
-#[instrument(skip_all)]
-pub async fn setup_monitoring(
-    auth: AuthUser,
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<SetupMonitoringRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Create, ResourceType::Server)?;
-    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
-
-    // Update the server's metrics_config with the provided refresh_rate
-    let mut metrics = server.metrics_config.as_object().cloned().unwrap_or_default();
-    metrics.insert("enabled".to_string(), serde_json::json!(true));
-    let refresh_rate = body.refresh_rate.unwrap_or(30);
-    metrics.insert("refreshRate".to_string(), serde_json::json!(refresh_rate));
-    let agent_port = body.port.unwrap_or(3000);
-    metrics.insert("port".to_string(), serde_json::json!(agent_port));
-
-    let server_for_ssh = server.clone();
-    let mut active: oxploy_infra::db::entities::server::ActiveModel = server.into();
-    active.metrics_config = sea_orm::Set(serde_json::Value::Object(metrics));
-    use sea_orm::ActiveModelTrait;
-    active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-
-    // Ensure monitoring directory exists
-    let monitoring_dir = std::path::PathBuf::from(&state.config.data_dir).join("monitoring");
-    let _ = std::fs::create_dir_all(&monitoring_dir);
-
-    // Remote servers: deploy the monitoring agent container via SSH.
-    // The script interpolates the server id only after a strict slug check
-    // plus numeric values — no other user-controlled strings reach the shell.
-    let agent_deployed = if server_for_ssh.server_id != "local"
-        && server_for_ssh.ssh_key_id.is_some()
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        && !id.is_empty()
-    {
-        let client = connect_server_ssh(&state, &server_for_ssh).await?;
-        let executor = oxploy_infra::process::RemoteExecutor::new(&client);
-        let script = format!(
-            "docker rm -f oxploy-monitoring-agent 2>/dev/null; \
-             docker run -d --name oxploy-monitoring-agent --restart always \
-             -v /var/run/docker.sock:/var/run/docker.sock:ro \
-             -p {agent_port}:3000 \
-             -e REFRESH_RATE={refresh_rate} \
-             -e SERVER_ID={id} \
-             {AGENT_IMAGE}"
-        );
-        executor.exec(&script).await.is_ok_and(|o| o.success())
-    } else {
-        false
-    };
-
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "message": "Monitoring configured",
-        "serverId": id,
-        "agentDeployed": agent_deployed,
-        "agentImage": AGENT_IMAGE,
-    })))
-}
-
-/// Monitoring agent image reference (env-overridable).
-const AGENT_IMAGE: &str = match option_env!("OXPLOY_MONITORING_AGENT_IMAGE") {
-    Some(image) => image,
-    None => "ghcr.io/oxploy/monitoring-agent:latest",
-};
 
 /// Run a security audit on a server.
 ///
@@ -1703,6 +1603,12 @@ mod tests {
             cloud_provision_error: None,
             cloud_status: None,
             cloud_status_checked_at: None,
+            agent_token_hash: None,
+            agent_token_issued_at: None,
+            agent_panel_url: None,
+            agent_interval_secs: 10,
+            agent_last_push_at: None,
+            agent_version: None,
         }
     }
 
@@ -1740,14 +1646,6 @@ mod tests {
         let req: UpdateServerRequest = serde_json::from_str(json).unwrap();
         assert_eq!(req.name.as_deref(), Some("Updated Name"));
         assert!(req.ip_address.is_none());
-    }
-
-    #[test]
-    fn setup_monitoring_request_deserialization() {
-        let json = r#"{"refresh_rate": 30, "port": 9100}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.refresh_rate, Some(30));
-        assert_eq!(req.port, Some(9100));
     }
 
     #[test]
@@ -2013,63 +1911,6 @@ mod tests {
     fn update_server_request_invalid_json_fails() {
         let result = serde_json::from_str::<UpdateServerRequest>("not json");
         assert!(result.is_err());
-    }
-
-    // ── SetupMonitoringRequest deserialize tests ───────────────────────────
-
-    #[test]
-    fn setup_monitoring_request_all_fields() {
-        let json = r#"{"refresh_rate": 60, "port": 9090}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.refresh_rate, Some(60));
-        assert_eq!(req.port, Some(9090));
-    }
-
-    #[test]
-    fn setup_monitoring_request_empty_object() {
-        let req: SetupMonitoringRequest = serde_json::from_str("{}").unwrap();
-        assert!(req.refresh_rate.is_none());
-        assert!(req.port.is_none());
-    }
-
-    #[test]
-    fn setup_monitoring_request_null_fields() {
-        let json = r#"{"refresh_rate": null, "port": null}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert!(req.refresh_rate.is_none());
-        assert!(req.port.is_none());
-    }
-
-    #[test]
-    fn setup_monitoring_request_zero_values() {
-        let json = r#"{"refresh_rate": 0, "port": 0}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.refresh_rate, Some(0));
-        assert_eq!(req.port, Some(0));
-    }
-
-    #[test]
-    fn setup_monitoring_request_only_refresh_rate() {
-        let json = r#"{"refresh_rate": 120}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.refresh_rate, Some(120));
-        assert!(req.port.is_none());
-    }
-
-    #[test]
-    fn setup_monitoring_request_only_port() {
-        let json = r#"{"port": 3000}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert!(req.refresh_rate.is_none());
-        assert_eq!(req.port, Some(3000));
-    }
-
-    #[test]
-    fn setup_monitoring_request_large_values() {
-        let json = r#"{"refresh_rate": 4294967295, "port": 4294967295}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.refresh_rate, Some(u32::MAX));
-        assert_eq!(req.port, Some(u32::MAX));
     }
 
     // ── ServerResponse serialize tests ─────────────────────────────────────

@@ -4,6 +4,7 @@
 
 pub mod admin;
 pub mod adopt;
+pub mod agent;
 pub mod ai;
 pub mod api_key;
 pub mod application;
@@ -367,7 +368,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/ssh-key", get(server::with_ssh_key))
         .route("/servers/{id}/setup", post(server::setup))
         .route("/servers/{id}/setup-with-logs", post(server::setup_with_logs))
-        .route("/servers/{id}/setup-monitoring", post(server::setup_monitoring))
+        // The metrics agent of a server (OBS-006, OBS-007, OBS-008): its
+        // status, install, upgrade, token rotation and revocation, and removal.
+        .route("/servers/{id}/agent", get(agent::status).delete(agent::uninstall))
+        .route("/servers/{id}/agent/install", post(agent::install))
+        .route("/servers/{id}/agent/upgrade", post(agent::upgrade))
+        .route("/servers/{id}/agent/token/rotate", post(agent::rotate_token))
+        .route("/servers/{id}/agent/token/revoke", post(agent::revoke_token))
         .route("/servers/{id}/security", get(server::security))
         .route("/servers/public-ip", get(server::public_ip))
         .route("/servers/{id}/build", post(server::build_servers))
@@ -1483,6 +1490,36 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // read (or one file read), so the lenient /health governor profile
         // is enough (J-37 convention).
         .merge(build_whitelabel_public_routes(rate_limit))
+        // Where the metrics agents of the servers push what they read: the
+        // token of a server is the credential, no session.
+        .merge(build_agent_ingest_routes(state, rate_limit))
+}
+
+/// Where the metrics agents push what they read (`agent::ingest`).
+///
+/// The token of the server is the credential, checked before the batch is
+/// read. Rate limited per IP, as every endpoint that checks a credential
+/// is. The limit leaves room for the backlog batches that several agents
+/// behind one address send when the panel comes back: an agent posts once
+/// per interval, and at most a handful of batches after an outage.
+fn build_agent_ingest_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
+    let routes = Router::new()
+        .route("/agent/servers/{id}/metrics", post(agent::ingest))
+        .layer(DefaultBodyLimit::max(agent::MAX_BATCH_BYTES));
+
+    if !rate_limit {
+        return routes.with_state(state.clone());
+    }
+    #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
+    let governor_conf = std::sync::Arc::new(
+        tower_governor::governor::GovernorConfigBuilder::default()
+            .per_second(4)
+            .burst_size(60)
+            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .finish()
+            .expect("agent-ingest rate-limit config"),
+    );
+    routes.layer(tower_governor::GovernorLayer::new(governor_conf)).with_state(state.clone())
 }
 
 /// Public whitelabel routes (IAM-028): branding read + logo/favicon files

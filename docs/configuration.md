@@ -46,6 +46,12 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | wait-for-db | --interval-secs | - | 2 | - | Poll interval in seconds |
 | wait-for-db | --help | - | - | - | Print help |
 | openapi | --help | - | - | - | Print help |
+| panel-port | --container | - | - | required | The container to change |
+| panel-port | --port | - | - | - | The host port to publish the container port on |
+| panel-port | --close | - | false | - | Stop publishing the container port |
+| panel-port | --container-port | - | 3000 | - | The port the container listens on |
+| panel-port | --delay-secs | - | 2 | - | Seconds to wait before starting, so that the server that started this can answer first |
+| panel-port | --help | - | - | - | Print help |
 | doctor | --data-dir | - | /etc/oxploy | - | Data directory for Oxploy state |
 | doctor | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | doctor | --help | - | - | - | Print help |
@@ -64,7 +70,7 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | OXPLOY_WEBHOOK_ALLOW_UNSIGNED | unset (fail closed) | Emergency opt-in to unsigned git webhooks (git_provider router) |
 | OXPLOY_THRESHOLD_RECEIVER_TOKEN | unset | Shared secret for the monitoring threshold receiver (notification router) |
 | OXPLOY_CLOUD_IPS | unset (empty list) | Cloud egress IP allowlist override (settings router) |
-| OXPLOY_MONITORING_AGENT_IMAGE | ghcr.io/oxploy/monitoring-agent:latest | Build-time override (compile-time option_env!) of the monitoring agent image (server router) |
+| OXPLOY_AGENT_IMAGE | ghcr.io/oxploy/agent:latest | Image the metrics agent of a server runs from, as a stand-in on a test bed is (server/agent.rs) |
 | OXPLOY_OAUTH_{PROVIDER}_CLIENT_ID | unset | OAuth client id per provider, e.g. OXPLOY_OAUTH_GITHUB_CLIENT_ID (auth router) |
 | OXPLOY_OAUTH_{PROVIDER}_CLIENT_SECRET | unset | OAuth client secret per provider (auth router) |
 | STRIPE_WEBHOOK_SECRET | unset | Stripe webhook signature secret (billing router; billing is scheduled for removal at 1.0, decision O-2) |
@@ -114,6 +120,19 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | OXPLOY_E2E_KEEP_WORK_DIR | unset (the work directory goes when the run ends) | Set to any value to keep the E2E work directory |
 | OXPLOY_E2E_ADMIN_DIR | unset (the product looks for the SPA where it does for anyone) | The built admin SPA the E2E server under test serves |
 | OXPLOY_E2E_BIND | unset (a free loopback port) | Where the E2E server under test listens, such as 0.0.0.0:3000; an address other machines reach exposes its admin console to them, in front of a privileged Docker host |
+
+### Metrics agent (read by `oxploy-agent` in its container; `POST /servers/{id}/agent/install` sets the first three)
+
+| Variable | Default | Description |
+|---|---|---|
+| OXPLOY_AGENT_PANEL_URL | required | Where the server reaches the panel; the agent posts to `{panel_url}/api/v1/agent/servers/{id}/metrics` (agent/config.rs) |
+| OXPLOY_AGENT_SERVER_ID | required | The server as its row is known to the panel (agent/config.rs) |
+| OXPLOY_AGENT_TOKEN | required | The token of the server the agent pushes with; shown once when issued (agent/config.rs) |
+| OXPLOY_AGENT_INTERVAL_SECS | 10 | Seconds between two readings of the host and its containers, from 2 to 3600 (agent/config.rs) |
+| OXPLOY_AGENT_BUFFER_DIR | /var/lib/oxploy-agent | Where the agent keeps what it read until the panel has taken it (agent/config.rs) |
+| OXPLOY_AGENT_BUFFER_TICKS | 2160 | The most readings the buffer keeps: six hours at the default interval; the oldest go past it (agent/config.rs) |
+| OXPLOY_AGENT_BUFFER_MAX_MB | 64 | The most the buffer takes on disk; the oldest readings go past it (agent/config.rs) |
+| OXPLOY_AGENT_CA_FILE | unset (the roots the agent ships with) | PEM file with a certificate to trust the panel with, where it is not signed by a known root (agent/push.rs) |
 
 ## Instance settings (database, not environment)
 

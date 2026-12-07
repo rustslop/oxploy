@@ -15,9 +15,9 @@
 | OBS-003 | Container stats stream | DC | ✅ | `/ws/listen-docker-stats-monitoring/{id}` | — |
 | OBS-004 | Container and deployment log streams | DC | ✅ | `core/crates/oxploy-api/src/ws.rs:469`, `core/crates/oxploy-api/src/ws.rs:690` | — |
 | OBS-005 | Threshold alerts: CPU, memory | DC | ✅ | `core/crates/oxploy-jobs/src/monitoring.rs:98` | — |
-| OBS-006 | Metrics for remote servers | DC | ❌ | `core/crates/oxploy-api/src/routers/server.rs:330` calls an agent URL that nothing installs | P12.S01 |
-| OBS-007 | Metrics agent install on a server | DC | ❌ | Dokploy `setupMonitoring`, Coolify `StartSentinel`; route exists at `core/crates/oxploy-api/src/routers/server.rs:499`, no agent exists | P12.S01 |
-| OBS-008 | Agent token management | D | ❌ | Upstream `user.getMetricsToken` | P12.S01 |
+| OBS-006 | Metrics for remote servers | DC | 🟡 | Implemented in the commit of P12.S01 on 2026-12-07: `oxploy-agent` (`core/crates/oxploy-agent`) reads the host and its containers every `interval_secs`, keeps each reading in `spool.jsonl` on its volume until the panel has taken it, and posts batches to `POST /agent/servers/{id}/metrics` (`ingest` in `core/crates/oxploy-api/src/routers/agent.rs`), which the panel keeps in memory (`oxploy_monitoring::agent::AgentMetrics`) and `GET /servers/{id}/metrics` answers with `source: "agent"`, or `source: "none"` and how to install one; the poll of `http://{ip}:{port}/metrics` is gone. Not yet verified: that is the final pass (D-21). | P12.S01 |
+| OBS-007 | Metrics agent install on a server | DC | 🟡 | Implemented in the commit of P12.S01 on 2026-12-07: `POST /servers/{id}/agent/install`, `/agent/upgrade` and `DELETE /servers/{id}/agent?confirm=true` go through `ServerContext` to `install`, `upgrade` and `remove` (`core/crates/oxploy-infra/src/server/agent.rs`), which pull the image (`OXPLOY_AGENT_IMAGE`, else `ghcr.io/oxploy/agent:latest`, built by `core/crates/oxploy-agent/Dockerfile`), start `oxploy-agent` with the Docker socket read-only and a named buffer volume, replace an agent that is there, and remove it with its volume; the pull-model `POST /servers/{id}/setup-monitoring` is removed. Not yet verified: that is the final pass (D-21). | P12.S01 |
+| OBS-008 | Agent token management | D | 🟡 | Implemented in the commit of P12.S01 on 2026-12-07: each install, upgrade and `POST /servers/{id}/agent/token/rotate` makes a random `oag_` token and keeps only its SHA-256 in `agentTokenHash` on `server` (`m20261207_000009_add_server_agent.rs`), answering the token once; `POST /servers/{id}/agent/token/revoke` with `confirm: true` clears it without asking the server, and `server_for_token` answers every failure of the bearer gate alike with `401`. Not yet verified: that is the final pass (D-21). | P12.S01 |
 | OBS-009 | Per-container metrics history | DC | ❌ | Upstream `user.getContainerMetrics`, Coolify `SentinelMetricsClient` | P12.S02 |
 | OBS-010 | Fleet-wide metrics | C | ❌ | Coolify `FleetMetricsAggregator` and `Fleet/Metrics` | P12.S02 |
 | OBS-011 | Access logs and request tracking | D | ✅ | `core/crates/oxploy-api/src/routers/monitoring.rs:241`; `POST /settings/requests/toggle` | — |
@@ -44,6 +44,7 @@
 - **Acceptance:** With the agent on node B, its CPU and memory appear within 60 seconds. Stopping the panel for 5 minutes loses no samples, within the buffer limit. A revoked token gets 401.
 - **Verify:** `just e2e two_node_agent_metrics`
 - **Size:** L
+- **Implemented:** 2026-12-07. Verification is deferred to the final pass (D-21). Check first that the `two_node_agent_metrics` scenario, not written yet, builds the agent image from `core/crates/oxploy-agent/Dockerfile` and names it in `OXPLOY_AGENT_IMAGE`, then that the CPU and memory of node B reach `GET /servers/{id}/metrics` within 60 seconds, that five minutes without the panel lose no sample, and that a revoked token gets 401.
 
 ### P12.S02 — Container and fleet metrics
 - **Features:** OBS-009, OBS-010

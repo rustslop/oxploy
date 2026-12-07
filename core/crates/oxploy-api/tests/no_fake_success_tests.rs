@@ -425,6 +425,14 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
         cloud_provision_error: Set(None),
         cloud_status: Set(None),
         cloud_status_checked_at: Set(None),
+        agent_token_hash: Set(None),
+        agent_token_issued_at: Set(None),
+        agent_panel_url: Set(None),
+        agent_interval_secs: Set(
+            i32::try_from(oxploy_domain::agent::DEFAULT_INTERVAL_SECS).unwrap_or(10)
+        ),
+        agent_last_push_at: Set(None),
+        agent_version: Set(None),
     };
     srv.insert(&state.db).await.unwrap();
 }

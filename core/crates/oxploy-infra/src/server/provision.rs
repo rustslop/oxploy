@@ -4,11 +4,13 @@
 //! `dokploy/packages/server/src/setup/server-validate.ts` and the
 //! `serverAudit` security checks.
 //!
-//! Installs Docker (+ rclone, build tools, /etc/oxploy dirs, Traefik
-//! instance directory layout), initializes Swarm, creates networks, and
-//! joins the remote server to the Oxploy cluster. A 16-distro OS matrix
-//! selects the package manager, with a snap-docker guard (Ubuntu ships a
-//! broken snap Docker that must be removed before get.docker.com runs).
+//! Installs the prerequisites, Docker (+ rclone, /etc/oxploy dirs, Traefik
+//! instance directory layout), initializes Swarm and creates networks. Every
+//! script looks first, so provisioning a server again changes nothing. A
+//! 16-distro OS matrix selects the package manager; Docker is looked for
+//! through snap first, wherever `snap` is there (Ubuntu ships a snap Docker
+//! that cannot run Swarm), and its daemon is started by the init system that
+//! is running, or by hand where none is, as in a container.
 
 use std::fmt::Write as _;
 
@@ -62,7 +64,7 @@ pub struct DistroProfile {
     /// Package manager used for tool installs (`apt`, `dnf`, `yum`,
     /// `zypper`, `pacman`, `apk`, or `"unknown"`).
     pub package_manager: String,
-    /// True when the distro family is Debian/Ubuntu (snap-docker risk).
+    /// True when the distro family is Debian/Ubuntu.
     pub is_debian_family: bool,
 }
 
@@ -88,7 +90,9 @@ pub fn detect_distro(os_release_id: &str) -> DistroProfile {
     }
 }
 
-/// Build the package-install prefix for a package manager.
+/// Build the commands that install packages for a package manager, with no
+/// package after them: [`prerequisites_script`] runs them as root with the
+/// names of the missing packages appended.
 ///
 /// Pure function — unit tested.
 #[must_use]
@@ -98,17 +102,326 @@ pub fn install_command(package_manager: &str) -> String {
         "dnf" => "dnf install -y".to_string(),
         "yum" => "yum install -y".to_string(),
         "zypper" => "zypper --non-interactive install".to_string(),
-        "pacman" => "pacman -Sy --noconfirm".to_string(),
-        "apk" => "apk add".to_string(),
+        "pacman" => "pacman -Sy --noconfirm --needed".to_string(),
+        // git-lfs is in the community repository of Alpine, which an image
+        // may leave commented out, and apk adds nothing without an index.
+        "apk" => concat!(
+            "sed -i '/^#.*\\/community/s/^#//' /etc/apk/repositories 2>/dev/null || true; ",
+            "apk update && apk add"
+        )
+        .to_string(),
         _ => String::new(),
     }
 }
 
+/// The head of every script that changes the server. `SUDO_CMD` is nothing
+/// for root and `sudo` for a user with passwordless sudo, as the script of
+/// upstream decides it; a user with neither stops the script, since nothing
+/// it runs would be allowed.
+const ROOT_HEAD: &str = r#"
+if [ "$(id -u)" -eq 0 ]; then
+    SUDO_CMD=""
+elif sudo -n true 2>/dev/null; then
+    SUDO_CMD="sudo"
+else
+    echo "This user is neither root nor allowed passwordless sudo, so nothing can be installed as it" >&2
+    exit 1
+fi
+"#;
+
+/// Tools a server needs before anything else is installed: the commands the
+/// scripts below and the installers they run call, each as the command and
+/// as the package that holds it. Only those that are missing are installed.
+const PREREQUISITES: [(&str, &str); 7] = [
+    ("curl", "curl"),
+    ("wget", "wget"),
+    ("git", "git"),
+    ("git-lfs", "git-lfs"),
+    ("jq", "jq"),
+    ("openssl", "openssl"),
+    ("unzip", "unzip"),
+];
+
+/// The script that installs the [`PREREQUISITES`] that are missing through
+/// the package manager, as root, and changes nothing where all are there.
+fn prerequisites_script(package_manager: &str) -> String {
+    let tools = PREREQUISITES
+        .iter()
+        .map(|(command, package)| format!("{command}:{package}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let install = install_command(package_manager);
+    format!(
+        r#"{ROOT_HEAD}
+need=""
+for tool in {tools}; do
+    command -v "${{tool%%:*}}" >/dev/null 2>&1 || need="$need ${{tool#*:}}"
+done
+if [ -z "$need" ]; then
+    echo "Prerequisites already installed"
+else
+    echo "Installing prerequisites:$need"
+    $SUDO_CMD sh -c "export DEBIAN_FRONTEND=noninteractive; {install} $need" || exit 1
+fi
+"#
+    )
+}
+
+/// The commands that install Docker where it is missing on a distro: from
+/// the packages of the distro on Alpine and on Arch, which the installer of
+/// Docker does not know; elsewhere through that installer and, where it
+/// fails, from the repository of Docker for the distro.
+fn docker_install_script(distro: &DistroProfile) -> String {
+    let official = r#"$SUDO_CMD sh -c "curl -fsSL https://get.docker.com | sh""#;
+    match distro.package_manager.as_str() {
+        "apk" => r#"$SUDO_CMD apk add docker docker-cli-buildx docker-cli-compose"#.to_owned(),
+        "pacman" => {
+            r#"$SUDO_CMD pacman -Sy --noconfirm --needed docker docker-compose docker-buildx"#
+                .to_owned()
+        }
+        "yum" => format!(
+            r#"{official} || {{
+    if command -v dnf >/dev/null 2>&1; then
+        $SUDO_CMD dnf install -y dnf-plugins-core && $SUDO_CMD dnf config-manager --add-repo=https://download.docker.com/linux/centos/docker-ce.repo && $SUDO_CMD dnf install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    fi
+}}"#
+        ),
+        "dnf" => format!(
+            r#"{official} || {{
+    if command -v dnf5 >/dev/null 2>&1; then
+        $SUDO_CMD dnf install -y dnf5-plugins && $SUDO_CMD dnf config-manager addrepo --from-repofile=https://download.docker.com/linux/fedora/docker-ce.repo --overwrite
+    else
+        $SUDO_CMD dnf install -y dnf-plugins-core && $SUDO_CMD dnf config-manager --add-repo=https://download.docker.com/linux/fedora/docker-ce.repo
+    fi
+    $SUDO_CMD dnf install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+}}"#
+        ),
+        _ => official.to_owned(),
+    }
+}
+
+/// The script that installs Docker where it is missing and makes sure its
+/// daemon answers.
+///
+/// Docker installed through snap is looked for first, whatever the distro,
+/// since the installer of Docker would else see a `docker` command and do
+/// nothing: it is removed, and where it stays the script stops, as that
+/// Docker cannot run Swarm. The daemon is started by the init system that is
+/// running, or by hand where none is, as in a container, and the script waits
+/// until it answers. Run again on a server whose Docker answers, it changes
+/// nothing.
+fn docker_script(distro: &DistroProfile) -> String {
+    format!(
+        r#"{ROOT_HEAD}
+snap_docker() {{
+    command -v snap >/dev/null 2>&1 && snap list docker >/dev/null 2>&1
+}}
+if snap_docker; then
+    echo "Docker is installed through snap; removing it"
+    $SUDO_CMD snap remove docker || true
+    if snap_docker; then
+        echo "Docker is still installed through snap, which cannot run Swarm: remove it with 'snap remove docker' and provision again" >&2
+        exit 1
+    fi
+fi
+if command -v docker >/dev/null 2>&1; then
+    echo "Docker already installed: $(docker --version 2>/dev/null)"
+else
+    echo "Installing Docker..."
+    {install}
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "Docker could not be installed: install it as https://docs.docker.com/engine/install/ says and provision again" >&2
+        exit 1
+    fi
+fi
+if $SUDO_CMD docker info >/dev/null 2>&1; then
+    echo "Docker daemon is answering"
+else
+    echo "Starting Docker..."
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        $SUDO_CMD systemctl enable docker >/dev/null 2>&1 || true
+        $SUDO_CMD systemctl start docker
+    elif command -v rc-service >/dev/null 2>&1 && [ -d /run/openrc/softlevel ]; then
+        $SUDO_CMD rc-update add docker default >/dev/null 2>&1 || true
+        $SUDO_CMD rc-service docker start
+    else
+        echo "No init system is running: starting dockerd by hand"
+        $SUDO_CMD sh -c 'nohup dockerd >/var/log/docker.log 2>&1 </dev/null &'
+    fi
+    waited=0
+    while [ "$waited" -lt 60 ]; do
+        $SUDO_CMD docker info >/dev/null 2>&1 && break
+        waited=$((waited + 1))
+        sleep 1
+    done
+    if ! $SUDO_CMD docker info >/dev/null 2>&1; then
+        echo "The Docker daemon did not come up" >&2
+        $SUDO_CMD docker info 2>&1 | tail -n 5 >&2
+        exit 1
+    fi
+fi
+user=$(id -un)
+if grep -q '^docker:' /etc/group 2>/dev/null && ! id -nG "$user" | tr ' ' '\n' | grep -qx docker; then
+    if command -v usermod >/dev/null 2>&1; then
+        $SUDO_CMD usermod -aG docker "$user" || true
+    elif command -v addgroup >/dev/null 2>&1; then
+        $SUDO_CMD addgroup "$user" docker || true
+    fi
+fi
+echo "Setup script completed"
+"#,
+        install = docker_install_script(distro),
+    )
+}
+
+/// Script that puts the server in a Swarm of its own where it is in none.
+///
+/// A node that is in a Swarm already, as a manager or as a worker that
+/// joined the Swarm of another server, is left as it is. One that cannot
+/// initialize a Swarm fails the script, where the script only said so before
+/// and answered success.
+const SWARM_INIT_SCRIPT: &str = r#"
+if [ "$($SUDO_CMD docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null)" = "active" ]; then
+    echo "Node already in a Swarm"
+else
+    if $SUDO_CMD docker swarm init; then
+        echo "Swarm initialized"
+    else
+        echo "Swarm could not be initialized" >&2
+        exit 1
+    fi
+fi
+"#;
+
+/// Script that creates the oxploy network where there is none.
+///
+/// An overlay one on a Swarm manager, the kind the applications of the server
+/// are deployed on, and a bridge one on a server outside any Swarm. A worker
+/// is given none: a network is made on a manager, and a bridge of that name
+/// would not be the one the applications join.
+const NETWORK_SCRIPT: &str = r#"
+state=$($SUDO_CMD docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null)
+manager=$($SUDO_CMD docker info --format '{{.Swarm.ControlAvailable}}' 2>/dev/null)
+if $SUDO_CMD docker network inspect oxploy-network >/dev/null 2>&1; then
+    echo "Network oxploy-network already exists"
+elif [ "$state" = "active" ] && [ "$manager" = "false" ]; then
+    echo "Swarm worker: oxploy-network is made by the manager of the Swarm"
+elif [ "$state" = "active" ]; then
+    $SUDO_CMD docker network create --driver overlay --attachable oxploy-network >/dev/null || { echo "Network oxploy-network could not be created" >&2; exit 1; }
+    echo "Network oxploy-network created"
+else
+    $SUDO_CMD docker network create oxploy-network >/dev/null || { echo "Network oxploy-network could not be created" >&2; exit 1; }
+    echo "Network oxploy-network created"
+fi
+"#;
+
+/// Script that installs rclone (S3 backup destinations) via the vendor
+/// installer.
+const RCLONE_SCRIPT: &str = r#"
+if command -v rclone >/dev/null 2>&1; then
+    echo "rclone already installed: $(rclone version | head -1)"
+else
+    $SUDO_CMD sh -c "curl -fsSL https://rclone.org/install.sh | sh"
+fi
+"#;
+
+/// The script that makes the [`OXPLOY_DIRS`], and leaves them to the user
+/// Oxploy logs in as where that is not root, since it writes its files there
+/// as that user.
+fn directories_script() -> String {
+    format!(
+        r#"{ROOT_HEAD}
+$SUDO_CMD mkdir -p {} || exit 1
+if [ -n "$SUDO_CMD" ]; then
+    $SUDO_CMD chown -R "$(id -un):$(id -gn)" /etc/oxploy
+fi
+"#,
+        OXPLOY_DIRS.join(" ")
+    )
+}
+
+/// The `nixpacks`, `railpack` and `pack` releases a build server is given,
+/// each as its version, its artifact per architecture, and the sha256 of
+/// that artifact: the same pins as `core/Dockerfile`, which ships the same
+/// three binaries in the image. The three are bumped together.
+const BUILDER_RELEASES: [(&str, &str, &str, &str, &str, &str, &str); 3] = [
+    (
+        "nixpacks",
+        "railwayapp",
+        "1.41.0",
+        "nixpacks-v1.41.0-x86_64-unknown-linux-musl.tar.gz",
+        "nixpacks-v1.41.0-aarch64-unknown-linux-musl.tar.gz",
+        "0f55de7874507b9cf7502113120bd96f2ab6979f78d10eaf2eb2ade9207b3af6",
+        "912bd02dd2bb6f9c3a9ed965fe8a68b4aa318dc7a2546e2eca6f2806a894ba39",
+    ),
+    // Railpack names its arm64 Linux artifact `arm64-unknown-linux-musl`.
+    (
+        "railpack",
+        "railwayapp",
+        "0.45.0",
+        "railpack-v0.45.0-x86_64-unknown-linux-musl.tar.gz",
+        "railpack-v0.45.0-arm64-unknown-linux-musl.tar.gz",
+        "532518acd96b20b2589c91f64e55864a2db1920731b92baa78db3f23e5055fa2",
+        "83648f113ad80d698c2074adbd3bc1766e5482f1a0ce95bb9b0ea5a54d56aa4d",
+    ),
+    // `pack`, of Cloud Native Buildpacks, names them `linux` and
+    // `linux-arm64`, and its archive is a `.tgz`.
+    (
+        "pack",
+        "buildpacks",
+        "0.40.11",
+        "pack-v0.40.11-linux.tgz",
+        "pack-v0.40.11-linux-arm64.tgz",
+        "280a53ff6526f1aa26cc903b5c5aab515afef25e3d7abac977fe193331d3b301",
+        "3f8ccaacd512a203849944b3591f19f3ec5994188203386cb0f7abfb5fa93c56",
+    ),
+];
+
+/// The head of the script that installs the builders of
+/// [`BUILDER_RELEASES`] on a build server: the function that installs one,
+/// from its GitHub release, checked against its sha256 before its binary is
+/// put in `/usr/local/bin`, and left alone when it is there already. The
+/// script fails where `git-lfs` is missing, which the prerequisites install.
+const BUILDER_INSTALL_HEAD: &str = r#"
+fetch() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$1" -o "$2"
+    else
+        wget -qO "$2" "$1"
+    fi
+}
+
+# install_builder NAME OWNER VERSION AMD64_ASSET ARM64_ASSET AMD64_SHA256 ARM64_SHA256
+install_builder() {
+    name=$1
+    case "$(uname -m)" in
+        x86_64) asset=$5; sha=$7 ;;
+        aarch64 | arm64) asset=$6; sha=$8 ;;
+        *) echo "$name: unsupported architecture $(uname -m); skipped"; return 1 ;;
+    esac
+    if command -v "$name" >/dev/null 2>&1; then
+        echo "$name already installed: $("$name" --version 2>/dev/null | head -1)"
+        return 0
+    fi
+    archive="/tmp/oxploy-${name}.tar.gz"
+    url="https://github.com/$2/${name}/releases/download/v$4/${asset}"
+    fetch "$url" "$archive" || { echo "$name: download failed; skipped"; rm -f "$archive"; return 1; }
+    echo "$sha  $archive" | sha256sum -c - >/dev/null 2>&1 || { echo "$name: sha256 mismatch; skipped"; rm -f "$archive"; return 1; }
+    $SUDO_CMD tar -xzf "$archive" -C /usr/local/bin "$name" && $SUDO_CMD chmod +x "/usr/local/bin/$name" || { echo "$name: could not be written to /usr/local/bin; skipped"; rm -f "$archive"; return 1; }
+    rm -f "$archive"
+    echo "$name installed: $("/usr/local/bin/$name" --version 2>/dev/null | head -1)"
+}
+
+builders_ok=true
+command -v git-lfs >/dev/null 2>&1 || { echo "git-lfs is not installed: the prerequisites step failed"; builders_ok=false; }
+"#;
+
 /// Options for [`provision_server_full`].
 #[derive(Debug, Clone, Default)]
 pub struct ProvisionOptions {
-    /// Install the build-server variant (nixpacks/bun/pnpm builders) instead
-    /// of the full web-server stack (no Traefik dirs needed).
+    /// Provision the build-server variant: the nixpacks, railpack and pack
+    /// CLIs, and bun and pnpm, instead of checking the Traefik layout of the
+    /// web-server variant.
     pub build_server: bool,
 }
 
@@ -121,153 +434,24 @@ pub async fn remote_distro(client: &SshClient) -> Result<DistroProfile, InfraErr
     Ok(detect_distro(output.stdout.trim()))
 }
 
-/// Script that removes Ubuntu's snap Docker before the official install
-/// (upstream snap-docker guard — snap Docker breaks swarm + overlay nets).
-const SNAP_DOCKER_GUARD: &str = r#"
-#!/bin/sh
-if command -v snap >/dev/null 2>&1 && snap list 2>/dev/null | grep -q '^docker '; then
-    echo "Removing snap Docker (known-broken for Swarm)..."
-    snap remove docker || true
-    systemctl stop snap.docker.dockerd 2>/dev/null || true
-fi
-"#;
-
-/// Script that installs Docker and base prerequisites on a fresh server.
-const SETUP_SCRIPT: &str = r#"
-#!/bin/sh
-set -e
-
-# Check if Docker is already installed
-if command -v docker >/dev/null 2>&1; then
-    echo "Docker already installed: $(docker --version)"
-else
-    echo "Installing Docker..."
-    curl -fsSL https://get.docker.com | sh
-    usermod -aG docker $(whoami 2>/dev/null || echo root)
-    echo "Docker installed successfully"
-fi
-
-# Ensure Docker service is running
-systemctl enable docker
-systemctl start docker
-
-echo "Setup script completed"
-"#;
-
-/// Script that initializes Docker Swarm on the remote server.
-const SWARM_INIT_SCRIPT: &str = r#"
-#!/bin/sh
-if docker info --format '{{.Swarm.LocalManagerState}}' 2>/dev/null | grep -q 'active'; then
-    echo "Swarm already active"
-else
-    docker swarm init 2>/dev/null || echo "Swarm init failed (may already be in a swarm)"
-fi
-"#;
-
-/// Script that creates the oxploy network.
-const NETWORK_SCRIPT: &str = r#"
-#!/bin/sh
-if ! docker network inspect oxploy-network >/dev/null 2>&1; then
-    if docker info --format '{{.Swarm.LocalManagerState}}' 2>/dev/null | grep -q 'active'; then
-        docker network create --driver overlay --attachable oxploy-network
-    else
-        docker network create oxploy-network
-    fi
-    echo "Network oxploy-network created"
-else
-    echo "Network oxploy-network already exists"
-fi
-"#;
-
-/// Install rclone (S3 backup destinations) via the vendor installer.
-const RCLONE_SCRIPT: &str = r#"
-#!/bin/sh
-if command -v rclone >/dev/null 2>&1; then
-    echo "rclone already installed: $(rclone version | head -1)"
-else
-    curl -fsSL https://rclone.org/install.sh | sh
-fi
-"#;
-
-/// The `nixpacks` and `railpack` releases a build server is given, each as
-/// its version, the name of its artifact per architecture, and the sha256 of
-/// that artifact: the same pins as `core/Dockerfile`, which ships the same
-/// two binaries in the image. The two are bumped together.
-const BUILDER_RELEASES: [(&str, &str, &str, &str, &str, &str); 2] = [
-    (
-        "nixpacks",
-        "1.41.0",
-        "x86_64-unknown-linux-musl",
-        "aarch64-unknown-linux-musl",
-        "0f55de7874507b9cf7502113120bd96f2ab6979f78d10eaf2eb2ade9207b3af6",
-        "912bd02dd2bb6f9c3a9ed965fe8a68b4aa318dc7a2546e2eca6f2806a894ba39",
-    ),
-    // Railpack names its arm64 Linux artifact `arm64-unknown-linux-musl`.
-    (
-        "railpack",
-        "0.45.0",
-        "x86_64-unknown-linux-musl",
-        "arm64-unknown-linux-musl",
-        "532518acd96b20b2589c91f64e55864a2db1920731b92baa78db3f23e5055fa2",
-        "83648f113ad80d698c2074adbd3bc1766e5482f1a0ce95bb9b0ea5a54d56aa4d",
-    ),
-];
-
-/// The head of the script that installs the builders of
-/// [`BUILDER_RELEASES`] on a build server: the function that installs one,
-/// from its GitHub release, checked against its sha256 before its binary is
-/// put in `/usr/local/bin`, and left alone when it is there already.
-const BUILDER_INSTALL_HEAD: &str = r#"
-fetch() {
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$1" -o "$2"
-    else
-        wget -qO "$2" "$1"
-    fi
-}
-
-# install_builder NAME VERSION AMD64_TARGET ARM64_TARGET AMD64_SHA256 ARM64_SHA256
-install_builder() {
-    name=$1
-    version=$2
-    case "$(uname -m)" in
-        x86_64) target=$3; sha=$5 ;;
-        aarch64 | arm64) target=$4; sha=$6 ;;
-        *) echo "$name: unsupported architecture $(uname -m); skipped"; return 1 ;;
-    esac
-    if command -v "$name" >/dev/null 2>&1; then
-        echo "$name already installed: $($name --version 2>/dev/null | head -1)"
-        return 0
-    fi
-    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
-        echo "$name: neither curl nor wget is installed; skipped"
-        return 1
-    fi
-    archive="/tmp/${name}-v${version}-${target}.tar.gz"
-    url="https://github.com/railwayapp/${name}/releases/download/v${version}/${name}-v${version}-${target}.tar.gz"
-    fetch "$url" "$archive" || { echo "$name: download failed; skipped"; rm -f "$archive"; return 1; }
-    echo "$sha  $archive" | sha256sum -c - >/dev/null 2>&1 || { echo "$name: sha256 mismatch; skipped"; rm -f "$archive"; return 1; }
-    tar -xzf "$archive" -C /usr/local/bin "$name" && chmod +x "/usr/local/bin/$name" || { echo "$name: could not be written to /usr/local/bin; skipped"; rm -f "$archive"; return 1; }
-    rm -f "$archive"
-    echo "$name installed: $("/usr/local/bin/$name" --version 2>/dev/null | head -1)"
-}
-
-builders_ok=true
-"#;
-
 /// Provision a remote server: install Docker, init Swarm, create network.
 #[instrument(skip_all)]
 pub async fn provision_server(client: &SshClient) -> Result<ProvisionResult, InfraError> {
     provision_server_full(client, ProvisionOptions::default()).await
 }
 
-/// Provision a remote server with the full expanded toolchain.
+/// Provision a remote server with the full expanded toolchain, safe to run
+/// again: every step looks first and changes only what is missing.
 ///
-/// (servers-monitoring tasks 1): snap-docker guard, Docker, rclone,
-/// /etc/oxploy directory tree, git-lfs/jq/openssl build tools, Swarm,
-/// oxploy-network, and (web-server variant) the Traefik directory layout.
-/// The build-server variant additionally installs the nixpacks and railpack
-/// CLIs from their pinned releases, and bun and pnpm.
+/// The prerequisites (curl, wget, git, git-lfs, jq, openssl, unzip) come
+/// first, since the installers after them need them; then the snap guard and
+/// Docker, whose daemon is left answering; rclone; the `/etc/oxploy` tree;
+/// Swarm, where the node is in none; and `oxploy-network`. The build-server
+/// variant then installs the nixpacks, railpack and pack CLIs from their
+/// pinned releases, and bun and pnpm when there is an npm. The web-server
+/// variant makes sure the Traefik directory layout is there; its proxy
+/// container is started by the caller through the server's `ServerContext`
+/// (SRV-003), as the proxy of a server is replaced (PRX-025).
 #[instrument(skip_all)]
 pub async fn provision_server_full(
     client: &SshClient,
@@ -280,17 +464,26 @@ pub async fn provision_server_full(
     let distro = remote_distro(client).await?;
     result.distro = Some(distro.clone());
 
-    // Step 0: snap-docker guard (Debian family only).
-    if distro.is_debian_family {
-        let output = executor.exec(SNAP_DOCKER_GUARD).await?;
-        result.snap_guarded = output.success();
+    // Step 1: the prerequisites, git-lfs among them, before anything that
+    // is fetched.
+    if install_command(&distro.package_manager).is_empty() {
+        tracing::warn!(
+            distro = %distro.id,
+            "unknown package manager; skipping prerequisite installation"
+        );
+        result.build_tools_installed = false;
     } else {
-        result.snap_guarded = true;
+        tracing::info!("Installing prerequisites (git, git-lfs, jq, openssl)...");
+        let script = prerequisites_script(&distro.package_manager);
+        result.build_tools_installed = executor.exec(&script).await?.success();
     }
 
-    // Step 1: Install Docker.
+    // Step 2: the snap guard and Docker, installed where missing and left
+    // answering.
     tracing::info!("Installing Docker on remote server...");
-    let output = executor.exec(SETUP_SCRIPT).await?;
+    let script = docker_script(&distro);
+    let output = executor.exec(&script).await?;
+    result.snap_guarded = output.success();
     result.docker_installed = output.success();
     if !result.docker_installed {
         return Err(InfraError::OperationFailed(format!(
@@ -299,47 +492,38 @@ pub async fn provision_server_full(
         )));
     }
 
-    // Step 2: Install rclone.
+    // Step 3: Install rclone.
     tracing::info!("Installing rclone...");
-    result.rclone_installed = executor.exec(RCLONE_SCRIPT).await?.success();
+    let script = format!("{ROOT_HEAD}{RCLONE_SCRIPT}");
+    result.rclone_installed = executor.exec(&script).await?.success();
 
-    // Step 3: /etc/oxploy directory tree.
+    // Step 4: /etc/oxploy directory tree.
     tracing::info!("Creating /etc/oxploy directory tree...");
-    let dirs_cmd = format!("mkdir -p {}", OXPLOY_DIRS.join(" "));
-    result.directories_created = executor.exec(&dirs_cmd).await?.success();
-
-    // Step 4: Build tools (git-lfs, jq, openssl) via the distro package manager.
-    let install = install_command(&distro.package_manager);
-    if install.is_empty() {
-        tracing::warn!(
-            distro = %distro.id,
-            "unknown package manager; skipping build-tool installation"
-        );
-        result.build_tools_installed = false;
-    } else {
-        tracing::info!("Installing build tools (git-lfs, jq, openssl)...");
-        let cmd = format!("{install} git-lfs jq openssl");
-        result.build_tools_installed = executor.exec(&cmd).await?.success();
-    }
+    result.directories_created = executor.exec(&directories_script()).await?.success();
 
     // Step 5: init Swarm + network.
     tracing::info!("Initializing Docker Swarm...");
-    result.swarm_initialized = executor.exec(SWARM_INIT_SCRIPT).await?.success();
+    let script = format!("{ROOT_HEAD}{SWARM_INIT_SCRIPT}");
+    result.swarm_initialized = executor.exec(&script).await?.success();
 
     tracing::info!("Creating oxploy-network...");
-    result.network_created = executor.exec(NETWORK_SCRIPT).await?.success();
+    let script = format!("{ROOT_HEAD}{NETWORK_SCRIPT}");
+    result.network_created = executor.exec(&script).await?.success();
 
     // Step 6: variant-specific extras.
     if opts.build_server {
-        // Build-server variant: the nixpacks and railpack CLIs the deploy
-        // jobs invoke, from their pinned releases; bun and pnpm from npm,
-        // when there is an npm.
+        // Build-server variant: the nixpacks, railpack and pack CLIs the
+        // deploy jobs invoke, from their pinned releases; bun and pnpm from
+        // npm, when there is an npm.
         tracing::info!("Installing build-server CLI builders...");
-        let mut install = String::from(BUILDER_INSTALL_HEAD);
-        for (name, version, amd64_target, arm64_target, amd64_sha, arm64_sha) in BUILDER_RELEASES {
+        let mut install = String::from(ROOT_HEAD);
+        install.push_str(BUILDER_INSTALL_HEAD);
+        for (name, owner, version, amd64_asset, arm64_asset, amd64_sha, arm64_sha) in
+            BUILDER_RELEASES
+        {
             let _ = writeln!(
                 install,
-                "install_builder {name} {version} {amd64_target} {arm64_target} {amd64_sha} {arm64_sha} || builders_ok=false"
+                "install_builder {name} {owner} {version} {amd64_asset} {arm64_asset} {amd64_sha} {arm64_sha} || builders_ok=false"
             );
         }
         install.push_str("$builders_ok");
@@ -378,13 +562,23 @@ pub struct ProvisionResult {
     pub rclone_installed: bool,
     /// Whether the /etc/oxploy directory tree was created.
     pub directories_created: bool,
-    /// Whether git-lfs/jq/openssl build tools were installed.
+    /// Whether the prerequisites (curl, wget, git, git-lfs, jq, openssl,
+    /// unzip) are installed.
     pub build_tools_installed: bool,
-    /// Whether the nixpacks and railpack CLIs were installed (build-server
-    /// variant).
+    /// Whether the nixpacks, railpack and pack CLIs are installed, with the
+    /// git-lfs the prerequisites give (build-server variant).
     pub builders_installed: bool,
     /// Whether the Traefik directory layout was prepared (web-server variant).
     pub traefik_prepared: bool,
+    /// Whether the proxy of the server runs after provisioning (SRV-003):
+    /// the one its `proxy_type` names, started where there was none. `false`
+    /// where it routes through `none`, which has no container. `None` for a
+    /// build server, which has no proxy, and for a provisioning that failed
+    /// before it.
+    pub proxy_running: Option<bool>,
+    /// Why the proxy of the server could not be made to run, when it could
+    /// not: provisioning goes on, since the server is otherwise ready.
+    pub proxy_error: Option<String>,
 }
 
 /// Status of a single prerequisite check.

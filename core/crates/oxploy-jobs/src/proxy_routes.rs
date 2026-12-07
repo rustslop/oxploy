@@ -981,6 +981,83 @@ async fn replace_on(
     let Some(spec) = proxy_container_spec(ctx, data_dir, proxy_type).await else {
         return Ok(());
     };
+    start_proxy_on(ctx, db, server_id, spec, proxy.container_name()).await
+}
+
+/// Make sure the proxy a server routes through runs there, as provisioning
+/// leaves a server (SRV-003).
+///
+/// The first config of the proxy is written through the `ServerContext` of
+/// the server (D-05), as [`replace_proxy_container`] writes it. A container
+/// of the proxy that is there already is left as it is, or started where it
+/// is stopped; where there is none, its image is pulled and its container is
+/// started on the shared network and joined to the other networks of the
+/// server. `none` starts nothing. Run again, it changes nothing.
+///
+/// # Errors
+///
+/// Why the proxy could not be made to run: the server could not be reached,
+/// its first config could not be written, or its container could not be
+/// started. An image that cannot be pulled is logged and gone on with, as
+/// [`replace_proxy_container`] does.
+///
+/// `Ok(false)` for `none`, which has no container to run, and `Ok(true)`
+/// where the proxy of the server runs.
+pub async fn ensure_proxy_container(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    data_dir: &str,
+) -> Result<bool, String> {
+    let ctx = ServerContext::resolve(db, server_id)
+        .await
+        .map_err(|e| format!("the server could not be reached: {e}"))?;
+    let ensured = ensure_on(&ctx, db, server_id, data_dir).await;
+    ctx.close().await;
+    ensured
+}
+
+async fn ensure_on(
+    ctx: &ServerContext,
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    data_dir: &str,
+) -> Result<bool, String> {
+    let proxy_type = proxy_type_for_server(db, server_id).await;
+    if proxy_type == ProxyType::None {
+        return Ok(false);
+    }
+    let proxy = proxy_of(proxy_type);
+    write_initial_config(ctx, proxy.as_ref(), data_dir)
+        .await
+        .map_err(|e| format!("the first config of the proxy could not be written: {e}"))?;
+    let name = proxy.container_name();
+    if let Ok(existing) = ctx.docker().inspect_container(name).await {
+        let running = existing.state.as_ref().and_then(|state| state.running).unwrap_or(false);
+        if !running {
+            ctx.docker()
+                .start_container_by_name(name)
+                .await
+                .map_err(|e| format!("the {name} container could not be started: {e}"))?;
+        }
+        return Ok(true);
+    }
+    let Some(spec) = proxy_container_spec(ctx, data_dir, proxy_type).await else {
+        return Ok(false);
+    };
+    start_proxy_on(ctx, db, server_id, spec, name).await?;
+    Ok(true)
+}
+
+/// Make the shared network of the applications, pull the image of the proxy
+/// on the server, start its container `container_name` on that network, and
+/// join the proxy to the other managed networks of the server.
+async fn start_proxy_on(
+    ctx: &ServerContext,
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    spec: ProxyContainerSpec,
+    container_name: &str,
+) -> Result<(), String> {
     // The driver is the one the applications of the server are deployed on,
     // as a deploy ensures it before them.
     let (driver, attachable) = match ctx.runtime_target() {
@@ -993,9 +1070,9 @@ async fn replace_on(
         .map_err(|e| {
             format!("the {} network could not be made: {e}", oxploy_domain::compose::OXPLOY_NETWORK)
         })?;
-    start_proxy_container(ctx, spec).await.map_err(|e| {
-        format!("the {} container could not be started: {e}", proxy.container_name())
-    })?;
+    start_proxy_container(ctx, spec)
+        .await
+        .map_err(|e| format!("the {container_name} container could not be started: {e}"))?;
     join_server_networks(db, ctx, server_id).await;
     Ok(())
 }

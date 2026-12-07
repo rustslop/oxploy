@@ -2229,6 +2229,16 @@ impl DockerClient {
         self.docker.inspect_image(image_ref).await.map_err(InfraError::Docker)
     }
 
+    /// The history of an image, as `docker image history` reads it: the
+    /// layers that made it, the oldest last.
+    #[instrument(skip(self), fields(image = %image_ref))]
+    pub async fn image_history(
+        &self,
+        image_ref: &str,
+    ) -> Result<Vec<bollard::models::HistoryResponseItem>, InfraError> {
+        self.docker.image_history(image_ref).await.map_err(InfraError::Docker)
+    }
+
     /// List BuildKit build-cache records (docker disk usage view).
     ///
     /// Maps to upstream `getBuildCache` (docker-disk-usage router).
@@ -2516,6 +2526,23 @@ impl DockerClient {
             .map_err(InfraError::Docker)
     }
 
+    /// Prune the build cache of the daemon's own builder, as `docker buildx
+    /// prune` does there: with `all`, every type of cache goes, not only the
+    /// records nothing refers to; `reserved_space` bytes of it stay where
+    /// given.
+    #[instrument(skip(self))]
+    pub async fn prune_build_cache_with(
+        &self,
+        all: bool,
+        reserved_space_bytes: Option<i64>,
+    ) -> Result<bollard::models::BuildPruneResponse, InfraError> {
+        let mut options = bollard::query_parameters::PruneBuildOptionsBuilder::default().all(all);
+        if let Some(reserved) = reserved_space_bytes {
+            options = options.reserved_space(reserved);
+        }
+        self.docker.prune_build(Some(options.build())).await.map_err(InfraError::Docker)
+    }
+
     /// Initialize Docker Swarm on this host.
     ///
     /// `advertise_addr` is the address other nodes use to reach this one.
@@ -2589,43 +2616,6 @@ impl DockerClient {
     #[instrument(skip(self))]
     pub async fn inspect_node(&self, node_id: &str) -> Result<bollard::models::Node, InfraError> {
         self.docker.inspect_node(node_id).await.map_err(InfraError::Docker)
-    }
-
-    /// Update a Swarm node's availability (drain / activate / pause).
-    ///
-    /// Maps to upstream cluster drain (`updateNode`) — servers-monitoring task 7.
-    #[instrument(skip(self), fields(node_id = %node_id, availability = %availability))]
-    pub async fn update_node_availability(
-        &self,
-        node_id: &str,
-        availability: &str,
-    ) -> Result<(), InfraError> {
-        use bollard::models::{NodeSpec, NodeSpecAvailabilityEnum};
-
-        let node = self.inspect_node(node_id).await?;
-        let version = node.version.and_then(|v| v.index).ok_or_else(|| {
-            InfraError::OperationFailed(format!("node '{node_id}' has no version index"))
-        })?;
-        let spec = node
-            .spec
-            .ok_or_else(|| InfraError::OperationFailed(format!("node '{node_id}' has no spec")))?;
-
-        let availability_enum = match availability {
-            "active" => NodeSpecAvailabilityEnum::ACTIVE,
-            "pause" => NodeSpecAvailabilityEnum::PAUSE,
-            "drain" => NodeSpecAvailabilityEnum::DRAIN,
-            other => {
-                return Err(InfraError::OperationFailed(format!(
-                    "unknown node availability '{other}' (active|pause|drain)"
-                )));
-            }
-        };
-
-        let new_spec = NodeSpec { availability: Some(availability_enum), ..spec };
-        let options = bollard::query_parameters::UpdateNodeOptionsBuilder::default()
-            .version(version as i64)
-            .build();
-        self.docker.update_node(node_id, new_spec, options).await.map_err(InfraError::Docker)
     }
 
     /// Remove a Swarm node from the cluster.

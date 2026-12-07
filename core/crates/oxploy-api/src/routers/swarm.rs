@@ -24,7 +24,7 @@ pub struct SwarmListQuery {
 }
 
 impl SwarmListQuery {
-    fn pagination(&self) -> PaginationParams {
+    pub(crate) fn pagination(&self) -> PaginationParams {
         PaginationParams {
             page: self.page.unwrap_or(1).max(1),
             per_page: self.per_page.unwrap_or(50).clamp(1, 200),

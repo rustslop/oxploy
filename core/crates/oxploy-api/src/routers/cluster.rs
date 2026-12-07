@@ -126,36 +126,136 @@ pub async fn leave_cluster(
 // Node management (servers-monitoring task 7)
 // ---------------------------------------------------------------------------
 
-/// Request body for updating a node's availability (drain/activate/pause).
+/// The body of `POST /cluster/nodes`: what `docker node update` changes on a
+/// node. At least one of the fields after `node_id` has to be given.
 #[derive(Debug, serde::Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateNodeRequest {
     #[garde(length(min = 1, max = 255))]
     pub node_id: String,
-    /// `active` | `pause` | `drain`.
-    #[garde(length(min = 1, max = 16))]
-    pub availability: String,
+    /// `active`, `pause` or `drain`. A drained node is given no more tasks
+    /// and the ones it runs are moved to other nodes.
+    #[garde(skip)]
+    pub availability: Option<String>,
+    /// `worker` or `manager`.
+    #[garde(skip)]
+    pub role: Option<String>,
+    /// Labels to add or to change, by key.
+    #[garde(skip)]
+    #[serde(default)]
+    pub label_add: std::collections::BTreeMap<String, String>,
+    /// Labels to remove, by key.
+    #[garde(skip)]
+    #[serde(default)]
+    pub label_rm: Vec<String>,
 }
 
-/// Update a Swarm node's availability (drain or re-activate a worker).
+/// A node as `POST /cluster/nodes` leaves it.
+#[derive(Debug, Serialize)]
+pub struct UpdatedNode {
+    /// The id of the node.
+    pub node_id: String,
+    /// Its hostname.
+    pub hostname: Option<String>,
+    /// `worker` or `manager`.
+    pub role: Option<String>,
+    /// `active`, `pause` or `drain`.
+    pub availability: Option<String>,
+    /// Its labels.
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+
+/// Update a Swarm node: its availability, its role and its labels, in one
+/// change Docker takes under the version it holds for the node.
+///
+/// Draining a node moves its tasks to other nodes; promoting a worker makes
+/// it a manager. A value Docker does not know, or a request that asks for no
+/// change, is a `422`.
 #[instrument(skip_all)]
 pub async fn update_node(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
     Json(body): Json<UpdateNodeRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<UpdatedNode>, ApiError> {
+    use bollard::models::{NodeSpecAvailabilityEnum, NodeSpecRoleEnum};
+
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     body.validate()?;
+
+    let availability = match body.availability.as_deref().map(str::trim) {
+        None => None,
+        Some("active") => Some(NodeSpecAvailabilityEnum::ACTIVE),
+        Some("pause") => Some(NodeSpecAvailabilityEnum::PAUSE),
+        Some("drain") => Some(NodeSpecAvailabilityEnum::DRAIN),
+        Some(other) => {
+            return Err(super::field_validation_error(
+                "availability",
+                format!("must be active, pause or drain, not {other:?}"),
+            ));
+        }
+    };
+    let role = match body.role.as_deref().map(str::trim) {
+        None => None,
+        Some("worker") => Some(NodeSpecRoleEnum::WORKER),
+        Some("manager") => Some(NodeSpecRoleEnum::MANAGER),
+        Some(other) => {
+            return Err(super::field_validation_error(
+                "role",
+                format!("must be worker or manager, not {other:?}"),
+            ));
+        }
+    };
+    if availability.is_none()
+        && role.is_none()
+        && body.label_add.is_empty()
+        && body.label_rm.is_empty()
+    {
+        return Err(super::field_validation_error(
+            "availability",
+            format!(
+                "nothing is asked of node {}: give availability, role, label_add or label_rm",
+                body.node_id
+            ),
+        ));
+    }
+    for (key, value) in &body.label_add {
+        super::swarm_resources::check_label(key, value)?;
+    }
+    for key in &body.label_rm {
+        super::swarm_resources::check_label(key, "")?;
+    }
+
+    let update = oxploy_infra::docker::NodeUpdate {
+        availability,
+        role,
+        labels_added: body.label_add.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        labels_removed: body.label_rm,
+    };
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
-    let update_res = ctx.docker().update_node_availability(&body.node_id, &body.availability).await;
+    let updated = ctx.docker().update_node(&body.node_id, &update).await;
     ctx.close().await;
-    update_res?;
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "nodeId": body.node_id,
-        "availability": body.availability,
-    })))
+    let node = updated.map_err(super::swarm_resources::docker_error)?;
+
+    let spec = node.spec.as_ref();
+    let labels = spec
+        .and_then(|spec| spec.labels.as_ref())
+        .map_or_default(|labels| labels.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+    tracing::info!(
+        node_id = %body.node_id,
+        role = ?spec.and_then(|spec| spec.role),
+        availability = ?spec.and_then(|spec| spec.availability),
+        "updated Swarm node via API"
+    );
+    Ok(Json(UpdatedNode {
+        node_id: body.node_id,
+        hostname: node.description.as_ref().and_then(|d| d.hostname.clone()),
+        role: spec.and_then(|spec| spec.role).map(|r| format!("{r:?}").to_lowercase()),
+        availability: spec
+            .and_then(|spec| spec.availability)
+            .map(|a| format!("{a:?}").to_lowercase()),
+        labels,
+    }))
 }
 
 /// Query parameters for node removal.
@@ -312,6 +412,88 @@ async fn local_addr_reachable_from(remote_ip: &str) -> Result<String, ApiError> 
         .local_addr()
         .map_err(|e| ApiError::Internal(format!("failed to read probe socket address: {e}")))?;
     Ok(local.ip().to_string())
+}
+
+/// The body of `POST /cluster/add-manager`.
+#[derive(Debug, serde::Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct AddManagerRequest {
+    #[garde(length(min = 1, max = 255))]
+    pub remote_address: String,
+    /// Swarm port on the manager. Docker's default applies when not set.
+    #[garde(skip)]
+    pub remote_port: Option<u16>,
+    /// The manager join token of that Swarm, as `GET /cluster/join-tokens`
+    /// gives it.
+    #[garde(length(min = 1, max = 255))]
+    pub join_token: String,
+}
+
+/// How long the node is given to settle in the Swarm after it joined before
+/// its role is read.
+const MANAGER_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Add a manager to a Swarm: the server joins the Swarm at `remote_address`
+/// with the manager join token.
+///
+/// Taken from `implementation` and brought under `ServerContext`, so that
+/// `server_id` names the server that joins: a remote one over its session,
+/// or the panel host when none is given. The role is read from the daemon
+/// after the join. Where the token was a worker's, the node joined as a
+/// worker and cannot be taken out again by this route, so the answer is
+/// `409` saying what happened and how to promote the node.
+#[instrument(skip_all)]
+pub async fn add_manager(
+    auth: AuthUser,
+    Query(server): Query<ServerQuery>,
+    State(state): State<AppState>,
+    Json(body): Json<AddManagerRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use bollard::models::LocalNodeState;
+
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+    body.validate()?;
+    let remote = body
+        .remote_port
+        .map_or_else(|| body.remote_address.clone(), |p| format!("{}:{p}", body.remote_address));
+
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let joined = ctx.docker().join_swarm(&remote, &body.join_token).await;
+    ctx.close().await;
+    joined?;
+
+    let deadline = tokio::time::Instant::now() + MANAGER_SETTLE;
+    let mut control_available;
+    loop {
+        let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+        let info = ctx.docker().inspect_system().await;
+        ctx.close().await;
+        let info = info.map_err(super::swarm_resources::docker_error)?;
+        let swarm = info.swarm;
+        let active = swarm
+            .as_ref()
+            .is_some_and(|swarm| swarm.local_node_state == Some(LocalNodeState::ACTIVE));
+        control_available =
+            swarm.as_ref().and_then(|swarm| swarm.control_available).unwrap_or(false);
+        if active || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+
+    let server_named = server.server_id.as_deref().filter(|id| !id.is_empty()).unwrap_or("local");
+    if !control_available {
+        return Err(ApiError::Conflict(format!(
+            "server {server_named} joined the Swarm at {remote} as a worker: the token was a worker \
+             join token. To make it a manager, update it with role manager through POST /cluster/nodes \
+             from a manager of the Swarm"
+        )));
+    }
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "server_id": server_named,
+        "role": "manager",
+    })))
 }
 
 #[cfg(test)]

@@ -59,6 +59,13 @@ pub struct Model {
     /// The domain default URLs of this server are generated under, as
     /// `{name}.{wildcard_domain}`; `traefik.me` without one (DOM-013, P09.S05).
     pub wildcard_domain: Option<String>,
+    /// The token the `cloudflared` connector of this server runs with, stored
+    /// `enc:`-encrypted; `None` while the tunnel is disabled (DNS-008).
+    pub cloudflare_tunnel_token: Option<String>,
+    /// The public hostname of the Cloudflare Tunnel that carries this server's
+    /// SSH. Where it is set, SSH to the server goes through `cloudflared
+    /// access` and not to `ip_address` directly (DNS-008).
+    pub cloudflare_tunnel_ssh_hostname: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -545,6 +545,44 @@ impl SshClient {
         .await
     }
 
+    /// Connect to an SSH server with an in-memory SSH key, carried through the
+    /// Cloudflare Tunnel that `hostname` names (DNS-008).
+    ///
+    /// `cloudflared access ssh` runs on the panel host, as the `ProxyCommand`
+    /// OpenSSH would run: its output is what the server sends and its input
+    /// what the client sends. `host` and `port` name the server in
+    /// `known_hosts`, as on a direct connection. The process lives as long as
+    /// the session and is killed with it.
+    ///
+    /// # Errors
+    ///
+    /// [`InfraError`] when `cloudflared` cannot be started or does not carry
+    /// the connection, or when the key, the host key or the authentication is
+    /// refused.
+    #[instrument(skip(key_content, passphrase), fields(host = %host, port = %port, tunnel_host = %hostname))]
+    pub async fn connect_with_key_memory_via_cloudflared(
+        hostname: &str,
+        host: &str,
+        port: u16,
+        username: &str,
+        key_content: &str,
+        passphrase: Option<&str>,
+        known_hosts_path: &Path,
+    ) -> Result<Self, InfraError> {
+        let key_pair = decode_secret_key(key_content, passphrase)
+            .map_err(|e| InfraError::ssh_msg(format!("Failed to decode key: {e}")))?;
+
+        let (stream, stderr) = cloudflared_access(hostname)?;
+        let config = Self::client_config();
+        let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
+        let handle = match client::connect_stream(config, stream, handler).await {
+            Ok(handle) => handle,
+            Err(e) => return Err(cloudflared_failed(hostname, e, stderr).await),
+        };
+
+        Self::finish_key_auth(handle, host, port, username, Arc::new(key_pair), None).await
+    }
+
     /// Internal: authenticate an open russh handle with a public key and build `SshClient`.
     async fn finish_key_auth(
         mut handle: client::Handle<ClientHandler>,
@@ -733,4 +771,146 @@ pub enum PtyEvent {
     Exit(i32),
     /// Other control message (window change, signal, etc.).
     Other,
+}
+
+/// The binary `cloudflared access` runs from on the panel host, as OpenSSH's
+/// `ProxyCommand` would run it (DNS-008).
+const CLOUDFLARED_BIN: &str = "cloudflared";
+
+/// The most of what `cloudflared access` writes to its stderr that is kept,
+/// to say why a connection was not carried.
+const CLOUDFLARED_STDERR_TAIL: usize = 2048;
+
+/// How long a connection that was not carried waits for `cloudflared access`
+/// to end and say why.
+const CLOUDFLARED_EXIT_WAIT: Duration = Duration::from_secs(2);
+
+/// An SSH connection that `cloudflared access ssh` carries: the stdio of that
+/// process. The process is killed with the stream, so none outlives its
+/// session.
+pub(crate) struct CloudflaredStream {
+    stdin: tokio::process::ChildStdin,
+    stdout: tokio::process::ChildStdout,
+    child: tokio::process::Child,
+}
+
+impl std::fmt::Debug for CloudflaredStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CloudflaredStream")
+    }
+}
+
+impl Drop for CloudflaredStream {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
+}
+
+impl tokio::io::AsyncRead for CloudflaredStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stdout).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for CloudflaredStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.stdin).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stdin).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stdin).poll_shutdown(cx)
+    }
+}
+
+/// Start `cloudflared access ssh --hostname hostname` on the panel host and
+/// return its stdio as a connection, with the task that collects what the
+/// process writes to its stderr and ends when the process does.
+fn cloudflared_access(
+    hostname: &str,
+) -> Result<(CloudflaredStream, tokio::task::JoinHandle<String>), InfraError> {
+    use tokio::io::AsyncReadExt as _;
+
+    let mut command = tokio::process::Command::new(CLOUDFLARED_BIN);
+    command
+        .arg("access")
+        .arg("ssh")
+        .arg("--hostname")
+        .arg(hostname)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(|e| {
+        InfraError::OperationFailed(format!(
+            "`{CLOUDFLARED_BIN} access ssh --hostname {hostname}` could not be started on the \
+             panel host: {e}"
+        ))
+    })?;
+    let pipe = |name: &str| {
+        InfraError::OperationFailed(format!(
+            "`{CLOUDFLARED_BIN} access` was started without a pipe for its {name}"
+        ))
+    };
+    let stdin = child.stdin.take().ok_or_else(|| pipe("input"))?;
+    let stdout = child.stdout.take().ok_or_else(|| pipe("output"))?;
+    let mut stderr = child.stderr.take().ok_or_else(|| pipe("errors"))?;
+
+    let said = tokio::spawn(async move {
+        let mut kept = Vec::new();
+        let mut buf = [0u8; 2048];
+        loop {
+            match stderr.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    kept.extend_from_slice(&buf[..n]);
+                    if kept.len() > CLOUDFLARED_STDERR_TAIL {
+                        let cut = kept.len() - CLOUDFLARED_STDERR_TAIL;
+                        kept.drain(..cut);
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&kept).trim().to_owned()
+    });
+
+    Ok((CloudflaredStream { stdin, stdout, child }, said))
+}
+
+/// Why a connection was not carried: the error the SSH client met, and what
+/// `cloudflared access` said where it ended in time to say it.
+async fn cloudflared_failed(
+    hostname: &str,
+    error: InfraError,
+    said: tokio::task::JoinHandle<String>,
+) -> InfraError {
+    let said = tokio::time::timeout(CLOUDFLARED_EXIT_WAIT, said)
+        .await
+        .ok()
+        .and_then(std::result::Result::ok)
+        .filter(|said| !said.is_empty());
+    let head = format!(
+        "`{CLOUDFLARED_BIN} access ssh --hostname {hostname}` did not carry the connection: {error}"
+    );
+    match said {
+        Some(said) => InfraError::ssh_msg(format!("{head}; {CLOUDFLARED_BIN} said: {said}")),
+        None => InfraError::ssh_msg(head),
+    }
 }

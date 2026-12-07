@@ -785,6 +785,15 @@ impl DockerClient {
         self.docker.remove_container(id, Some(options)).await.map_err(InfraError::Docker)
     }
 
+    /// Rename a container, running or not.
+    #[instrument(skip(self))]
+    pub async fn rename_container(&self, id: &str, new_name: &str) -> Result<(), InfraError> {
+        let options = bollard::query_parameters::RenameContainerOptionsBuilder::default()
+            .name(new_name)
+            .build();
+        self.docker.rename_container(id, options).await.map_err(InfraError::Docker)
+    }
+
     /// Get container stats.
     #[instrument(skip(self))]
     pub fn stats(

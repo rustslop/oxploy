@@ -334,6 +334,11 @@ impl ServerContext {
     /// any configured `jump_server_id` chain) and opens a Docker socket tunnel
     /// over that session. A missing server or key returns an error and never
     /// falls back to local.
+    ///
+    /// A server whose row names the hostname of the Cloudflare Tunnel that
+    /// carries its SSH is reached through that tunnel (DNS-008): the session
+    /// goes through `cloudflared access` on the panel host, and the Docker
+    /// socket is forwarded over it as over any other session.
     #[instrument(skip(db))]
     pub async fn resolve(
         db: &DatabaseConnection,

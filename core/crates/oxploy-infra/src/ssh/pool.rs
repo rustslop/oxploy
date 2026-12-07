@@ -1,5 +1,6 @@
 //! Per-server SSH connection pool with idle expiry, active health checks,
-//! and multi-hop jump-host chaining (EXE-013, EXE-014).
+//! multi-hop jump-host chaining (EXE-013, EXE-014) and SSH carried through the
+//! Cloudflare Tunnel of a server (DNS-008).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -30,6 +31,31 @@ const MAX_REAP_INTERVAL: Duration = Duration::from_secs(30);
 /// Minimum interval between background idle-reaper sweeps.
 const MIN_REAP_INTERVAL: Duration = Duration::from_secs(1);
 
+/// How the SSH of a hop is reached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SshRoute {
+    /// To the address of the hop, directly or through the jump hosts of its chain.
+    Direct,
+    /// Through the Cloudflare Tunnel whose public hostname carries the SSH of
+    /// the hop: `cloudflared access ssh` runs on the panel host and its stdio
+    /// is the connection (DNS-008). A hop with this route is reached from the
+    /// panel itself, whatever jump hosts it names.
+    CloudflareTunnel {
+        /// The public hostname of the tunnel that carries the SSH of the hop.
+        hostname: String,
+    },
+}
+
+impl SshRoute {
+    /// The route of a server whose `cloudflare_tunnel_ssh_hostname` is `hostname`.
+    #[must_use]
+    pub fn of_tunnel_hostname(hostname: Option<&str>) -> Self {
+        hostname.filter(|hostname| !hostname.is_empty()).map_or(Self::Direct, |hostname| {
+            Self::CloudflareTunnel { hostname: hostname.to_owned() }
+        })
+    }
+}
+
 /// Resolved SSH connection parameters for a single hop in a direct or jump-host chain.
 #[derive(Clone)]
 pub struct SshHopSpec {
@@ -39,6 +65,8 @@ pub struct SshHopSpec {
     pub host: String,
     /// SSH TCP port.
     pub port: u16,
+    /// How the hop is reached.
+    pub route: SshRoute,
     /// SSH login username.
     pub username: String,
     /// Decrypted OpenSSH private key material.
@@ -54,6 +82,7 @@ impl std::fmt::Debug for SshHopSpec {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("username", &self.username)
+            .field("route", &self.route)
             .field("known_hosts_path", &self.known_hosts_path)
             .finish_non_exhaustive()
     }
@@ -68,6 +97,7 @@ struct HopFingerprint {
     username: String,
     key_sha256: [u8; 32],
     known_hosts_path: PathBuf,
+    route: SshRoute,
 }
 
 impl HopFingerprint {
@@ -82,6 +112,7 @@ impl HopFingerprint {
             username: spec.username.clone(),
             key_sha256,
             known_hosts_path: spec.known_hosts_path.clone(),
+            route: spec.route.clone(),
         }
     }
 }
@@ -225,6 +256,9 @@ impl SshPool {
     /// Acquire a healthy pooled SSH connection for the final hop in `chain`,
     /// tunneling through `chain[..chain.len() - 1]` when `chain.len() > 1`.
     ///
+    /// A final hop whose route is [`SshRoute::CloudflareTunnel`] is reached
+    /// through `cloudflared access` instead, from the panel itself.
+    ///
     /// Never holds two per-server slot locks at the same time so concurrent
     /// requests across overlapping jump chains cannot deadlock.
     #[instrument(skip(self, chain), fields(hops = chain.len()))]
@@ -273,21 +307,10 @@ impl SshPool {
                 return Ok(client);
             }
 
-            let dial_res = match jump_client {
-                Some(ref jump) => {
-                    SshClient::connect_with_key_memory_via_jump(
-                        &target.host,
-                        target.port,
-                        &target.username,
-                        &target.private_key,
-                        None,
-                        &target.known_hosts_path,
-                        Arc::clone(jump),
-                    )
-                    .await
-                }
-                None => {
-                    SshClient::connect_with_key_memory(
+            let dial_res = match &target.route {
+                SshRoute::CloudflareTunnel { hostname } => {
+                    SshClient::connect_with_key_memory_via_cloudflared(
+                        hostname,
                         &target.host,
                         target.port,
                         &target.username,
@@ -297,6 +320,31 @@ impl SshPool {
                     )
                     .await
                 }
+                SshRoute::Direct => match jump_client {
+                    Some(ref jump) => {
+                        SshClient::connect_with_key_memory_via_jump(
+                            &target.host,
+                            target.port,
+                            &target.username,
+                            &target.private_key,
+                            None,
+                            &target.known_hosts_path,
+                            Arc::clone(jump),
+                        )
+                        .await
+                    }
+                    None => {
+                        SshClient::connect_with_key_memory(
+                            &target.host,
+                            target.port,
+                            &target.username,
+                            &target.private_key,
+                            None,
+                            &target.known_hosts_path,
+                        )
+                        .await
+                    }
+                },
             };
 
             match dial_res {
@@ -596,6 +644,11 @@ async fn disconnect_if_alive(client: Arc<SshClient>) {
 ///
 /// Rejects missing servers, missing or empty SSH keys, `"local"` as a jump host,
 /// cycles, and chains deeper than [`MAX_JUMP_HOPS`].
+///
+/// A server whose row names the hostname of a Cloudflare Tunnel that carries
+/// its SSH ends the chain there ([`SshRoute::CloudflareTunnel`], DNS-008): it
+/// is reached through the tunnel, so its jump hosts and those above them are
+/// not connected to.
 #[instrument(skip(db, known_hosts_path), fields(server_id = %server_id))]
 pub async fn resolve_hop_chain(
     db: &DatabaseConnection,
@@ -645,14 +698,20 @@ pub async fn resolve_hop_chain(
         }
 
         let port = u16::try_from(server.port).unwrap_or(22);
+        let route = SshRoute::of_tunnel_hostname(server.cloudflare_tunnel_ssh_hostname.as_deref());
         reversed_hops.push(SshHopSpec {
             server_id: server.server_id.clone(),
             host: server.ip_address,
             port,
+            route: route.clone(),
             username: server.username,
             private_key: ssh_key.private_key,
             known_hosts_path: known_hosts_path.to_path_buf(),
         });
+
+        if route != SshRoute::Direct {
+            break;
+        }
 
         match server.jump_server_id.filter(|s| !s.is_empty()) {
             Some(next_jump) => {

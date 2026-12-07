@@ -2,11 +2,16 @@
 //!
 //! Maps to: `dokploy/packages/server/src/services/server-setup.ts`
 
+pub mod cloudflared;
 pub mod context;
 pub mod provision;
 pub mod sysbox;
 pub mod volume_copy;
 
+pub use cloudflared::{
+    CONTAINER_NAME as CLOUDFLARED_CONTAINER_NAME, Started, Stopped, TunnelState,
+    image as cloudflared_image, start, status, stop, stored_token,
+};
 pub use context::{
     DockerAuthSession, FileApi, LocalFileApi, RemoteFileApi, ServerContext, ServerExecutor,
     ServerFiles, build_and_target_servers_differ, is_local_server_id,

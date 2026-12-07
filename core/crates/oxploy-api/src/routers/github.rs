@@ -172,6 +172,11 @@ pub(crate) struct PullRequestWebhook<'a> {
     pub from_fork: bool,
     /// Who opened it, as GitHub writes the login.
     pub author: Option<&'a str>,
+    /// The host the pull request came from
+    /// ([`super::git_provider::push_host`], GIT-065): the one the applications
+    /// it queues a preview of, and those whose previews it takes down, are
+    /// cloned from. `github.com` where the payload names none.
+    pub instance: Option<String>,
 }
 
 impl<'a> PullRequestWebhook<'a> {
@@ -197,6 +202,10 @@ impl<'a> PullRequestWebhook<'a> {
             head_sha: pr.get("head").and_then(|h| h.get("sha")).and_then(|v| v.as_str()),
             from_fork: oxploy_providers::webhook::github_pull_request_from_fork(payload),
             author: pr.get("user").and_then(|u| u.get("login")).and_then(|v| v.as_str()),
+            instance: super::git_provider::push_host(
+                super::manual_webhook::ManualWebhookHost::Github,
+                payload,
+            ),
         }
     }
 
@@ -394,12 +403,14 @@ async fn github_webhook_received(
     if event == "pull_request" {
         let pr = PullRequestWebhook::of(&payload, payload_owner, payload_repo);
 
-        // A closed pull request takes its previews with it (P05.S06, PRV-004).
+        // A closed pull request takes its previews with it (P05.S06, PRV-004):
+        // those of the applications of its own instance (GIT-065).
         if pr.closed() {
             let outcome = super::preview_deployment::close_pull_request_previews(
                 state,
                 pr.owner,
                 pr.repository,
+                pr.instance.as_deref(),
                 pr.number,
             )
             .await?;
@@ -414,13 +425,15 @@ async fn github_webhook_received(
         }
 
         // The head of a pull request from a fork is on no branch of the base
-        // repository: its preview is built from this commit (PRV-014).
+        // repository: its preview is built from this commit (PRV-014). Only the
+        // applications of the host it came from get one (GIT-065).
         let spawn = super::git_provider::spawn_matching_previews(
             state,
             "github",
             pr.owner,
             pr.repository,
             pr.base_branch,
+            pr.instance.as_deref(),
             pr.number,
             pr.branch,
             pr.title,

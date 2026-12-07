@@ -328,6 +328,11 @@ pub(crate) async fn deliver(
 /// GitHub or by the URL of a `git` source, the two a manual GitHub secret
 /// speaks for; and it names no GitHub account, which a `git` source never
 /// goes by.
+///
+/// And the pull request has to come from the host its clone goes to (GIT-065):
+/// github.com, as an application that names no account is cloned from there
+/// ([`super::github::SourceHosts::default()`], as `names` reads a push), so
+/// that a pull request on another GitHub queues a preview of none of them.
 fn names_pull_request(
     app: &ApplicationModel,
     pull_request: &super::github::PullRequestWebhook<'_>,
@@ -340,6 +345,8 @@ fn names_pull_request(
             app,
             pull_request.owner,
             pull_request.repository,
+            pull_request.instance.as_deref(),
+            &super::github::SourceHosts::default(),
         )
     } else {
         super::git_provider::application_of_pull_request(
@@ -347,6 +354,8 @@ fn names_pull_request(
             pull_request.owner,
             pull_request.repository,
             pull_request.base_branch,
+            pull_request.instance.as_deref(),
+            &super::github::SourceHosts::default(),
         )
     };
     through_github_or_url && names_no_account && of_it
@@ -356,8 +365,9 @@ fn names_pull_request(
 /// the applications it names (GIT-026): what a webhook of an App installation
 /// gets them, minus what needs an account to ask.
 ///
-/// The applications are those of the pull request that name no GitHub account
-/// and keep a manual secret for GitHub, and the webhook is authenticated by
+/// The applications are those of the pull request that name no GitHub account,
+/// are cloned from the host it came from ([`names_pull_request`], GIT-065) and
+/// keep a manual secret for GitHub, and the webhook is authenticated by
 /// their secrets alone, as a push is ([`deliver`]): `401` where those it names
 /// signed it with none of theirs, and [`Delivered::Unsigned`] where none keeps
 /// a secret. One opened or synchronized queues a preview of each application
@@ -407,6 +417,7 @@ pub(crate) async fn deliver_pull_request(
         pull_request.owner,
         pull_request.repository,
         pull_request.base_branch,
+        pull_request.instance.as_deref(),
         pull_request.number,
         pull_request.branch,
         pull_request.title,

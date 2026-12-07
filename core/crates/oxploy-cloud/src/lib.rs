@@ -2,13 +2,20 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod digitalocean;
 pub mod hetzner;
+pub mod hostinger;
 mod http;
+mod read;
+pub mod vultr;
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
+
+/// The label a server is given that says which server of Oxploy it is.
+pub const LABEL_SERVER_ID: &str = "oxploy-server-id";
 
 /// Why a call to a cloud provider did not do what was asked.
 #[derive(Debug, thiserror::Error)]
@@ -82,6 +89,28 @@ pub enum CloudError {
         /// What was wrong with it.
         message: String,
     },
+    /// The provider took the order and has not made the server: nothing was
+    /// refused, and it may say later that there is one.
+    #[error("the {provider} API took the order and has not made the server ({code}): {message}")]
+    Accepted {
+        /// The provider.
+        provider: &'static str,
+        /// The HTTP status of the answer.
+        status: u16,
+        /// The code the provider gave.
+        code: String,
+        /// What it said.
+        message: String,
+    },
+    /// The provider gives its servers no label or tag, so one cannot be
+    /// looked for by a label.
+    #[error(
+        "the {provider} API gives a server no label or tag, so one cannot be looked for by its label"
+    )]
+    NoLabels {
+        /// The provider.
+        provider: &'static str,
+    },
     /// The HTTP client could not be made.
     #[error("the HTTP client for {provider} could not be made: {source}")]
     Client {
@@ -108,6 +137,13 @@ impl CloudError {
     pub fn is_not_found(&self) -> bool {
         matches!(self, Self::NotFound { .. })
     }
+
+    /// Whether the provider took an order whose server it has not made:
+    /// [`CloudError::Accepted`], which says that none is known of yet.
+    #[must_use]
+    pub fn is_accepted(&self) -> bool {
+        matches!(self, Self::Accepted { .. })
+    }
 }
 
 /// A cloud that creates a server for Oxploy to manage.
@@ -120,17 +156,26 @@ impl CloudError {
 pub enum CloudProvider {
     /// Hetzner Cloud.
     Hetzner,
+    /// Vultr.
+    Vultr,
+    /// DigitalOcean.
+    DigitalOcean,
+    /// Hostinger.
+    Hostinger,
 }
 
 impl CloudProvider {
     /// Every provider, in the order a form lists them.
-    pub const ALL: [Self; 1] = [Self::Hetzner];
+    pub const ALL: [Self; 4] = [Self::Hetzner, Self::Vultr, Self::DigitalOcean, Self::Hostinger];
 
     /// The provider a request names, as [`CloudProvider::as_str`] spells it.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         match name.trim() {
             "hetzner" => Some(Self::Hetzner),
+            "vultr" => Some(Self::Vultr),
+            "digitalocean" => Some(Self::DigitalOcean),
+            "hostinger" => Some(Self::Hostinger),
             _ => None,
         }
     }
@@ -140,6 +185,9 @@ impl CloudProvider {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Hetzner => "hetzner",
+            Self::Vultr => "vultr",
+            Self::DigitalOcean => "digitalocean",
+            Self::Hostinger => "hostinger",
         }
     }
 
@@ -148,6 +196,44 @@ impl CloudProvider {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Hetzner => "Hetzner",
+            Self::Vultr => "Vultr",
+            Self::DigitalOcean => "DigitalOcean",
+            Self::Hostinger => "Hostinger",
+        }
+    }
+
+    /// How the server of Oxploy `server_id` is marked at this provider, for
+    /// someone looking for it there by hand.
+    #[must_use]
+    pub fn marked(self, server_id: &str) -> String {
+        match self {
+            Self::Hetzner => format!("a server labelled {LABEL_SERVER_ID}={server_id}"),
+            Self::Vultr => format!("an instance tagged {LABEL_SERVER_ID}:{server_id}"),
+            Self::DigitalOcean => format!("a droplet tagged {LABEL_SERVER_ID}:{server_id}"),
+            Self::Hostinger => format!(
+                "a virtual machine Hostinger gives no label or tag: look for one bought when the \
+                 job started, in hPanel, and remember that it is {server_id} at Oxploy"
+            ),
+        }
+    }
+
+    /// Whether a cloud-init script given to the provider may be a
+    /// cloud-config. Hostinger runs a shell script alone.
+    #[must_use]
+    pub const fn takes_cloud_config(self) -> bool {
+        matches!(self, Self::Hetzner | Self::Vultr | Self::DigitalOcean)
+    }
+
+    /// What deleting a server at this provider does where it does not
+    /// delete it now: `None` where it does.
+    #[must_use]
+    pub const fn delete_note(self) -> Option<&'static str> {
+        match self {
+            Self::Hostinger => Some(
+                "Hostinger was asked not to renew the virtual machine: it stays, and is reachable, \
+                 until the period paid for ends",
+            ),
+            Self::Hetzner | Self::Vultr | Self::DigitalOcean => None,
         }
     }
 
@@ -203,6 +289,18 @@ impl CloudClient {
         hetzner::Hetzner::new(&self.http, &self.token)
     }
 
+    fn vultr(&self) -> vultr::Vultr<'_> {
+        vultr::Vultr::new(&self.http, &self.token)
+    }
+
+    fn digitalocean(&self) -> digitalocean::DigitalOcean<'_> {
+        digitalocean::DigitalOcean::new(&self.http, &self.token)
+    }
+
+    fn hostinger(&self) -> hostinger::Hostinger<'_> {
+        hostinger::Hostinger::new(&self.http, &self.token)
+    }
+
     /// Ask the provider whether the token reaches the account.
     ///
     /// # Errors
@@ -213,6 +311,9 @@ impl CloudClient {
     pub async fn validate(&self) -> Result<(), CloudError> {
         match self.provider {
             CloudProvider::Hetzner => self.hetzner().validate().await,
+            CloudProvider::Vultr => self.vultr().validate().await,
+            CloudProvider::DigitalOcean => self.digitalocean().validate().await,
+            CloudProvider::Hostinger => self.hostinger().validate().await,
         }
     }
 
@@ -225,6 +326,9 @@ impl CloudClient {
     pub async fn regions(&self) -> Result<Vec<Region>, CloudError> {
         match self.provider {
             CloudProvider::Hetzner => self.hetzner().regions().await,
+            CloudProvider::Vultr => self.vultr().regions().await,
+            CloudProvider::DigitalOcean => self.digitalocean().regions().await,
+            CloudProvider::Hostinger => self.hostinger().regions().await,
         }
     }
 
@@ -238,6 +342,9 @@ impl CloudClient {
     pub async fn sizes(&self, region: Option<&str>) -> Result<Vec<ServerSize>, CloudError> {
         match self.provider {
             CloudProvider::Hetzner => self.hetzner().sizes(region).await,
+            CloudProvider::Vultr => self.vultr().sizes(region).await,
+            CloudProvider::DigitalOcean => self.digitalocean().sizes(region).await,
+            CloudProvider::Hostinger => self.hostinger().sizes(region).await,
         }
     }
 
@@ -250,6 +357,9 @@ impl CloudClient {
     pub async fn images(&self) -> Result<Vec<Image>, CloudError> {
         match self.provider {
             CloudProvider::Hetzner => self.hetzner().images().await,
+            CloudProvider::Vultr => self.vultr().images().await,
+            CloudProvider::DigitalOcean => self.digitalocean().images().await,
+            CloudProvider::Hostinger => self.hostinger().images().await,
         }
     }
 
@@ -262,6 +372,9 @@ impl CloudClient {
     pub async fn ssh_keys(&self) -> Result<Vec<SshKeyRef>, CloudError> {
         match self.provider {
             CloudProvider::Hetzner => self.hetzner().ssh_keys().await,
+            CloudProvider::Vultr => self.vultr().ssh_keys().await,
+            CloudProvider::DigitalOcean => self.digitalocean().ssh_keys().await,
+            CloudProvider::Hostinger => self.hostinger().ssh_keys().await,
         }
     }
 
@@ -279,6 +392,13 @@ impl CloudClient {
     ) -> Result<SshKeyRef, CloudError> {
         match self.provider {
             CloudProvider::Hetzner => self.hetzner().ensure_ssh_key(name, public_key).await,
+            CloudProvider::Vultr => self.vultr().ensure_ssh_key(name, public_key).await,
+            CloudProvider::DigitalOcean => {
+                self.digitalocean().ensure_ssh_key(name, public_key).await
+            }
+            CloudProvider::Hostinger => {
+                std::future::ready(Ok(hostinger::Hostinger::key_to_give(name, public_key))).await
+            }
         }
     }
 
@@ -298,6 +418,9 @@ impl CloudClient {
     ) -> Result<CloudServer, CloudError> {
         match self.provider {
             CloudProvider::Hetzner => self.hetzner().create_server(request).await,
+            CloudProvider::Vultr => self.vultr().create_server(request).await,
+            CloudProvider::DigitalOcean => self.digitalocean().create_server(request).await,
+            CloudProvider::Hostinger => self.hostinger().create_server(request).await,
         }
     }
 
@@ -306,7 +429,9 @@ impl CloudClient {
     ///
     /// # Errors
     ///
-    /// Any variant of [`CloudError`].
+    /// [`CloudError::NoLabels`] where the provider gives its servers no
+    /// label or tag, and the other variants of [`CloudError`] when the API
+    /// could not answer.
     #[instrument(skip_all, fields(provider = self.provider.as_str(), label))]
     pub async fn find_servers(
         &self,
@@ -315,6 +440,11 @@ impl CloudClient {
     ) -> Result<Vec<CloudServer>, CloudError> {
         match self.provider {
             CloudProvider::Hetzner => self.hetzner().find_servers(label, value).await,
+            CloudProvider::Vultr => self.vultr().find_servers(label, value).await,
+            CloudProvider::DigitalOcean => self.digitalocean().find_servers(label, value).await,
+            CloudProvider::Hostinger => {
+                std::future::ready(Err(hostinger::Hostinger::no_labels())).await
+            }
         }
     }
 
@@ -328,6 +458,9 @@ impl CloudClient {
     pub async fn server(&self, id: &str) -> Result<CloudServer, CloudError> {
         match self.provider {
             CloudProvider::Hetzner => self.hetzner().server(id).await,
+            CloudProvider::Vultr => self.vultr().server(id).await,
+            CloudProvider::DigitalOcean => self.digitalocean().server(id).await,
+            CloudProvider::Hostinger => self.hostinger().server(id).await,
         }
     }
 
@@ -341,6 +474,9 @@ impl CloudClient {
     pub async fn delete_server(&self, id: &str) -> Result<(), CloudError> {
         match self.provider {
             CloudProvider::Hetzner => self.hetzner().delete_server(id).await,
+            CloudProvider::Vultr => self.vultr().delete_server(id).await,
+            CloudProvider::DigitalOcean => self.digitalocean().delete_server(id).await,
+            CloudProvider::Hostinger => self.hostinger().delete_server(id).await,
         }
     }
 }

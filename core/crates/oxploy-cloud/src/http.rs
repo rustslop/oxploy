@@ -1,4 +1,7 @@
 //! JSON over HTTPS for a provider's API, with the token as a bearer.
+//!
+//! The providers differ in how a list is paged and in how an error is
+//! spelled, and not in much else: this knows both for each of them.
 
 use std::time::Duration;
 
@@ -10,8 +13,14 @@ use crate::{CloudError, CloudProvider};
 /// How long one request may take, as Coolify's clients allow.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How many rows a page holds.
+/// How many rows a page holds at Hetzner.
 const PER_PAGE: u64 = 50;
+
+/// How many rows a page holds at DigitalOcean, the most it takes.
+const DO_PER_PAGE: u64 = 200;
+
+/// How many rows a page holds at Vultr.
+const VULTR_PER_PAGE: u64 = 100;
 
 /// A list is not followed past this many pages.
 const MAX_PAGES: u64 = 200;
@@ -34,6 +43,7 @@ pub struct Http {
     client: reqwest::Client,
     base: String,
     provider: &'static str,
+    kind: CloudProvider,
 }
 
 impl std::fmt::Debug for Http {
@@ -55,7 +65,12 @@ impl Http {
             .ok()
             .filter(|base| !base.trim().is_empty())
             .unwrap_or_else(|| api_base(provider).to_owned());
-        Ok(Self { client, base: base.trim().trim_end_matches('/').to_owned(), provider: name })
+        Ok(Self {
+            client,
+            base: base.trim().trim_end_matches('/').to_owned(),
+            provider: name,
+            kind: provider,
+        })
     }
 
     /// One call. `path` starts with `/` and may hold a query.
@@ -115,36 +130,99 @@ impl Http {
         }
     }
 
-    /// Every row of a list, a page at a time, under `key` in each answer.
+    /// Every row of a list, under `key` in each answer, a page at a time
+    /// as the provider pages its lists.
+    ///
+    /// Hetzner and DigitalOcean number their pages, and say which is next.
+    /// Vultr names the next page by a cursor. Hostinger's short lists are
+    /// whole in one answer, as an array, and its paged ones hold their rows
+    /// under `data` and take a page number alone.
     pub async fn list(&self, path: &str, key: &str, token: &str) -> Result<Vec<Value>, CloudError> {
         let separator = if path.contains('?') { '&' } else { '?' };
         let mut rows = Vec::new();
-        let mut page = 1;
+        let mut page: u64 = 1;
+        let mut cursor: Option<String> = None;
         loop {
-            let answer = self
-                .call(
-                    Method::GET,
-                    &format!("{path}{separator}page={page}&per_page={PER_PAGE}"),
-                    token,
-                    None,
-                )
-                .await?;
-            if let Some(found) = answer.get(key).and_then(Value::as_array) {
-                rows.extend(found.iter().cloned());
+            let asking = match self.kind {
+                CloudProvider::Hetzner => {
+                    format!("{path}{separator}page={page}&per_page={PER_PAGE}")
+                }
+                CloudProvider::DigitalOcean => {
+                    format!("{path}{separator}page={page}&per_page={DO_PER_PAGE}")
+                }
+                CloudProvider::Vultr => cursor.as_ref().map_or_else(
+                    || format!("{path}{separator}per_page={VULTR_PER_PAGE}"),
+                    |cursor| format!("{path}{separator}per_page={VULTR_PER_PAGE}&cursor={cursor}"),
+                ),
+                CloudProvider::Hostinger if page == 1 => path.to_owned(),
+                CloudProvider::Hostinger => format!("{path}{separator}page={page}"),
+            };
+            let answer = self.call(Method::GET, &asking, token, None).await?;
+            let paged = if self.kind == CloudProvider::Hostinger {
+                hostinger_rows(&answer, key, &mut rows)
+            } else {
+                if let Some(found) = answer.get(key).and_then(Value::as_array) {
+                    rows.extend(found.iter().cloned());
+                }
+                false
+            };
+            let next = match self.kind {
+                CloudProvider::Hetzner => answer
+                    .pointer("/meta/pagination/next_page")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|next| next > page),
+                CloudProvider::DigitalOcean => answer
+                    .pointer("/links/pages/next")
+                    .and_then(Value::as_str)
+                    .is_some_and(|next| !next.is_empty()),
+                CloudProvider::Vultr => {
+                    cursor = answer
+                        .pointer("/meta/links/next")
+                        .and_then(Value::as_str)
+                        .and_then(cursor_in);
+                    cursor.is_some()
+                }
+                CloudProvider::Hostinger => paged,
+            };
+            if !next || page >= MAX_PAGES {
+                return Ok(rows);
             }
-            let next = answer.pointer("/meta/pagination/next_page").and_then(Value::as_u64);
-            match next {
-                Some(next) if next > page && page < MAX_PAGES => page = next,
-                _ => return Ok(rows),
-            }
+            page += 1;
         }
     }
+}
+
+/// The rows of an answer of Hostinger, added to `rows`: the answer itself
+/// where it is an array, or what it holds under `data` or `key`. Says
+/// whether the list is paged and this page was not the last.
+fn hostinger_rows(answer: &Value, key: &str, rows: &mut Vec<Value>) -> bool {
+    if let Some(whole) = answer.as_array() {
+        rows.extend(whole.iter().cloned());
+        return false;
+    }
+    let held = answer.get("data").or_else(|| answer.get(key));
+    let Some(held) = held.and_then(Value::as_array) else {
+        return false;
+    };
+    let more = !held.is_empty();
+    rows.extend(held.iter().cloned());
+    more
+}
+
+/// The cursor a link to the next page names, as `?cursor=...` in it.
+fn cursor_in(next: &str) -> Option<String> {
+    let after = next.split_once("cursor=")?.1;
+    let value = after.split('&').next().unwrap_or_default().trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 /// Where the API of `provider` is.
 fn api_base(provider: CloudProvider) -> &'static str {
     match provider {
         CloudProvider::Hetzner => crate::hetzner::API_BASE,
+        CloudProvider::Vultr => crate::vultr::API_BASE,
+        CloudProvider::DigitalOcean => crate::digitalocean::API_BASE,
+        CloudProvider::Hostinger => crate::hostinger::API_BASE,
     }
 }
 
@@ -153,43 +231,76 @@ fn api_base(provider: CloudProvider) -> &'static str {
 fn api_base_env(provider: CloudProvider) -> &'static str {
     match provider {
         CloudProvider::Hetzner => crate::hetzner::API_BASE_ENV,
+        CloudProvider::Vultr => crate::vultr::API_BASE_ENV,
+        CloudProvider::DigitalOcean => crate::digitalocean::API_BASE_ENV,
+        CloudProvider::Hostinger => crate::hostinger::API_BASE_ENV,
     }
 }
 
-/// How long the provider asks to wait after a `429`: its `Retry-After` when
-/// it sends one, and never more than [`RATE_WAIT_MAX`].
+/// How long the provider asks to wait after a `429`: its `Retry-After`
+/// when it sends one, and never more than [`RATE_WAIT_MAX`]. DigitalOcean
+/// sends the moment its window resets instead, as `RateLimit-Reset`.
 fn retry_after(response: &reqwest::Response) -> Duration {
+    if let Some(seconds) = header(response, reqwest::header::RETRY_AFTER) {
+        return Duration::from_secs(seconds).min(RATE_WAIT_MAX);
+    }
+    let reset = header(response, reqwest::header::HeaderName::from_static("ratelimit-reset"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or_default(|since| since.as_secs());
+    match reset {
+        Some(reset) if reset > now => Duration::from_secs(reset - now).min(RATE_WAIT_MAX),
+        _ => RATE_WAIT,
+    }
+}
+
+/// A header that holds a whole number of seconds.
+fn header(response: &reqwest::Response, name: reqwest::header::HeaderName) -> Option<u64> {
     response
         .headers()
-        .get(reqwest::header::RETRY_AFTER)
+        .get(name)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok())
-        .map_or(RATE_WAIT, |seconds| Duration::from_secs(seconds).min(RATE_WAIT_MAX))
 }
 
 /// The error the provider's answer names: a `429` is never read here, as
 /// the call is made again instead.
+///
+/// Each provider spells it its own way. Hetzner says `{"error": {"code",
+/// "message"}}` with the fields it refused under `details`; Vultr says
+/// `{"error": "..."}`; DigitalOcean `{"id", "message"}`; Hostinger
+/// `{"message"}`, with what it refused under `errors`.
 fn refusal(provider: &'static str, status: StatusCode, body: &str) -> CloudError {
     let parsed = serde_json::from_str::<Value>(body).ok();
-    let code = parsed
-        .as_ref()
-        .and_then(|error| error.pointer("/error/code"))
+    let object = parsed.as_ref().and_then(Value::as_object);
+    let hetzner = object.and_then(|answer| answer.get("error")).filter(|error| error.is_object());
+    let said = |key: &str| {
+        hetzner
+            .and_then(|error| error.get(key))
+            .or_else(|| object.and_then(|answer| answer.get(key)))
+    };
+    let code = said("code")
+        .or_else(|| object.and_then(|answer| answer.get("id")))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let fields: Vec<String> = parsed
-        .as_ref()
-        .and_then(|error| error.pointer("/error/details/fields"))
+    let fields: Vec<String> = hetzner
+        .and_then(|error| error.pointer("/details/fields"))
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|field| field.get("name"))
         .filter_map(Value::as_str)
         .map(str::to_owned)
+        .chain(
+            object
+                .and_then(|answer| answer.get("errors"))
+                .and_then(Value::as_object)
+                .map_or_default(|errors| errors.keys().cloned().collect::<Vec<_>>()),
+        )
         .collect();
-    let mut message = parsed
-        .as_ref()
-        .and_then(|error| error.pointer("/error/message"))
+    let mut message = said("message")
+        .or_else(|| object.and_then(|answer| answer.get("error")))
         .and_then(Value::as_str)
         .map_or_else(|| plain(body, status), str::to_owned);
     if !fields.is_empty() {

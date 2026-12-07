@@ -9,6 +9,9 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use crate::http::Http;
+use crate::read::{
+    architecture, counted, encoded, ensure_ssh_key, id_text, key_of, memory_mb, missing, text,
+};
 use crate::{
     CloudError, CloudServer, CloudServerStatus, CreateServer, Image, Region, ServerSize, SshKeyRef,
 };
@@ -22,9 +25,6 @@ pub const API_BASE_ENV: &str = "OXPLOY_HETZNER_API_BASE";
 
 /// How the provider is named in an error.
 const NAME: &str = "Hetzner";
-
-/// The label a server is given that says which server of Oxploy it is.
-pub const LABEL_SERVER_ID: &str = "oxploy-server-id";
 
 /// The client for one account.
 pub(crate) struct Hetzner<'a> {
@@ -58,7 +58,7 @@ impl<'a> Hetzner<'a> {
             .map(|location| {
                 Ok(Region {
                     name: text(location, "name")
-                        .ok_or_else(|| missing("location name"))?
+                        .ok_or_else(|| missing(NAME, "location name"))?
                         .to_owned(),
                     city: text(location, "city").unwrap_or_default().to_owned(),
                     country: text(location, "country").unwrap_or_default().to_owned(),
@@ -83,7 +83,9 @@ impl<'a> Hetzner<'a> {
     /// The keys of the account.
     pub(crate) async fn ssh_keys(&self) -> Result<Vec<SshKeyRef>, CloudError> {
         let keys = self.http.list("/ssh_keys", "ssh_keys", self.token).await?;
-        keys.iter().map(|key| key_of(key.get("ssh_key").unwrap_or(key))).collect()
+        keys.iter()
+            .map(|key| key_of(key.get("ssh_key").unwrap_or(key), "public_key", NAME))
+            .collect()
     }
 
     /// The key of the account that holds `public_key`, uploaded as `name`
@@ -93,27 +95,20 @@ impl<'a> Hetzner<'a> {
         name: &str,
         public_key: &str,
     ) -> Result<SshKeyRef, CloudError> {
-        let wanted = key_body(public_key);
-        let present = self.ssh_keys().await?;
-        if let Some(found) = present.into_iter().find(|key| key_body(&key.public_key) == wanted) {
-            return Ok(found);
-        }
+        ensure_ssh_key(
+            public_key,
+            || Box::pin(self.ssh_keys()),
+            || Box::pin(self.upload_key(name, public_key)),
+        )
+        .await
+    }
+
+    /// Upload `public_key` as `name`, and say which key it is now. The
+    /// answer holds the key under `ssh_key`.
+    async fn upload_key(&self, name: &str, public_key: &str) -> Result<SshKeyRef, CloudError> {
         let body = json!({ "name": name, "public_key": public_key.trim() });
-        let uploaded = self.http.call(Method::POST, "/ssh_keys", self.token, Some(&body)).await;
-        match uploaded {
-            Ok(answer) => key_of(&answer),
-            // Refused, and the key was not there before: it is there now if
-            // another request of Oxploy uploaded it in the meantime.
-            Err(error @ CloudError::Refused { .. }) => {
-                let arrived = self
-                    .ssh_keys()
-                    .await?
-                    .into_iter()
-                    .find(|key| key_body(&key.public_key) == wanted);
-                arrived.ok_or(error)
-            }
-            Err(error) => Err(error),
-        }
+        let answer = self.http.call(Method::POST, "/ssh_keys", self.token, Some(&body)).await?;
+        key_of(answer.get("ssh_key").unwrap_or(&answer), "public_key", NAME)
     }
 
     /// Create a server, started at once, with the keys, the cloud-init
@@ -146,7 +141,7 @@ impl<'a> Hetzner<'a> {
                 Value::String(base64::engine::general_purpose::STANDARD.encode(script.as_bytes()));
         }
         let answer = self.http.call(Method::POST, "/servers", self.token, Some(&body)).await?;
-        parse_server(answer.get("server").ok_or_else(|| missing("server"))?)
+        parse_server(answer.get("server").ok_or_else(|| missing(NAME, "server"))?)
     }
 
     /// The servers that carry `label` with `value`.
@@ -165,7 +160,7 @@ impl<'a> Hetzner<'a> {
             .http
             .call(Method::GET, &format!("/servers/{}", encoded(id)), self.token, None)
             .await?;
-        parse_server(answer.get("server").ok_or_else(|| missing("server"))?)
+        parse_server(answer.get("server").ok_or_else(|| missing(NAME, "server"))?)
     }
 
     /// Delete the server `id`. One that is gone already is gone.
@@ -176,41 +171,6 @@ impl<'a> Hetzner<'a> {
             Err(error) => Err(error),
         }
     }
-}
-
-/// A text field of `object` that is not empty.
-fn text<'a>(object: &'a Value, key: &str) -> Option<&'a str> {
-    object.get(key).and_then(Value::as_str).filter(|value| !value.is_empty())
-}
-
-/// The id `value` holds, as text whether it is a number or a string.
-fn id_text(value: &Value) -> Option<String> {
-    if let Some(number) = value.as_u64() {
-        return Some(number.to_string());
-    }
-    value.as_str().filter(|id| !id.is_empty()).map(str::to_owned)
-}
-
-/// The provider's answer without what was asked for.
-fn missing(what: &str) -> CloudError {
-    CloudError::Protocol { provider: NAME, message: format!("no {what} in the answer") }
-}
-
-/// The type and the key itself, without the comment that may follow: what
-/// makes a public key the one uploaded.
-fn key_body(public_key: &str) -> Option<String> {
-    let mut fields = public_key.split_whitespace();
-    Some(format!("{} {}", fields.next()?, fields.next()?))
-}
-
-/// The key of an answer, or of a row of the list.
-fn key_of(key: &Value) -> Result<SshKeyRef, CloudError> {
-    Ok(SshKeyRef {
-        id: id_text(key.get("id").ok_or_else(|| missing("ssh key id"))?)
-            .ok_or_else(|| missing("ssh key id"))?,
-        name: text(key, "name").unwrap_or_default().to_owned(),
-        public_key: text(key, "public_key").unwrap_or_default().to_owned(),
-    })
 }
 
 /// A server type, where it can be ordered.
@@ -245,45 +205,11 @@ fn size_of(kind: &Value, region: Option<&str>) -> Option<ServerSize> {
     })
 }
 
-/// A number of the answer as `u32`, where the answer holds one.
-fn counted(object: &Value, key: &str) -> u32 {
-    object
-        .get(key)
-        .and_then(Value::as_u64)
-        .and_then(|number| u32::try_from(number).ok())
-        .unwrap_or(0)
-}
-
-/// The memory in mebibytes. The API gives it in mebibytes where the number
-/// is 1024 or more and in gibibytes otherwise, with a decimal where a
-/// gibibyte is not whole.
-fn memory_mb(value: &Value) -> u32 {
-    if let Some(number) = value.as_u64() {
-        let mb = if number >= 1024 { number } else { number * 1024 };
-        return u32::try_from(mb).unwrap_or(u32::MAX);
-    }
-    let text = value.to_string();
-    let Some((whole, fraction)) = text.split_once('.') else {
-        return 0;
-    };
-    let places = 10u64.pow(u32::try_from(fraction.len()).unwrap_or(u32::MAX).min(18));
-    let (Ok(whole), Ok(fraction)) = (whole.parse::<u64>(), fraction.parse::<u64>()) else {
-        return 0;
-    };
-    let Some(mb) = fraction
-        .checked_mul(1024)
-        .and_then(|part| whole.checked_mul(1024)?.checked_add(part / places))
-    else {
-        return u32::MAX;
-    };
-    u32::try_from(mb).unwrap_or(u32::MAX)
-}
-
 /// The architectures a server type runs on: the object the API gives, or
 /// the one string an older API gave.
 fn architectures(kind: &Value) -> String {
     let Some(supports) = kind.get("architecture").filter(|value| value.is_object()) else {
-        return text(kind, "architecture").unwrap_or_default().to_owned();
+        return architecture(text(kind, "architecture").unwrap_or_default());
     };
     let mut list = Vec::new();
     if supports.get("x86").and_then(Value::as_bool) == Some(true) {
@@ -304,7 +230,7 @@ fn image_of(image: &Value) -> Option<Image> {
         name: text(image, "name")?.to_owned(),
         os: text(image, "os_flavor").unwrap_or_default().to_owned(),
         version: text(image, "os_version").map(str::to_owned),
-        architecture: text(image, "architecture").unwrap_or_default().to_owned(),
+        architecture: architecture(text(image, "architecture").unwrap_or_default()),
     })
 }
 
@@ -312,8 +238,8 @@ fn image_of(image: &Value) -> Option<Image> {
 fn parse_server(server: &Value) -> Result<CloudServer, CloudError> {
     let at = |path: &str| server.pointer(path).and_then(Value::as_str).unwrap_or_default();
     Ok(CloudServer {
-        id: id_text(server.get("id").ok_or_else(|| missing("server id"))?)
-            .ok_or_else(|| missing("server id"))?,
+        id: id_text(server.get("id").ok_or_else(|| missing(NAME, "server id"))?)
+            .ok_or_else(|| missing(NAME, "server id"))?,
         name: at("/name").to_owned(),
         status: status_of(at("/status")),
         ipv4: server
@@ -346,19 +272,4 @@ fn status_of(name: &str) -> CloudServerStatus {
         "migrating" => CloudServerStatus::Migrating,
         _ => CloudServerStatus::Unknown,
     }
-}
-
-/// A label in a query: its letters and digits, and every other character
-/// as itself escaped.
-fn encoded(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_string()
-            } else {
-                format!("%{byte:02X}", byte = u8::try_from(c).unwrap_or(b'?'))
-            }
-        })
-        .collect()
 }

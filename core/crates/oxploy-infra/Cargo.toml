@@ -35,6 +35,7 @@ hmac = { workspace = true }
 reqwest = { workspace = true }
 tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "aes-crypto"] }
+rcgen = { workspace = true }
 
 [dev-dependencies]
 oxploy-test-support = { path = "../oxploy-test-support" }

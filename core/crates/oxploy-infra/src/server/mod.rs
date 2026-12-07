@@ -2,6 +2,7 @@
 //!
 //! Maps to: `dokploy/packages/server/src/services/server-setup.ts`
 
+pub mod ca;
 pub mod cloudflared;
 pub mod context;
 pub mod provision;

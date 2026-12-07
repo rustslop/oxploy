@@ -74,6 +74,7 @@ pub mod schedule;
 pub mod scim_provider;
 pub mod security;
 pub mod server;
+pub mod server_certificate;
 pub mod service_dependency;
 pub mod session;
 pub mod slack;

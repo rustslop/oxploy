@@ -68,6 +68,7 @@ pub mod rollbacks;
 pub mod schedule;
 pub mod security;
 pub mod server;
+pub mod server_ca;
 pub mod settings;
 pub mod ssh_key;
 pub mod swarm;
@@ -389,6 +390,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/cloudflare-tunnel/enable", post(cloudflare_tunnel::enable))
         .route("/servers/{id}/cloudflare-tunnel/disable", post(cloudflare_tunnel::disable))
         .route("/servers/{id}/cloudflare-tunnel/update", post(cloudflare_tunnel::update))
+        // The internal CA of a server (DNS-009, P09.S10): made on demand,
+        // read and downloaded, and rotated with the certificates it signed.
+        .route("/servers/{id}/ca", get(server_ca::status))
+        .route("/servers/{id}/ca/download", get(server_ca::download))
+        .route("/servers/{id}/ca/generate", post(server_ca::generate))
+        .route("/servers/{id}/ca/rotate", post(server_ca::rotate))
         .route("/servers/{id}/proxy/version", get(proxy_ops::get_server_proxy_version))
         .route("/servers/{id}/proxy/upgrade", post(proxy_ops::upgrade_server_proxy))
         .route("/servers/{id}/proxy/overview", get(proxy_ops::get_server_proxy_overview))

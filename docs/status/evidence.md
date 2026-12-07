@@ -100,7 +100,7 @@ Found by reading the code, and not exercised live:
 | Caddy is only used during setup | `core/crates/oxploy-cli/src/setup.rs:23` |
 | Rollback rows are never created by deploys. A deploy with `rollback_active` on records one since P05.S07 (APP-008), not yet verified | `core/crates/oxploy-jobs/src/rollback.rs` |
 | Vault providers can be stored, but nothing reads secrets at deploy | `core/crates/oxploy-domain/src/env.rs:44` |
-| `remote_servers_only` is stored and never enforced | `core/crates/oxploy-infra/src/db/services/infra.rs:1093` |
+| `remote_servers_only` was stored and never enforced — refused since P11.S01 (SRV-024), not yet verified | `core/crates/oxploy-api/src/routers/mod.rs:114` |
 | CI was disabled (the workflow file sat renamed with a `.bak` suffix) | Restored as `.github/workflows/ci.yml` in P00.S01; see REP-001 for what is and is not yet proven |
 | There is no LICENSE file | `core/Cargo.toml:23` |
 

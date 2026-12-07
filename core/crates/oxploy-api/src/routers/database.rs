@@ -627,6 +627,12 @@ pub(crate) async fn enqueue_deploy(
     use sea_orm::TransactionTrait;
 
     let slug = engine.slug();
+    super::refuse_local_deploy(
+        &state.db,
+        item.server_id.as_deref(),
+        &format!("database {} ({slug})", item.name),
+    )
+    .await?;
     let log_path = format!(
         "{}/deployments/{slug}-{}/log",
         state.config.data_dir.trim_end_matches('/'),

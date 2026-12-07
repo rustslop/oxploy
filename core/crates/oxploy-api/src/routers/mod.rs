@@ -107,6 +107,23 @@ pub(crate) fn actor_of(auth: &crate::extractors::AuthUser) -> oxploy_jobs::queue
     }
 }
 
+/// Refuse, with a `409`, the deploy of `what` to `server_id` while this
+/// instance takes remote servers only (SRV-024), before anything is queued
+/// or written for it. The worker refuses the same deploy again where one was
+/// queued without coming through here.
+pub(crate) async fn refuse_local_deploy(
+    db: &sea_orm::DatabaseConnection,
+    server_id: Option<&str>,
+    what: &str,
+) -> Result<(), crate::error::ApiError> {
+    oxploy_jobs::deploy::local_deploy_refusal(
+        oxploy_jobs::deploy::remote_servers_only(db).await?,
+        server_id,
+        what,
+    )
+    .map_or(Ok(()), |reason| Err(crate::error::ApiError::Conflict(reason)))
+}
+
 /// `POST /{engine}/{id}/import` for every engine (P07.S05) and `POST /{engine}/{id}/databases/
 /// {database}/import` for five (P07.S07). They stand beside the engine routers, which take ten
 /// mebibytes at most, because a dump is larger.

@@ -40,6 +40,10 @@ pub struct SettingsResponse {
     pub max_upload_size_mb: i32,
     /// Number of rollback snapshots retained per application (APP-008).
     pub rollback_retention_count: i32,
+    /// Nothing deploys to the host Oxploy itself runs on while this is on: an
+    /// application, a compose or a database whose server is the local host is
+    /// refused, and what is there already keeps running (SRV-024).
+    pub remote_servers_only: bool,
     /// Why the proxy does not route the panel as these settings have it, when
     /// its routes could not be written again. Left out when they were.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,6 +100,9 @@ pub struct UpdateSettingsRequest {
     /// `oxploy_domain::rollback::MAX_ROLLBACK_RETENTION_COUNT` (APP-008).
     #[garde(skip)]
     pub rollback_retention_count: Option<i32>,
+    /// Refuse every deploy to the local host while on (SRV-024).
+    #[garde(skip)]
+    pub remote_servers_only: Option<bool>,
 }
 
 /// Get platform settings.
@@ -123,6 +130,7 @@ pub async fn get_settings(
             max_restart_count: m.max_restart_count,
             max_upload_size_mb: m.max_upload_size_mb,
             rollback_retention_count: m.rollback_retention_count,
+            remote_servers_only: m.remote_servers_only,
             error: None,
             managed_dns: None,
         })),
@@ -138,6 +146,7 @@ pub async fn get_settings(
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
+            remote_servers_only: false,
             error: None,
             managed_dns: None,
         })),
@@ -294,6 +303,9 @@ pub async fn update_settings(
     if let Some(rollback_retention_count) = body.rollback_retention_count {
         active.rollback_retention_count = Set(rollback_retention_count);
     }
+    if let Some(remote_servers_only) = body.remote_servers_only {
+        active.remote_servers_only = Set(remote_servers_only);
+    }
 
     let updated = if creating {
         use sea_orm::ActiveModelTrait;
@@ -350,6 +362,7 @@ pub async fn update_settings(
         max_restart_count: updated.max_restart_count,
         max_upload_size_mb: updated.max_upload_size_mb,
         rollback_retention_count: updated.rollback_retention_count,
+        remote_servers_only: updated.remote_servers_only,
         error,
         managed_dns,
     }))
@@ -2225,6 +2238,7 @@ mod tests {
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
+            remote_servers_only: false,
             error: None,
             managed_dns: None,
         };
@@ -2251,6 +2265,7 @@ mod tests {
             max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
+            remote_servers_only: false,
             error: None,
             managed_dns: None,
         };

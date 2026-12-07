@@ -390,7 +390,7 @@ pub struct ProvisionResult {
 /// Status of a single prerequisite check.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CheckStatus {
-    /// Check name (e.g. `docker`, `rclone`, `dirs`).
+    /// Check name (e.g. `ssh`, `docker_version`, `directories`).
     pub name: String,
     /// Whether the check passed.
     pub passed: bool,
@@ -409,33 +409,52 @@ pub struct PrerequisitesReport {
     pub disk_available: String,
     /// Available memory.
     pub memory_available: String,
-    /// Per-check statuses (the upstream 10 remote checks).
+    /// Every check, whether it passed, and what it saw.
     pub checks: Vec<CheckStatus>,
 }
 
-/// Check server prerequisites.
+/// What the checks that need Docker say on a server that has none.
+const NOT_CHECKED_WITHOUT_DOCKER: &str = "not checked: Docker is not installed";
+
+/// Check server prerequisites on any executor: the local shell of the panel
+/// host, or a session on a remote one.
 ///
-/// The 10 remote validation checks from `server-validate.ts`: docker,
-/// rclone, swarm, builders (nixpacks/bun),
-/// oxploy dirs, dokploy/oxploy network, sudo access, docker group
-/// membership, plus real disk and memory reporting.
+/// The remote validation checks from `server-validate.ts`, named as a
+/// validation reports them (SRV-004): the version of Docker and whether its
+/// daemon answers, rclone, Swarm, the builders, the `/etc/oxploy`
+/// directories, the `oxploy-network`, sudo access, docker group membership,
+/// and the disk and memory left. Each is reported on its own, so one that
+/// fails hides none of the others; where Docker is missing, the two that
+/// need it say that they were not checked.
 #[instrument(skip_all)]
-pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesReport, InfraError> {
-    let executor = crate::process::RemoteExecutor::new(client);
+#[allow(clippy::future_not_send)]
+pub async fn check_prerequisites<E: ProcessExecutor>(
+    executor: &E,
+) -> Result<PrerequisitesReport, InfraError> {
     let mut checks = Vec::with_capacity(10);
 
-    // 1. Docker installed + version.
+    // 1. Docker installed, its version, and whether its daemon answers.
     let docker_version =
-        run_trim(&executor, "docker --version 2>/dev/null || echo 'not installed'").await;
+        run_trim(executor, "docker --version 2>/dev/null || echo 'not installed'").await;
+    let docker_installed = !docker_version.contains("not installed") && docker_version != "unknown";
+    let daemon = executor.exec("docker info --format '{{.ServerVersion}}'").await;
+    let daemon_answers = daemon.as_ref().is_ok_and(|o| o.success());
+    let daemon_detail = match &daemon {
+        Ok(output) if output.success() => format!("daemon {}", output.stdout.trim()),
+        Ok(output) => {
+            format!("daemon did not answer (exit {}): {}", output.exit_code, output.stderr.trim())
+        }
+        Err(error) => format!("daemon did not answer: {error}"),
+    };
     checks.push(CheckStatus {
-        name: "docker".to_string(),
-        passed: !docker_version.contains("not installed"),
-        detail: docker_version.clone(),
+        name: "docker_version".to_string(),
+        passed: docker_installed && daemon_answers,
+        detail: format!("{docker_version}; {daemon_detail}"),
     });
 
     // 2. rclone.
     let rclone =
-        run_trim(&executor, "rclone version 2>/dev/null | head -1 || echo 'not installed'").await;
+        run_trim(executor, "rclone version 2>/dev/null | head -1 || echo 'not installed'").await;
     checks.push(CheckStatus {
         name: "rclone".to_string(),
         passed: !rclone.contains("not installed"),
@@ -443,10 +462,15 @@ pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesRepo
     });
 
     // 3. Swarm active.
-    let swarm_state =
-        run_trim(&executor, "docker info --format '{{.Swarm.LocalManagerState}}' 2>/dev/null")
-            .await;
-    let swarm_active = swarm_state.contains("active");
+    let (swarm_state, swarm_active) = if docker_installed {
+        let state =
+            run_trim(executor, "docker info --format '{{.Swarm.LocalManagerState}}' 2>/dev/null")
+                .await;
+        let active = state.contains("active");
+        (state, active)
+    } else {
+        (NOT_CHECKED_WITHOUT_DOCKER.to_owned(), false)
+    };
     checks.push(CheckStatus {
         name: "swarm".to_string(),
         passed: swarm_active,
@@ -454,8 +478,8 @@ pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesRepo
     });
 
     // 4. Builders (nixpacks / bun on PATH).
-    let nixpacks = run_trim(&executor, "nixpacks --version 2>/dev/null || echo absent").await;
-    let bun = run_trim(&executor, "bun --version 2>/dev/null || echo absent").await;
+    let nixpacks = run_trim(executor, "nixpacks --version 2>/dev/null || echo absent").await;
+    let bun = run_trim(executor, "bun --version 2>/dev/null || echo absent").await;
     checks.push(CheckStatus {
         name: "builders".to_string(),
         passed: !nixpacks.contains("absent") || !bun.contains("absent"),
@@ -465,12 +489,12 @@ pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesRepo
     // 5. /etc/oxploy dirs.
     let mut missing_dirs = Vec::new();
     for dir in OXPLOY_DIRS {
-        if !dir_exists(&executor, dir).await {
+        if !dir_exists(executor, dir).await {
             missing_dirs.push(*dir);
         }
     }
     checks.push(CheckStatus {
-        name: "dirs".to_string(),
+        name: "directories".to_string(),
         passed: missing_dirs.is_empty(),
         detail: if missing_dirs.is_empty() {
             "/etc/oxploy tree present".to_string()
@@ -480,14 +504,19 @@ pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesRepo
     });
 
     // 6. oxploy network.
-    let network_ok = executor
-        .exec("docker network inspect oxploy-network >/dev/null 2>&1")
-        .await
-        .is_ok_and(|o| o.success());
+    let (network_ok, network_detail) = if docker_installed {
+        let ok = executor
+            .exec("docker network inspect oxploy-network >/dev/null 2>&1")
+            .await
+            .is_ok_and(|o| o.success());
+        (ok, "oxploy-network".to_string())
+    } else {
+        (false, NOT_CHECKED_WITHOUT_DOCKER.to_owned())
+    };
     checks.push(CheckStatus {
         name: "network".to_string(),
         passed: network_ok,
-        detail: "oxploy-network".to_string(),
+        detail: network_detail,
     });
 
     // 7. sudo access.
@@ -503,7 +532,7 @@ pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesRepo
     });
 
     // 8. docker group membership.
-    let groups = run_trim(&executor, "id -nG 2>/dev/null").await;
+    let groups = run_trim(executor, "id -nG 2>/dev/null").await;
     let docker_group = groups.split_whitespace().any(|g| g == "docker");
     checks.push(CheckStatus {
         name: "docker_group".to_string(),
@@ -513,8 +542,7 @@ pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesRepo
 
     // 9. Disk available on / (real reporting via df -B1).
     let disk_available =
-        run_trim(&executor, "df -B1 / 2>/dev/null | awk 'NR==2 {print $4}' || echo 'unknown'")
-            .await;
+        run_trim(executor, "df -B1 / 2>/dev/null | awk 'NR==2 {print $4}' || echo 'unknown'").await;
     checks.push(CheckStatus {
         name: "disk".to_string(),
         passed: disk_available != "unknown",
@@ -523,7 +551,7 @@ pub async fn check_prerequisites(client: &SshClient) -> Result<PrerequisitesRepo
 
     // 10. Memory available (real reporting via /proc/meminfo).
     let memory_available = run_trim(
-        &executor,
+        executor,
         "awk '/MemAvailable/ {print $2}' /proc/meminfo 2>/dev/null || echo 'unknown'",
     )
     .await;

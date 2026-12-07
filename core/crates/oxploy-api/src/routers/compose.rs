@@ -1232,7 +1232,9 @@ fn requested_fresh_volumes(
 ///
 /// The job goes into `tx`, the transaction that is to hold the deployment
 /// record and whatever else must exist only with the job, so that a job the
-/// queue refuses rolls all of it back (JOB-022).
+/// queue refuses rolls all of it back (JOB-022). A compose on the local host
+/// is refused here while this instance takes remote servers only (SRV-024),
+/// which rolls the transaction back too.
 pub(crate) async fn enqueue_compose_deploy(
     tx: &sea_orm::DatabaseTransaction,
     state: &AppState,
@@ -1241,6 +1243,12 @@ pub(crate) async fn enqueue_compose_deploy(
     fresh_volumes: bool,
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<String, ApiError> {
+    super::refuse_local_deploy(
+        &state.db,
+        compose.server_id.as_deref(),
+        &format!("compose {}", compose.name),
+    )
+    .await?;
     let job = oxploy_jobs::job::ComposeDeployJob {
         deployment_id: deployment.deployment_id.clone(),
         compose_id: compose.compose_id.clone(),
@@ -1717,6 +1725,12 @@ pub async fn start_compose_deploy(
 ) -> Result<(String, String), ApiError> {
     use sea_orm::TransactionTrait;
 
+    super::refuse_local_deploy(
+        &state.db,
+        compose.server_id.as_deref(),
+        &format!("compose {}", compose.name),
+    )
+    .await?;
     ensure_deployable(state, compose).await?;
 
     let source = deployable_compose(state, compose).await?;

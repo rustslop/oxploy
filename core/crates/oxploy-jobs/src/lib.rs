@@ -38,6 +38,7 @@ pub mod rollback;
 pub mod scheduler;
 pub mod secrets;
 pub mod server_patching;
+pub mod server_transfer;
 pub mod tasks;
 pub mod timezone;
 pub mod transfer;

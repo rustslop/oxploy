@@ -715,6 +715,23 @@ pub async fn resolve_hop_chain(
             })?
             .ok_or_else(|| InfraError::OperationFailed(format!("server {current_id} not found")))?;
 
+        // A server this instance gave to another is reached by that one
+        // alone (SRV-022): no session is opened to it from here again.
+        let transfer =
+            crate::server::transfer::transfer_of(db, &current_id).await.map_err(|e| {
+                InfraError::OperationFailed(format!(
+                    "failed to read where server {current_id} stands between instances: {e}"
+                ))
+            })?;
+        if let Some(transfer) =
+            transfer.filter(|row| row.status == crate::server::transfer::TRANSFERRED)
+        {
+            let where_to = transfer.other_instance_url.as_deref().unwrap_or("another instance");
+            return Err(InfraError::OperationFailed(format!(
+                "server {current_id} was transferred to {where_to}: this instance no longer controls it"
+            )));
+        }
+
         let ssh_key_id = server.ssh_key_id.as_deref().ok_or_else(|| {
             InfraError::OperationFailed(format!("server {current_id} has no SSH key configured"))
         })?;

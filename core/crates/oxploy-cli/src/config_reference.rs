@@ -36,7 +36,8 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
             RuntimeEnvVar {
                 name: "OXPLOY_DATA_KEY",
                 default: "unset (at-rest encryption disabled for new secrets; AI provider \
-                          keys are refused until a key is set)",
+                          keys and the credentials of a GitHub App made through the manifest \
+                          flow are refused until a key is set)",
                 description: "Hex AES-256-GCM key for secrets at rest; rotate it with \
                               `oxploy migrate-secret` (state.rs, backup.rs, sso.rs)",
             },
@@ -77,10 +78,10 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "Cloud egress IP allowlist override (settings router)",
             },
             RuntimeEnvVar {
-                name: "OXPLOY_MONITORING_AGENT_IMAGE",
-                default: "ghcr.io/oxploy/monitoring-agent:latest",
-                description: "Build-time override (compile-time option_env!) of the \
-                              monitoring agent image (server router)",
+                name: "OXPLOY_AGENT_IMAGE",
+                default: "ghcr.io/oxploy/agent:latest",
+                description: "Image the metrics agent of a server runs from, as a stand-in \
+                              on a test bed is (server/agent.rs)",
             },
             RuntimeEnvVar {
                 name: "OXPLOY_OAUTH_{PROVIDER}_CLIENT_ID",
@@ -253,6 +254,59 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "Where the E2E server under test listens, such as 0.0.0.0:3000; an \
                               address other machines reach exposes its admin console to them, in \
                               front of a privileged Docker host",
+            },
+        ],
+    ),
+    (
+        "Metrics agent (read by `oxploy-agent` in its container; `POST /servers/{id}/agent/install` \
+         sets the first three)",
+        &[
+            RuntimeEnvVar {
+                name: "OXPLOY_AGENT_PANEL_URL",
+                default: "required",
+                description: "Where the server reaches the panel; the agent posts to \
+                              `{panel_url}/api/v1/agent/servers/{id}/metrics` (agent/config.rs)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_AGENT_SERVER_ID",
+                default: "required",
+                description: "The server as its row is known to the panel (agent/config.rs)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_AGENT_TOKEN",
+                default: "required",
+                description: "The token of the server the agent pushes with; shown once when \
+                              issued (agent/config.rs)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_AGENT_INTERVAL_SECS",
+                default: "10",
+                description: "Seconds between two readings of the host and its containers, from \
+                              2 to 3600 (agent/config.rs)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_AGENT_BUFFER_DIR",
+                default: "/var/lib/oxploy-agent",
+                description: "Where the agent keeps what it read until the panel has taken it \
+                              (agent/config.rs)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_AGENT_BUFFER_TICKS",
+                default: "2160",
+                description: "The most readings the buffer keeps: six hours at the default \
+                              interval; the oldest go past it (agent/config.rs)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_AGENT_BUFFER_MAX_MB",
+                default: "64",
+                description: "The most the buffer takes on disk; the oldest readings go past it \
+                              (agent/config.rs)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_AGENT_CA_FILE",
+                default: "unset (the roots the agent ships with)",
+                description: "PEM file with a certificate to trust the panel with, where it is \
+                              not signed by a known root (agent/push.rs)",
             },
         ],
     ),

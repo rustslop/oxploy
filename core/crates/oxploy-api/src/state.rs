@@ -60,6 +60,8 @@ pub struct AppState {
     pub event_bus: Arc<DeploymentEventBus>,
     /// The named terminal sessions the panel holds (SRV-028).
     pub terminals: Arc<crate::terminal_sessions::TerminalSessions>,
+    /// What the metrics agents of the servers pushed, by server (OBS-006).
+    pub agent_metrics: Arc<oxploy_monitoring::agent::AgentMetrics>,
     /// Optional cron scheduler handle for live schedule management.
     pub scheduler: Option<Arc<oxploy_jobs::scheduler::JobScheduler>>,
     /// AES-256-GCM encryption key for secrets at rest (parsed from `OXPLOY_DATA_KEY` hex).
@@ -125,6 +127,7 @@ impl AppState {
             config: Arc::new(config),
             event_bus: Arc::new(DeploymentEventBus::new()),
             terminals: Arc::new(crate::terminal_sessions::TerminalSessions::default()),
+            agent_metrics: Arc::new(oxploy_monitoring::agent::AgentMetrics::default()),
             scheduler: None,
             encryption_key,
             local_docker: None,

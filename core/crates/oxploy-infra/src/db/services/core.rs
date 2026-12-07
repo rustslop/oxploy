@@ -1527,6 +1527,14 @@ pub async fn create_server(
         cloud_provision_error: Set(None),
         cloud_status: Set(None),
         cloud_status_checked_at: Set(None),
+        agent_token_hash: Set(None),
+        agent_token_issued_at: Set(None),
+        agent_panel_url: Set(None),
+        agent_interval_secs: Set(
+            i32::try_from(oxploy_domain::agent::DEFAULT_INTERVAL_SECS).unwrap_or(10)
+        ),
+        agent_last_push_at: Set(None),
+        agent_version: Set(None),
     };
 
     model.insert(db).await

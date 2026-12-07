@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 
 pub mod access_log;
+pub mod agent;
 pub mod alert;
 pub mod container_watcher;
 pub mod health;

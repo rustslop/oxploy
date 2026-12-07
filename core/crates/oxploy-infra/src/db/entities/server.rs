@@ -119,6 +119,27 @@ pub struct Model {
     pub cloud_status: Option<String>,
     /// When the provider was last asked, in seconds since the epoch.
     pub cloud_status_checked_at: Option<i64>,
+    /// The SHA-256 of the token the metrics agent of this server pushes with,
+    /// as hex; `None` while none is issued, and from a revoke on (OBS-008).
+    #[sea_orm(column_name = "agentTokenHash")]
+    pub agent_token_hash: Option<String>,
+    /// When the token was issued, in seconds since the epoch.
+    #[sea_orm(column_name = "agentTokenIssuedAt")]
+    pub agent_token_issued_at: Option<i64>,
+    /// The panel URL the agent was installed with, and the one an upgrade
+    /// starts it again with; `None` before an install.
+    #[sea_orm(column_name = "agentPanelUrl")]
+    pub agent_panel_url: Option<String>,
+    /// Seconds between two readings of the agent (OBS-007).
+    #[sea_orm(column_name = "agentIntervalSecs")]
+    pub agent_interval_secs: i32,
+    /// When the agent last pushed a batch the panel took, in seconds since
+    /// the epoch.
+    #[sea_orm(column_name = "agentLastPushAt")]
+    pub agent_last_push_at: Option<i64>,
+    /// The version the agent named in its last batch.
+    #[sea_orm(column_name = "agentVersion")]
+    pub agent_version: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

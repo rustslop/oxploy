@@ -454,7 +454,10 @@ fn live_config_report() -> String {
         "    OXPLOY_THRESHOLD_RECEIVER_TOKEN Shared secret for the monitoring threshold receiver"
     );
     let _ = writeln!(out, "    OXPLOY_SWARM_ADVERTISE_ADDR    Swarm advertise address override");
-    let _ = writeln!(out, "    OXPLOY_MONITORING_AGENT_IMAGE  Monitoring agent image override");
+    let _ = writeln!(
+        out,
+        "    OXPLOY_AGENT_IMAGE         Image the metrics agent of a server runs from"
+    );
     let _ = writeln!(out, "    OXPLOY_CLOUD_IPS         Cloud IP allowlist feed (cloud builds)");
     let _ = writeln!(out);
     let _ = writeln!(

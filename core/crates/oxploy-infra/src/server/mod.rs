@@ -2,6 +2,7 @@
 //!
 //! Maps to: `dokploy/packages/server/src/services/server-setup.ts`
 
+pub mod agent;
 pub mod ca;
 pub mod cloudflared;
 pub mod containers;
@@ -14,6 +15,7 @@ pub mod sysbox;
 pub mod transfer;
 pub mod volume_copy;
 
+pub use agent::{AgentConfig, AgentContainer, Installed, Removed};
 pub use cloudflared::{
     CONTAINER_NAME as CLOUDFLARED_CONTAINER_NAME, Started, Stopped, TunnelState,
     image as cloudflared_image, start, status, stop, stored_token,

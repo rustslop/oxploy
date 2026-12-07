@@ -39,9 +39,11 @@
 //! - [`cloud_builder`] - Builders: a server, or a cloud instance that exists for one run
 //! - [`dns_check`] - The DNS pre-check of a domain before a certificate is asked for it
 //! - [`managed_dns`] - Managed DNS records: hosts, record types, zones and outcomes
+//! - [`agent`] - What the metrics agent pushes to the panel: readings of a host and of its containers
 
 #![warn(missing_docs)]
 
+pub mod agent;
 pub mod build_options;
 pub mod build_preset;
 pub mod build_resource;

@@ -70,6 +70,14 @@ async fn deploy_database(
         id: id.to_owned(),
     })?;
 
+    // Refused before its status leaves `idle`: nothing was tried.
+    crate::deploy::refuse_local_deploy(
+        db,
+        job_server_id,
+        &format!("database {} ({})", item.name, engine.slug()),
+    )
+    .await?;
+
     set_database_status(db, engine, id, ApplicationStatus::Running).await?;
 
     let result = start_container(db, engine, &item, job_server_id, data_dir).await;

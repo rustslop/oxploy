@@ -3830,6 +3830,17 @@ pub(crate) async fn enqueue_application_deploy_titled(
     use sea_orm::TransactionTrait;
 
     let id = app.application_id.clone();
+    // Refused before the transaction opens, so that a deploy to several
+    // servers that names the local host leaves nothing on the others.
+    let targets = application_targets(&state.db, app).await?;
+    for target in &targets {
+        super::refuse_local_deploy(
+            &state.db,
+            target.server_id.as_deref(),
+            &format!("application {}", app.name),
+        )
+        .await?;
+    }
     let tx = state.db.begin().await?;
     let deployment = oxploy_infra::db::services::core::create_deployment(
         &tx,
@@ -3940,7 +3951,6 @@ pub(crate) async fn enqueue_application_deploy_titled(
     job.git_token = None;
 
     let deployment_id = deployment.deployment_id.clone();
-    let targets = application_targets(&state.db, app).await?;
     let cascade = oxploy_jobs::dependencies::dependents_of(
         &state.db,
         &oxploy_domain::service_dependency::ServiceRef::new(

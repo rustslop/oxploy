@@ -303,7 +303,7 @@ pub struct SshKey {
 /// One of the checks of a prerequisites report.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct PrerequisiteCheck {
-    /// Its name: `docker`, `swarm`, `dirs`, ...
+    /// Its name: `docker_version`, `swarm`, `directories`, ...
     pub name: String,
     /// Whether it passed.
     pub passed: bool,

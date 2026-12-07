@@ -303,7 +303,16 @@ pub async fn run_application_deploy(
         append_log(&Some(path.clone()), &format!("[{label}] deployment started")).await;
     }
 
-    let result = run_application_deploy_inner(db, job, cancel).await;
+    let result = match refuse_local_deploy(
+        db,
+        job.server_id.as_deref(),
+        &format!("application {}", job.app_name),
+    )
+    .await
+    {
+        Ok(()) => run_application_deploy_inner(db, job, cancel).await,
+        Err(error) => Err(error),
+    };
 
     if let Some((path, label)) = &group {
         let line = match &result {
@@ -1239,7 +1248,16 @@ pub async fn run_compose_deploy(
     let deployment_id = job.deployment_id.clone();
     let compose_id = job.compose_id.clone();
     let log_path = job.log_path.clone();
-    let result = run_compose_deploy_inner(db, job, cancel).await;
+    let result = match refuse_local_deploy(
+        db,
+        job.server_id.as_deref(),
+        &format!("compose {}", job.app_name),
+    )
+    .await
+    {
+        Ok(()) => run_compose_deploy_inner(db, job, cancel).await,
+        Err(error) => Err(error),
+    };
 
     // Asked to stop before it replaced anything: nothing failed and nothing
     // was deployed. The job ends as `cancelled` and the deployment row
@@ -4335,6 +4353,48 @@ async fn load_allow_privileged_container_options(db: &DatabaseConnection) -> boo
         .ok()
         .flatten()
         .is_some_and(|s| s.allow_privileged_container_options)
+}
+
+/// Whether this instance takes remote servers only (SRV-024): its
+/// `remote_servers_only` setting is on, and nothing deploys to the host
+/// Oxploy itself runs on.
+///
+/// # Errors
+///
+/// [`sea_orm::DbErr`] when the settings cannot be read.
+pub async fn remote_servers_only(db: &DatabaseConnection) -> Result<bool, sea_orm::DbErr> {
+    Ok(oxploy_infra::db::services::core::find_web_server_settings(db, "default")
+        .await?
+        .is_some_and(|s| s.remote_servers_only))
+}
+
+/// Why a deploy to the local host is refused while this instance takes
+/// remote servers only (SRV-024).
+///
+/// `Some` of the reason where the setting is on and `server_id` is the local
+/// host, and `None` everywhere else; `what` names what deploys. The API
+/// answers it and a deploy job fails with it.
+#[must_use]
+pub fn local_deploy_refusal(
+    remote_servers_only: bool,
+    server_id: Option<&str>,
+    what: &str,
+) -> Option<String> {
+    (remote_servers_only && oxploy_infra::server::is_local_server_id(server_id)).then(|| {
+        format!(
+            "this instance deploys to remote servers only (its remote_servers_only setting is on), and {what} deploys to the host Oxploy itself runs on: move it to a remote server, or turn the setting off"
+        )
+    })
+}
+
+/// [`local_deploy_refusal`], with the setting read, as the failure of a deploy job.
+pub(crate) async fn refuse_local_deploy(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    what: &str,
+) -> JobResult<()> {
+    local_deploy_refusal(remote_servers_only(db).await?, server_id, what)
+        .map_or(Ok(()), |reason| Err(JobError::DeployFailed(reason)))
 }
 
 fn append_gpu_env_vars(

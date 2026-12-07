@@ -15,7 +15,7 @@
 | SRV-001 | Server create, read, update, delete | DC | ✅ | `core/crates/oxploy-api/src/routers/server.rs` | — |
 | SRV-002 | SSH keys: store, generate, encrypt | DC | ✅ | `core/crates/oxploy-api/src/routers/ssh_key.rs` | — |
 | SRV-003 | Provision a server, with logs | DC | 🟡 | 16-distro script: `core/crates/oxploy-infra/src/server/provision.rs:35`. Never run on a real distro in a test | P11.S02 |
-| SRV-004 | Validate prerequisites | DC | 🟡 | `GET /servers/{id}/prerequisites` exists; `validate` is wrong: P03.S01 | P11.S01 |
+| SRV-004 | Validate prerequisites | DC | 🟡 | Implemented in the commit of P11.S01 on 2026-12-07: `POST /servers/{id}/validate` (`core/crates/oxploy-api/src/routers/server.rs:800`) answers `checks`, one entry per check with `passed` and what it saw: `ssh`, `sudo`, `docker_version`, `docker_group`, `swarm`, `network`, `directories`, `builders`, `disk`, `memory` and `rclone`, each reported on its own, from `check_prerequisites` (`core/crates/oxploy-infra/src/server/provision.rs:431`), which now runs on any executor and which `GET /servers/{id}/prerequisites` uses as before; where Docker is missing, `swarm` and `network` say they were not checked. `ssh`, `docker` and `valid` say whether a deploy can run there: the server is reached and its Docker daemon answers. Not yet verified: that is the final pass (D-21). | P11.S01 |
 | SRV-005 | Security audit | D | ✅ | `core/crates/oxploy-api/src/routers/server.rs:573` runs checks over SSH | — |
 | SRV-006 | fail2ban status, configure, ban and unban | D | ❌ | 12 `server-security` procedures upstream; no routes | P11.S03 |
 | SRV-007 | Exposed ports list | D | ❌ | Upstream `serverSecurity.exposedPorts` | P11.S03 |
@@ -26,7 +26,7 @@
 | SRV-012 | Reboot | C | ❌ | Coolify `RebootServer` | P11.S04 |
 | SRV-013 | Reachability checks and alerts | C | ❌ | Coolify `ServerConnectionCheckJob`, `Unreachable`, `Reachable` | P11.S05 |
 | SRV-014 | Disk usage checks and alerts | C | ❌ | Coolify `ServerStorageCheckJob`, `HighDiskUsage`; local thresholds only: `core/crates/oxploy-monitoring/src/health.rs:76` | P11.S05 |
-| SRV-015 | Delete guard for active resources | D | ❌ | Upstream refuses; no check here | P11.S01 |
+| SRV-015 | Delete guard for active resources | D | 🟡 | Implemented in the commit of P11.S01 on 2026-12-07: `DELETE /servers/{id}` answers 409 while anything deploys on the server, through `resources_on` (`core/crates/oxploy-api/src/routers/server.rs:629`), and the error lists them by kind and by name: applications, also those that name the server among the servers they deploy to, composes, and databases of every engine. Before, it gave the counts of applications and composes alone and let a server go with a database on it. Not yet verified: that is the final pass (D-21). | P11.S01 |
 | SRV-016 | Build server role | DC | ✅ | `server_type` column; `core/crates/oxploy-jobs/src/deploy.rs:1703` | — |
 | SRV-017 | Docker cleanup schedule | DC | ✅ | `core/crates/oxploy-jobs/src/cleanup.rs` | — |
 | SRV-018 | Cleanup by disk threshold, with history | C | ❌ | Coolify `docker_cleanup_threshold`, `DockerCleanupExecution` | P11.S05 |
@@ -35,7 +35,7 @@
 | SRV-021 | Server time, public IP, default commands | D | ✅ | `GET /servers/{id}/time`, `/servers/public-ip`, `/servers/{id}/default-command` | — |
 | SRV-022 | Move a server between Oxploy instances | C | ❌ | Coolify `MigrateServerToInstanceJob`, `CheckTransferFinishStepsJob`, `Server/Transfer` | P11.S09 |
 | SRV-023 | Registry credentials per server | C | ❌ | Coolify `Server/DockerRegistries` | P11.S06 |
-| SRV-024 | Remote servers only: no apps on the panel host | D | ❌ | `remote_servers_only` column exists, with no route and no enforcement | P11.S01 |
+| SRV-024 | Remote servers only: no apps on the panel host | D | 🟡 | Implemented in the commit of P11.S01 on 2026-12-07: `remote_servers_only` is read and written by `GET` and `PATCH /settings` (`core/crates/oxploy-api/src/routers/settings.rs`), and while it is on the API answers 409, before anything is written or queued, to the deploy of an application, a compose or a database whose server is the local host (`refuse_local_deploy`, `core/crates/oxploy-api/src/routers/mod.rs:114`), and the worker fails such a job with the same reason (`oxploy_jobs::deploy::refuse_local_deploy`, `core/crates/oxploy-jobs/src/deploy.rs:4391`). What is on the local host already keeps running. Not yet verified: that is the final pass (D-21). | P11.S01 |
 | SRV-025 | Start, stop, restart or pause everything on a server | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/server.rs` | P11.S11 |
 | SRV-026 | Process list | K | ❌ | `ref/komodo/client/core/rs/src/api/read/server.rs` | P11.S11 |
 | SRV-027 | Host system logs in the panel | P | ❌ | `ref/pier/crates/pier-core/src/api/system_logs.rs` | P11.S11 |
@@ -88,6 +88,7 @@
 - **Acceptance:** A server with no Docker shows that check failed and the rest passed. Deleting a server with an app returns 409 and names the app. With remote-servers-only on, a local deploy returns a clear error.
 - **Verify:** `just e2e two_node_validate server_delete_guard`
 - **Size:** S
+- **Implemented:** 2026-12-07. Verification is deferred to the final pass (D-21). Check first that `POST /servers/{id}/validate` reports every check on its own for a node with no Docker, that `DELETE /servers/{id}` answers 409 and names the application, and that with `remote_servers_only` on a deploy to the local host answers 409 with its reason.
 
 ### P11.S02 — Provisioning proven on real distros
 - **Features:** SRV-003

@@ -13,7 +13,9 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
-use oxploy_infra::process::ProcessExecutor;
+use oxploy_infra::process::{LocalExecutor, ProcessExecutor};
+use oxploy_infra::server::ServerExecutor;
+use oxploy_infra::server::provision::CheckStatus;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -576,9 +578,10 @@ pub async fn switch_server_proxy(
 
 /// Delete a server by ID.
 ///
-/// Servers-monitoring task 5: deletion is blocked while the server still has
-/// active services (applications or composes targeting it) — mirrors
-/// upstream `haveActiveServices`.
+/// A server is not deleted while something deploys on it (SRV-015): an
+/// application, also one that names it among the servers it deploys to, a
+/// compose, or a database. The 409 lists them by kind and by name, as
+/// upstream's `haveActiveServices` refuses without saying what it found.
 #[instrument(skip_all)]
 pub async fn delete_server(
     auth: AuthUser,
@@ -587,26 +590,17 @@ pub async fn delete_server(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
 
-    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-    let apps = oxploy_infra::db::entities::application::Entity::find()
-        .filter(oxploy_infra::db::entities::application::Column::ServerId.eq(&id))
-        .all(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to list applications: {e}")))?;
-    let composes = oxploy_infra::db::entities::compose::Entity::find()
-        .filter(oxploy_infra::db::entities::compose::Column::ServerId.eq(&id))
-        .all(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to list composes: {e}")))?;
-
-    if !apps.is_empty() || !composes.is_empty() {
+    let resources = resources_on(&state.db, &id).await.map_err(|e| {
+        ApiError::Internal(format!("failed to list the resources of the server: {e}"))
+    })?;
+    if !resources.is_empty() {
         return Err(ApiError::Conflict(format!(
-            "server {id} has active services ({} application(s), {} compose(s)); remove or move them before deleting the server",
-            apps.len(),
-            composes.len()
+            "server {id} has active resources; remove or move them before deleting the server: {}",
+            resources.join("; ")
         )));
     }
 
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
     let dependent_servers = oxploy_infra::db::entities::server::Entity::find()
         .filter(oxploy_infra::db::entities::server::Column::JumpServerId.eq(&id))
         .all(&state.db)
@@ -625,6 +619,92 @@ pub async fn delete_server(
     }
     oxploy_infra::ssh::SshPool::global().evict(&id).await;
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// What deploys on the server `id` (SRV-015): one entry per kind that has
+/// rows there, naming them. An application is on the server its `server_id`
+/// names and on each of the other servers it deploys to; a database is a row
+/// of one of the six engine tables, or one of `engine_database`, named by its
+/// engine. Empty where nothing deploys on the server.
+async fn resources_on(
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+) -> Result<Vec<String>, sea_orm::DbErr> {
+    use oxploy_infra::db::entities::{self, application, application_server, engine_database};
+    use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
+
+    // The names of the rows of one table that are on the server, or their
+    // `app_name` where the name is blank.
+    macro_rules! named {
+        ($table:ident) => {{
+            entities::$table::Entity::find()
+                .filter(entities::$table::Column::ServerId.eq(id))
+                .order_by_asc(entities::$table::Column::Name)
+                .all(db)
+                .await?
+                .into_iter()
+                .map(|row| label(&row.name, &row.app_name))
+                .collect::<Vec<_>>()
+        }};
+    }
+
+    let also_on: Vec<String> = application_server::Entity::find()
+        .filter(application_server::Column::ServerId.eq(id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|row| row.application_id)
+        .collect();
+    let mut on_server = Condition::any().add(application::Column::ServerId.eq(id));
+    if !also_on.is_empty() {
+        on_server = on_server.add(application::Column::ApplicationId.is_in(also_on));
+    }
+    let applications: Vec<String> = application::Entity::find()
+        .filter(on_server)
+        .order_by_asc(application::Column::Name)
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|row| label(&row.name, &row.app_name))
+        .collect();
+
+    let mut listed = Vec::new();
+    if !applications.is_empty() {
+        listed.push(format!("applications: {}", applications.join(", ")));
+    }
+    let composes = named!(compose);
+    if !composes.is_empty() {
+        listed.push(format!("composes: {}", composes.join(", ")));
+    }
+    let mut databases = Vec::new();
+    for (engine, names) in [
+        ("postgres", named!(postgres)),
+        ("mysql", named!(mysql)),
+        ("mariadb", named!(mariadb)),
+        ("mongo", named!(mongo)),
+        ("redis", named!(redis)),
+        ("libsql", named!(libsql)),
+    ] {
+        databases.extend(names.into_iter().map(|name| format!("{engine} {name}")));
+    }
+    databases.extend(
+        engine_database::Entity::find()
+            .filter(engine_database::Column::ServerId.eq(id))
+            .order_by_asc(engine_database::Column::Name)
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|row| format!("{} {}", row.engine, label(&row.name, &row.app_name))),
+    );
+    if !databases.is_empty() {
+        listed.push(format!("databases: {}", databases.join(", ")));
+    }
+    Ok(listed)
+}
+
+/// A row's name, or its `app_name` where the name is blank.
+fn label(name: &str, app_name: &str) -> String {
+    if name.trim().is_empty() { app_name.to_owned() } else { name.to_owned() }
 }
 
 /// Test the SSH connection to a server.
@@ -682,14 +762,40 @@ pub async fn count(
     Ok(Json(serde_json::json!({"count": all.len()})))
 }
 
-/// Validate server configuration (SSH + Docker connectivity).
+/// The checks of a validation, in the order a report holds them, for a
+/// server that could not be reached: as
+/// [`oxploy_infra::server::provision::check_prerequisites`] names them.
+const NOT_REACHED: [&str; 11] = [
+    "ssh",
+    "docker_version",
+    "rclone",
+    "swarm",
+    "builders",
+    "directories",
+    "network",
+    "sudo",
+    "docker_group",
+    "disk",
+    "memory",
+];
+
+/// What a check of a server that could not be reached says.
+const NOT_CHECKED: &str = "not checked";
+
+/// Validate a server: each check reported on its own (SRV-004).
 ///
-/// For the local server: checks the local Docker daemon directly.
-/// For remote servers: checks TCP reachability on the SSH port. The remote
-/// Docker daemon cannot be reached from this API yet — that needs the
-/// per-server context P03 builds — so `docker` is reported as `null`
-/// (unchecked), never as the local daemon's ping, and a remote server is
-/// therefore never reported `valid` from a local check.
+/// `checks` holds `ssh` and then every check of
+/// [`oxploy_infra::server::provision::check_prerequisites`], each with what
+/// it saw: sudo, the version of Docker, the docker group, Swarm, the
+/// network, the directories, the builders, the disk and the memory. One that
+/// fails hides none of the others, so a server with no Docker shows that
+/// check failed and the rest as they are. `ssh`, `docker` and `valid` say
+/// whether a deploy can run there: the server is reached, the local host
+/// needing no SSH, and its Docker daemon answers.
+///
+/// A server that cannot be reached is an answer and not a failed request,
+/// as before: `ssh` is false, every other check says it was not checked, and
+/// `message` says why.
 #[instrument(skip_all)]
 pub async fn validate(
     auth: AuthUser,
@@ -701,49 +807,70 @@ pub async fn validate(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    let ctx = match oxploy_infra::server::ServerContext::resolve(&state.db, Some(&server.server_id))
-        .await
-    {
-        Ok(ctx) => ctx,
-        Err(err) => {
-            return Ok(Json(serde_json::json!({
-                "ssh": false,
-                "docker": false,
-                "valid": false,
-                "message": err.to_string(),
-            })));
+    // The checks of the local host run in the shell of the panel itself and
+    // open no context, which would ask for a Docker client the host may not have.
+    let local = oxploy_infra::server::is_local_server_id(Some(&server.server_id));
+    let reached: Result<ServerExecutor, String> = if local {
+        Ok(ServerExecutor::Local(LocalExecutor::new()))
+    } else {
+        match oxploy_infra::server::ServerContext::resolve(&state.db, Some(&server.server_id)).await
+        {
+            Ok(ctx) => {
+                let executor = ctx.executor().clone();
+                ctx.close().await;
+                Ok(executor)
+            }
+            Err(err) => Err(err.to_string()),
         }
     };
 
-    let docker_check = ctx.executor().exec("docker info --format '{{.ServerVersion}}'").await;
-    ctx.close().await;
-    match docker_check {
-        Ok(out) if out.success() => Ok(Json(serde_json::json!({
-            "ssh": true,
-            "docker": true,
-            "valid": true,
-        }))),
-        Ok(out) => {
-            let detail = out.stderr.trim();
-            let message = if detail.is_empty() {
-                format!("docker info exited with status {}", out.exit_code)
+    let checks = match reached {
+        Ok(executor) => {
+            let report = oxploy_infra::server::provision::check_prerequisites(&executor)
+                .await
+                .map_err(|e| ApiError::Internal(format!("validation failed: {e}")))?;
+            let detail = if local {
+                "the local host needs no SSH".to_owned()
             } else {
-                detail.to_owned()
+                format!("connected to {}:{} as {}", server.ip_address, server.port, server.username)
             };
-            Ok(Json(serde_json::json!({
-                "ssh": true,
-                "docker": false,
-                "valid": false,
-                "message": message,
-            })))
+            let mut checks = vec![CheckStatus { name: "ssh".to_owned(), passed: true, detail }];
+            checks.extend(report.checks);
+            checks
         }
-        Err(err) => Ok(Json(serde_json::json!({
-            "ssh": true,
-            "docker": false,
-            "valid": false,
-            "message": err.to_string(),
-        }))),
+        Err(reason) => NOT_REACHED
+            .iter()
+            .enumerate()
+            .map(|(index, name)| CheckStatus {
+                name: (*name).to_owned(),
+                passed: false,
+                detail: if index == 0 {
+                    reason.clone()
+                } else {
+                    format!("{NOT_CHECKED}: the server could not be reached")
+                },
+            })
+            .collect(),
+    };
+
+    let of = |name: &str| checks.iter().find(|check| check.name == name);
+    let ssh = of("ssh").is_some_and(|check| check.passed);
+    let docker = of("docker_version").is_some_and(|check| check.passed);
+    let valid = ssh && docker;
+    let mut answer = serde_json::json!({
+        "ssh": ssh,
+        "docker": docker,
+        "valid": valid,
+        "checks": checks,
+    });
+    if !valid {
+        // The first of the two a deploy needs that failed says why.
+        let failed = of("ssh").filter(|check| !check.passed).or_else(|| of("docker_version"));
+        if let Some(failed) = failed {
+            answer["message"] = serde_json::json!(failed.detail);
+        }
     }
+    Ok(Json(answer))
 }
 
 /// Read monitoring metrics for a server's containers.
@@ -1274,7 +1401,8 @@ pub async fn check_server_prerequisites(
     let _port = super::valid_port(server.port)?;
     let client = connect_server_ssh(&state, &server).await?;
 
-    let report = oxploy_infra::server::provision::check_prerequisites(&client)
+    let executor = oxploy_infra::process::RemoteExecutor::new(&client);
+    let report = oxploy_infra::server::provision::check_prerequisites(&executor)
         .await
         .map_err(|e| ApiError::Internal(format!("prerequisites check failed: {e}")))?;
 

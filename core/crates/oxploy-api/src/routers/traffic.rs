@@ -1,0 +1,498 @@
+//! Traffic analytics (OBS-019; P12.S06): the access log of the proxy of a
+//! server, counted per resource.
+//!
+//! A server is turned on with `PUT /servers/{id}/traffic`, which makes its
+//! Traefik write an access log and starts the container again to read the
+//! new configuration; the panel reads that log every minute and keeps hourly
+//! rows, added up into daily rows ([`oxploy_jobs::traffic`]). An application
+//! and a compose answer what was counted of them.
+//!
+//! How a client address is kept is the server's `ip_mode`: `hashed`, a hash
+//! keyed with the data key of the panel, unless the admin asks for `full` or
+//! `off`. The country of an address needs the MaxMind database the user puts
+//! under `{data_dir}/geoip`; the status says whether there is one.
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use chrono::{DateTime, TimeDelta, Utc};
+use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::server_traffic;
+use oxploy_infra::db::services::core::{find_application_by_id, find_compose_by_id};
+use oxploy_jobs::traffic::{
+    AccessLogChange, LOCAL_SERVER, Target, access_log_path, geoip_dir, log_size, restart_traefik,
+    set_access_log,
+};
+use oxploy_monitoring::traffic::{
+    Counters, DAILY_RETENTION_DAYS, Dimension, Grain, HOURLY_RETENTION_DAYS, IpMode, RollupRow,
+    Summary, database_in, summarize,
+};
+use oxploy_proxy::ProxyType;
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use serde::{Deserialize, Serialize};
+use tracing::instrument;
+
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::routers::field_validation_error;
+use crate::routers::proxy_ops::server_ref;
+use crate::routers::proxy_sync;
+use crate::state::AppState;
+
+/// How many values each list of a resource's traffic answers, where none is
+/// asked.
+const DEFAULT_LIMIT: usize = 20;
+
+/// The most a list answers.
+const MAX_LIMIT: usize = 100;
+
+/// How far back a range goes, where none is asked.
+const DEFAULT_HOURLY_RANGE: TimeDelta = TimeDelta::hours(24);
+/// How far back a daily range goes, where none is asked.
+const DEFAULT_DAILY_RANGE: TimeDelta = TimeDelta::days(30);
+
+/// How long rows are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Retention {
+    /// Days an hourly row is kept.
+    pub hourly_days: i64,
+    /// Days a daily row is kept.
+    pub daily_days: i64,
+}
+
+/// Whether the country of an address can be looked up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GeoIpStatus {
+    /// Whether a database that reads is under the directory.
+    pub available: bool,
+    /// The file that is read, where there is one.
+    pub file: Option<String>,
+    /// Where the user puts the database, on the host of the panel: the
+    /// GeoLite2 database of MaxMind, which Oxploy ships none of.
+    pub directory: String,
+}
+
+/// The traffic analytics of a server.
+#[derive(Debug, Serialize)]
+pub struct ServerTrafficResponse {
+    /// The server; `None` for the host the panel runs on.
+    pub server_id: Option<String>,
+    /// Whether the access log of its proxy is counted.
+    pub enabled: bool,
+    /// How a client address is kept.
+    pub ip_mode: IpMode,
+    /// The proxy the server routes through, which writes the access log.
+    pub proxy_type: ProxyType,
+    /// Where the access log is on the server.
+    pub access_log: String,
+    /// Whether the `accessLog` block of the proxy is one Oxploy wrote, which
+    /// turning analytics off takes out again.
+    pub access_log_added_by_oxploy: bool,
+    /// How many bytes of the access log the panel has read and kept.
+    pub log_offset: i64,
+    /// When rows of the server were last written.
+    pub collected_at: Option<DateTime<Utc>>,
+    /// Whether countries are looked up.
+    pub geoip: GeoIpStatus,
+    /// How long rows are kept.
+    pub retention: Retention,
+    /// Whether the proxy was started again to read its configuration;
+    /// `None` when it was not asked to.
+    pub proxy_restarted: Option<bool>,
+    /// What did not go as asked.
+    pub warning: Option<String>,
+    /// What a request did.
+    pub message: Option<String>,
+}
+
+/// The body of `PUT /servers/{id}/traffic`. A field left out keeps what is
+/// saved.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateTrafficRequest {
+    /// Whether to count the access log of the proxy.
+    pub enabled: Option<bool>,
+    /// How to keep a client address: `hashed`, `full` or `off`.
+    pub ip_mode: Option<String>,
+}
+
+/// The query of a resource's traffic.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrafficQuery {
+    /// `hourly` (the default) or `daily`.
+    pub grain: Option<String>,
+    /// Where the range starts, RFC 3339; a day back by default.
+    pub from: Option<String>,
+    /// Where the range ends, RFC 3339, not in it; now by default.
+    pub to: Option<String>,
+    /// How many values each list answers, 20 at most by default and 100 at
+    /// most.
+    pub limit: Option<usize>,
+}
+
+/// What was counted of a resource.
+#[derive(Debug, Serialize)]
+pub struct ResourceTrafficResponse {
+    /// `application` or `compose`.
+    pub resource_type: &'static str,
+    /// The resource.
+    pub resource_id: String,
+    /// The server its rows are read for; `None` for the host the panel runs
+    /// on.
+    pub server_id: Option<String>,
+    /// Whether analytics are on for that server: nothing is counted while
+    /// they are not.
+    pub analytics_enabled: bool,
+    /// How a client address is kept, as the lists of visitors show it.
+    pub ip_mode: IpMode,
+    /// The width of a bucket.
+    pub grain: Grain,
+    /// Where the range starts.
+    pub from: DateTime<Utc>,
+    /// Where the range ends, not in it.
+    pub to: DateTime<Utc>,
+    /// How long rows are kept.
+    pub retention: Retention,
+    /// What the rows say.
+    #[serde(flatten)]
+    pub summary: Summary,
+}
+
+/// The settings saved for a server; `None` where none are.
+async fn saved_of(
+    state: &AppState,
+    server_id: Option<&str>,
+) -> Result<Option<server_traffic::Model>, ApiError> {
+    let key = server_id.map_or(LOCAL_SERVER, |id| id);
+    Ok(server_traffic::Entity::find_by_id(key.to_owned()).one(&state.db).await?)
+}
+
+/// A chrono instant as the database keeps time.
+fn time_of(at: DateTime<Utc>) -> time::OffsetDateTime {
+    let nanos =
+        i128::from(at.timestamp()) * 1_000_000_000 + i128::from(at.timestamp_subsec_nanos());
+    time::OffsetDateTime::from_unix_timestamp_nanos(nanos)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
+}
+
+/// An instant of the database as chrono keeps time.
+fn chrono_of(at: time::OffsetDateTime) -> DateTime<Utc> {
+    DateTime::<Utc>::from_timestamp(at.unix_timestamp(), at.nanosecond()).unwrap_or_default()
+}
+
+/// The row as the database keeps it, as a [`RollupRow`].
+fn row_of(model: &oxploy_infra::db::entities::traffic_rollup::Model) -> RollupRow {
+    RollupRow {
+        bucket: chrono_of(model.bucket),
+        dimension: Dimension::parse(&model.dimension).unwrap_or(Dimension::Total),
+        value: model.value.clone(),
+        counters: Counters {
+            requests: model.requests,
+            bytes_in: model.bytes_in,
+            bytes_out: model.bytes_out,
+            s2xx: model.s2xx,
+            s3xx: model.s3xx,
+            s4xx: model.s4xx,
+            s5xx: model.s5xx,
+            duration_ms_sum: model.duration_ms_sum,
+        },
+    }
+}
+
+/// The GeoIP database the panel would read, from its own data dir.
+fn geoip_status(state: &AppState) -> GeoIpStatus {
+    let dir = geoip_dir(&state.config.data_dir);
+    GeoIpStatus {
+        available: database_in(&dir).is_some_and(|path| path.is_file()),
+        file: database_in(&dir).map(|path| path.display().to_string()),
+        directory: dir.display().to_string(),
+    }
+}
+
+/// The answer for a server from its saved settings.
+fn response_for(
+    state: &AppState,
+    server_id: Option<&str>,
+    proxy_type: ProxyType,
+    saved: Option<&server_traffic::Model>,
+) -> ServerTrafficResponse {
+    ServerTrafficResponse {
+        server_id: server_id.map(str::to_owned),
+        enabled: saved.is_some_and(|saved| saved.enabled),
+        ip_mode: saved.map_or_else(IpMode::default, |saved| {
+            IpMode::parse(&saved.ip_mode).unwrap_or_default()
+        }),
+        proxy_type,
+        access_log: access_log_path(&state.config.data_dir).display().to_string(),
+        access_log_added_by_oxploy: saved.is_some_and(|saved| saved.access_log_added),
+        log_offset: saved.map_or(0, |saved| saved.log_offset),
+        collected_at: saved.and_then(|saved| saved.collected_at).map(chrono_of),
+        geoip: geoip_status(state),
+        retention: Retention {
+            hourly_days: HOURLY_RETENTION_DAYS,
+            daily_days: DAILY_RETENTION_DAYS,
+        },
+        proxy_restarted: None,
+        warning: None,
+        message: None,
+    }
+}
+
+/// Add `text` to what did not go as asked.
+fn warn(warning: &mut Option<String>, text: String) {
+    *warning = Some(match warning.take() {
+        Some(kept) => format!("{kept}; {text}"),
+        None => text,
+    });
+}
+
+/// `GET /servers/{id}/traffic`: whether the access log of the proxy is
+/// counted, how an address is kept, how far the log was read, and whether
+/// countries are looked up.
+#[instrument(skip_all, fields(server_id = %id))]
+pub async fn server_status(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ServerTrafficResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server_id = server_ref(&state, &id).await?;
+    let proxy_type = proxy_sync::server_proxy_type(&state.db, server_id.as_deref()).await?;
+    let saved = saved_of(&state, server_id.as_deref()).await?;
+    Ok(Json(response_for(&state, server_id.as_deref(), proxy_type, saved.as_ref())))
+}
+
+/// `PUT /servers/{id}/traffic`: turn analytics on or off, and say how to
+/// keep a client address.
+///
+/// Turning analytics on makes Traefik write an access log, and starts its
+/// container again to read that; the log is counted from where it is then.
+/// Turning them off takes the log out of the configuration where Oxploy put
+/// it in, and starts the container again; where the server cannot be
+/// reached for that, analytics are off all the same and `warning` says so.
+#[instrument(skip_all, fields(server_id = %id))]
+pub async fn update_server(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateTrafficRequest>,
+) -> Result<Json<ServerTrafficResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    let server_id = server_ref(&state, &id).await?;
+    let proxy_type = proxy_sync::server_proxy_type(&state.db, server_id.as_deref()).await?;
+    let saved = saved_of(&state, server_id.as_deref()).await?;
+    let enabled = body.enabled.unwrap_or_else(|| saved.as_ref().is_some_and(|saved| saved.enabled));
+    let ip_mode = match body.ip_mode.as_deref() {
+        Some(name) => IpMode::parse(name).ok_or_else(|| {
+            field_validation_error("ip_mode", format!("unknown mode '{name}': hashed, full or off"))
+        })?,
+        None => saved.as_ref().map_or_else(IpMode::default, |saved| {
+            IpMode::parse(&saved.ip_mode).unwrap_or_default()
+        }),
+    };
+    if enabled && proxy_type != ProxyType::Traefik {
+        let why = match proxy_type {
+            ProxyType::None => {
+                "this server routes through none: Oxploy writes no proxy configuration here, so there is no access log to count"
+            }
+            ProxyType::Caddy => {
+                "Caddy writes no access log Oxploy can turn on: traffic analytics read Traefik only"
+            }
+            ProxyType::Traefik => "",
+        };
+        return Err(field_validation_error("enabled", why.to_owned()));
+    }
+
+    let was_enabled = saved.as_ref().is_some_and(|saved| saved.enabled);
+    let mut added_by_oxploy = saved.as_ref().is_some_and(|saved| saved.access_log_added);
+    let mut log_offset = saved.as_ref().map_or(0, |saved| saved.log_offset);
+    let mut restarted = None;
+    let mut warning = None;
+    let mut message = None;
+    if enabled != was_enabled {
+        let reached = state.resolve_server(server_id.as_deref()).await;
+        match reached {
+            Ok(ctx) => {
+                let written =
+                    set_access_log(&ctx, &state.config.data_dir, enabled, added_by_oxploy).await;
+                let restart = match &written {
+                    Ok(AccessLogChange::Unchanged) => Ok(false),
+                    _ => restart_traefik(&ctx).await,
+                };
+                let size =
+                    if enabled { log_size(&ctx, &state.config.data_dir).await.ok() } else { None };
+                ctx.close().await;
+                let written = written.map_err(|e| {
+                    ApiError::Upstream(format!(
+                        "the access log of the proxy could not be turned {} on this server: {e}",
+                        if enabled { "on" } else { "off" }
+                    ))
+                })?;
+                restarted = Some(match restart {
+                    Ok(restarted) => restarted,
+                    Err(e) => {
+                        warn(
+                            &mut warning,
+                            format!(
+                                "the configuration is saved, but the proxy could not be started again, so it reads it when it next starts: {e}"
+                            ),
+                        );
+                        false
+                    }
+                });
+                match written {
+                    AccessLogChange::Added => added_by_oxploy = true,
+                    AccessLogChange::Removed => added_by_oxploy = false,
+                    AccessLogChange::Unchanged => {}
+                }
+                if enabled {
+                    log_offset = i64::try_from(size.unwrap_or(0)).unwrap_or(i64::MAX);
+                    message = Some(
+                        "Traffic analytics are on: the access log of this server is counted from now on".to_owned(),
+                    );
+                } else {
+                    message = Some(
+                        "Traffic analytics are off: the access log of this server is not counted"
+                            .to_owned(),
+                    );
+                }
+            }
+            Err(e) if !enabled => warn(
+                &mut warning,
+                format!(
+                    "analytics are off, but the access log of the proxy could not be taken out, since the server could not be reached: {e}"
+                ),
+            ),
+            Err(e) => {
+                return Err(ApiError::Upstream(format!(
+                    "the server could not be reached, so the access log of its proxy was not turned on: {e}"
+                )));
+            }
+        }
+    }
+
+    server_traffic::ActiveModel {
+        server_id: Set(server_id.as_deref().map_or_else(|| LOCAL_SERVER.to_owned(), str::to_owned)),
+        enabled: Set(enabled),
+        ip_mode: Set(ip_mode.as_str().to_owned()),
+        log_offset: Set(log_offset),
+        access_log_added: Set(added_by_oxploy),
+        ..Default::default()
+    }
+    .save(&state.db)
+    .await?;
+    let saved = saved_of(&state, server_id.as_deref()).await?;
+    let mut response = response_for(&state, server_id.as_deref(), proxy_type, saved.as_ref());
+    response.proxy_restarted = restarted;
+    response.warning = warning;
+    response.message = message;
+    Ok(Json(response))
+}
+
+/// What a resource's traffic is answered for.
+async fn resource_traffic(
+    state: &AppState,
+    target: Target,
+    server_id: Option<String>,
+    query: TrafficQuery,
+) -> Result<Json<ResourceTrafficResponse>, ApiError> {
+    let grain = match query.grain.as_deref() {
+        None | Some("hourly") => Grain::Hourly,
+        Some("daily") => Grain::Daily,
+        Some(other) => {
+            return Err(field_validation_error(
+                "grain",
+                format!("unknown grain '{other}': hourly or daily"),
+            ));
+        }
+    };
+    let now = Utc::now();
+    let default_from = now
+        - match grain {
+            Grain::Hourly => DEFAULT_HOURLY_RANGE,
+            Grain::Daily => DEFAULT_DAILY_RANGE,
+        };
+    let parse = |field: &str, text: &Option<String>, fallback: DateTime<Utc>| {
+        text.as_deref().map_or(Ok(fallback), |text| {
+            DateTime::parse_from_rfc3339(text)
+                .map(|at| at.with_timezone(&Utc))
+                .map_err(|e| field_validation_error(field, format!("not an RFC 3339 time: {e}")))
+        })
+    };
+    let from = parse("from", &query.from, default_from)?;
+    let to = parse("to", &query.to, now)?;
+    if to <= from {
+        return Err(field_validation_error("to", "'to' has to be after 'from'".to_owned()));
+    }
+    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+
+    use oxploy_infra::db::entities::traffic_rollup::Column as C;
+    let models = oxploy_infra::db::entities::traffic_rollup::Entity::find()
+        .filter(C::ResourceType.eq(target.resource_type.as_str()))
+        .filter(C::ResourceId.eq(target.resource_id.as_str()))
+        .filter(C::Grain.eq(grain.as_str()))
+        .filter(C::Bucket.gte(time_of(from)))
+        .filter(C::Bucket.lt(time_of(to)))
+        .all(&state.db)
+        .await?;
+    let rows: Vec<RollupRow> = models.iter().map(row_of).collect();
+    let saved = saved_of(state, server_id.as_deref()).await?;
+    let ip_mode = saved
+        .as_ref()
+        .map_or_else(IpMode::default, |saved| IpMode::parse(&saved.ip_mode).unwrap_or_default());
+    Ok(Json(ResourceTrafficResponse {
+        resource_type: match target.resource_type.as_str() {
+            "compose" => "compose",
+            _ => "application",
+        },
+        resource_id: target.resource_id,
+        server_id,
+        analytics_enabled: saved.as_ref().is_some_and(|saved| saved.enabled),
+        ip_mode,
+        grain,
+        from,
+        to,
+        retention: Retention {
+            hourly_days: HOURLY_RETENTION_DAYS,
+            daily_days: DAILY_RETENTION_DAYS,
+        },
+        summary: summarize(&rows, limit),
+    }))
+}
+
+/// `GET /applications/{id}/traffic`: what was counted of an application's
+/// requests.
+#[instrument(skip_all, fields(application_id = %id))]
+pub async fn application_traffic(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<TrafficQuery>,
+) -> Result<Json<ResourceTrafficResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Application)?;
+    let application = find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    resource_traffic(
+        &state,
+        Target::application(&application.application_id),
+        application.server_id,
+        query,
+    )
+    .await
+}
+
+/// `GET /compose/{id}/traffic`: what was counted of a compose's requests.
+#[instrument(skip_all, fields(compose_id = %id))]
+pub async fn compose_traffic(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<TrafficQuery>,
+) -> Result<Json<ResourceTrafficResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    let compose = find_compose_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+    resource_traffic(&state, Target::compose(&compose.compose_id), compose.server_id, query).await
+}

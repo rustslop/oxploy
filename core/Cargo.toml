@@ -172,6 +172,9 @@ sysinfo = "0.33"
 # Prometheus registry and text exposition of the panel's own metrics (OBS-013)
 prometheus = "0.14"
 
+# Country of a client IP, from a MaxMind database the user downloads (OBS-019).
+maxminddb = "0.33"
+
 # Rate limiting
 tower_governor = "0.8"
 

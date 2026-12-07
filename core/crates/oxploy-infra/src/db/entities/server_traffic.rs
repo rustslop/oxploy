@@ -1,0 +1,47 @@
+//! The `server_traffic` table: whether the access log of the proxy of a
+//! server is counted, and how (OBS-019).
+//!
+//! One row is a server; see the migration that creates the table and
+//! `oxploy_jobs::traffic`.
+
+#![allow(missing_docs)]
+
+use sea_orm::entity::prelude::*;
+
+/// The traffic analytics settings of a server.
+#[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+#[sea_orm(table_name = "server_traffic")]
+pub struct Model {
+    /// The server, as the API names it: `local` for the host the panel runs
+    /// on, which has no row of `server`.
+    #[sea_orm(primary_key, auto_increment = false, column_name = "server_id")]
+    pub server_id: String,
+    /// Whether the access log of the proxy is counted.
+    pub enabled: bool,
+    /// How a client address is kept: `hashed`, `full` or `off`.
+    #[sea_orm(column_name = "ip_mode")]
+    pub ip_mode: String,
+    /// How many bytes of the access log the panel has read and kept.
+    #[sea_orm(column_name = "log_offset")]
+    pub log_offset: i64,
+    /// Whether Oxploy added the access log to the proxy's configuration
+    /// when analytics were turned on, so that turning them off takes it out
+    /// again; one the admin had configured is left as it is.
+    #[sea_orm(column_name = "access_log_added")]
+    pub access_log_added: bool,
+    /// When rows of this server were last written.
+    #[sea_orm(column_name = "collected_at")]
+    pub collected_at: Option<TimeDateTimeWithTimeZone>,
+    /// When the row was made.
+    #[sea_orm(column_name = "created_at")]
+    pub created_at: TimeDateTimeWithTimeZone,
+    /// When the row was last written.
+    #[sea_orm(column_name = "updated_at")]
+    pub updated_at: TimeDateTimeWithTimeZone,
+}
+
+/// This table is reached by the server it names, which it does not refer to:
+/// `local` has no row.
+pub type Relation = super::no_relation::NoRelation;
+
+impl ActiveModelBehavior for ActiveModel {}

@@ -42,6 +42,7 @@ pub mod server_patching;
 pub mod server_transfer;
 pub mod tasks;
 pub mod timezone;
+pub mod traffic;
 pub mod transfer;
 pub mod wal_archive;
 pub mod worker;

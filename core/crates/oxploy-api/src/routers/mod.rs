@@ -86,6 +86,7 @@ pub mod task;
 pub mod telemetry_provider;
 pub mod templates;
 pub mod terminals;
+pub mod traffic;
 pub mod transfer;
 pub mod user;
 pub mod vault_provider;
@@ -388,6 +389,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/servers/{id}/log-drain",
             get(log_drain::status).put(log_drain::save).delete(log_drain::remove),
         )
+        // Traffic analytics (OBS-019): whether the access log of the proxy
+        // of a server is counted, and what was counted of a resource.
+        .route("/servers/{id}/traffic", get(traffic::server_status).put(traffic::update_server))
         // Telemetry providers (OBS-018): where an organization sends what its
         // servers measure and what their containers write, and the collector
         // of a server that sends there.
@@ -575,6 +579,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .patch(application::update_application)
                 .delete(application::delete_application),
         )
+        .route("/applications/{id}/traffic", get(traffic::application_traffic))
         .route("/applications/{id}/deploy", post(application::deploy))
         .route("/applications/{id}/stop", post(application::stop))
         .route("/applications/{id}/start", post(application::start))
@@ -674,6 +679,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .patch(compose::update_compose)
                 .delete(compose::delete_compose),
         )
+        .route("/compose/{id}/traffic", get(traffic::compose_traffic))
         .route("/compose/{id}/deploy", post(compose::deploy))
         .route("/compose/{id}/stop", post(compose::stop))
         .route("/compose/{id}/start", post(compose::start))

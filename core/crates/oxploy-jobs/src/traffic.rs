@@ -1,0 +1,905 @@
+//! Traffic analytics (OBS-019): the access log of the proxy of a server,
+//! counted per resource into hourly and daily rows.
+//!
+//! Every [`COLLECT_CRON`] the [`TrafficCollector`] reads, on each server
+//! whose analytics are on, what the proxy wrote to its access log since the
+//! last read, through the [`ServerContext`] of that server (D-05): over SSH
+//! for a remote server, from the disk of the panel's own host for `local`.
+//! No agent is needed.
+//!
+//! A request is found its resource by the host it asked for, among the
+//! domains of every application and compose. An hour is kept once it has
+//! closed: all of its lines are read, counted and written, and the offset
+//! into the log kept, in one transaction, so a panel killed in between
+//! counts nothing twice and loses nothing. A closed hour whose rows are not
+//! added up into the daily rows of its day yet is folded on each pass.
+//!
+//! How an address is kept is the server's [`IpMode`]: a keyed hash unless the
+//! admin asks for another mode. The country of an address is looked up in
+//! the MaxMind database the user put under `{data_dir}/geoip`, where there
+//! is one.
+//!
+//! Only Traefik is read: Caddy writes no access log Oxploy can turn on, and
+//! a server with the `none` proxy has none of Oxploy's.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use oxploy_infra::db::entities::{domain, server, server_traffic, traffic_rollup};
+use oxploy_infra::error::InfraError;
+use oxploy_infra::process::ProcessExecutor;
+use oxploy_infra::server::{FileApi, ServerContext};
+use oxploy_monitoring::traffic::{
+    Counters, Dimension, GeoIp, Grain, IpMode, Rollup, RollupRow, TrafficEvent, database_in,
+    to_daily,
+};
+use oxploy_proxy::ProxyType;
+use oxploy_traefik::TRAEFIK_CONTAINER_CONFIG_DIR;
+use sea_orm::sea_query::{Expr, OnConflict, Query};
+use sea_orm::{
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, IdenStatic, QueryFilter, Set,
+    TransactionTrait,
+};
+use serde::Serialize;
+use tokio::sync::Mutex;
+use tracing::{debug, instrument, warn};
+
+use crate::{JobError, JobResult};
+
+/// How often the access log of every server is read: once a minute.
+pub const COLLECT_CRON: &str = "0 * * * * *";
+
+/// The server that is the host the panel runs on, which has no row of
+/// `server`.
+pub const LOCAL_SERVER: &str = "local";
+
+/// How much of the access log one read takes, in bytes.
+const READ_CHUNK_BYTES: u64 = 16 * 1024 * 1024;
+
+/// How many reads one pass gives a server, so one log that grew huge cannot
+/// hold the pass for good.
+const READS_PER_PASS: usize = 64;
+
+/// Rows in one `INSERT`.
+const INSERT_CHUNK: usize = 500;
+
+/// How long one server gets in a pass.
+const SERVER_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How often rows past retention are pruned.
+const PRUNE_EVERY: TimeDelta = TimeDelta::hours(1);
+
+/// A resource traffic is counted for: an application or a compose.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Target {
+    /// `application` or `compose`.
+    pub resource_type: String,
+    /// The id of the resource.
+    pub resource_id: String,
+}
+
+impl Target {
+    /// An application.
+    #[must_use]
+    pub fn application(id: &str) -> Self {
+        Self { resource_type: "application".to_owned(), resource_id: id.to_owned() }
+    }
+
+    /// A compose.
+    #[must_use]
+    pub fn compose(id: &str) -> Self {
+        Self { resource_type: "compose".to_owned(), resource_id: id.to_owned() }
+    }
+}
+
+/// The hosts of the domains of every application and compose, each with the
+/// resource it serves.
+#[derive(Debug, Default)]
+pub struct Hosts {
+    /// A host that is one name, as `app.example.com`.
+    exact: BTreeMap<String, Target>,
+    /// What a wildcard host ends with, as `.example.com` for
+    /// `*.example.com`.
+    wildcard: Vec<(String, Target)>,
+}
+
+impl Hosts {
+    /// The resource a request for `host` is for; `None` for a host no
+    /// domain of Oxploy names, as the panel's own or one of a preview.
+    #[must_use]
+    pub fn find(&self, host: &str) -> Option<&Target> {
+        if let Some(found) = self.exact.get(host) {
+            return Some(found);
+        }
+        self.wildcard
+            .iter()
+            .find(|(suffix, _)| host.len() > suffix.len() && host.ends_with(suffix.as_str()))
+            .map(|(_, target)| target)
+    }
+}
+
+/// Read the enabled domains, and which resource each serves.
+///
+/// # Errors
+///
+/// [`JobError::Database`] when the domains cannot be read.
+#[instrument(skip_all)]
+pub async fn load_hosts(db: &DatabaseConnection) -> Result<Hosts, JobError> {
+    let mut hosts = Hosts::default();
+    let domains = domain::Entity::find().filter(domain::Column::Enabled.eq(true)).all(db).await?;
+    for domain in domains {
+        let target = if let Some(application) = domain.application_id {
+            Target::application(&application)
+        } else if let Some(compose) = domain.compose_id {
+            Target::compose(&compose)
+        } else {
+            continue;
+        };
+        let host = domain.host.trim().trim_end_matches('.').to_lowercase();
+        match host.strip_prefix("*.") {
+            Some(suffix) => hosts.wildcard.push((format!(".{suffix}"), target)),
+            None => {
+                hosts.exact.insert(host, target);
+            }
+        }
+    }
+    Ok(hosts)
+}
+
+/// Where the access log of Traefik is on a server, under its data dir.
+#[must_use]
+pub fn access_log_path(data_dir: &str) -> PathBuf {
+    Path::new(data_dir).join("traefik").join("dynamic").join("access.log")
+}
+
+/// Where the static configuration of Traefik is on a server, under its data
+/// dir.
+#[must_use]
+pub fn traefik_config_path(data_dir: &str) -> PathBuf {
+    Path::new(data_dir).join("traefik").join("traefik.yml")
+}
+
+/// Where the GeoIP database is looked for, under the data dir of the panel.
+#[must_use]
+pub fn geoip_dir(data_dir: &str) -> PathBuf {
+    Path::new(data_dir).join("geoip")
+}
+
+/// The `accessLog` block Oxploy writes into `traefik.yml` when analytics are
+/// turned on: JSON, one file under the directory the container already
+/// mounts, and no header of the request, which carries cookies and tokens.
+fn access_log_block() -> serde_yaml::Value {
+    serde_yaml::to_value(serde_json::json!({
+        "filePath": format!("{TRAEFIK_CONTAINER_CONFIG_DIR}/dynamic/access.log"),
+        "format": "json",
+        "fields": { "headers": { "defaultMode": "drop" } },
+    }))
+    .unwrap_or(serde_yaml::Value::Null)
+}
+
+/// What became of the access log in the static configuration of the proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessLogChange {
+    /// Oxploy turned it on.
+    Added,
+    /// Oxploy turned it off.
+    Removed,
+    /// It was as asked already.
+    Unchanged,
+}
+
+/// Turn the access log of Traefik on or off in the static configuration on
+/// a server.
+///
+/// Turning it on leaves an `accessLog` block that is there already, which
+/// the admin configured, as it is. Turning it off takes the block out only
+/// where Oxploy put it in (`added_by_oxploy`), never one of the admin's.
+/// Traefik reads its static configuration when it starts, so the container
+/// is to be started again after a change; [`restart_traefik`] does.
+///
+/// # Errors
+///
+/// [`InfraError`] when the configuration cannot be read, does not parse or
+/// cannot be written. A server with no `traefik.yml` has no proxy of
+/// Oxploy's, and nothing can be turned on there.
+#[instrument(skip_all, fields(local = ctx.is_local(), enable))]
+pub async fn set_access_log(
+    ctx: &ServerContext,
+    data_dir: &str,
+    enable: bool,
+    added_by_oxploy: bool,
+) -> Result<AccessLogChange, InfraError> {
+    let path = traefik_config_path(data_dir);
+    let bytes = ctx.files().read(&path).await.map_err(|e| {
+        InfraError::OperationFailed(format!(
+            "the static configuration of Traefik could not be read ({}): {e}",
+            path.display()
+        ))
+    })?;
+    let mut root: serde_yaml::Value = serde_yaml::from_slice(&bytes).map_err(|e| {
+        InfraError::OperationFailed(format!("{} does not parse: {e}", path.display()))
+    })?;
+    let serde_yaml::Value::Mapping(map) = &mut root else {
+        return Err(InfraError::OperationFailed(format!("{} is not a mapping", path.display())));
+    };
+    let key = serde_yaml::Value::String("accessLog".to_owned());
+    let change = if enable {
+        if map.contains_key(&key) {
+            AccessLogChange::Unchanged
+        } else {
+            map.insert(key, access_log_block());
+            AccessLogChange::Added
+        }
+    } else if added_by_oxploy && map.remove(&key).is_some() {
+        AccessLogChange::Removed
+    } else {
+        AccessLogChange::Unchanged
+    };
+    if change != AccessLogChange::Unchanged {
+        let text = serde_yaml::to_string(&root).map_err(|e| {
+            InfraError::OperationFailed(format!("{} could not be written: {e}", path.display()))
+        })?;
+        ctx.write_file_atomic(&path, text.as_bytes()).await?;
+    }
+    Ok(change)
+}
+
+/// Start the container of Traefik again, so it reads its static
+/// configuration.
+///
+/// # Errors
+///
+/// [`InfraError`] when the daemon refused. One that has no such container is
+/// not an error: the proxy is not running there, and reads the configuration
+/// when it next starts.
+#[instrument(skip_all, fields(local = ctx.is_local()))]
+pub async fn restart_traefik(ctx: &ServerContext) -> Result<bool, InfraError> {
+    match ctx.docker().restart_container(oxploy_traefik::TRAEFIK_CONTAINER_NAME, Some(10)).await {
+        Ok(()) => Ok(true),
+        Err(e) if crate::proxy_ops::is_no_container(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// A visitor's hash is keyed with the data key of the panel, where one is
+/// configured.
+fn data_key() -> Option<Vec<u8>> {
+    let hex = std::env::var("OXPLOY_DATA_KEY").ok()?;
+    oxploy_auth::parse_key(&hex).ok().filter(|key| !key.is_empty())
+}
+
+/// What one read of the access log comes to.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Collected {
+    /// The rows to write, each with the resource it is for.
+    pub rows: Vec<(Target, RollupRow)>,
+    /// Where to read on from: after the last line that was taken.
+    pub offset: u64,
+}
+
+/// How the lines of an access log are counted.
+#[derive(Debug, Clone, Copy)]
+pub struct LineReader<'a> {
+    /// The hour that is still open: a line of it, or after it, is left in
+    /// the log until the hour has closed.
+    pub open_hour: DateTime<Utc>,
+    /// The first hour still kept: a line of before it counts nowhere.
+    pub kept_from: DateTime<Utc>,
+    /// Which resource serves which host.
+    pub hosts: &'a Hosts,
+    /// How an address is kept.
+    pub ip_mode: IpMode,
+    /// The key of a visitor's hash.
+    pub pepper: Option<&'a [u8]>,
+    /// The country database, where the user put one.
+    pub geoip: Option<&'a GeoIp>,
+}
+
+impl LineReader<'_> {
+    /// Count the complete lines of `chunk`, which is what the log holds
+    /// from its byte `start`.
+    ///
+    /// Lines are taken in order up to the first that was taken in the hour
+    /// that is still open, or that tells of no time: nothing after it is
+    /// taken this time, so an hour is written once, whole. A last line cut
+    /// in two by the read is left for the next one. A request for a host no
+    /// resource of Oxploy serves is gone past without being counted.
+    #[must_use]
+    pub fn read(&self, chunk: &[u8], start: u64) -> Collected {
+        let mut rollups: BTreeMap<Target, Rollup> = BTreeMap::new();
+        let mut taken = 0usize;
+        let mut at = 0usize;
+        while let Some(newline) = chunk[at..].iter().position(|byte| *byte == b'\n') {
+            let end = at + newline + 1;
+            let line = std::str::from_utf8(&chunk[at..at + newline]).unwrap_or_default();
+            let Some(event) = TrafficEvent::from_traefik_line(line) else {
+                at = end;
+                taken = end;
+                continue;
+            };
+            if event.at >= self.open_hour {
+                break;
+            }
+            at = end;
+            if event.at < self.kept_from {
+                taken = end;
+                continue;
+            }
+            if let Some(target) = self.hosts.find(&event.host) {
+                rollups.entry(target.clone()).or_default().add(
+                    &event,
+                    self.ip_mode,
+                    self.pepper,
+                    self.geoip,
+                );
+            }
+            taken = end;
+        }
+        Collected {
+            rows: rollups
+                .into_iter()
+                .flat_map(|(target, mut rollup)| {
+                    rollup.take_rows().into_iter().map(move |row| (target.clone(), row))
+                })
+                .collect(),
+            offset: start + u64::try_from(taken).unwrap_or(u64::MAX),
+        }
+    }
+}
+
+/// Quote a path for a shell on the server, as
+/// [`ServerContext::write_file_atomic`] does.
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Read what the access log holds from its byte `offset`, up to
+/// [`READ_CHUNK_BYTES`]: how long the file is, and those bytes. `None` where
+/// the server has no access log.
+///
+/// # Errors
+///
+/// [`InfraError`] when the server cannot be asked, or answers with an error.
+#[instrument(skip_all, fields(path = %path.display(), offset, local = ctx.is_local()))]
+pub async fn read_log(
+    ctx: &ServerContext,
+    path: &Path,
+    offset: u64,
+) -> Result<Option<(u64, Vec<u8>)>, InfraError> {
+    let file = quote(&path.to_string_lossy());
+    let command = format!(
+        "f={file}; if [ ! -f \"$f\" ]; then echo none; exit 0; fi; wc -c < \"$f\"; tail -c +{} \"$f\" | head -c {}",
+        offset.saturating_add(1),
+        READ_CHUNK_BYTES
+    );
+    let out = ctx.executor().exec(&command).await?;
+    if out.exit_code != 0 {
+        return Err(InfraError::OperationFailed(format!(
+            "the access log could not be read (exit {}): {}",
+            out.exit_code,
+            out.stderr.trim()
+        )));
+    }
+    let (first, rest) = out.stdout.split_once('\n').ok_or_else(|| {
+        InfraError::OperationFailed("the length of the access log could not be read".to_owned())
+    })?;
+    if first.trim() == "none" {
+        return Ok(None);
+    }
+    let size = first.trim().parse::<u64>().map_err(|_| {
+        InfraError::OperationFailed(format!(
+            "the length of the access log is not a number: {first}"
+        ))
+    })?;
+    Ok(Some((size, rest.as_bytes().to_vec())))
+}
+
+/// How long the access log is on a server; `0` where there is none.
+///
+/// # Errors
+///
+/// [`InfraError`] when the server cannot be asked, or answers with an error.
+#[instrument(skip_all, fields(local = ctx.is_local()))]
+pub async fn log_size(ctx: &ServerContext, data_dir: &str) -> Result<u64, InfraError> {
+    let file = quote(&access_log_path(data_dir).to_string_lossy());
+    let command = format!("f={file}; if [ ! -f \"$f\" ]; then echo 0; exit 0; fi; wc -c < \"$f\"");
+    let out = ctx.executor().exec(&command).await?;
+    if out.exit_code != 0 {
+        return Err(InfraError::OperationFailed(format!(
+            "the length of the access log could not be read (exit {}): {}",
+            out.exit_code,
+            out.stderr.trim()
+        )));
+    }
+    Ok(out.stdout.trim().parse::<u64>().unwrap_or(0))
+}
+
+/// A chrono instant as the database keeps time.
+fn time_of(at: DateTime<Utc>) -> time::OffsetDateTime {
+    let nanos =
+        i128::from(at.timestamp()) * 1_000_000_000 + i128::from(at.timestamp_subsec_nanos());
+    time::OffsetDateTime::from_unix_timestamp_nanos(nanos)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
+}
+
+/// An instant of the database as chrono keeps time.
+fn chrono_of(at: time::OffsetDateTime) -> DateTime<Utc> {
+    DateTime::<Utc>::from_timestamp(at.unix_timestamp(), at.nanosecond()).unwrap_or_default()
+}
+
+/// An hourly row of a [`RollupRow`], as it is kept for a server.
+fn model_of(server_key: &str, target: &Target, row: &RollupRow) -> traffic_rollup::ActiveModel {
+    let counters = row.counters;
+    traffic_rollup::ActiveModel {
+        server_id: Set(server_key.to_owned()),
+        resource_type: Set(target.resource_type.clone()),
+        resource_id: Set(target.resource_id.clone()),
+        grain: Set(Grain::Hourly.as_str().to_owned()),
+        bucket: Set(time_of(row.bucket)),
+        dimension: Set(row.dimension.as_str().to_owned()),
+        value: Set(row.value.clone()),
+        requests: Set(counters.requests),
+        bytes_in: Set(counters.bytes_in),
+        bytes_out: Set(counters.bytes_out),
+        s2xx: Set(counters.s2xx),
+        s3xx: Set(counters.s3xx),
+        s4xx: Set(counters.s4xx),
+        s5xx: Set(counters.s5xx),
+        duration_ms_sum: Set(counters.duration_ms_sum),
+        folded: Set(false),
+        updated_at: Set(time::OffsetDateTime::now_utc()),
+    }
+}
+
+/// A daily row of a [`RollupRow`], as it is kept for a server.
+fn daily_model_of(
+    server_key: &str,
+    target: &Target,
+    row: &RollupRow,
+) -> traffic_rollup::ActiveModel {
+    let counters = row.counters;
+    traffic_rollup::ActiveModel {
+        server_id: Set(server_key.to_owned()),
+        resource_type: Set(target.resource_type.clone()),
+        resource_id: Set(target.resource_id.clone()),
+        grain: Set(Grain::Daily.as_str().to_owned()),
+        bucket: Set(time_of(row.bucket)),
+        dimension: Set(row.dimension.as_str().to_owned()),
+        value: Set(row.value.clone()),
+        requests: Set(counters.requests),
+        bytes_in: Set(counters.bytes_in),
+        bytes_out: Set(counters.bytes_out),
+        s2xx: Set(counters.s2xx),
+        s3xx: Set(counters.s3xx),
+        s4xx: Set(counters.s4xx),
+        s5xx: Set(counters.s5xx),
+        duration_ms_sum: Set(counters.duration_ms_sum),
+        folded: Set(true),
+        updated_at: Set(time::OffsetDateTime::now_utc()),
+    }
+}
+
+/// The row as the database keeps it, as a [`RollupRow`].
+fn row_of(model: &traffic_rollup::Model) -> RollupRow {
+    RollupRow {
+        bucket: chrono_of(model.bucket),
+        dimension: Dimension::parse(&model.dimension).unwrap_or(Dimension::Total),
+        value: model.value.clone(),
+        counters: Counters {
+            requests: model.requests,
+            bytes_in: model.bytes_in,
+            bytes_out: model.bytes_out,
+            s2xx: model.s2xx,
+            s3xx: model.s3xx,
+            s4xx: model.s4xx,
+            s5xx: model.s5xx,
+            duration_ms_sum: model.duration_ms_sum,
+        },
+    }
+}
+
+/// Add to a row that is there, and make none where there is none already.
+fn add_up() -> OnConflict {
+    use traffic_rollup::Column as C;
+    let mut conflict = OnConflict::columns([
+        C::ServerId,
+        C::ResourceType,
+        C::ResourceId,
+        C::Grain,
+        C::Bucket,
+        C::Dimension,
+        C::Value,
+    ]);
+    for column in
+        [C::Requests, C::BytesIn, C::BytesOut, C::S2xx, C::S3xx, C::S4xx, C::S5xx, C::DurationMsSum]
+    {
+        conflict.value(
+            column,
+            Expr::col(column).add(Expr::cust(format!("EXCLUDED.{}", column.as_str()))),
+        );
+    }
+    conflict.value(C::Folded, false).value(C::UpdatedAt, Expr::current_timestamp()).to_owned()
+}
+
+/// Write what was read of a server: its rows, added to those that are
+/// there, and the offset to read on from, in one transaction.
+///
+/// # Errors
+///
+/// [`JobError::Database`] when nothing could be written; the transaction is
+/// then dropped, and the offset stays where it was, so the same lines are
+/// read again.
+#[instrument(skip_all, fields(server = server_key, rows = read.rows.len(), offset = read.offset))]
+async fn keep(db: &DatabaseConnection, server_key: &str, read: &Collected) -> JobResult<()> {
+    let tx = db.begin().await?;
+    let models: Vec<traffic_rollup::ActiveModel> =
+        read.rows.iter().map(|(target, row)| model_of(server_key, target, row)).collect();
+    for chunk in models.chunks(INSERT_CHUNK) {
+        traffic_rollup::Entity::insert_many(chunk.iter().cloned())
+            .on_conflict(add_up())
+            .exec(&tx)
+            .await?;
+    }
+    let offset = i64::try_from(read.offset).unwrap_or(i64::MAX);
+    server_traffic::Entity::update_many()
+        .col_expr(server_traffic::Column::LogOffset, Expr::value(offset))
+        .col_expr(server_traffic::Column::CollectedAt, Expr::current_timestamp().into())
+        .col_expr(server_traffic::Column::UpdatedAt, Expr::current_timestamp().into())
+        .filter(server_traffic::Column::ServerId.eq(server_key))
+        .exec(&tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// What one pass holds for every server.
+#[derive(Debug, Clone, Copy)]
+struct Pass<'a> {
+    /// The hour that is still open.
+    open_hour: DateTime<Utc>,
+    /// The first hour still kept.
+    kept_from: DateTime<Utc>,
+    /// The data dir, the same on every server as on the panel.
+    data_dir: &'a str,
+    /// Which resource serves which host.
+    hosts: &'a Hosts,
+    /// The key of a visitor's hash.
+    pepper: Option<&'a [u8]>,
+}
+
+/// Read the access log of a server from where it was left, and count it:
+/// `None` where there is nothing new to write.
+async fn collect_on(
+    ctx: &ServerContext,
+    setting: &server_traffic::Model,
+    pass: &Pass<'_>,
+    geoip: Option<&GeoIp>,
+) -> Result<Option<Collected>, InfraError> {
+    let path = access_log_path(pass.data_dir);
+    let since = u64::try_from(setting.log_offset).unwrap_or(0);
+    let ip_mode = IpMode::parse(&setting.ip_mode).unwrap_or_default();
+    let reader = LineReader {
+        open_hour: pass.open_hour,
+        kept_from: pass.kept_from,
+        hosts: pass.hosts,
+        ip_mode,
+        pepper: pass.pepper,
+        geoip,
+    };
+    let mut collected = Collected { rows: Vec::new(), offset: since };
+    for _ in 0..READS_PER_PASS {
+        let Some((size, chunk)) = read_log(ctx, &path, collected.offset).await? else {
+            break;
+        };
+        if size < collected.offset {
+            // The log was cut short or started over: read it from its start.
+            collected.offset = 0;
+            continue;
+        }
+        let read = reader.read(&chunk, collected.offset);
+        if read.offset == collected.offset {
+            break;
+        }
+        collected.rows.extend(read.rows);
+        collected.offset = read.offset;
+    }
+    Ok((!collected.rows.is_empty() || collected.offset != since).then_some(collected))
+}
+
+/// Reach a server through its [`ServerContext`], read its access log there
+/// and close the context, whatever came of it.
+async fn collect(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    setting: &server_traffic::Model,
+    pass: &Pass<'_>,
+    geoip: Option<&GeoIp>,
+) -> Result<Option<Collected>, InfraError> {
+    let ctx = ServerContext::resolve(db, server_id).await?;
+    let read = collect_on(&ctx, setting, pass, geoip).await;
+    ctx.close().await;
+    read
+}
+
+/// Add the hours that closed since the last pass into the daily rows of
+/// their days.
+///
+/// The daily rows of a day are made again from every hour of it, so an hour
+/// that gets a late line after it was folded is taken into account the next
+/// time. Each day is redone in one transaction.
+///
+/// # Errors
+///
+/// [`JobError::Database`] when a day could not be read or written; the days
+/// after it are left for the next pass.
+#[instrument(skip_all)]
+pub async fn fold_closed_days(db: &DatabaseConnection, open_hour: DateTime<Utc>) -> JobResult<u64> {
+    use traffic_rollup::Column as C;
+    let pending: Vec<traffic_rollup::Model> = traffic_rollup::Entity::find()
+        .filter(C::Grain.eq(Grain::Hourly.as_str()))
+        .filter(C::Folded.eq(false))
+        .filter(C::Bucket.lt(time_of(open_hour)))
+        .all(db)
+        .await?;
+    let mut days = BTreeSet::new();
+    for row in pending {
+        let target = Target { resource_type: row.resource_type, resource_id: row.resource_id };
+        days.insert((row.server_id, target, Grain::Daily.truncate(chrono_of(row.bucket))));
+    }
+    let mut folded = 0u64;
+    for (server_key, target, day) in days {
+        let next = day + TimeDelta::days(1);
+        let scope = Condition::all()
+            .add(C::ServerId.eq(server_key.as_str()))
+            .add(C::ResourceType.eq(target.resource_type.as_str()))
+            .add(C::ResourceId.eq(target.resource_id.as_str()));
+        let in_day =
+            Condition::all().add(C::Bucket.gte(time_of(day))).add(C::Bucket.lt(time_of(next)));
+        let hours_of_day =
+            Condition::all().add(C::Grain.eq(Grain::Hourly.as_str())).add(in_day.clone());
+        let tx = db.begin().await?;
+        let hours = traffic_rollup::Entity::find()
+            .filter(scope.clone())
+            .filter(hours_of_day.clone())
+            .all(&tx)
+            .await?;
+        if !hours.is_empty() {
+            let daily = to_daily(hours.iter().map(row_of));
+            traffic_rollup::Entity::delete_many()
+                .filter(scope.clone())
+                .filter(Condition::all().add(C::Grain.eq(Grain::Daily.as_str())).add(in_day))
+                .exec(&tx)
+                .await?;
+            let models: Vec<traffic_rollup::ActiveModel> =
+                daily.iter().map(|row| daily_model_of(&server_key, &target, row)).collect();
+            for chunk in models.chunks(INSERT_CHUNK) {
+                traffic_rollup::Entity::insert_many(chunk.iter().cloned()).exec(&tx).await?;
+            }
+        }
+        traffic_rollup::Entity::update_many()
+            .col_expr(C::Folded, true.into())
+            .filter(scope)
+            .filter(hours_of_day)
+            .exec(&tx)
+            .await?;
+        tx.commit().await?;
+        folded += 1;
+    }
+    Ok(folded)
+}
+
+/// The rows of the servers that are gone: a server is removed without its
+/// rows, and `local` is never removed.
+fn gone_servers<C>(column: C) -> Condition
+where
+    C: ColumnTrait + Copy,
+{
+    let mut select = Query::select();
+    select.column(server::Column::ServerId).from(server::Entity);
+    let ids = select.take();
+    Condition::all().add(column.ne(LOCAL_SERVER)).add(column.not_in_subquery(ids))
+}
+
+/// Delete the rows past retention, and those of a server that is gone.
+///
+/// # Errors
+///
+/// [`JobError::Database`] when the rows could not be deleted.
+#[instrument(skip_all)]
+pub async fn prune(db: &DatabaseConnection, now: DateTime<Utc>) -> JobResult<u64> {
+    use traffic_rollup::Column as C;
+    let stale = Condition::any()
+        .add(
+            Condition::all()
+                .add(C::Grain.eq(Grain::Hourly.as_str()))
+                .add(C::Bucket.lt(time_of(Grain::Hourly.retained_from(now)))),
+        )
+        .add(
+            Condition::all()
+                .add(C::Grain.eq(Grain::Daily.as_str()))
+                .add(C::Bucket.lt(time_of(Grain::Daily.retained_from(now)))),
+        );
+    let result = traffic_rollup::Entity::delete_many()
+        .filter(Condition::any().add(stale).add(gone_servers(C::ServerId)))
+        .exec(db)
+        .await?;
+    let settings = server_traffic::Entity::delete_many()
+        .filter(gone_servers(server_traffic::Column::ServerId))
+        .exec(db)
+        .await?;
+    Ok(result.rows_affected.saturating_add(settings.rows_affected))
+}
+
+/// The GeoIP database as the collector holds it, opened again where the
+/// file changed.
+#[derive(Debug, Default)]
+struct GeoIpCache {
+    /// What is open.
+    open: Option<Arc<GeoIp>>,
+    /// The file last found unreadable, and how it was then: said once, until
+    /// it changes.
+    failed: Option<(PathBuf, Option<SystemTime>)>,
+}
+
+impl GeoIpCache {
+    /// The database under `dir`, where there is one that reads.
+    fn current(&mut self, dir: &Path) -> Option<Arc<GeoIp>> {
+        let path = database_in(dir)?;
+        let modified = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+        if let Some(open) = &self.open
+            && open.path() == path.as_path()
+            && open.modified() == modified
+        {
+            return Arc::clone(open).into();
+        }
+        if self.failed.as_ref().is_some_and(|failed| failed == &(path.clone(), modified)) {
+            return None;
+        }
+        match GeoIp::open(&path) {
+            Ok(geoip) => {
+                self.failed = None;
+                let geoip = Arc::new(geoip);
+                self.open = Some(Arc::clone(&geoip));
+                debug!(path = %path.display(), "traffic analytics: GeoIP database read");
+                Some(geoip)
+            }
+            Err(e) => {
+                warn!(error = %e, "traffic analytics: the GeoIP database cannot be read; countries are not looked up");
+                self.failed = Some((path, modified));
+                self.open = None;
+                None
+            }
+        }
+    }
+}
+
+/// Reads the access log of every server whose analytics are on, and keeps
+/// what it counted.
+#[derive(Debug)]
+pub struct TrafficCollector {
+    /// Set while a pass runs.
+    running: AtomicBool,
+    /// The GeoIP database.
+    geoip: Mutex<GeoIpCache>,
+    /// When rows past retention were last pruned.
+    pruned_at: Mutex<Option<DateTime<Utc>>>,
+}
+
+impl Default for TrafficCollector {
+    fn default() -> Self {
+        Self {
+            running: AtomicBool::new(false),
+            geoip: Mutex::new(GeoIpCache::default()),
+            pruned_at: Mutex::new(None),
+        }
+    }
+}
+
+impl TrafficCollector {
+    /// A collector with nothing read yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Read the access log of every server once.
+    ///
+    /// A server that cannot be reached, or whose log cannot be read, is said
+    /// of in the log and left for the next pass: its offset stays, so
+    /// nothing of it is lost.
+    pub async fn run_pass(&self, db: &DatabaseConnection, data_dir: &str) {
+        struct Release<'a>(&'a AtomicBool);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        if self.running.swap(true, Ordering::SeqCst) {
+            warn!("traffic analytics: the pass before has not finished, skipping");
+            return;
+        }
+        let _release = Release(&self.running);
+
+        let now = Utc::now();
+        let settings = match server_traffic::Entity::find()
+            .filter(server_traffic::Column::Enabled.eq(true))
+            .all(db)
+            .await
+        {
+            Ok(settings) => settings,
+            Err(e) => {
+                warn!(error = %e, "traffic analytics: the settings of the servers could not be read");
+                return;
+            }
+        };
+        let hosts = match load_hosts(db).await {
+            Ok(hosts) => Some(hosts),
+            Err(e) => {
+                warn!(error = %e, "traffic analytics: the domains could not be read, so nothing was counted this pass");
+                None
+            }
+        };
+        let pepper = data_key();
+        let geoip = self.geoip.lock().await.current(&geoip_dir(data_dir));
+        let pass = hosts.as_ref().map(|hosts| Pass {
+            open_hour: Grain::Hourly.truncate(now),
+            kept_from: Grain::Hourly.retained_from(now),
+            data_dir,
+            hosts,
+            pepper: pepper.as_deref(),
+        });
+        if let Some(pass) = &pass {
+            for setting in settings {
+                let key = setting.server_id.clone();
+                let server_id = (key != LOCAL_SERVER).then_some(key.as_str());
+                if crate::proxy_routes::proxy_type_for_server(db, server_id).await
+                    != ProxyType::Traefik
+                {
+                    debug!(server = %key, "traffic analytics: the proxy of this server writes no access log Oxploy reads");
+                    continue;
+                }
+                let read = tokio::time::timeout(
+                    SERVER_TIMEOUT,
+                    collect(db, server_id, &setting, pass, geoip.as_deref()),
+                )
+                .await;
+                let read = match read {
+                    Ok(Ok(read)) => read,
+                    Ok(Err(e)) => {
+                        warn!(server = %key, error = %e, "traffic analytics: the access log could not be read; it is read on from the same place next pass");
+                        continue;
+                    }
+                    Err(_) => {
+                        warn!(server = %key, secs = SERVER_TIMEOUT.as_secs(), "traffic analytics: the server did not answer in time");
+                        continue;
+                    }
+                };
+                if let Some(read) = read
+                    && let Err(e) = keep(db, &key, &read).await
+                {
+                    warn!(server = %key, error = %e, "traffic analytics: what was read could not be kept; it is read again next pass");
+                }
+            }
+        }
+        if let Err(e) = fold_closed_days(db, Grain::Hourly.truncate(now)).await {
+            warn!(error = %e, "traffic analytics: closed hours could not be added up into days this pass");
+        }
+        let due = self.pruned_at.lock().await.is_none_or(|at| now - at > PRUNE_EVERY);
+        if due {
+            match prune(db, now).await {
+                Ok(rows) => {
+                    *self.pruned_at.lock().await = Some(now);
+                    debug!(rows, "traffic analytics: rows past retention pruned");
+                }
+                Err(e) => {
+                    warn!(error = %e, "traffic analytics: rows past retention could not be pruned");
+                }
+            }
+        }
+    }
+}

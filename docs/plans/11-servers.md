@@ -76,9 +76,11 @@
 | DCK-015 | Prune images, volumes, containers, builder | DC | ✅ | `POST /settings/clean-*` | — |
 | DCK-016 | Stop or kill container by the UI | C | ✅ | `POST /docker/containers/{id}/kill` | — |
 | DCK-017 | Attach to a container's main process | K | 🟡 | Implemented in the commit of P11.S12 on 2026-12-07: `/ws/docker-container-terminal/{id}?mode=attach` joins the main process of the container through `attach_container_tty` (`core/crates/oxploy-infra/src/docker/client.rs`), reading what it writes from then on and passing what the browser sends to its stdin, with `mode=exec` the default that starts a shell as before, and a named session of SRV-028 starts the same way with `mode: attach`. Not yet verified: that is the final pass (D-21). | P11.S12 |
-| DCK-018 | Image history and Buildx prune | K | ❌ | `ref/komodo/client/core/rs/src/api/read/docker.rs`, `ref/komodo/client/core/rs/src/api/execute/server.rs` | P11.S13 |
-| DCK-019 | Swarm configs and secrets: create, rotate, remove | K | ❌ | `ref/komodo/docsite/docs/swarm.md` | P11.S13 |
-| DCK-020 | Swarm stacks, services and tasks: list, inspect, remove; node update | K | ❌ | `ref/komodo/client/core/rs/src/api/read/swarm.rs`, `ref/komodo/client/core/rs/src/api/execute/swarm.rs`. Compare `implementation` branch in P00.S07 | P11.S13 |
+| DCK-018 | Image history and Buildx prune | K | 🟡 | Implemented in the commit of P11.S13 on 2026-12-07: `GET /docker/image-history?image_ref=&server_id=` (`core/crates/oxploy-api/src/routers/docker_image.rs:202`) answers the layers that made an image as `docker image history` reads them, and `POST /docker/buildx/prune` (`prune_buildx`, same file) needs `confirm: true` and removes the build cache of the daemon's builder through `POST /build/prune`, every type by default and `reserved_space_bytes` left alone, answering the bytes reclaimed and the records removed. It reaches the builder the daemon builds with and not one running in a container of its own. Not yet verified: that is the final pass (D-21). | P11.S13 |
+| DCK-019 | Swarm configs and secrets: create, rotate, remove | K | 🟡 | Implemented in the commit of P11.S13 on 2026-12-07: `GET` and `POST /swarm/secrets`, `GET`, `PATCH` and `DELETE /swarm/secrets/{id}`, and the same six under `/swarm/configs` (`core/crates/oxploy-api/src/routers/swarm_resources.rs`), taken from `implementation` and asked of the daemon of the server `server_id` names through `ServerContext`: the data is base64 in the request and never given back, a removal needs `confirm=true` and answers `409` naming the services while one uses it, and a `PATCH` changes the labels alone. `POST /swarm/secrets/{id}/rotate` and `/swarm/configs/{id}/rotate` (`rotate_secret`, `core/crates/oxploy-infra/src/docker/swarm_resources.rs:365`) make `name-tmp` with the new data, move the services onto it, remove the old one, make it again under its name, move the services back and remove the temporary one, or only remove it and make it again where no service uses it; where `name-tmp` exists from a rotation that did not finish the answer is `409`. Not yet verified: that is the final pass (D-21). | P11.S13 |
+| DCK-020 | Swarm stacks, services and tasks: list, inspect, remove; node update | K | 🟡 | Implemented in the commit of P11.S13 on 2026-12-07: `GET /swarm/stacks` and `GET` and `DELETE /swarm/stacks/{name}` (`core/crates/oxploy-api/src/routers/swarm_resources.rs:930`) list and inspect what holds the label `com.docker.stack.namespace`, and a removal with `confirm: true` takes the services, waits a minute for their tasks and then the networks, secrets and configs, answering what was left, and `409` for the stack of a compose of Oxploy; `GET` and `DELETE /swarm/services/{name}`, `GET /swarm/services/{name}/tasks`, `GET /swarm/tasks` and `GET /swarm/tasks/{id}` read and remove one service and its tasks, a removal answering `409` for a service of an application or a compose of Oxploy. `POST /cluster/nodes` (`core/crates/oxploy-api/src/routers/cluster.rs:175`) takes `availability`, `role`, `label_add` and `label_rm` as one `docker node update` where it took the availability alone, and `POST /cluster/add-manager` (same file) makes the server `server_id` names join a Swarm with its manager token and answers `409` where the token was a worker's. Not yet verified: that is the final pass (D-21). | P11.S13 |
+| DCK-021 | Build cache listing of a remote server | O | ❌ | `DockerClient::list_build_cache` (`core/crates/oxploy-infra/src/docker/client.rs:2249`) runs `docker builder du` with `tokio::process::Command` on the panel host, so `GET /docker/build-cache` names a remote `server_id` but reads the daemon of the panel, or fails where its host has no `docker` command; the prune of DCK-018 goes to the right daemon, the listing does not. Found in P11.S13. | P11.S16 |
+| DCK-022 | Registry credentials on a Swarm service updated through the API | O | ❌ | `update_service` (`core/crates/oxploy-infra/src/docker/client.rs:1946`) hands the nodes no registry credentials, so a task that a rotation or a scale starts on a node that lacks the private image pulls it without them; the deploy path has them in `auth_for_image` (`core/crates/oxploy-jobs/src/deploy.rs:2676`), which the API cannot reach. Found in P11.S13. | P11.S17 |
 
 ## Steps
 
@@ -207,6 +209,7 @@
 - **Acceptance:** Rotating a secret updates a test service with no manual steps, and the old version is gone. Draining a node moves its tasks.
 - **Verify:** `just e2e swarm_resources`
 - **Size:** M
+- **Implemented:** 2026-12-07. Verification is deferred to the final pass (D-21). The `swarm_resources` scenario the Verify line names is not written yet and nothing has run: no secret was rotated, no stack removed and no node drained. Check first that `POST /swarm/secrets/{id}/rotate` on a secret a test service takes ends with the service on a running task and `GET /swarm/secrets` holding neither the old id nor `name-tmp`, then that `POST /cluster/nodes` with `availability: drain` leaves the tasks of the node on other nodes.
 
 ### P11.S14 — Resize behind the terminal sockets
 - **Features:** SRV-029
@@ -222,4 +225,20 @@
 - **Do:** Stream what a command run through the API writes and keep the first 64 KiB of each stream as it comes, on a server and in a container, and stop the command where the API stops waiting for it: close the channel of the session on the server, and end the exec in the container.
 - **Acceptance:** A command that writes more than the answer holds leaves the memory of the panel as it was, and one the API stops waiting for has ended on the server.
 - **Verify:** `just e2e terminal_execute_bounds`
+- **Size:** S
+
+### P11.S16 — Build cache of a remote server
+- **Features:** DCK-021
+- **Depends on:** P03.S04
+- **Do:** Read the build cache of the server a request names and not that of the panel host: run `docker builder du` on that server through the executor of its `ServerContext`, as `GET /docker/build-cache` names it.
+- **Acceptance:** With a remote server named, `GET /docker/build-cache` answers the records of that server and none of the panel host.
+- **Verify:** `just e2e build_cache_remote`
+- **Size:** S
+
+### P11.S17 — Registry credentials for a service updated through the API
+- **Features:** DCK-022
+- **Depends on:** P11.S06, P11.S13
+- **Do:** Give every Swarm service update the API makes, a scale or a rotation, the credentials of the registry its image comes from, as the deploy path does with `auth_for_image`, so that a node which lacks the image pulls it.
+- **Acceptance:** After a rotation of a secret that a service with a private image takes, on a node that lacks the image, the new task runs.
+- **Verify:** `just e2e swarm_service_update_auth`
 - **Size:** S

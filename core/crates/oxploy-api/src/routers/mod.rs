@@ -76,6 +76,7 @@ pub mod server_transfer;
 pub mod settings;
 pub mod ssh_key;
 pub mod swarm;
+pub mod swarm_resources;
 pub mod tag;
 pub mod task;
 pub mod templates;
@@ -752,6 +753,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/docker/image-config", get(docker_image::get_image_config))
         .route("/docker/images/remove", post(docker_image::remove_image))
         .route("/docker/build-cache", get(docker_image::get_build_cache))
+        // The layers of an image, and the build cache removed (DCK-018).
+        .route("/docker/image-history", get(docker_image::get_image_history))
+        .route("/docker/buildx/prune", post(docker_image::prune_buildx))
         .route("/docker/events", get(docker::get_events))
         .route("/docker/health", get(docker::server_health))
         .route("/docker/containers/{id}/files", get(docker::explore_container_list))
@@ -1106,6 +1110,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/cluster/nodes/{node_id}", delete(cluster::remove_node))
         .route("/cluster/join-tokens", get(cluster::join_tokens))
         .route("/cluster/add-node", post(cluster::add_node))
+        .route("/cluster/add-manager", post(cluster::add_manager))
         // Swarm
         .route("/swarm/services", get(swarm::list_swarm_services))
         .route("/swarm/nodes", get(swarm::list_swarm_nodes))
@@ -1114,6 +1119,44 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/swarm/nodes/{node_id}/apps", get(swarm::get_node_apps))
         .route("/swarm/apps/{service_id}", get(swarm::get_app_info))
         .route("/swarm/apps/{service_id}/stats", get(swarm::get_app_stats))
+        // Services and tasks (DCK-020): one service, its removal, its tasks.
+        .route(
+            "/swarm/services/{name}",
+            get(swarm_resources::inspect_service).delete(swarm_resources::remove_service),
+        )
+        .route("/swarm/services/{name}/tasks", get(swarm_resources::list_service_tasks))
+        .route("/swarm/tasks", get(swarm_resources::list_tasks))
+        .route("/swarm/tasks/{id}", get(swarm_resources::inspect_task))
+        // Stacks: what a stack holds, and its removal (DCK-020).
+        .route("/swarm/stacks", get(swarm_resources::list_stacks))
+        .route(
+            "/swarm/stacks/{name}",
+            get(swarm_resources::inspect_stack).delete(swarm_resources::remove_stack),
+        )
+        // Secrets (DCK-019). Docker never gives the data back.
+        .route(
+            "/swarm/secrets",
+            get(swarm_resources::list_secrets).post(swarm_resources::create_secret),
+        )
+        .route(
+            "/swarm/secrets/{id}",
+            get(swarm_resources::inspect_secret)
+                .patch(swarm_resources::update_secret)
+                .delete(swarm_resources::delete_secret),
+        )
+        .route("/swarm/secrets/{id}/rotate", post(swarm_resources::rotate_secret))
+        // Configs (DCK-019).
+        .route(
+            "/swarm/configs",
+            get(swarm_resources::list_configs).post(swarm_resources::create_config),
+        )
+        .route(
+            "/swarm/configs/{id}",
+            get(swarm_resources::inspect_config)
+                .patch(swarm_resources::update_config)
+                .delete(swarm_resources::delete_config),
+        )
+        .route("/swarm/configs/{id}/rotate", post(swarm_resources::rotate_config))
         // Tags
         .route("/tags", get(tag::list_tags).post(tag::create_tag))
         .route("/tags/{id}", get(tag::get_tag).patch(tag::update_tag).delete(tag::delete_tag))

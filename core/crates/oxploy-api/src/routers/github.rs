@@ -1509,8 +1509,8 @@ pub(crate) async fn hosts_of(
 /// The address of the repository `app` names, on the host its clone goes to,
 /// and `None` where its source clones none (GIT-033, GIT-038), or as its `git`
 /// source names it ([`git_repo_url`], GIT-042); as it is written where a
-/// `gitlab`, `gitea` or `bitbucket` source names a URL of its own
-/// ([`repo_url_of`], GIT-074).
+/// `github`, `gitlab`, `gitea` or `bitbucket` source names a URL of its own
+/// ([`repo_url_of`], GIT-074, GIT-075).
 ///
 /// The owner and the repository are read as its clone reads them
 /// ([`oxploy_jobs::job::HostColumns::of`], GIT-030): the columns of its host
@@ -1529,8 +1529,8 @@ pub(crate) fn application_repo_url(app: &ApplicationModel, hosts: &SourceHosts) 
 /// The address of the repository `compose` names, on the host its clone goes
 /// to, and `None` where its source clones none (GIT-033, GIT-038), or as its
 /// `git` source names it ([`git_repo_url`], GIT-042); as it is written where a
-/// `gitlab`, `gitea` or `bitbucket` source names a URL of its own
-/// ([`repo_url_of`], GIT-074).
+/// `github`, `gitlab`, `gitea` or `bitbucket` source names a URL of its own
+/// ([`repo_url_of`], GIT-074, GIT-075).
 ///
 /// The owner and the repository are read as its clone reads them
 /// ([`oxploy_jobs::deploy::compose_source_columns`], GIT-034).
@@ -1548,12 +1548,12 @@ pub(crate) fn compose_repo_url(
     )
 }
 
-/// [`git_repo_url`] for a `git` source. For a `gitlab`, `gitea` or `bitbucket`
-/// source, the repository where it is a URL of its own
+/// [`git_repo_url`] for a `git` source. For a `github`, `gitlab`, `gitea` or
+/// `bitbucket` source, the repository where it is a URL of its own
 /// ([`oxploy_jobs::deploy::is_own_url`]), as it is written and as its clone
-/// goes to it (`build_git_url` and `build_compose_git_url`, GIT-071), and else
-/// [`repo_url_on`] the host the links of `source` stand on
-/// ([`SourceHosts::pages_of`]), which is the answer for a `github` source.
+/// goes to it (`build_git_url` and `build_compose_git_url`, GIT-071, GIT-072),
+/// and else [`repo_url_on`] the host the links of `source` stand on
+/// ([`SourceHosts::pages_of`]).
 fn repo_url_of(
     hosts: &SourceHosts,
     source: RepositorySource<'_>,
@@ -1563,15 +1563,16 @@ fn repo_url_of(
 ) -> Option<String> {
     match source {
         RepositorySource::Git => git_repo_url(custom_git_url, repository),
-        RepositorySource::Gitlab(_) | RepositorySource::Gitea(_) | RepositorySource::Bitbucket => {
-            repository
-                .filter(|repository| oxploy_jobs::deploy::is_own_url(repository))
-                .map(str::to_owned)
-                .or_else(|| {
-                    hosts.pages_of(source).and_then(|pages| repo_url_on(pages, owner, repository))
-                })
-        }
-        source => hosts.pages_of(source).and_then(|pages| repo_url_on(pages, owner, repository)),
+        RepositorySource::Github(_)
+        | RepositorySource::Gitlab(_)
+        | RepositorySource::Gitea(_)
+        | RepositorySource::Bitbucket => repository
+            .filter(|repository| oxploy_jobs::deploy::is_own_url(repository))
+            .map(str::to_owned)
+            .or_else(|| {
+                hosts.pages_of(source).and_then(|pages| repo_url_on(pages, owner, repository))
+            }),
+        RepositorySource::NoRepository => None,
     }
 }
 

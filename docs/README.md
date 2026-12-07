@@ -23,9 +23,9 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 598 | 170 | 241 | 187 | 28% |
+| **All reference features** | 598 | 170 | 245 | 183 | 28% |
 | Dokploy | 307 | 168 | 118 | 21 | 55% |
-| Coolify | 339 | 118 | 150 | 71 | 35% |
+| Coolify | 339 | 118 | 154 | 67 | 35% |
 | Komodo | 79 | 27 | 21 | 31 | 34% |
 | Pier | 107 | 56 | 24 | 27 | 52% |
 | Temps | 128 | 34 | 21 | 73 | 27% |
@@ -49,7 +49,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 8 | 16 | 6 | 27% | 33 | P00, P01, P02, P03, P07, P13 |
 | P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 30 | 70 | 18 | 49 | 3 | 26% | 76 | P00, P01, P02, P03, P04, P11, P13 |
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 59 | 75 | 7 | 68 | 0 | 9% | 69 | P00, P01 |
-| P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 13 | 55 | 19 | 14 | 22 | 35% | 67 | P00, P01, P02, P03, P13 |
+| P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 13 | 55 | 19 | 18 | 18 | 35% | 67 | P00, P01, P02, P03, P13 |
 | P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 7 | 23 | 8 | 1 | 14 | 35% | 29 | P00, P01, P02, P03, P13 |
 | P13 | [Notifications](plans/13-notifications.md) | 4 | 31 | 11 | 4 | 16 | 35% | 8 | P00, P01, P02 |
 | P14 | [Identity and access](plans/14-identity-access.md) | 11 | 39 | 18 | 3 | 18 | 46% | 42 | P00, P01, P13 |

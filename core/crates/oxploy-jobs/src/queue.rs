@@ -220,6 +220,7 @@ fn target_of(kind: JobKind, payload: &serde_json::Value) -> Option<String> {
         JobKind::ServerUpdate | JobKind::ServerReboot => {
             named("server", text(payload, "server_id"))
         }
+        JobKind::CloudProvision => named("cloud-server", text(payload, "server_id")),
     }
 }
 

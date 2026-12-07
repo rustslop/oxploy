@@ -16,6 +16,8 @@ pub mod builder;
 pub mod certificate;
 pub mod ci_token;
 pub mod cloud_builder_instance;
+pub mod cloud_init_script;
+pub mod cloud_provider_token;
 pub mod compose;
 pub mod compose_policy;
 pub mod compose_service_database;

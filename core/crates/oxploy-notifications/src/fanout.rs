@@ -48,6 +48,7 @@ pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool 
         NotificationEvent::ProxyOutdated => n.proxy_outdated,
         NotificationEvent::ProxyDown => n.proxy_down,
         NotificationEvent::ServerUpdatesPending => n.server_updates_pending,
+        NotificationEvent::CloudProvisionFailed => n.cloud_provision_failed,
     }
 }
 
@@ -505,6 +506,33 @@ pub fn server_patch_check_failed_message(server: &str, reason: &str) -> Notifica
     .field("reason", reason.to_owned())
 }
 
+/// Cloud provision failed message (CLD-007).
+///
+/// Making `server` a server of Oxploy failed for `reason`. `billed` says
+/// that the server exists at the provider and is billed until someone
+/// deletes it, which Oxploy never does without being asked to.
+#[must_use]
+pub fn cloud_provision_failed_message(
+    server: &str,
+    reason: &str,
+    billed: bool,
+) -> NotificationMessage {
+    let kept = if billed {
+        " The server exists at the provider and is billed until it is deleted: delete it from          Oxploy, saying that it is to be deleted there too, or start its provisioning again."
+    } else {
+        " No server was created at the provider."
+    };
+    NotificationMessage::new(
+        "Cloud Server Not Ready",
+        format!("The server \"{server}\" could not be made ready: {reason}.{kept}"),
+    )
+    .severity(Severity::Error)
+    .field("server", server.to_owned())
+    .field("event", NotificationEvent::CloudProvisionFailed.as_str().to_owned())
+    .field("reason", reason.to_owned())
+    .field("billed", billed.to_string())
+}
+
 /// Database backup completion message (`database-backup.ts`).
 #[must_use]
 pub fn database_backup_message(
@@ -603,6 +631,7 @@ mod tests {
             proxy_outdated: false,
             proxy_down: false,
             server_updates_pending: false,
+            cloud_provision_failed: false,
             notification_type: enums::NotificationType::Slack,
             created_at: String::new(),
             updated_at: String::new(),

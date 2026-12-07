@@ -119,7 +119,9 @@ enum Released {
 /// An upgrade of the proxy image can: it first brings back the container a
 /// run that did not finish left aside, so the proxy is never left without
 /// its container. A reconcile of the routes can: it writes the same files
-/// again from the rows, so a second run ends where the first would have.
+/// again from the rows, so a second run ends where the first would have. A
+/// server made at a cloud provider can: the row of the server says which one
+/// the provider made, so the run goes on from there instead of asking again.
 #[must_use]
 pub const fn runs_again(kind: JobKind) -> bool {
     matches!(
@@ -131,6 +133,7 @@ pub const fn runs_again(kind: JobKind) -> bool {
             | JobKind::Build
             | JobKind::ProxyUpgrade
             | JobKind::ProxyReconcile
+            | JobKind::CloudProvision
     )
 }
 
@@ -909,7 +912,10 @@ fn failure_notice(failed: &job::Model) -> Option<(NotificationEvent, Notificatio
         // reboot is never wanted, and an upgrade cut in half is left to an
         // admin. Neither is told of here either: they are no backup.
         | JobKind::ServerUpdate
-        | JobKind::ServerReboot => {
+        | JobKind::ServerReboot
+        // The run of a server made at a cloud provider tells of its own
+        // failure, naming the server the provider keeps until it is deleted.
+        | JobKind::CloudProvision => {
             return None;
         }
     };

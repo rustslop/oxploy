@@ -48,7 +48,7 @@ Where the code is today, and where it needs to go. For the reasoning, see [decis
 | `oxploy-templates` | Template engine and registry | 2,898 | Magic variables, catalog (P06) |
 | `oxploy-test-support` | Test fixtures | 1,637 | Real Postgres (P01) |
 | `oxploy-e2e` | End-to-end runner and scenarios (`just e2e`), which replaced the smoke script of P00.S09 | 7,847 | The suite in CI (P01.S09); the plans after P01 add their scenarios to `core/crates/oxploy-e2e/src/scenarios` |
-| *new* `oxploy-cloud` | Hetzner, Vultr, DigitalOcean, Hostinger | | P11.S07 |
+| `oxploy-cloud` | Hetzner, Vultr, DigitalOcean, Hostinger: one `CloudProvider` enum that dispatches every call | | P11.S08 adds the three after Hetzner behind the enum (P11.S07) |
 | *new* `oxploy-agent` | Optional metrics agent | | P12.S01 |
 
 ## Data model

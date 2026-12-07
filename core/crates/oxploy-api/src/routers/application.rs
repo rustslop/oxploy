@@ -3238,16 +3238,18 @@ async fn stop_on(
     app_name: &str,
 ) -> Result<(), ApiError> {
     match ctx.runtime_target() {
-        oxploy_domain::RuntimeTarget::Swarm => match scale(ctx.docker(), service_name, 0).await {
-            Ok(Scaled::Taken) => Ok(()),
-            Ok(Scaled::NoService(status)) => {
-                tracing::info!(service = %service_name, status, "service absent, nothing to stop");
-                Ok(())
+        oxploy_domain::RuntimeTarget::Swarm => {
+            match Box::pin(scale(ctx.docker(), service_name, 0)).await {
+                Ok(Scaled::Taken) => Ok(()),
+                Ok(Scaled::NoService(status)) => {
+                    tracing::info!(service = %service_name, status, "service absent, nothing to stop");
+                    Ok(())
+                }
+                Err(e) => {
+                    Err(ApiError::Internal(format!("failed to stop service {service_name}: {e}")))
+                }
             }
-            Err(e) => {
-                Err(ApiError::Internal(format!("failed to stop service {service_name}: {e}")))
-            }
-        },
+        }
         oxploy_domain::RuntimeTarget::Standalone => {
             let ids =
                 list_standalone_app_containers(ctx.docker(), app_name).await.map_err(|e| {
@@ -3272,7 +3274,7 @@ async fn start_on(
 ) -> Result<(), ApiError> {
     match ctx.runtime_target() {
         oxploy_domain::RuntimeTarget::Swarm => {
-            match scale(ctx.docker(), service_name, replicas.max(1) as u64).await {
+            match Box::pin(scale(ctx.docker(), service_name, replicas.max(1) as u64)).await {
                 Ok(Scaled::Taken) => Ok(()),
                 Ok(Scaled::NoService(status)) => {
                     tracing::info!(service = %service_name, status, "no swarm service to scale, recording running status");

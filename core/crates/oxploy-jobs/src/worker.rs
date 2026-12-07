@@ -287,6 +287,13 @@ impl QueueDispatcher {
                     Box::pin(crate::server_patching::run_reboot(db, &job.id, &payload)).await?,
                 )?)
             }
+            JobKind::CloudProvision => {
+                let payload: crate::cloud_provision::CloudProvisionJob =
+                    serde_json::from_value(job.payload.clone()).map_err(|e| {
+                        JobError::Other(format!("invalid cloud_provision payload: {e}"))
+                    })?;
+                Ok(output(Box::pin(crate::cloud_provision::run(db, &job.id, &payload)).await?)?)
+            }
             JobKind::DatabaseImport => {
                 let payload: DatabaseImportJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| {

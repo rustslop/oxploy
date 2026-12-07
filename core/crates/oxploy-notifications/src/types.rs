@@ -99,6 +99,9 @@ pub enum NotificationEvent {
     /// A server has package updates waiting (SRV-010, emitted by the daily
     /// patch check).
     ServerUpdatesPending,
+    /// Making a server at a cloud provider failed, and the server stays
+    /// there until it is deleted (CLD-007, emitted by the job that makes it).
+    CloudProvisionFailed,
 }
 
 impl NotificationEvent {
@@ -120,6 +123,7 @@ impl NotificationEvent {
             Self::ProxyOutdated => "Proxy Outdated",
             Self::ProxyDown => "Proxy Down",
             Self::ServerUpdatesPending => "Server Updates",
+            Self::CloudProvisionFailed => "Cloud Provision Failed",
         }
     }
 
@@ -141,6 +145,7 @@ impl NotificationEvent {
             Self::ProxyOutdated => "proxy_outdated",
             Self::ProxyDown => "proxy_down",
             Self::ServerUpdatesPending => "server_updates_pending",
+            Self::CloudProvisionFailed => "cloud_provision_failed",
         }
     }
 }

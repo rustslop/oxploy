@@ -42,10 +42,53 @@ pub struct ServerResponse {
     pub wildcard_domain: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// The cloud provider that made the server; `None` for one added by its
+    /// address (CLD-002).
+    pub cloud: Option<CloudSummary>,
+}
+
+/// What the row of a server says of the cloud provider that made it.
+#[derive(Debug, Serialize)]
+pub struct CloudSummary {
+    /// The provider.
+    pub provider: String,
+    /// The region it was asked in.
+    pub region: Option<String>,
+    /// The size it was asked with.
+    pub size: Option<String>,
+    /// The image it was asked from.
+    pub image: Option<String>,
+    /// Whether Oxploy finished making the server one of its own: `creating`,
+    /// `provisioning`, `ready` or `failed`.
+    pub provision_status: String,
+    /// Why making it failed; `None` when it did not.
+    pub provision_error: Option<String>,
+    /// What the provider last said of the server.
+    pub status: Option<String>,
+    /// When the provider was last asked, in seconds since the epoch.
+    pub status_checked_at: Option<i64>,
+}
+
+impl CloudSummary {
+    /// The summary of `m`, where a cloud provider made it.
+    pub(crate) fn of(m: &oxploy_infra::db::entities::server::Model) -> Option<Self> {
+        let provider = m.cloud_provider.as_deref()?;
+        Some(Self {
+            provider: provider.to_owned(),
+            region: m.cloud_region.clone(),
+            size: m.cloud_size.clone(),
+            image: m.cloud_image.clone(),
+            provision_status: m.cloud_provision_status.clone().unwrap_or_default(),
+            provision_error: m.cloud_provision_error.clone(),
+            status: m.cloud_status.clone(),
+            status_checked_at: m.cloud_status_checked_at,
+        })
+    }
 }
 
 impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
     fn from(m: oxploy_infra::db::entities::server::Model) -> Self {
+        let cloud = CloudSummary::of(&m);
         Self {
             id: m.server_id,
             name: m.name,
@@ -68,6 +111,7 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
             wildcard_domain: m.wildcard_domain,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
+            cloud,
         }
     }
 }
@@ -179,7 +223,7 @@ pub struct CreateServerRequest {
     pub runtime_target: Option<String>,
 }
 
-fn validate_runtime_target(
+pub(crate) fn validate_runtime_target(
     raw: Option<&str>,
 ) -> Result<Option<oxploy_domain::RuntimeTarget>, ApiError> {
     let Some(value) = raw.filter(|s| !s.trim().is_empty()) else {
@@ -577,17 +621,34 @@ pub async fn switch_server_proxy(
     Ok(Json(switched))
 }
 
+/// The body of `DELETE /servers/{id}`: what else is deleted with the server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteServerRequest {
+    /// Whether a server made at a cloud provider is deleted there too. It is
+    /// never deleted there unless this is `true` (CLD-007).
+    pub delete_cloud_server: Option<bool>,
+}
+
 /// Delete a server by ID.
 ///
 /// A server is not deleted while something deploys on it (SRV-015): an
 /// application, also one that names it among the servers it deploys to, a
 /// compose, or a database. The 409 lists them by kind and by name, as
 /// upstream's `haveActiveServices` refuses without saying what it found.
+///
+/// A server a cloud provider made is deleted there only where the request
+/// says so, with `delete_cloud_server: true` (CLD-007). Without the field the
+/// request is refused, so that none is deleted by a request that did not
+/// think of it; with `false` the row goes and the server stays at the
+/// provider, and is billed there. Where it is deleted there and the provider
+/// does not do it, the row stays and the request fails.
 #[instrument(skip_all)]
 pub async fn delete_server(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    body: Option<Json<DeleteServerRequest>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
 
@@ -614,14 +675,15 @@ pub async fn delete_server(
         )));
     }
 
+    let row = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to read the server: {e}")))?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
     // A tunnel Oxploy made at Cloudflare (DNS-015) is deleted there by
     // `disable`, which needs the row of the server: without it the tunnel and
     // the record pointing at it would stay for good.
-    let made_tunnel = oxploy_infra::db::entities::server::Entity::find_by_id(&id)
-        .one(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to read the server: {e}")))?
-        .is_some_and(|server| server.cloudflare_tunnel_id.is_some());
+    let made_tunnel = row.cloudflare_tunnel_id.is_some();
     if made_tunnel {
         return Err(ApiError::Conflict(format!(
             "server {id} has a Cloudflare Tunnel made at Cloudflare through a DNS provider; \
@@ -630,12 +692,45 @@ pub async fn delete_server(
         )));
     }
 
+    // The server a cloud provider made is deleted there only where the
+    // request says so.
+    let mut cloud_server_deleted = false;
+    if let Some(provider) = row.cloud_provider.as_deref() {
+        if super::proxy_ops::proxy_job_in_flight(
+            &state.db,
+            oxploy_infra::db::entities::enums::JobKind::CloudProvision,
+            Some(&id),
+        )
+        .await?
+        {
+            return Err(ApiError::Conflict(
+                "a job is making this server ready; let it end before deleting the server"
+                    .to_owned(),
+            ));
+        }
+        let said = body.as_ref().and_then(|Json(body)| body.delete_cloud_server);
+        let Some(delete) = said else {
+            return Err(ApiError::Validation {
+                fields: std::collections::HashMap::from([(
+                    "delete_cloud_server".to_owned(),
+                    vec![format!(
+                        "must say whether the server at {provider} is deleted there too: true or \
+                         false"
+                    )],
+                )]),
+            });
+        };
+        if delete {
+            cloud_server_deleted = super::cloud::delete_at_provider(&state, &row).await?;
+        }
+    }
+
     let res = oxploy_infra::db::services::core::delete_server(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("server {id} not found")));
     }
     oxploy_infra::ssh::SshPool::global().evict(&id).await;
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(serde_json::json!({"ok": true, "cloud_server_deleted": cloud_server_deleted})))
 }
 
 /// What deploys on the server `id` (SRV-015): one entry per kind that has
@@ -1576,6 +1671,17 @@ mod tests {
             patch_checked_at: None,
             terminal_enabled: true,
             terminal_allowed_ips: None,
+            cloud_provider: None,
+            cloud_provider_token_id: None,
+            cloud_provider_server_id: None,
+            cloud_region: None,
+            cloud_size: None,
+            cloud_image: None,
+            cloud_init_script_id: None,
+            cloud_provision_status: None,
+            cloud_provision_error: None,
+            cloud_status: None,
+            cloud_status_checked_at: None,
         }
     }
 
@@ -1963,6 +2069,7 @@ mod tests {
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
             wildcard_domain: None,
+            cloud: None,
             created_at: "2025-06-15T10:30:00Z".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -1995,6 +2102,7 @@ mod tests {
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
             wildcard_domain: None,
+            cloud: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -2027,6 +2135,7 @@ mod tests {
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
             wildcard_domain: None,
+            cloud: None,
             created_at: "2024-01-01".to_string(),
             updated_at: "2024-12-31".to_string(),
         };
@@ -2053,6 +2162,7 @@ mod tests {
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
             wildcard_domain: None,
+            cloud: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -2088,6 +2198,7 @@ mod tests {
             sysbox_installed: false,
             proxy_type: "traefik".to_string(),
             wildcard_domain: None,
+            cloud: None,
             created_at: "2025-01-01".to_string(),
             updated_at: "2025-01-01".to_string(),
         };

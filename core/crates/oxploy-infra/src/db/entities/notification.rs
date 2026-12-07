@@ -42,6 +42,10 @@ pub struct Model {
     /// turns it on.
     #[sea_orm(column_name = "serverUpdatesPending")]
     pub server_updates_pending: bool,
+    /// Making a server at a cloud provider failed, and the server stays
+    /// there until it is deleted (CLD-007). Off until a channel turns it on.
+    #[sea_orm(column_name = "cloudProvisionFailed")]
+    pub cloud_provision_failed: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

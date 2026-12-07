@@ -197,3 +197,15 @@ until it is turned off, the first part of the name of an image its registry
 when it has a dot or a port or is `localhost`, and the names Docker Hub is
 stored under), Copyright Coolify Contributors, licensed under the Apache
 License, Version 2.0. No code was taken; the behaviour was read and rebuilt.
+
+The client for Hetzner Cloud (core/crates/oxploy-cloud/src/hetzner.rs) follows
+the behaviour of the client of Coolify (https://github.com/coollabsio/coolify,
+app/Services/HetznerService.php: a token checked by listing the servers, the
+server types that can be ordered kept with the locations where each is in
+stock and not deprecated, a list followed a page at a time, and a rate limit
+waited for as its `Retry-After` says, and
+app/Http/Controllers/Api/CloudProviderTokensController.php: a token asked of
+its provider before it is stored, and app/Rules/ValidCloudInitYaml.php: what
+a cloud-init script may be), Copyright Coolify Contributors, licensed under
+the Apache License, Version 2.0. No code was taken; the behaviour was read and
+rebuilt, and the answers of the provider from its public API reference.

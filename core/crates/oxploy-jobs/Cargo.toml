@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+oxploy-cloud = { path = "../oxploy-cloud" }
 oxploy-caddy = { path = "../oxploy-caddy" }
 oxploy-domain = { path = "../oxploy-domain" }
 oxploy-proxy = { path = "../oxploy-proxy" }

@@ -434,6 +434,7 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
         agent_last_push_at: Set(None),
         agent_version: Set(None),
         log_drain: Set(None),
+        telemetry_provider_ids: Set(None),
     };
     srv.insert(&state.db).await.unwrap();
 }

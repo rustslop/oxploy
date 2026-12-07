@@ -146,6 +146,11 @@ pub struct Model {
     /// OBS-016, OBS-017).
     #[sea_orm(column_name = "logDrain")]
     pub log_drain: Option<Json>,
+    /// The providers the telemetry collector of this server sends to, as a
+    /// JSON array of the ids of `telemetry_provider` (OBS-018); `None` or
+    /// empty where it sends to none.
+    #[sea_orm(column_name = "telemetryProviderIds")]
+    pub telemetry_provider_ids: Option<Json>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -13,6 +13,7 @@ pub mod patching;
 pub mod provision;
 pub mod security;
 pub mod sysbox;
+pub mod telemetry;
 pub mod transfer;
 pub mod volume_copy;
 
@@ -35,6 +36,10 @@ pub use log_drain::{
 pub use sysbox::{
     SYSBOX_RUNTIME, SYSBOX_VERSION, SysboxInstallResult, SysboxStatus, check_sysbox_installed,
     install_sysbox,
+};
+pub use telemetry::{
+    CollectorContainer, KINDS as TELEMETRY_KINDS, Kind as TelemetryKind, Needed,
+    SIGNALS as TELEMETRY_SIGNALS, Settings as TelemetrySettings, Signal, Target,
 };
 pub use volume_copy::{
     CopySource, CopyTarget, DEFAULT_VOLUME_HELPER_IMAGE, VolumeCopyOptions, VolumeCopyReport,

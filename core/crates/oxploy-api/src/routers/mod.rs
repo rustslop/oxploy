@@ -83,6 +83,7 @@ pub mod swarm;
 pub mod swarm_resources;
 pub mod tag;
 pub mod task;
+pub mod telemetry_provider;
 pub mod templates;
 pub mod terminals;
 pub mod transfer;
@@ -386,6 +387,27 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route(
             "/servers/{id}/log-drain",
             get(log_drain::status).put(log_drain::save).delete(log_drain::remove),
+        )
+        // Telemetry providers (OBS-018): where an organization sends what its
+        // servers measure and what their containers write, and the collector
+        // of a server that sends there.
+        .route(
+            "/telemetry/providers",
+            get(telemetry_provider::list).post(telemetry_provider::create),
+        )
+        .route("/telemetry/providers/types", get(telemetry_provider::types))
+        .route("/telemetry/providers/test", post(telemetry_provider::test))
+        .route("/telemetry/providers/servers", get(telemetry_provider::server_status))
+        .route(
+            "/telemetry/providers/{id}",
+            get(telemetry_provider::one)
+                .patch(telemetry_provider::update)
+                .delete(telemetry_provider::remove),
+        )
+        .route("/telemetry/providers/{id}/test", post(telemetry_provider::test_saved))
+        .route(
+            "/servers/{id}/telemetry",
+            put(telemetry_provider::deploy).delete(telemetry_provider::remove_on_server),
         )
         .route("/servers/{id}/security", get(server::security))
         .route("/servers/public-ip", get(server::public_ip))

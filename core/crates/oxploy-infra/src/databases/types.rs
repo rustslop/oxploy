@@ -442,8 +442,39 @@ impl SslMode {
 /// the connection string names this file (P07.S03).
 pub const CA_FILE: &str = "/etc/ssl/certs/oxploy-ca.crt";
 
-/// How an engine's server is made to speak TLS (P07.S03): the certificate the internal CA of
-/// its server issued, mounted read-only, and what the server needs to read it.
+/// A file the deploy writes beside the certificate files and mounts read-only, from which the
+/// server reads its TLS (P07.S21): ClickHouse reads a file in `config.d`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TlsConfigFile {
+    /// Where inside the container the file is mounted, read-only.
+    pub path: &'static str,
+    /// What the file holds, with `$dir` standing for the directory of the certificate files.
+    pub content: &'static str,
+}
+
+/// What an engine needs of its TLS besides the two certificate files on its command line
+/// (P07.S21). An engine that needs none has [`TlsExtra::NONE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TlsExtra {
+    /// What a replica node needs on its command line in place of [`EngineTls::args`], to speak
+    /// TLS to its primary: `sqld`, which presents then the certificate it was issued. Empty
+    /// where no node of the engine is a replica.
+    pub replica_args: &'static [&'static str],
+    /// The names the server reads its certificate and its key by in the directory, where they
+    /// are not the common two, as a second pair written beside them: RustFS reads
+    /// `rustfs_cert.pem` and `rustfs_key.pem` from the directory it is given.
+    pub pair_names: Option<(&'static str, &'static str)>,
+    /// A file the server reads its TLS from, mounted where its image reads its configuration.
+    pub config_file: Option<TlsConfigFile>,
+}
+
+impl TlsExtra {
+    /// Nothing of it.
+    pub const NONE: Self = Self { replica_args: &[], pair_names: None, config_file: None };
+}
+
+/// How an engine's server is made to speak TLS (P07.S03, P07.S21): the certificate the internal
+/// CA of its server issued, mounted read-only, and what the server needs to read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineTls {
     /// The directory inside the container that holds the files, mounted read-only. They are
@@ -456,8 +487,13 @@ pub struct EngineTls {
     /// MongoDB.
     pub one_pem: bool,
     /// The port the server speaks TLS on, where it is a port of its own beside the engine's
-    /// own: the Redis family. `None` where TLS and plaintext share the engine's port.
+    /// own: the Redis family, and the native protocol of ClickHouse. `None` where the server
+    /// speaks TLS on the engine's own port.
     pub port: Option<u16>,
+    /// The id of the user the image runs its server as, which the key is made over to.
+    pub files_uid: u32,
+    /// What the engine needs besides the two files on its command line.
+    pub extra: TlsExtra,
 }
 
 /// The file names of the certificate files, in the directory [`EngineTls::dir`] names and under
@@ -471,6 +507,12 @@ pub mod tls_files {
     pub const PAIR: &str = "server.pem";
     /// The certificate of the CA, in PEM.
     pub const CA: &str = "ca.crt";
+    /// The server's certificate under the name RustFS reads in the directory it is given, the
+    /// same file as [`CERTIFICATE`].
+    pub const RUSTFS_CERTIFICATE: &str = "rustfs_cert.pem";
+    /// The server's key under the name RustFS reads in that directory, the same file as
+    /// [`KEY`].
+    pub const RUSTFS_KEY: &str = "rustfs_key.pem";
 }
 
 /// Where a connection string goes, and with what.
@@ -810,12 +852,34 @@ impl Engine {
         })
     }
 
-    /// How a database of this engine is made to speak TLS (P07.S03), or `None` where it is not:
-    /// an engine whose server takes no certificate on its command line here.
+    /// How a database of this engine is made to speak TLS (P07.S03, P07.S21), or `None` where
+    /// it is not: SQLite, which is a file.
     ///
     /// The servers of PostgreSQL, MySQL, MariaDB and MongoDB speak TLS on the port they always
-    /// did, beside plaintext; the Redis family speaks it on port 6380, beside its own port. None
-    /// is made to refuse a client that connects without TLS.
+    /// did, beside plaintext, and the ports ClickHouse always had, 9000 and 8123, stay as they
+    /// were; the Redis family speaks it on port 6380, beside its own port, and the native
+    /// protocol of ClickHouse on port 9440. Dragonfly and RustFS have no second port: with TLS
+    /// on, the port each always had speaks TLS alone and closes a client without it (P07.S21).
+    /// What was read for each of the four, and not run:
+    ///
+    /// - Dragonfly takes `--tls` with the two files. Its CA is left out: given one, it asks
+    ///   every client for a certificate (`CreateSslCntx` in `facade/tls_helpers.cc` of v2.1),
+    ///   and it refuses to start with TLS and neither a password nor a CA
+    ///   (`ValidateServerTlsFlags`). On the port it always had it then reads five bytes of every
+    ///   connection and answers a client without TLS `-ERR Bad TLS header` and closes
+    ///   (`ConnectionFlow` in `facade/dragonfly_connection.cc`), so its probe speaks TLS.
+    /// - ClickHouse reads `openSSL.server` from a file in `config.d`, and speaks TLS on
+    ///   `tcp_port_secure` and `https_port` alone, which the file names as 9440 and 8443; its
+    ///   ports 9000 and 8123 stay as they were.
+    /// - `sqld` has TLS for its inter-node gRPC alone (`--grpc-tls`), with the CA to ask every
+    ///   client for a certificate (`AllowAnyAuthenticatedClient` in `rpc/mod.rs`): its HTTP API
+    ///   on 8080 is bound with no TLS at all (`make_user_api_config` in `main.rs`), so a client
+    ///   of that port is never on TLS.
+    /// - RustFS takes `--tls-path`, a directory, and reads `rustfs_cert.pem` and `rustfs_key.pem`
+    ///   from it; its port 9000 then speaks HTTPS alone (`server/http.rs`).
+    ///
+    /// The key is made over to the user the image runs its server as: 999 for nine engines, 101
+    /// for ClickHouse, 666 for `sqld` and 10001 for RustFS.
     pub const fn tls(self) -> Option<EngineTls> {
         Some(match self {
             Self::Postgres | Self::Postgis | Self::Timescaledb => EngineTls {
@@ -830,6 +894,8 @@ impl Engine {
                 ],
                 one_pem: false,
                 port: None,
+                files_uid: 999,
+                extra: TlsExtra::NONE,
             },
             Self::Mysql | Self::Mariadb => EngineTls {
                 dir: "/etc/mysql/certs",
@@ -840,6 +906,8 @@ impl Engine {
                 ],
                 one_pem: false,
                 port: None,
+                files_uid: 999,
+                extra: TlsExtra::NONE,
             },
             Self::Mongo => EngineTls {
                 dir: "/etc/mongo/certs",
@@ -851,43 +919,116 @@ impl Engine {
                 ],
                 one_pem: true,
                 port: None,
+                files_uid: 999,
+                extra: TlsExtra::NONE,
             },
             Self::Redis => EngineTls {
                 dir: "/usr/local/etc/redis/certs",
                 args: REDIS_TLS_ARGS,
                 one_pem: false,
                 port: Some(TLS_PORT),
+                files_uid: 999,
+                extra: TlsExtra::NONE,
             },
             Self::Keydb => EngineTls {
                 dir: "/etc/keydb/certs",
                 args: REDIS_TLS_ARGS,
                 one_pem: false,
                 port: Some(TLS_PORT),
+                files_uid: 999,
+                extra: TlsExtra::NONE,
             },
             Self::Valkey => EngineTls {
                 dir: "/usr/local/etc/valkey/certs",
                 args: REDIS_TLS_ARGS,
                 one_pem: false,
                 port: Some(TLS_PORT),
+                files_uid: 999,
+                extra: TlsExtra::NONE,
             },
-            // Dragonfly takes one port for TLS and plaintext alike, which would leave the probe
-            // of it and every client of its own port without a way in; ClickHouse reads its TLS
-            // from an XML file; `sqld`, SQLite and RustFS are not done.
-            Self::Dragonfly | Self::Clickhouse | Self::Libsql | Self::Sqlite | Self::Rustfs => {
-                return None;
-            }
+            // One port for TLS and plaintext alike, and no CA: the image runs `dragonfly` as
+            // `dfly`, 999.
+            Self::Dragonfly => EngineTls {
+                dir: "/etc/dragonfly/certs",
+                args: &[
+                    "--tls",
+                    "--tls_cert_file",
+                    "$dir/server.crt",
+                    "--tls_key_file",
+                    "$dir/server.key",
+                ],
+                one_pem: false,
+                port: None,
+                files_uid: 999,
+                extra: TlsExtra::NONE,
+            },
+            // The server reads its TLS from the file and nothing from the command line. The image
+            // runs it as `clickhouse`, 101.
+            Self::Clickhouse => EngineTls {
+                dir: "/etc/clickhouse-server/certs",
+                args: &[],
+                one_pem: false,
+                port: Some(CLICKHOUSE_SECURE_PORT),
+                files_uid: 101,
+                extra: TlsExtra {
+                    replica_args: &[],
+                    pair_names: None,
+                    config_file: Some(TlsConfigFile {
+                        path: "/etc/clickhouse-server/config.d/oxploy-tls.xml",
+                        content: CLICKHOUSE_TLS_XML,
+                    }),
+                },
+            },
+            // The image runs `sqld` as `sqld`, 666.
+            Self::Libsql => EngineTls {
+                dir: "/etc/sqld/certs",
+                args: &[
+                    "--grpc-tls",
+                    "--grpc-cert-file",
+                    "$dir/server.crt",
+                    "--grpc-key-file",
+                    "$dir/server.key",
+                    "--grpc-ca-cert-file",
+                    "$dir/ca.crt",
+                ],
+                one_pem: false,
+                port: None,
+                files_uid: 666,
+                extra: TlsExtra {
+                    replica_args: &[
+                        "--primary-grpc-tls",
+                        "--primary-grpc-cert-file",
+                        "$dir/server.crt",
+                        "--primary-grpc-key-file",
+                        "$dir/server.key",
+                        "--primary-grpc-ca-cert-file",
+                        "$dir/ca.crt",
+                    ],
+                    pair_names: None,
+                    config_file: None,
+                },
+            },
+            // The image runs `rustfs` as `rustfs`, 10001.
+            Self::Rustfs => EngineTls {
+                dir: "/etc/rustfs/certs",
+                args: &["--tls-path", "$dir"],
+                one_pem: false,
+                port: None,
+                files_uid: 10001,
+                extra: TlsExtra {
+                    replica_args: &[],
+                    pair_names: Some((tls_files::RUSTFS_CERTIFICATE, tls_files::RUSTFS_KEY)),
+                    config_file: None,
+                },
+            },
+            Self::Sqlite => return None,
         })
     }
 
     /// The port a client that speaks TLS connects to inside the container: the port of its own
     /// where the engine has one, and else the engine's own.
     pub fn tls_port(self) -> u16 {
-        match self {
-            Self::Redis | Self::Keydb | Self::Valkey => Some(TLS_PORT),
-            Self::Sqlite => None,
-            _ => self.internal_port(),
-        }
-        .unwrap_or_default()
+        self.tls().and_then(|tls| tls.port).or_else(|| self.internal_port()).unwrap_or_default()
     }
 
     /// The connection string of a database of this engine to `target`, as its clients write
@@ -938,7 +1079,13 @@ impl Engine {
 
     /// What the connection string says of a connection that speaks TLS: the mode to ask for,
     /// and, for the two modes that check the certificate, where the CA is kept ([`CA_FILE`]).
+    ///
+    /// The address of a LibSQL database is its HTTP API, which `sqld` speaks never on TLS
+    /// (P07.S21): the string says nothing of TLS, whatever the row.
     fn push_tls_query(self, tls: SslMode, query: &mut Vec<String>) {
+        if self == Self::Libsql {
+            return;
+        }
         match self {
             Self::Postgres | Self::Postgis | Self::Timescaledb | Self::Mysql | Self::Mariadb => {
                 query.push(format!("sslmode={}", tls.as_str()));
@@ -1305,12 +1452,24 @@ impl Engine {
     ///
     /// Where a probe logs in, the password is [`PROBE_PASSWORD_FILE`] when a
     /// password change wrote it there, and the environment's until then (P07.S08).
-    pub fn health_check(self) -> HealthCheck {
+    ///
+    /// `tls` says whether the server speaks TLS (P07.S21). The probe of an engine whose port
+    /// then speaks TLS alone speaks it too, on loopback, and checks no name against the
+    /// certificate: Dragonfly and RustFS. The probe of every other engine is the same with TLS
+    /// on, as its port goes on answering a client without TLS: the server of ClickHouse keeps
+    /// its ports 9000 and 8123, and the HTTP API of `sqld` port 8080.
+    pub fn health_check(self, tls: bool) -> HealthCheck {
         let shell = |line: String| vec!["CMD-SHELL".to_owned(), line];
         // `variable` in a double quote, with the password of the file ahead of the environment's.
         let quoted = |variable: &str| {
             format!("\"$(cat {PROBE_PASSWORD_FILE} 2>/dev/null || echo \"${variable}\")\"")
         };
+        // The image's `redis-cli` speaks TLS. It is not given the CA: the certificate names the
+        // container and its server, not loopback.
+        let dragonfly_tls = if tls { "--tls --insecure " } else { "" };
+        // The image ships `curl`; the certificate names the container and its server, not loopback.
+        let rustfs_scheme = if tls { "https" } else { "http" };
+        let rustfs_insecure = if tls { "k" } else { "" };
         HealthCheck {
             test: match self {
                 Self::Postgres | Self::Postgis | Self::Timescaledb => shell(format!(
@@ -1330,8 +1489,12 @@ impl Engine {
                     "PW={}; mongosh --quiet --host \"$(hostname)\" -u \"$MONGO_INITDB_ROOT_USERNAME\" -p \"$PW\" --authenticationDatabase admin --eval 'db.adminCommand({{ ping: 1 }}).ok || quit(1)' >/dev/null 2>&1",
                     quoted("MONGO_INITDB_ROOT_PASSWORD")
                 )),
-                Self::Redis | Self::Dragonfly => shell(format!(
+                Self::Redis => shell(format!(
                     "REDISCLI_AUTH={} redis-cli ping 2>/dev/null | grep -q PONG",
+                    quoted("REDIS_PASSWORD")
+                )),
+                Self::Dragonfly => shell(format!(
+                    "REDISCLI_AUTH={} redis-cli {dragonfly_tls}ping 2>/dev/null | grep -q PONG",
                     quoted("REDIS_PASSWORD")
                 )),
                 Self::Keydb => shell(format!(
@@ -1344,9 +1507,9 @@ impl Engine {
                 )),
                 // The image ships `curl`, and its health route answers without credentials: it
                 // says the server is up, and the stored keys say who may use it.
-                Self::Rustfs => shell(
-                    "curl -sf http://127.0.0.1:9000/health >/dev/null 2>&1".to_owned(),
-                ),
+                Self::Rustfs => shell(format!(
+                    "curl -sf{rustfs_insecure} {rustfs_scheme}://127.0.0.1:9000/health >/dev/null 2>&1"
+                )),
                 // The image has no HTTP client: bash asks the one route that needs no credentials.
                 Self::Libsql => shell(
                     r#"bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n" >&3 && head -n 1 <&3 | grep -q " 200 "'"#
@@ -1539,6 +1702,24 @@ const REDIS_TLS_ARGS: &[&str] = &[
     "--tls-auth-clients",
     "no",
 ];
+
+/// The port the native protocol of ClickHouse speaks TLS on, beside port 9000 (P07.S21).
+pub const CLICKHOUSE_SECURE_PORT: u16 = 9440;
+
+/// The file ClickHouse reads its TLS from, in `config.d` (P07.S21). It names the two ports the
+/// server then speaks TLS on, which the image leaves out, and the two files; no client is asked
+/// for a certificate, as the image's own configuration has it too.
+const CLICKHOUSE_TLS_XML: &str = "<clickhouse>\n\
+     <tcp_port_secure>9440</tcp_port_secure>\n\
+     <https_port>8443</https_port>\n\
+     <openSSL>\n\
+         <server>\n\
+             <certificateFile>$dir/server.crt</certificateFile>\n\
+             <privateKeyFile>$dir/server.key</privateKeyFile>\n\
+             <verificationMode>none</verificationMode>\n\
+         </server>\n\
+     </openSSL>\n\
+     </clickhouse>\n";
 
 /// `text` as a URL keeps its bytes: everything but the unreserved characters of RFC 3986 is
 /// written as `%XX`.

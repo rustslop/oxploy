@@ -479,10 +479,11 @@ const FAILED_START_LOG_CHARS: usize = 160;
 const LIBSQL_GRPC_PORT: u16 = 5001;
 const LIBSQL_ADMIN_PORT: u16 = 5000;
 
-/// The health check of an engine's container, as Docker takes it.
-fn health_check(engine: Engine) -> HealthConfig {
+/// The health check of an engine's container, as Docker takes it. It speaks TLS where the server
+/// does (P07.S21).
+fn health_check(engine: Engine, tls: bool) -> HealthConfig {
     HealthConfig {
-        test: Some(engine.health_check().test),
+        test: Some(engine.health_check(tls).test),
         interval: Some(5_000),
         timeout: Some(5_000),
         retries: Some(3),
@@ -898,9 +899,19 @@ async fn start_container(
     // The certificate the CA of the server issues for the database, written under its directory
     // and mounted where its server reads it (P07.S03). Boxed, as the files above are.
     let tls = if item.enable_ssl {
+        // Dragonfly refuses to start with TLS and nothing to tell a client from another: its
+        // password is that, as its CA is left out (P07.S21).
+        if engine == Engine::Dragonfly && password.is_empty() {
+            return Err(JobError::DeployFailed(format!(
+                "{app_name} is a Dragonfly database with TLS on and no password: Dragonfly refuses \
+                 to start with TLS unless a password is set or every client is asked for a \
+                 certificate, and its CA is left out so that a client needs none",
+                app_name = item.app_name
+            )));
+        }
         let tls = Box::pin(crate::db_tls::issue_and_write(db, &server_ctx, data_dir, engine, item))
             .await?;
-        binds.push(tls.bind.clone());
+        binds.extend(tls.binds.iter().cloned());
         Some(tls)
     } else {
         None
@@ -956,7 +967,7 @@ async fn start_container(
                 item.memory_reservation.as_deref(),
             ),
             target_network: &target_network,
-            health_check: health_check(engine),
+            health_check: health_check(engine, item.enable_ssl),
             first_start,
         },
     )

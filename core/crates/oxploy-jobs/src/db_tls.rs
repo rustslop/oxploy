@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use oxploy_infra::databases::{
     DatabaseRecord, Engine, EngineTls, find_databases_with_tls, tls_certificate_names, tls_files,
 };
+use oxploy_infra::db::entities::enums::SqldNode;
 use oxploy_infra::db::services::core::find_server_by_id;
 use oxploy_infra::process::ProcessExecutor as _;
 use oxploy_infra::server::ca::{self, Subject};
@@ -35,13 +36,6 @@ pub const RENEW_BEFORE_DAYS: i64 = 30;
 /// instance's zone, as nothing of it is shown as a time on a clock.
 pub const RENEW_CRON: &str = "0 15 3 * * *";
 
-/// The user the key is made over to, which the official images run their
-/// server as: `postgres`, `mysql`, `mongodb`, `redis` and `valkey` are 999
-/// there, as is the `keydb` of the image Coolify starts. The key is `0600`,
-/// which PostgreSQL and MongoDB ask of it, so the server's own user has to
-/// own it: a file bound into a container keeps the user it has on the server.
-const FILES_UID: u32 = 999;
-
 const SECONDS_PER_DAY: i64 = 86_400;
 
 /// What is said where no data key is configured.
@@ -51,8 +45,9 @@ const NO_KEY: &str = "OXPLOY_DATA_KEY is not set: the key of a certificate is no
 /// What a deploy is given for the TLS of a database.
 #[derive(Debug, Clone)]
 pub(crate) struct DeployTls {
-    /// The bind that mounts the files, read-only, where the server reads them.
-    pub bind: String,
+    /// The binds that mount the files, read-only, where the server reads them: the directory
+    /// of the certificate files, and a file ClickHouse reads in `config.d` (P07.S21).
+    pub binds: Vec<String>,
     /// What the server needs on its command line, for the engine's own paths.
     pub args: Vec<String>,
 }
@@ -149,7 +144,7 @@ async fn locate(db: &DatabaseConnection, item: &DatabaseRecord) -> JobResult<Loc
 fn tls_of(engine: Engine) -> JobResult<EngineTls> {
     engine.tls().ok_or_else(|| {
         JobError::DeployFailed(format!(
-            "{} is not made to speak TLS: its server takes no certificate here",
+            "{} is not made to speak TLS: it is a file and has no server",
             engine.label()
         ))
     })
@@ -162,9 +157,12 @@ async fn ca_certificate(db: &DatabaseConnection, server_id: &str) -> JobResult<S
 
 /// Write the certificate `pair` and the certificate of the CA where the server of `engine`
 /// reads them: under `dir` of the database on the server, in a directory of their own which the
-/// returned bind mounts read-only.
+/// first returned bind mounts read-only.
 ///
-/// The key is made over to the user the server runs as, and nothing else may read it.
+/// The key is made over to the user the image runs its server as, and nothing else may read it.
+/// Where the server reads its pair under other names, a second pair is written beside them
+/// (RustFS); where it reads its TLS from a file of its own, that file is written under `config`
+/// and mounted by a second bind (ClickHouse) (P07.S21).
 ///
 /// # Errors
 ///
@@ -176,7 +174,7 @@ pub(crate) async fn write_files(
     engine: Engine,
     pair: &ca::Pair,
     ca_certificate: &str,
-) -> JobResult<String> {
+) -> JobResult<Vec<String>> {
     let tls = tls_of(engine)?;
     let files = dir.join("tls");
     let name = dir.file_name().and_then(|name| name.to_str()).unwrap_or("the database");
@@ -208,24 +206,75 @@ pub(crate) async fn write_files(
     };
     let other = if tls.one_pem { tls_files::KEY } else { tls_files::PAIR };
     server_ctx.remove_file_if_exists(&files.join(other)).await.map_err(failed)?;
-    let key_file = files.join(key_name);
-    server_ctx.write_file_atomic(&key_file, key.as_bytes()).await.map_err(failed)?;
-    server_ctx.set_file_mode(&key_file, 0o600).await.map_err(failed)?;
+    write_key(server_ctx, tls, name, &files.join(key_name), &key).await?;
+
+    // The same pair under the names the server reads, as RustFS does in the directory it is
+    // given; the common pair stays, as the pass reads it to tell whether the files are those of
+    // the row.
+    if let Some((certificate_name, second_key_name)) = tls.extra.pair_names {
+        let second_certificate = files.join(certificate_name);
+        server_ctx
+            .write_file_atomic(&second_certificate, pair.certificate.as_bytes())
+            .await
+            .map_err(failed)?;
+        server_ctx.set_file_mode(&second_certificate, 0o644).await.map_err(failed)?;
+        write_key(server_ctx, tls, name, &files.join(second_key_name), &key).await?;
+    }
+
+    let mut binds = vec![format!("{}:{}:ro", files.display(), tls.dir)];
+    // The file ClickHouse reads in `config.d`, beside the config file of the database, which is
+    // `oxploy.xml`.
+    if let Some(config) = tls.extra.config_file {
+        let file = dir.join("config").join(config.path.rsplit('/').next().unwrap_or("tls"));
+        server_ctx
+            .write_file_atomic(&file, config.content.replace("$dir", tls.dir).as_bytes())
+            .await
+            .map_err(failed)?;
+        // The image reads the file as a user of its own, so everyone has to be able to read it.
+        server_ctx.set_file_mode(&file, 0o644).await.map_err(failed)?;
+        binds.push(format!("{}:{}:ro", file.display(), config.path));
+    }
+    Ok(binds)
+}
+
+/// Write the key of the database `name` to `file`, for the user its server runs as alone, and
+/// make it over to that user.
+///
+/// # Errors
+///
+/// With [`JobError::DeployFailed`] when the key cannot be written, given its mode or made over.
+async fn write_key(
+    server_ctx: &ServerContext,
+    tls: EngineTls,
+    name: &str,
+    file: &Path,
+    key: &str,
+) -> JobResult<()> {
+    let failed = |e: oxploy_infra::error::InfraError| {
+        JobError::DeployFailed(format!("could not write the TLS files of {name}: {e}"))
+    };
+    server_ctx.write_file_atomic(file, key.as_bytes()).await.map_err(failed)?;
+    server_ctx.set_file_mode(file, 0o600).await.map_err(failed)?;
     // A file keeps the user it has on the server when it is bound into a container.
-    let target = key_file.display().to_string();
     let out = server_ctx
         .executor()
-        .exec(&format!("chown {FILES_UID}:{FILES_UID} {}", shell_word(&target)))
+        .exec(&format!(
+            "chown {}:{} {}",
+            tls.files_uid,
+            tls.files_uid,
+            shell_word(&file.display().to_string())
+        ))
         .await?;
     if out.exit_code != 0 {
         return Err(JobError::DeployFailed(format!(
-            "could not make the key of {name} over to user {FILES_UID}, which its server runs as \
-             (exit code {}): {}",
+            "could not make the key of {name} over to user {}, which its server runs as (exit \
+             code {}): {}",
+            tls.files_uid,
             out.exit_code,
             out.stderr.trim()
         )));
     }
-    Ok(format!("{}:{}:ro", files.display(), tls.dir))
+    Ok(())
 }
 
 /// Issue a certificate for the database from the CA of its server, write the files onto the
@@ -259,11 +308,12 @@ pub(crate) async fn issue_and_write(
     let pair = ca::pair_of(&issued, Some(&located.key))?;
     let certificate = ca_certificate(db, &located.server_id).await?;
     let dir = database_dir(data_dir, &item.app_name)?;
-    let bind = write_files(server_ctx, &dir, engine, &pair, &certificate).await?;
-    Ok(DeployTls {
-        bind,
-        args: tls.args.iter().map(|part| part.replace("$dir", tls.dir)).collect(),
-    })
+    let binds = write_files(server_ctx, &dir, engine, &pair, &certificate).await?;
+    // A replica speaks TLS to its primary with what it needs as a client, and has no listener
+    // of its own to give the server's arguments to.
+    let replica = !tls.extra.replica_args.is_empty() && matches!(item.sqld_node, SqldNode::Replica);
+    let args = if replica { tls.extra.replica_args } else { tls.args };
+    Ok(DeployTls { binds, args: args.iter().map(|part| part.replace("$dir", tls.dir)).collect() })
 }
 
 /// Whether the certificate `row` has [`RENEW_BEFORE_DAYS`] days or more to go, and answers to

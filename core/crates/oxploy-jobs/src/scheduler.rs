@@ -204,6 +204,12 @@ impl JobScheduler {
             warn!(error = %e, "failed to register GitHub App permissions cron");
         }
 
+        // The certificates of the databases that speak TLS (P07.S03): every day, each one that
+        // runs out is issued again and written where its server reads it.
+        if let Err(e) = self.register_database_tls_cron().await {
+            warn!(error = %e, "failed to register database certificate renewal cron");
+        }
+
         Ok(count)
     }
 
@@ -228,6 +234,35 @@ impl JobScheduler {
             JobError::Other(format!("failed to add GitHub App permissions cron: {e}"))
         })?;
         info!("registered GitHub App permissions cron ({})", crate::github_app::SYNC_CRON);
+        Ok(())
+    }
+
+    /// Register the renewal of the certificates of the databases that speak TLS, on
+    /// [`crate::db_tls::RENEW_CRON`] (P07.S03).
+    ///
+    /// Each run issues again the certificate of every database that runs out within
+    /// [`crate::db_tls::RENEW_BEFORE_DAYS`] days, writes it where its server reads it and starts
+    /// the container again. Not tracked in `job_ids`, so no sweep or remove path touches it.
+    #[instrument(skip(self))]
+    pub async fn register_database_tls_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+        let data_dir = self.data_dir.clone();
+
+        let job = Job::new_async(crate::db_tls::RENEW_CRON, move |_uuid, _l| {
+            let db = db.clone();
+            let data_dir = data_dir.clone();
+            Box::pin(async move {
+                crate::db_tls::renew_pass(&db, &data_dir).await;
+            })
+        })
+        .map_err(|e| {
+            JobError::Other(format!("failed to build database certificate renewal cron: {e}"))
+        })?;
+
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add database certificate renewal cron: {e}"))
+        })?;
+        info!("registered database certificate renewal cron ({})", crate::db_tls::RENEW_CRON);
         Ok(())
     }
 

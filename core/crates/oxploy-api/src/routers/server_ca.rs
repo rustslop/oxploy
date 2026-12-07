@@ -48,7 +48,7 @@ pub struct IssuedCertificate {
 }
 
 impl IssuedCertificate {
-    fn of(row: server_certificate::Model) -> Result<Self, ApiError> {
+    pub(crate) fn of(row: server_certificate::Model) -> Result<Self, ApiError> {
         let names = ca::names_of(&row).map_err(|e| {
             ApiError::Internal(format!(
                 "the names of the certificate {} cannot be read: {e}",
@@ -111,7 +111,7 @@ impl CaResponse {
 }
 
 /// An instant as RFC 3339; empty where the value is no date RFC 3339 writes.
-fn rfc3339(at: TimeDateTimeWithTimeZone) -> String {
+pub(crate) fn rfc3339(at: TimeDateTimeWithTimeZone) -> String {
     at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
 }
 
@@ -166,7 +166,7 @@ async fn ca_of(
 /// in the clear would let anyone who reads the database issue certificates
 /// the clients trust, so the answer is `503` and nothing is stored, as for
 /// the token of a Cloudflare Tunnel (DNS-008).
-fn data_key(state: &AppState) -> Result<&[u8], ApiError> {
+pub(crate) fn data_key(state: &AppState) -> Result<&[u8], ApiError> {
     state.encryption_key.as_deref().map(Vec::as_slice).ok_or_else(|| {
         ApiError::Unavailable(
             "OXPLOY_DATA_KEY is not configured or invalid: the key of the internal CA is not \
@@ -193,7 +193,7 @@ impl From<CaError> for ApiError {
 
 /// The name of the file the CA is downloaded as: `oxploy-ca`, the id of the
 /// server in the characters a file name takes, and `.crt`.
-fn file_name(server_id: &str) -> String {
+pub(crate) fn file_name(server_id: &str) -> String {
     let id: String = server_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')

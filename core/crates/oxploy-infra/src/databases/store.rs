@@ -28,7 +28,7 @@ use crate::db::services::infra::{
     find_mysql_by_id, find_postgres_by_id, find_redis_by_id, page_engine_databases, paginate,
 };
 
-use super::Engine;
+use super::{Engine, SslMode};
 
 /// What the shared engine handlers and the deploy job read and write of a database's row.
 #[derive(Debug, Clone)]
@@ -62,6 +62,11 @@ pub struct DatabaseRecord {
     /// The init scripts, `[{ "filename": ..., "content": ... }]`, which the engine's image runs
     /// on the first start alone.
     pub init_scripts: Option<serde_json::Value>,
+    /// Whether the server speaks TLS, with a certificate the internal CA of its server issues
+    /// (P07.S03).
+    pub enable_ssl: bool,
+    /// What a client is told to ask of the connection: `require`, `verify-ca` or `verify-full`.
+    pub ssl_mode: String,
     /// The host port the engine's port is published on.
     pub external_port: Option<i32>,
     /// The container's hard memory limit, in Docker's format.
@@ -147,6 +152,10 @@ pub trait EngineActive: ActiveModelTrait + ActiveModelBehavior + Send + Sync + '
     fn set_config(&mut self, value: Option<String>);
     /// Set the init scripts.
     fn set_init_scripts(&mut self, value: Option<serde_json::Value>);
+    /// Set whether the server speaks TLS.
+    fn set_enable_ssl(&mut self, value: bool);
+    /// Set what a client is told to ask of the connection.
+    fn set_ssl_mode(&mut self, value: String);
     /// Set the host port the engine's port is published on.
     fn set_external_port(&mut self, value: Option<i32>);
     /// Set the hard memory limit.
@@ -217,6 +226,12 @@ macro_rules! common_setters {
         fn set_init_scripts(&mut self, value: Option<serde_json::Value>) {
             self.init_scripts = Set(value);
         }
+        fn set_enable_ssl(&mut self, value: bool) {
+            self.enable_ssl = Set(value);
+        }
+        fn set_ssl_mode(&mut self, value: String) {
+            self.ssl_mode = Set(value);
+        }
         fn set_external_port(&mut self, value: Option<i32>) {
             self.external_port = Set(value);
         }
@@ -282,6 +297,8 @@ macro_rules! record {
             env: model.env.clone(),
             config: model.config.clone(),
             init_scripts: model.init_scripts.clone(),
+            enable_ssl: model.enable_ssl,
+            ssl_mode: model.ssl_mode.clone(),
             external_port: model.external_port,
             memory_limit: model.memory_limit.clone(),
             memory_reservation: model.memory_reservation.clone(),
@@ -688,6 +705,57 @@ macro_rules! for_every_engine {
     };
 }
 
+/// [`record!`] of every row a method of the store of `engine` answers, as
+/// [`find_databases_with_tls`] reads them.
+macro_rules! records_of_every_engine {
+    ($engine:expr, $method:ident($($args:tt)*)) => {
+        match $engine {
+            Engine::Postgres => {
+                PostgresStore::$method($($args)*).await?.iter().map(PostgresStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Mysql => {
+                MysqlStore::$method($($args)*).await?.iter().map(MysqlStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Mariadb => {
+                MariadbStore::$method($($args)*).await?.iter().map(MariadbStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Mongo => {
+                MongoStore::$method($($args)*).await?.iter().map(MongoStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Redis => {
+                RedisStore::$method($($args)*).await?.iter().map(RedisStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Libsql => {
+                LibsqlStore::$method($($args)*).await?.iter().map(LibsqlStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Keydb => {
+                KeydbStore::$method($($args)*).await?.iter().map(KeydbStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Dragonfly => {
+                DragonflyStore::$method($($args)*).await?.iter().map(DragonflyStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Clickhouse => {
+                ClickhouseStore::$method($($args)*).await?.iter().map(ClickhouseStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Sqlite => {
+                SqliteStore::$method($($args)*).await?.iter().map(SqliteStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Valkey => {
+                ValkeyStore::$method($($args)*).await?.iter().map(ValkeyStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Postgis => {
+                PostgisStore::$method($($args)*).await?.iter().map(PostgisStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Timescaledb => {
+                TimescaledbStore::$method($($args)*).await?.iter().map(TimescaledbStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Rustfs => {
+                RustfsStore::$method($($args)*).await?.iter().map(RustfsStore::to_record).collect::<Vec<_>>()
+            }
+        }
+    };
+}
+
 /// The row in `engine_database` of the database `id` that `engine` has there (P07.S08), with
 /// every column of its table, or `None` when no row of that engine has the id.
 pub async fn find_engine_database(
@@ -745,4 +813,67 @@ pub async fn set_database_status(
     status: ApplicationStatus,
 ) -> Result<Option<DatabaseRecord>, DbErr> {
     for_every_engine!(engine, edit(db, id, |row| row.set_status(status)))
+}
+
+/// What a database with TLS on is told to have (P07.S03).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseTls {
+    /// Whether the server speaks TLS.
+    pub enable_ssl: bool,
+    /// What a client is told to ask of the connection, where the server speaks TLS.
+    pub ssl_mode: SslMode,
+}
+
+/// The database `id` of `engine` with its TLS set, or `None` when there is none.
+pub async fn set_database_tls(
+    db: &DatabaseConnection,
+    engine: Engine,
+    id: &str,
+    tls: DatabaseTls,
+) -> Result<Option<DatabaseRecord>, DbErr> {
+    for_every_engine!(
+        engine,
+        edit(db, id, |row| {
+            row.set_enable_ssl(tls.enable_ssl);
+            row.set_ssl_mode(tls.ssl_mode.as_str().to_owned());
+        })
+    )
+}
+
+/// The names a database's certificate answers to besides its container's name.
+///
+/// That is the address of its server, where it has one a certificate can name: a client from
+/// outside connects to that address through the published port. The address is taken as it is
+/// written where it is a hostname, and left out where it is neither an address nor a name a
+/// certificate answers to.
+pub fn tls_certificate_names(app_name: &str, server_address: Option<&str>) -> Vec<String> {
+    let Some(address) = server_address.map(str::trim).filter(|address| !address.is_empty()) else {
+        return Vec::new();
+    };
+    let address = address.trim_start_matches('[').trim_end_matches(']');
+    std::iter::once(address)
+        .filter(|address| {
+            address.parse::<std::net::IpAddr>().is_ok()
+                || oxploy_domain::validate::validate_hostname(address).is_ok()
+        })
+        .map(str::to_owned)
+        .filter(|address| address != app_name)
+        .collect()
+}
+
+/// Every database whose row says TLS, with its engine (P07.S03), wherever it is.
+///
+/// Each of the fourteen stores is read: a row is in one of them.
+pub async fn find_databases_with_tls(
+    db: &DatabaseConnection,
+) -> Result<Vec<(Engine, DatabaseRecord)>, DbErr> {
+    let mut found = Vec::new();
+    for engine in Engine::ALL {
+        for row in records_of_every_engine!(engine, load_all(db)) {
+            if row.enable_ssl {
+                found.push((engine, row));
+            }
+        }
+    }
+    Ok(found)
 }

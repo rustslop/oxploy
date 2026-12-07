@@ -34,6 +34,11 @@ pub struct Model {
     /// `[{ "filename": ..., "content": ... }]`, run by the image on the first start alone.
     #[sea_orm(column_name = "initScripts")]
     pub init_scripts: Option<Json>,
+    /// Whether the server speaks TLS, with a certificate the internal CA of its server issued
+    /// (P07.S03).
+    pub enable_ssl: bool,
+    /// What a client is told to ask of the connection: `require`, `verify-ca` or `verify-full`.
+    pub ssl_mode: String,
     pub memory_reservation: Option<String>,
     pub external_port: Option<i32>,
     pub memory_limit: Option<String>,

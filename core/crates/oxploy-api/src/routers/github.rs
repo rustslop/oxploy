@@ -448,14 +448,17 @@ async fn github_webhook_received(
         // What the pull request is told: the previews that started and where
         // they answer, and each one skipped or blocked. Best-effort through
         // the GitHub account whose App installation may act on the repository
-        // (PRV-025); it never blocks the answer.
+        // on the host it came from (PRV-025, GIT-070); it never blocks the
+        // answer.
         if !spawn.comments.is_empty() {
             let state = state.clone();
             let owner = pr.owner.to_owned();
             let repo = pr.repository.to_owned();
+            let came_from = pr.instance.clone();
             let comments = spawn.comments.clone();
             tokio::spawn(async move {
-                post_pr_comments(&state, &owner, &repo, pr.number, &comments).await;
+                post_pr_comments(&state, &owner, &repo, came_from.as_deref(), pr.number, &comments)
+                    .await;
             });
         }
 
@@ -532,6 +535,20 @@ pub(crate) async fn repository_account(
     db: &sea_orm::DatabaseConnection,
     app: Option<&ApplicationModel>,
 ) -> Result<(String, oxploy_providers::GitHubClient), String> {
+    repository_account_among(key, db, app, |_| true, "no GitHub App is configured").await
+}
+
+/// [`repository_account`] among the accounts `among` takes alone: the account
+/// the application names where it is one of them, else the first of them whose
+/// client can be built. The error says `none` where it takes none, and else why
+/// the last it took could not be used.
+async fn repository_account_among(
+    key: Option<&Vec<u8>>,
+    db: &sea_orm::DatabaseConnection,
+    app: Option<&ApplicationModel>,
+    among: impl Fn(&github::Model) -> bool,
+    none: &str,
+) -> Result<(String, oxploy_providers::GitHubClient), String> {
     use sea_orm::EntityTrait;
     let accounts = github::Entity::find()
         .all(db)
@@ -542,8 +559,8 @@ pub(crate) async fn repository_account(
     };
     let mut ordered: Vec<&github::Model> = accounts.iter().filter(|a| own(a)).collect();
     ordered.extend(accounts.iter().filter(|a| !own(a)));
-    let mut last = "no GitHub App is configured".to_owned();
-    for account in ordered {
+    let mut last = none.to_owned();
+    for account in ordered.into_iter().filter(|account| among(account)) {
         match installation_client(key, account) {
             Ok(client) => return Ok((account.github_id.clone(), client)),
             Err(e) => last = detail_of(&e),
@@ -562,9 +579,10 @@ pub(crate) async fn repository_client(
     repository_account(key, db, app).await.map(|(_, client)| client)
 }
 
-/// Leave `comments` on pull request `pr_number` of `owner/repo`, each through
-/// the GitHub account whose App installation may act on the repository of the
-/// pull request ([`webhook_account`], PRV-025).
+/// Leave `comments` on pull request `pr_number` of `owner/repo`, come from the
+/// host `came_from`, each through the GitHub account whose App installation may
+/// act on the repository of the pull request on that host
+/// ([`webhook_account`], PRV-025, GIT-070).
 ///
 /// Nothing is returned: what goes wrong goes to the log, once for the account
 /// and once for each comment, since a comment is never the reason a deploy
@@ -573,6 +591,7 @@ pub(crate) async fn post_pr_comments(
     state: &AppState,
     owner: &str,
     repo: &str,
+    came_from: Option<&str>,
     pr_number: u64,
     comments: &[String],
 ) {
@@ -584,7 +603,7 @@ pub(crate) async fn post_pr_comments(
             return;
         }
     };
-    let account = match webhook_account(state, owner, repo, pr_number).await {
+    let account = match webhook_account(state, owner, repo, came_from, pr_number).await {
         Ok(account) => account,
         Err(e) => {
             tracing::warn!(
@@ -639,14 +658,16 @@ fn author_login(author: Option<&str>) -> &str {
 }
 
 /// Say whether a pull request from a fork gets a preview of the application,
-/// and whether its author is a collaborator of the repository, for a webhook.
+/// and whether its author is a collaborator of the repository, for a webhook
+/// come from the host `came_from`.
 ///
 /// `author` is who opened it. GitHub is always asked, through the App
 /// installation that speaks for the repository, what the author may do there:
 /// the answer says both whether the fork is built and what its build is given.
 /// The installation is the account the application names, or where it names
 /// none, the one whose installation may act on the repository of the pull
-/// request ([`webhook_account`], PRV-025).
+/// request among the accounts of its host ([`webhook_account`], PRV-025,
+/// GIT-070).
 /// The application's `previewRequireCollaboratorPermissions` off builds every
 /// fork, as Dokploy does without it; when GitHub cannot then be asked the fork
 /// is still built, of an author that counts as no collaborator, so nothing of
@@ -659,6 +680,7 @@ pub(crate) async fn fork_preview(
     app: &ApplicationModel,
     owner: &str,
     repo: &str,
+    came_from: Option<&str>,
     pr_number: u64,
     author: Option<&str>,
 ) -> ForkPreview {
@@ -666,7 +688,7 @@ pub(crate) async fn fork_preview(
     let client = if names_account(app) {
         repository_client(state.encryption_key.as_deref(), &state.db, Some(app)).await
     } else {
-        webhook_account(state, owner, repo, pr_number)
+        webhook_account(state, owner, repo, came_from, pr_number)
             .await
             .map(|account| account.client)
             .map_err(|e| detail_of(&e))
@@ -826,6 +848,22 @@ pub(crate) struct RepositoryAccount {
 fn on_github_itself(account: &github::Model) -> bool {
     oxploy_providers::github_app::api_base_of(&account.github_url)
         == oxploy_providers::github_app::GITHUB_API_BASE
+}
+
+/// Whether the App of an account is on the host a pull request came from
+/// (GIT-070): the pages of its GitHub stand on it, as the pages of the account
+/// an application names have to for a pull request of that host to queue its
+/// preview ([`super::git_provider::application_of_pull_request`], GIT-065).
+///
+/// The pages are GitHub's own where `github_url` names GitHub itself or
+/// nothing, and else those of the GitHub it names (GIT-029). An account whose
+/// pages name no host is on none, and a pull request that names none finds no
+/// account.
+fn on_came_from(account: &github::Model, came_from: Option<&str>) -> bool {
+    super::git_provider::pages_on_push_host(
+        oxploy_jobs::deploy::github_pages_of(&account.github_url).unwrap_or(GITHUB_PAGES),
+        came_from,
+    )
 }
 
 /// Whether an application goes by a GitHub account of its own: the one its
@@ -991,14 +1029,25 @@ pub(crate) async fn pull_request_of(
 }
 
 /// The GitHub account a webhook speaks through for the pull request
-/// `pr_number` of `owner/repo`: the one whose App installation may act on the
-/// repository (PRV-025).
+/// `pr_number` of `owner/repo`, come from the host `came_from`: the one whose
+/// App installation may act on the repository (PRV-025).
+///
+/// The applications of the repository are those of that host alone, as a closed
+/// pull request takes their previews down
+/// ([`super::git_provider::application_of_repository`], GIT-065), and no
+/// account on another instance is asked (GIT-070): so a pull request to
+/// `acme/api` on github.com is asked through no account on GitHub Enterprise
+/// Server, whatever `github` application of `acme/api` names one there.
 ///
 /// It is the account an application of the repository names, as
-/// [`repository_account`] finds it. Where none does, the accounts on GitHub's
-/// own are asked of the pull request in turn until one answers, as a preview
-/// made by hand is asked ([`pull_request_in_turn`], PRV-023); those the rows
-/// of the repository still name are asked first.
+/// [`repository_account`] finds it among the accounts of that host. Where none
+/// does, the accounts on GitHub's own are asked of the pull request in turn
+/// until one answers, as a preview made by hand is asked
+/// ([`pull_request_in_turn`], PRV-023); those the rows of the repository still
+/// name are asked first. Those are of the host the pull request came from
+/// wherever this is reached, since an application of another host that is
+/// matched names an account: a pull request of another host, or one that names
+/// none, is then asked of none, and the error says so.
 ///
 /// It is also the account the preview of an application with a `git` source on
 /// github.com is queued with, whose clone takes a token of it (PRV-026).
@@ -1009,23 +1058,36 @@ pub(crate) async fn webhook_account(
     state: &AppState,
     owner: &str,
     repo: &str,
+    came_from: Option<&str>,
     pr_number: u64,
 ) -> Result<RepositoryAccount, ApiError> {
     let full_name = format!("{owner}/{repo}");
     let (owner, repo) = split_repo(&full_name)?;
-    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
-    let apps: Vec<ApplicationModel> = apps
+    let applications = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let hosts = super::git_provider::github_source_hosts(state, &applications).await?;
+    let apps: Vec<ApplicationModel> = applications
         .into_iter()
         .filter(|app| {
-            app.owner.as_deref() == Some(owner) && app.repository.as_deref() == Some(repo)
+            super::git_provider::application_of_repository(app, owner, repo, came_from, &hosts)
         })
         .collect();
     if let Some(app) = apps.iter().find(|app| names_account(app)) {
-        let (github_id, client) =
-            repository_account(state.encryption_key.as_deref(), &state.db, Some(app))
-                .await
-                .map_err(ApiError::Upstream)?;
+        let (github_id, client) = repository_account_among(
+            state.encryption_key.as_deref(),
+            &state.db,
+            Some(app),
+            |account| on_came_from(account, came_from),
+            "no GitHub App is configured on the host the pull request came from",
+        )
+        .await
+        .map_err(ApiError::Upstream)?;
         return Ok(RepositoryAccount { github_id, client });
+    }
+    if !super::git_provider::pages_on_push_host(GITHUB_PAGES, came_from) {
+        return Err(ApiError::Upstream(format!(
+            "GitHub could not be asked of pull request {pr_number} of {full_name}: no application \
+             of the repository on the host the pull request came from names a GitHub account"
+        )));
     }
     pull_request_in_turn(
         state,

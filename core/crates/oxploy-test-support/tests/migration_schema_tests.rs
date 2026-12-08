@@ -214,6 +214,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         organization::Entity,
         organization_role::Entity,
         passkey::Entity,
+        passkey_challenge::Entity,
         patch::Entity,
         port::Entity,
         postgres::Entity,

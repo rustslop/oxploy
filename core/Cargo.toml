@@ -124,6 +124,9 @@ rcgen = "0.14"
 x509-parser = "0.18"
 # Pure-Rust SAML 2.0 Service Provider with XML-DSig/Enc via bergshamra (IAM-017, P14.S06).
 saml-rs = { version = "0.8", default-features = false, features = ["crypto-aws-lc"] }
+# WebAuthn / Passkeys (IAM-021, P14.S08); state serialisation stores short-lived
+# registration/authentication challenges in PostgreSQL.
+webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation", "danger-credential-internals"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

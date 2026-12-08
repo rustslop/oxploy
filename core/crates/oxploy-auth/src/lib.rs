@@ -11,6 +11,7 @@ pub mod error;
 pub mod impersonation;
 pub mod lockout;
 pub mod oauth;
+pub mod passkey;
 pub mod password;
 pub mod rbac;
 pub mod recovery;

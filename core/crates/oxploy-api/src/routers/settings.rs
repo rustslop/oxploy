@@ -55,6 +55,8 @@ pub struct SettingsResponse {
     /// Whether public self-registration is enabled (IAM-026). When false, the
     /// first admin can still register and invitations still succeed.
     pub is_registration_enabled: bool,
+    /// Whether WebAuthn passkeys are enabled instance-wide (IAM-021).
+    pub is_passkey_enabled: bool,
     /// Optional list of IP addresses or CIDR ranges allowed to authenticate
     /// with API tokens (IAM-029). Empty means all addresses are allowed.
     pub api_allowed_ips: Vec<String>,
@@ -120,6 +122,9 @@ pub struct UpdateSettingsRequest {
     /// Toggle public self-registration (IAM-026).
     #[garde(skip)]
     pub is_registration_enabled: Option<bool>,
+    /// Toggle WebAuthn passkeys instance-wide (IAM-021).
+    #[garde(skip)]
+    pub is_passkey_enabled: Option<bool>,
     /// Replace the API token IP allow-list (IAM-029). Each entry must be an
     /// IPv4/IPv6 address or CIDR range; an empty list clears the restriction.
     #[garde(skip)]
@@ -158,6 +163,7 @@ pub async fn get_settings(
             rollback_retention_count: m.rollback_retention_count,
             remote_servers_only: m.remote_servers_only,
             is_registration_enabled: m.is_registration_enabled,
+            is_passkey_enabled: m.is_passkey_enabled,
             api_allowed_ips: parse_stored_api_allowed_ips(m.api_allowed_ips.as_ref()),
             error: None,
             managed_dns: None,
@@ -176,6 +182,7 @@ pub async fn get_settings(
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             remote_servers_only: false,
             is_registration_enabled: true,
+            is_passkey_enabled: true,
             api_allowed_ips: Vec::new(),
             error: None,
             managed_dns: None,
@@ -351,6 +358,9 @@ pub async fn update_settings(
     if let Some(is_registration_enabled) = body.is_registration_enabled {
         active.is_registration_enabled = Set(is_registration_enabled);
     }
+    if let Some(is_passkey_enabled) = body.is_passkey_enabled {
+        active.is_passkey_enabled = Set(is_passkey_enabled);
+    }
     if let Some(allowed_ips) = validated_api_allowed_ips {
         active.api_allowed_ips =
             Set(if allowed_ips.is_empty() { None } else { Some(serde_json::json!(allowed_ips)) });
@@ -413,6 +423,7 @@ pub async fn update_settings(
         rollback_retention_count: updated.rollback_retention_count,
         remote_servers_only: updated.remote_servers_only,
         is_registration_enabled: updated.is_registration_enabled,
+        is_passkey_enabled: updated.is_passkey_enabled,
         api_allowed_ips: parse_stored_api_allowed_ips(updated.api_allowed_ips.as_ref()),
         error,
         managed_dns,
@@ -591,6 +602,86 @@ pub async fn set_registration_settings(
         "ok": true,
         "enabled": body.enabled,
         "is_registration_enabled": body.enabled,
+    })))
+}
+
+/// Request body for toggling WebAuthn passkeys instance-wide (IAM-021).
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct PasskeyToggleRequest {
+    #[garde(skip)]
+    pub enabled: bool,
+}
+
+/// Return whether WebAuthn passkeys are currently enabled (defaults to `true`
+/// when no settings row exists yet).
+pub(crate) async fn is_passkey_enabled(db: &sea_orm::DatabaseConnection) -> Result<bool, ApiError> {
+    let settings =
+        oxploy_infra::db::services::core::find_web_server_settings(db, "default").await?;
+    Ok(settings.is_none_or(|s| s.is_passkey_enabled))
+}
+
+/// Get the current instance-wide passkey toggle (admin-only, IAM-021).
+#[instrument(skip_all)]
+pub async fn get_passkey_settings(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin_read()?;
+    let enabled = is_passkey_enabled(&state.db).await?;
+    Ok(Json(serde_json::json!({
+        "enabled": enabled,
+        "is_passkey_enabled": enabled,
+    })))
+}
+
+/// Toggle WebAuthn passkeys instance-wide (admin-only, IAM-021).
+#[instrument(skip_all)]
+pub async fn set_passkey_settings(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<PasskeyToggleRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    use oxploy_infra::db::entities::web_server_settings;
+    use sea_orm::ActiveModelTrait;
+
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let mut active: web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => {
+            web_server_settings::ActiveModel { id: Set("default".to_owned()), ..Default::default() }
+        }
+    };
+    active.is_passkey_enabled = Set(body.enabled);
+    if creating {
+        active.insert(&state.db).await?;
+    } else {
+        active.update(&state.db).await?;
+    }
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "settings.passkey_enabled",
+        "settings",
+        Some("default"),
+        None,
+        Some(if body.enabled { "true" } else { "false" }),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "enabled": body.enabled,
+        "is_passkey_enabled": body.enabled,
     })))
 }
 
@@ -2746,6 +2837,7 @@ mod tests {
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             remote_servers_only: false,
             is_registration_enabled: true,
+            is_passkey_enabled: true,
             api_allowed_ips: Vec::new(),
             error: None,
             managed_dns: None,
@@ -2775,6 +2867,7 @@ mod tests {
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             remote_servers_only: false,
             is_registration_enabled: true,
+            is_passkey_enabled: true,
             api_allowed_ips: Vec::new(),
             error: None,
             managed_dns: None,

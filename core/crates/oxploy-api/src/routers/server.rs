@@ -868,6 +868,13 @@ pub async fn delete_server(
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("server {id} not found")));
     }
+    let _ = oxploy_infra::db::entities::server_health::Entity::delete_by_id(id.clone())
+        .exec(&state.db)
+        .await;
+    let _ = oxploy_infra::db::entities::docker_cleanup_execution::Entity::delete_many()
+        .filter(oxploy_infra::db::entities::docker_cleanup_execution::Column::ServerId.eq(&id))
+        .exec(&state.db)
+        .await;
     oxploy_infra::ssh::SshPool::global().evict(&id).await;
     Ok(Json(serde_json::json!({
         "ok": true,

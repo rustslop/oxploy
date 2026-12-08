@@ -264,6 +264,13 @@ impl JobScheduler {
             warn!(error = %e, "failed to register certificate expiry alert cron");
         }
 
+        // Server health jobs (P11.S05, SRV-013, SRV-014, SRV-018): periodic
+        // reachability and disk checks per server with jitter, state-change
+        // alerts, and threshold-triggered Docker cleanup.
+        if let Err(e) = self.register_server_health_cron().await {
+            warn!(error = %e, "failed to register server health monitor cron");
+        }
+
         Ok(count)
     }
 
@@ -568,6 +575,31 @@ impl JobScheduler {
             JobError::Other(format!("failed to add application health monitor cron: {e}"))
         })?;
         info!("registered application health monitor cron ({})", crate::app_health::TICK_CRON);
+        Ok(())
+    }
+
+    /// Register the periodic server health monitor on
+    /// [`crate::server_health::TICK_CRON`] (P11.S05: SRV-013, SRV-014, SRV-018).
+    ///
+    /// Runs staggered reachability and disk checks per server, alerts on state
+    /// transitions only, and queues Docker cleanup when disk passes threshold.
+    /// Not tracked in `job_ids`, so no sweep or remove path touches it.
+    #[instrument(skip(self))]
+    pub async fn register_server_health_cron(&self) -> Result<(), JobError> {
+        let monitor = Arc::new(crate::server_health::ServerHealthMonitor::new());
+        let db = self.db.clone();
+
+        let job = Job::new_async(crate::server_health::TICK_CRON, move |_uuid, _l| {
+            let monitor = Arc::clone(&monitor);
+            let db = db.clone();
+            Box::pin(async move { monitor.run_pass(&db).await })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build server health monitor cron: {e}")))?;
+
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add server health monitor cron: {e}"))
+        })?;
+        info!("registered server health monitor cron ({})", crate::server_health::TICK_CRON);
         Ok(())
     }
 

@@ -41,6 +41,7 @@ pub mod rollback;
 pub mod schedule_history;
 pub mod scheduler;
 pub mod secrets;
+pub mod server_health;
 pub mod server_patching;
 pub mod server_transfer;
 pub mod tasks;

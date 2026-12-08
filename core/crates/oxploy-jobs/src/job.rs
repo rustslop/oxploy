@@ -527,17 +527,54 @@ pub struct WebServerRestoreResult {
 // Cleanup job
 // ---------------------------------------------------------------------------
 
+/// What triggered a Docker cleanup job (SRV-018).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupTrigger {
+    /// Nightly scheduled Docker cleanup cron.
+    #[default]
+    Schedule,
+    /// Automatic cleanup triggered when disk usage crossed `docker_cleanup_threshold`.
+    Threshold,
+    /// On-demand cleanup triggered through the API.
+    Manual,
+}
+
+impl CleanupTrigger {
+    /// Lowercase wire and database name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Schedule => "schedule",
+            Self::Threshold => "threshold",
+            Self::Manual => "manual",
+        }
+    }
+}
+
 /// Job payload for Docker resource cleanup.
 ///
 /// Prunes old Docker images and containers to free disk space on a server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CleanupJob {
-    /// Server ID to clean up.
+    /// Server ID to clean up (`"local"` for the panel host).
     pub server_id: String,
     /// Whether to prune dangling images.
     pub prune_dangling: bool,
     /// Minimum age (in hours) for images to be eligible for cleanup.
     pub min_age_hours: i64,
+    /// What triggered this cleanup run.
+    #[serde(default)]
+    pub trigger: CleanupTrigger,
+    /// When `true`, runs cleanup even if disk usage is below `docker_cleanup_threshold`.
+    #[serde(default)]
+    pub force: bool,
+    /// Whether to also prune unused Docker volumes.
+    #[serde(default)]
+    pub delete_unused_volumes: bool,
+    /// Whether to also prune unused Docker networks.
+    #[serde(default)]
+    pub delete_unused_networks: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -676,6 +713,18 @@ pub struct CleanupResult {
     pub containers_removed: usize,
     /// Disk space freed in bytes (approximate).
     pub bytes_freed: u64,
+    /// Recorded `docker_cleanup_execution` row ID, when written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
+    /// Disk usage percentage before cleanup, when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_usage_before: Option<u32>,
+    /// Disk usage percentage after cleanup, when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_usage_after: Option<u32>,
+    /// `true` when cleanup was skipped because disk usage was below threshold.
+    #[serde(default)]
+    pub skipped: bool,
 }
 
 /// Result returned by a successful restore job.
@@ -873,8 +922,15 @@ mod tests {
 
     #[test]
     fn cleanup_job_serialization() {
-        let job =
-            CleanupJob { server_id: "srv_1".to_string(), prune_dangling: true, min_age_hours: 24 };
+        let job = CleanupJob {
+            server_id: "srv_1".to_string(),
+            prune_dangling: true,
+            min_age_hours: 24,
+            trigger: CleanupTrigger::Schedule,
+            force: false,
+            delete_unused_volumes: false,
+            delete_unused_networks: false,
+        };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: CleanupJob = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.server_id, "srv_1");
@@ -972,6 +1028,10 @@ mod tests {
             images_removed: 5,
             containers_removed: 2,
             bytes_freed: 1024 * 1024 * 500,
+            execution_id: None,
+            disk_usage_before: None,
+            disk_usage_after: None,
+            skipped: false,
         };
         assert_eq!(result.images_removed, 5);
         assert_eq!(result.containers_removed, 2);

@@ -76,6 +76,7 @@ pub mod schedule;
 pub mod security;
 pub mod server;
 pub mod server_ca;
+pub mod server_health;
 pub mod server_host;
 pub mod server_security;
 pub mod server_transfer;
@@ -537,6 +538,15 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/processes", get(server_host::processes))
         .route("/servers/{id}/logs/units", get(server_host::log_units))
         .route("/servers/{id}/logs", get(server_host::unit_logs))
+        // Per-server health checks, disk thresholds, and Docker cleanup
+        // execution history (SRV-013, SRV-014, SRV-018; P11.S05).
+        .route(
+            "/servers/{id}/health",
+            get(server_health::get_health).put(server_health::update_health),
+        )
+        .route("/servers/{id}/health/check", post(server_health::check_now))
+        .route("/servers/{id}/cleanup-executions", get(server_health::list_cleanup_executions))
+        .route("/servers/{id}/cleanup", post(server_health::run_cleanup))
         // The named terminal sessions (SRV-028): a session that goes on when
         // the browser leaves it, shared by every browser attached to it; and
         // the run of one command through the API, each run in the audit log.

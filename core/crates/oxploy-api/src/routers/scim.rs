@@ -17,9 +17,12 @@
 //! grantable set is exactly `admin` and `member` (`owner` is transfer-only).
 //! Deprovisioning (`DELETE /Users/{id}`) disables the user with a
 //! permanent ban and revokes their live sessions instead of dropping the
-//! row.
+//! row. RFC 7644 §3.6 still holds for that resource: it answers `404` and
+//! is left out of every query from then on, and its `userName` no longer
+//! counts in conflict calculation — creating it again reactivates the
+//! account. `PUT /Users/{id}` (§3.5.1) replaces `active`.
 //!
-//! Known protocol limits, deliberate: no PATCH on Users, no PUT, no
+//! Known protocol limits, deliberate: no PATCH on Users, no
 //! `/ServiceProviderConfig` discovery, only the `userName eq` filter, and
 //! errors are answered as RFC 9457 problem+json rather than SCIM detail
 //! objects. Each limit answers 4xx/404 honestly, never a fake success.
@@ -161,6 +164,69 @@ pub async fn delete_provider(
 /// an IdP.
 const SCIM_GRANTABLE_ROLES: [&str; 2] = ["admin", "member"];
 
+/// The ban reason deprovisioning sets. It marks the account as the RFC
+/// 7644 §3.6 "deleted resource", and it is the only ban provisioning may
+/// ever lift: one an administrator set with any other reason is not SCIM's.
+const SCIM_DEPROVISION_REASON: &str = "deprovisioned via SCIM";
+
+/// Is this account one a SCIM provider deprovisioned? Disabled through
+/// `active: false` it is not: that resource still exists, merely inactive.
+fn is_deprovisioned(m: &oxploy_infra::db::entities::user::Model) -> bool {
+    m.banned == Some(true) && m.ban_reason.as_deref() == Some(SCIM_DEPROVISION_REASON)
+}
+
+/// Refuse to disable a platform admin or the organization owner through
+/// SCIM; they are never switched off by a provider's token.
+async fn ensure_not_protected(
+    db: &sea_orm::DatabaseConnection,
+    org_id: &str,
+    target: &oxploy_infra::db::entities::user::Model,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::organization;
+    if target.role == "admin" {
+        return Err(ApiError::Forbidden("platform admins cannot be deprovisioned via SCIM".into()));
+    }
+    let org = organization::Entity::find_by_id(org_id)
+        .one(db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("organization {org_id} not found")))?;
+    if org.owner_id == target.id {
+        return Err(ApiError::Forbidden(
+            "the organization owner cannot be deprovisioned via SCIM".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The provider organization's member `id`, or `404`.
+///
+/// One rule for every read and replace of a user: only members of the
+/// provider organization exist for its token (anyone else is a `404`,
+/// never a cross-tenant read), and so does only an account that is not
+/// deprovisioned (RFC 7644 §3.6).
+async fn provisioned_member(
+    db: &sea_orm::DatabaseConnection,
+    org_id: &str,
+    id: &str,
+) -> Result<oxploy_infra::db::entities::user::Model, ApiError> {
+    use oxploy_infra::db::entities::{member, user};
+    let missing = || ApiError::NotFound(format!("user {id} not found"));
+    let in_org = member::Entity::find()
+        .filter(member::Column::UserId.eq(id))
+        .filter(member::Column::OrganizationId.eq(org_id))
+        .one(db)
+        .await?
+        .is_some();
+    if !in_org {
+        return Err(missing());
+    }
+    let target = user::Entity::find_by_id(id).one(db).await?.ok_or_else(missing)?;
+    if is_deprovisioned(&target) {
+        return Err(missing());
+    }
+    Ok(target)
+}
+
 async fn authenticate_scim(
     state: &AppState,
     headers: &HeaderMap,
@@ -259,6 +325,7 @@ pub async fn scim_list_users(
 
     let matched: Vec<ScimUser> = users
         .into_iter()
+        .filter(|m| !is_deprovisioned(m))
         .map(scim_user_from)
         .filter(|u| user_name_matches(&u.user_name, wanted.as_deref()))
         .collect();
@@ -284,20 +351,7 @@ pub async fn scim_get_user(
     let provider = authenticate_scim(&state, &headers).await?;
     let org_id = require_bound_org(&provider)?;
 
-    use oxploy_infra::db::entities::{member, user};
-    let in_org = member::Entity::find()
-        .filter(member::Column::UserId.eq(&id))
-        .filter(member::Column::OrganizationId.eq(&org_id))
-        .one(&state.db)
-        .await?
-        .is_some();
-    if !in_org {
-        return Err(ApiError::NotFound(format!("user {id} not found")));
-    }
-    let target = user::Entity::find_by_id(id.clone())
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
+    let target = provisioned_member(&state.db, &org_id, &id).await?;
     Ok(Json(scim_user_from(target)))
 }
 
@@ -334,6 +388,13 @@ fn validate_provisioning_user_name(user_name: &str) -> Result<(), ApiError> {
 /// with no member row — re-creating hit the 409, the member-scoped list
 /// could not see them, and deprovisioning answered 403 for a non-member,
 /// wedging the account permanently via SCIM.
+///
+/// Creating a `userName` this provider deprovisioned earlier brings that
+/// account back instead of the `409` a live duplicate answers (RFC 7644
+/// §3.6: a deleted resource is not in conflict calculation). The kept
+/// membership row is the record of who disabled it, so a provider reactivates
+/// only accounts it deprovisioned itself, and a returning account starts as
+/// a plain member, like a fresh one.
 #[instrument(skip_all)]
 pub async fn scim_create_user(
     State(state): State<AppState>,
@@ -345,20 +406,51 @@ pub async fn scim_create_user(
 
     validate_provisioning_user_name(&req.user_name)?;
 
-    if oxploy_infra::db::services::auth::find_user_by_email(&state.db, &req.user_name)
-        .await?
-        .is_some()
-    {
-        return Err(ApiError::Conflict(format!("user {} already exists", req.user_name)));
-    }
+    use oxploy_infra::db::entities::{member, user};
+    let reactivate =
+        match oxploy_infra::db::services::auth::find_user_by_email(&state.db, &req.user_name)
+            .await?
+        {
+            None => None,
+            Some(row) if is_deprovisioned(&row) => {
+                let disabled_here = member::Entity::find()
+                    .filter(member::Column::UserId.eq(&row.id))
+                    .filter(member::Column::OrganizationId.eq(&org_id))
+                    .one(&state.db)
+                    .await?
+                    .is_some();
+                if disabled_here {
+                    Some(row)
+                } else {
+                    return Err(ApiError::Conflict(format!(
+                        "user {} already exists",
+                        req.user_name
+                    )));
+                }
+            }
+            Some(_) => {
+                return Err(ApiError::Conflict(format!("user {} already exists", req.user_name)));
+            }
+        };
 
     let txn = state.db.begin().await?;
     let created = async {
-        let user =
-            oxploy_infra::db::services::auth::create_user(&txn, req.user_name.clone(), false)
-                .await?;
+        let user = if let Some(row) = reactivate {
+            let mut active: user::ActiveModel = row.into();
+            active.banned = Set(None);
+            active.ban_reason = Set(None);
+            active.ban_expires = Set(None);
+            let user = active.update(&txn).await?;
+            set_member_role(&txn, &org_id, &user.id, "member").await?;
+            user
+        } else {
+            let user =
+                oxploy_infra::db::services::auth::create_user(&txn, req.user_name.clone(), false)
+                    .await?;
+            insert_member_row(&txn, &org_id, &user.id, "member").await?;
+            user
+        };
         let user = if req.active == Some(false) {
-            use oxploy_infra::db::entities::user;
             let mut active: user::ActiveModel = user.into();
             active.banned = Set(Some(true));
             // RFC 7644 §3.3: the 201 must reflect the created resource, so the
@@ -367,7 +459,6 @@ pub async fn scim_create_user(
         } else {
             user
         };
-        insert_member_row(&txn, &org_id, &user.id, "member").await?;
         Ok::<_, ApiError>(user)
     }
     .await;
@@ -410,24 +501,17 @@ pub async fn scim_delete_user(
     let provider = authenticate_scim(&state, &headers).await?;
     let org_id = require_bound_org(&provider)?;
 
-    use oxploy_infra::db::entities::{member, organization, user};
+    use oxploy_infra::db::entities::{member, user};
     let target = user::Entity::find_by_id(id.clone())
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
-
-    if target.role == "admin" {
-        return Err(ApiError::Forbidden("platform admins cannot be deprovisioned via SCIM".into()));
+    // RFC 7644 §3.6: every operation on a deleted resource answers 404,
+    // a repeated DELETE included.
+    if is_deprovisioned(&target) {
+        return Err(ApiError::NotFound(format!("user {id} not found")));
     }
-    let org = organization::Entity::find_by_id(&org_id)
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("organization {org_id} not found")))?;
-    if org.owner_id == id {
-        return Err(ApiError::Forbidden(
-            "the organization owner cannot be deprovisioned via SCIM".into(),
-        ));
-    }
+    ensure_not_protected(&state.db, &org_id, &target).await?;
     let in_org = member::Entity::find()
         .filter(member::Column::UserId.eq(&id))
         .filter(member::Column::OrganizationId.eq(&org_id))
@@ -443,12 +527,67 @@ pub async fn scim_delete_user(
     let txn = state.db.begin().await?;
     let mut active: user::ActiveModel = target.into();
     active.banned = Set(Some(true));
-    active.ban_reason = Set(Some("deprovisioned via SCIM".to_owned()));
+    active.ban_reason = Set(Some(SCIM_DEPROVISION_REASON.to_owned()));
     active.ban_expires = Set(None);
     active.update(&txn).await?;
     oxploy_infra::db::services::auth::revoke_user_sessions(&txn, &id).await?;
     txn.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Replace a user (RFC 7644 §3.5.1); answers `200` with the resource.
+///
+/// `active` is the one mutable attribute this server keeps for a provisioned
+/// account, so it is what PUT replaces. `active: false` disables the account
+/// and ends its sessions, under deprovisioning's guards — but the resource
+/// stays, listed and retrievable as inactive. `active: true` lifts that
+/// disable only: a ban carrying a reason was an administrator's, and the
+/// response reports the account as it then is. An omitted `active` is left
+/// alone. `userName` is the account's sign-in address and cannot be renamed
+/// through SCIM: a different value is a `400`. `name`, `displayName`,
+/// `emails` and `externalId` are accepted and not stored, as on create.
+#[instrument(skip_all)]
+pub async fn scim_put_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<oxploy_domain::scim::ScimCreateUser>,
+) -> Result<Json<ScimUser>, ApiError> {
+    let provider = authenticate_scim(&state, &headers).await?;
+    let org_id = require_bound_org(&provider)?;
+
+    let target = provisioned_member(&state.db, &org_id, &id).await?;
+    if req.user_name != target.email {
+        return Err(ApiError::BadRequest(
+            "userName cannot be changed through SCIM: it is the account's sign-in address".into(),
+        ));
+    }
+    let disabling = req.active == Some(false);
+    if disabling {
+        ensure_not_protected(&state.db, &org_id, &target).await?;
+    }
+
+    let mut after = target.clone();
+    if disabling {
+        if after.banned != Some(true) {
+            after.banned = Some(true);
+            after.ban_expires = None;
+        }
+    } else if req.active == Some(true) && after.banned == Some(true) && after.ban_reason.is_none() {
+        after.banned = None;
+        after.ban_expires = None;
+    }
+
+    let txn = state.db.begin().await?;
+    if after.banned != target.banned || after.ban_expires != target.ban_expires {
+        let active: oxploy_infra::db::entities::user::ActiveModel = after.clone().into();
+        active.update(&txn).await?;
+    }
+    if disabling {
+        oxploy_infra::db::services::auth::revoke_user_sessions(&txn, &id).await?;
+    }
+    txn.commit().await?;
+    Ok(Json(scim_user_from(after)))
 }
 
 // ---------------------------------------------------------------------------
@@ -496,7 +635,8 @@ async fn insert_member_row(
 }
 
 /// Build the Group resource for one role: the organization's member rows
-/// holding it, with each member's user display name.
+/// holding it, with each member's user display name. A deprovisioned
+/// account is no longer a member of any group (RFC 7644 §3.6).
 async fn group_for_role(
     db: &sea_orm::DatabaseConnection,
     org_id: &str,
@@ -528,6 +668,7 @@ async fn group_for_role(
         display_name: role.to_owned(),
         members: rows
             .into_iter()
+            .filter(|m| !users.iter().any(|u| u.id == m.user_id && is_deprovisioned(u)))
             .map(|m| {
                 let display = display_of(&m.user_id);
                 oxploy_domain::scim::ScimGroupMember { value: m.user_id, display }
@@ -627,6 +768,11 @@ async fn resolve_group_members(
         let Some(found) = found else {
             return Err(ApiError::NotFound(format!("user {id} not found")));
         };
+        // A deprovisioned account is a deleted resource: no group operation
+        // may touch it (RFC 7644 §3.6).
+        if is_deprovisioned(&found) {
+            return Err(ApiError::NotFound(format!("user {id} not found")));
+        }
         if found.id == owner_id {
             return Err(ApiError::Forbidden(
                 "the organization owner's role cannot be changed via SCIM".into(),

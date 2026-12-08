@@ -1784,7 +1784,10 @@ fn build_enterprise_routes(state: &AppState) -> Router<AppState> {
         .route("/scim/providers", get(scim::list_providers).post(scim::create_provider))
         .route("/scim/providers/{id}", delete(scim::delete_provider))
         .route("/scim/v2/Users", get(scim::scim_list_users).post(scim::scim_create_user))
-        .route("/scim/v2/Users/{id}", get(scim::scim_get_user).delete(scim::scim_delete_user))
+        .route(
+            "/scim/v2/Users/{id}",
+            get(scim::scim_get_user).put(scim::scim_put_user).delete(scim::scim_delete_user),
+        )
         // Groups map to organization roles (P14.S07)
         .route("/scim/v2/Groups", get(scim::scim_list_groups).post(scim::scim_create_group))
         .route(

@@ -470,8 +470,8 @@ async fn scim_conformance_delete_user_disables_and_ends_sessions_within_30s() {
         "session must be dead within 30s, got {after} after {elapsed:?}"
     );
 
-    // The user is disabled, not deleted: the row stays, permanently banned,
-    // and reports active:false on the protocol surface.
+    // The user is disabled, not deleted: the row stays, permanently banned.
+    // RFC 7644 §3.6: the deleted resource answers 404 from now on.
     let row =
         oxploy_infra::db::services::auth::find_user_by_email(&state.db, "deprovision@acme.test")
             .await
@@ -479,8 +479,8 @@ async fn scim_conformance_delete_user_disables_and_ends_sessions_within_30s() {
             .expect("deprovisioned user row must survive (audit trail)");
     assert_eq!(row.banned, Some(true), "deprovisioning bans the user");
     assert!(row.ban_expires.is_none(), "the ban has no expiry");
-    let (_, _, got) = scim_call(&state, "GET", &format!("/scim/v2/Users/{id}"), None).await;
-    assert_eq!(got["active"], json!(false), "a deprovisioned user is inactive: {got}");
+    let (status, _, got) = scim_call(&state, "GET", &format!("/scim/v2/Users/{id}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a deprovisioned user is gone: {got}");
 }
 
 /// The guards around deprovisioning: platform admins, the organization

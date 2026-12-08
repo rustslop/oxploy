@@ -413,12 +413,16 @@ pub async fn update_server(
                 };
                 // Caddy keeps serving what it read when it refuses a file, but
                 // would read the refused one when it next starts: the sites
-                // are written back as they were, and nothing is turned on.
+                // are written back as they were, with the directive where the
+                // analytics were on or the switch keeps the log in, and
+                // nothing is turned on.
                 if let (Ok(_), Err(e)) = (&written, &restart)
                     && proxy_type == ProxyType::Caddy
                 {
+                    let was_logged =
+                        was_enabled || saved.as_ref().is_some_and(|saved| saved.request_log_on);
                     let restored =
-                        set_site_logs(&state.db, &ctx, &state.config.data_dir, !enabled).await;
+                        set_site_logs(&state.db, &ctx, &state.config.data_dir, was_logged).await;
                     ctx.close().await;
                     return Err(ApiError::Upstream(match restored {
                         Ok(_) => format!(

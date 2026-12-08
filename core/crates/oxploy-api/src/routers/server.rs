@@ -530,8 +530,10 @@ async fn follow_access_log(
     server_id: Option<&str>,
     proxy_type: oxploy_proxy::ProxyType,
 ) -> Result<Option<oxploy_jobs::traffic::SwitchedLog>, ApiError> {
-    // `none` has no access log of Oxploy's, and where the analytics are off
-    // there is nothing to follow: the server is not reached for either.
+    // `none` has no access log of Oxploy's, and where neither the analytics
+    // nor the switch of the request log is on there is nothing to follow: the
+    // server is not reached for either. Where only the switch is on,
+    // `follow_switch` answers `None` (OBS-034).
     if proxy_type == oxploy_proxy::ProxyType::None
         || !oxploy_jobs::proxy_routes::access_log_on(&state.db, server_id).await
     {

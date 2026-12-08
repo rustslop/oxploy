@@ -947,6 +947,153 @@ dependencies = [
 ]
 
 [[package]]
+name = "bergshamra"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d25910697ed40bdfbe0d256bfe4c189c2016be3e372558c533c191c1b36cba97"
+dependencies = [
+ "base64 0.23.1",
+ "bergshamra-c14n",
+ "bergshamra-core",
+ "bergshamra-crypto",
+ "bergshamra-dsig",
+ "bergshamra-enc",
+ "bergshamra-keys",
+ "bergshamra-transforms",
+ "bergshamra-xml",
+ "clap",
+ "kryptering 0.7.1",
+ "uppsala",
+]
+
+[[package]]
+name = "bergshamra-c14n"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e75fd160823c34c0284c753ef6ec5a5482887f70542bd2f7d6ea7a8befde5d95"
+dependencies = [
+ "bergshamra-core",
+ "bergshamra-xml",
+ "memchr",
+ "uppsala",
+]
+
+[[package]]
+name = "bergshamra-core"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96e848bb1e608bbfb75a4cc069a98266889abf8543fa7f6b785d58adf0d9f089"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "bergshamra-crypto"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1089da01ad214763b73907a0bc45cae81e484de84d1c541410fec8673297abcc"
+dependencies = [
+ "bergshamra-core",
+ "kryptering 0.7.1",
+]
+
+[[package]]
+name = "bergshamra-dsig"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87837d41802f25951bd4768ce316e9c1485cb35131e9f749cd50c00d464f0362"
+dependencies = [
+ "base64 0.23.1",
+ "bergshamra-c14n",
+ "bergshamra-core",
+ "bergshamra-crypto",
+ "bergshamra-keys",
+ "bergshamra-transforms",
+ "bergshamra-xml",
+ "der 0.7.10",
+ "kryptering 0.7.1",
+ "uppsala",
+ "x509-cert",
+]
+
+[[package]]
+name = "bergshamra-enc"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "381b6d5956d46ed2aed1aa4011cd4c0440029d411406e2d88f0b433535cbed89"
+dependencies = [
+ "base64 0.23.1",
+ "bergshamra-c14n",
+ "bergshamra-core",
+ "bergshamra-crypto",
+ "bergshamra-keys",
+ "bergshamra-transforms",
+ "bergshamra-xml",
+ "kryptering 0.7.1",
+ "uppsala",
+]
+
+[[package]]
+name = "bergshamra-keys"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "490b94911b079f0ee7d5c4863c677e68c099fe1b44e42421494afeb4579e3a63"
+dependencies = [
+ "base64 0.23.1",
+ "bergshamra-core",
+ "bergshamra-crypto",
+ "bergshamra-pkcs12",
+ "der 0.7.10",
+ "kryptering 0.7.1",
+ "pem-rfc7468 1.0.0",
+ "pkcs8 0.10.2",
+ "spki 0.7.3",
+ "tsp-ltv",
+ "uppsala",
+ "x509-cert",
+ "zeroize",
+]
+
+[[package]]
+name = "bergshamra-pkcs12"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a90498349010b16b278b1a98499045ba041020bfb2a061ecbb771819d031c1f"
+dependencies = [
+ "bergshamra-core",
+ "cipher 0.5.2",
+ "kryptering 0.7.1",
+ "yasna",
+ "zeroize",
+]
+
+[[package]]
+name = "bergshamra-transforms"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6124951decee08175dcfa788d79f50e040f82c70ecfc75ac366c2bcc780bbaf"
+dependencies = [
+ "base64 0.23.1",
+ "bergshamra-c14n",
+ "bergshamra-core",
+ "bergshamra-crypto",
+ "bergshamra-keys",
+ "bergshamra-xml",
+ "uppsala",
+]
+
+[[package]]
+name = "bergshamra-xml"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1e859ec4261e5b8e62c268dd67bc226ddef5a311dd279740b4346b11b387f94"
+dependencies = [
+ "bergshamra-core",
+ "rustc-hash",
+ "uppsala",
+]
+
+[[package]]
 name = "bigdecimal"
 version = "0.4.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1396,6 +1543,18 @@ name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
+name = "cms"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b77c319abfd5219629c45c34c89ba945ed3c5e49fcde9d16b6c3885f118a730"
+dependencies = [
+ "const-oid 0.9.6",
+ "der 0.7.10",
+ "spki 0.7.3",
+ "x509-cert",
+]
 
 [[package]]
 name = "cobs"
@@ -1888,6 +2047,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
 dependencies = [
  "const-oid 0.9.6",
+ "der_derive",
+ "flagset",
  "pem-rfc7468 0.7.0",
  "zeroize",
 ]
@@ -1915,6 +2076,17 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "rusticata-macros",
+]
+
+[[package]]
+name = "der_derive"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8034092389675178f570469e6c3b0465d3d30b4505c294a6550db47f3c17ad18"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2353,6 +2525,12 @@ name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+
+[[package]]
+name = "flagset"
+version = "0.4.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7ac824320a75a52197e8f2d787f6a38b6718bb6897a35142d749af3c0e8f4fe"
 
 [[package]]
 name = "flate2"
@@ -3613,6 +3791,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "kryptering"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db2e58c8139fb2f8bb08b842e89b8d952c88aeeecbd8d3030aa9fa0d91e89512"
+dependencies = [
+ "aws-lc-rs",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "kryptering"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea98057fe4ea98aae3f20af7f23bf3853bcf7d62740807f2493d134d0682d005"
+dependencies = [
+ "aws-lc-rs",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4372,6 +4572,7 @@ dependencies = [
  "qrcode",
  "rand 0.9.5",
  "ring",
+ "saml-rs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4932,7 +5133,7 @@ dependencies = [
  "nom 7.1.3",
  "once_cell",
  "postcard",
- "quick-xml",
+ "quick-xml 0.41.0",
  "regex",
  "regex-cache",
  "serde",
@@ -5296,6 +5497,15 @@ name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
 ]
@@ -6043,6 +6253,23 @@ checksum = "2f874456e72520ff1375a06c588eaf074b0f01f9e9e1aada45bd9b7954a6e42c"
 dependencies = [
  "cfg-if",
  "cipher 0.5.2",
+]
+
+[[package]]
+name = "saml-rs"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe1a0ad7a106944e588a57894dc4750fd61bdc4dc3ceda065e9bfc3f68f36045"
+dependencies = [
+ "base64 0.23.1",
+ "bergshamra",
+ "flate2",
+ "quick-xml 0.42.0",
+ "sha1 0.11.0",
+ "thiserror 2.0.21",
+ "time",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -7278,6 +7505,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
+name = "tls_codec"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0de2e01245e2bb89d6f05801c564fa27624dbd7b1846859876c7dad82e90bf6b"
+dependencies = [
+ "tls_codec_derive",
+ "zeroize",
+]
+
+[[package]]
+name = "tls_codec_derive"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d2e76690929402faae40aebdda620a2c0e25dd6d3b9afe48867dfd95991f4bd"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "tokio"
 version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7667,6 +7915,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
+name = "tsp-ltv"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e78956801522829a74bb9381bd031fa5337adcbe1b02adf91b7b26cbca047485"
+dependencies = [
+ "base64 0.22.1",
+ "cms",
+ "const-oid 0.9.6",
+ "der 0.7.10",
+ "jiff 1.0.2",
+ "kryptering 0.8.1",
+ "log",
+ "pem-rfc7468 0.7.0",
+ "spki 0.7.3",
+ "thiserror 2.0.21",
+ "x509-cert",
+]
+
+[[package]]
 name = "tungstenite"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7787,6 +8054,12 @@ name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "uppsala"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7e0dd379aa09dfa6a64b4d0f4cc86e4565d1f7e711463f234dd0d08cce4a44f"
 
 [[package]]
 name = "ureq"
@@ -8417,6 +8690,18 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "x509-cert"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1301e935010a701ae5f8655edc0ad17c44bad3ac5ce8c39185f75453b720ae94"
+dependencies = [
+ "const-oid 0.9.6",
+ "der 0.7.10",
+ "spki 0.7.3",
+ "tls_codec",
+]
 
 [[package]]
 name = "x509-parser"

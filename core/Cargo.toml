@@ -122,6 +122,8 @@ rsa = { version = "0.9", features = ["sha2"] }
 rcgen = "0.14"
 # X.509 PEM/DER inspection for ACME and uploaded certificate expiry (DOM-010, DOM-012).
 x509-parser = "0.18"
+# Pure-Rust SAML 2.0 Service Provider with XML-DSig/Enc via bergshamra (IAM-017, P14.S06).
+saml-rs = { version = "0.8", default-features = false, features = ["crypto-aws-lc"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

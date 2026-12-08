@@ -226,6 +226,8 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         registry::Entity,
         resend::Entity,
         rollback::Entity,
+        saml_pending_request::Entity,
+        saml_replay_entry::Entity,
         schedule::Entity,
         scim_provider::Entity,
         security::Entity,

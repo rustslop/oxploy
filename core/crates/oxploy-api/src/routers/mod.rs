@@ -249,9 +249,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/auth/oauth/{provider}/callback", get(auth::oauth_callback))
         // Invitation acceptance (public token redemption — rate-limited)
         .route("/auth/accept-invitation", post(organization::accept_invitation))
-        // SSO login/callback (public redirect flows — rate-limited)
+        // SSO login/callback + SAML 2.0 metadata/ACS (public flows — rate-limited)
         .route("/sso/{provider_id}/login", get(sso::sso_login))
-        .route("/sso/{provider_id}/callback", get(sso::sso_callback));
+        .route("/sso/{provider_id}/callback", get(sso::sso_callback))
+        .route("/sso/{provider_id}/metadata", get(sso::saml_metadata))
+        .route("/sso/{provider_id}/acs", post(sso::saml_acs));
 
     let auth_routes = if rate_limit {
         // Rate-limit auth endpoints: 5 requests per second burst, replenish 1 per 2 s.

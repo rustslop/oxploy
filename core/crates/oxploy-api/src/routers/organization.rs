@@ -1970,6 +1970,24 @@ async fn purge_org_infra_and_channels(
         .filter(organization_role::Column::OrganizationId.eq(org_id))
         .exec(txn)
         .await?;
+    let org_sso_provider_ids: Vec<String> = sso_provider::Entity::find()
+        .filter(sso_provider::Column::OrganizationId.eq(org_id))
+        .all(txn)
+        .await?
+        .into_iter()
+        .map(|p| p.provider_id)
+        .collect();
+    if !org_sso_provider_ids.is_empty() {
+        use oxploy_infra::db::entities::{saml_pending_request, saml_replay_entry};
+        saml_pending_request::Entity::delete_many()
+            .filter(saml_pending_request::Column::ProviderId.is_in(org_sso_provider_ids.clone()))
+            .exec(txn)
+            .await?;
+        saml_replay_entry::Entity::delete_many()
+            .filter(saml_replay_entry::Column::ProviderId.is_in(org_sso_provider_ids))
+            .exec(txn)
+            .await?;
+    }
     sso_provider::Entity::delete_many()
         .filter(sso_provider::Column::OrganizationId.eq(org_id))
         .exec(txn)

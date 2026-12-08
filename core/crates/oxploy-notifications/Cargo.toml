@@ -19,6 +19,8 @@ sea-orm = { workspace = true }
 time = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 async-trait = { workspace = true }
+ulid = { workspace = true }
+croner = { workspace = true }
 
 [dev-dependencies]
 wiremock = { workspace = true }

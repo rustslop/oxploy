@@ -167,6 +167,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
     entity_columns!(
         account::Entity,
         ai::Entity,
+        alert_history::Entity,
         api_key::Entity,
         application::Entity,
         audit_log::Entity,
@@ -205,6 +206,9 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         mysql::Entity,
         network::Entity,
         notification::Entity,
+        notification_digest_settings::Entity,
+        notification_route::Entity,
+        notification_route_channel::Entity,
         notification_throttle::Entity,
         ntfy::Entity,
         organization::Entity,

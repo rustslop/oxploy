@@ -55,6 +55,7 @@ pub mod monitoring;
 pub mod mount;
 pub mod network;
 pub mod notification;
+pub mod notification_alerts;
 pub mod organization;
 pub mod overview;
 pub mod panel_domain;
@@ -983,6 +984,30 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/notifications/channels", get(notification::list_channels))
         .route("/notifications/events", get(notification::list_events))
         .route("/notifications/email-providers", get(notification::get_email_providers))
+        // Alert history (P13.S04, NTF-029)
+        .route("/notifications/alerts", get(notification_alerts::list_alerts))
+        .route("/notifications/alerts/{id}", get(notification_alerts::get_alert))
+        .route("/notifications/alerts/{id}/close", post(notification_alerts::close_alert))
+        // Event routing rules and coverage report (P13.S04, NTF-031)
+        .route(
+            "/notifications/routes",
+            get(notification_alerts::list_routes).post(notification_alerts::create_route),
+        )
+        .route(
+            "/notifications/routes/{id}",
+            get(notification_alerts::get_route)
+                .patch(notification_alerts::update_route)
+                .delete(notification_alerts::delete_route),
+        )
+        .route("/notifications/routing/coverage", get(notification_alerts::routing_coverage))
+        // Weekly digest settings, preview, and manual trigger (P13.S04, NTF-030)
+        .route(
+            "/notifications/digest/settings",
+            get(notification_alerts::get_digest_settings)
+                .patch(notification_alerts::update_digest_settings),
+        )
+        .route("/notifications/digest/preview", get(notification_alerts::preview_weekly_digest))
+        .route("/notifications/digest/send", post(notification_alerts::send_weekly_digest_now))
         .route(
             "/notifications/{id}",
             get(notification::get_notification)

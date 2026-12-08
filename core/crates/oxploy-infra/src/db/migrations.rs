@@ -108,6 +108,7 @@ mod m20261208_000007_add_backup_safety_net;
 mod m20261208_000008_add_server_health_jobs;
 mod m20261208_000009_create_notification_throttle;
 mod m20261208_000010_add_telegram_event_threads;
+mod m20261208_000011_add_alert_history_routing_and_digest;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -217,6 +218,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261208_000008_add_server_health_jobs::Migration),
             Box::new(m20261208_000009_create_notification_throttle::Migration),
             Box::new(m20261208_000010_add_telegram_event_threads::Migration),
+            Box::new(m20261208_000011_add_alert_history_routing_and_digest::Migration),
         ]
     }
 }

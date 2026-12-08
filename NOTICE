@@ -341,3 +341,13 @@ configured Telegram `message_thread_id` with fallback to the default thread and
 trimmed credentials), Copyright Coolify Contributors, licensed under the Apache
 License, Version 2.0. No code was taken; the behaviour was read and rebuilt.
 
+Notification event routing rules with coverage reporting
+(core/crates/oxploy-notifications/src/routing.rs and the `notification_route` /
+`notification_route_channel` tables) and the scheduled weekly digest
+(core/crates/oxploy-notifications/src/digest.rs,
+core/crates/oxploy-jobs/src/digest.rs and `notification_digest_settings`)
+follow the concepts of Temps (https://github.com/gotempsh/temps,
+crates/temps-notifications/src/routing.rs and
+crates/temps-notifications/src/digest/), Copyright Temps Contributors, licensed
+under MIT OR Apache-2.0. No code was taken; the behaviour was read and rebuilt.
+

@@ -66,6 +66,33 @@ pub async fn notify_event(
     oxploy_notifications::fanout::notify(db, event, message).await;
 }
 
+/// Fire-and-forget persistent throttled alert dispatch for state-based checks
+/// (NTF-019, NTF-020).
+///
+/// Sends on transition from `ok` to `firing` and when the condition persists
+/// past `policy.realert_interval` (default 6 hours). Deployment and backup
+/// results bypass throttling. Never fails the caller.
+pub async fn notify_firing(
+    db: &sea_orm::DatabaseConnection,
+    key: &oxploy_notifications::AlertKey,
+    message: oxploy_notifications::NotificationMessage,
+    policy: oxploy_notifications::ThrottlePolicy,
+) -> Option<oxploy_notifications::ThrottleOutcome> {
+    oxploy_notifications::throttle::notify_firing(db, key, message, policy).await
+}
+
+/// Fire-and-forget recovery dispatch for state-based checks (NTF-020).
+///
+/// Sends one recovery message when `key` transitions from `firing` to `ok` in
+/// Postgres, and nothing when `key` is not firing. Never fails the caller.
+pub async fn notify_recovery(
+    db: &sea_orm::DatabaseConnection,
+    key: &oxploy_notifications::AlertKey,
+    recovery_message: oxploy_notifications::NotificationMessage,
+) -> Option<oxploy_notifications::ThrottleOutcome> {
+    oxploy_notifications::throttle::notify_recovery(db, key, recovery_message).await
+}
+
 /// Job execution error type.
 #[derive(Debug, thiserror::Error)]
 pub enum JobError {

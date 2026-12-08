@@ -25,9 +25,10 @@ use oxploy_infra::docker::DockerClient;
 use oxploy_monitoring::alert::{AlertEvaluator, AlertThreshold};
 use oxploy_monitoring::history::{ContainerHistory, LOCAL_SERVER_ID, SERIES_ID_CHARS};
 use oxploy_monitoring::storage::{DEFAULT_MAX_POINTS, MonitoringSample, SampleStore};
-use oxploy_notifications::fanout;
+use oxploy_notifications::fanout::{server_threshold_message, server_threshold_recovered_message};
+use oxploy_notifications::{AlertKey, NotificationEvent, ThrottlePolicy};
 
-use crate::JobResult;
+use crate::{JobResult, notify_firing, notify_recovery};
 
 /// Default data directory root (mirrors the API `AppConfig` default — the
 /// canonical path source is the `data_dir` threaded through the scheduler
@@ -106,26 +107,41 @@ pub async fn run_monitoring_sample(
         };
         let alerts =
             AlertEvaluator::check_thresholds(host.cpu_percent, mem_pct, disk_pct, &thresholds);
-        if !alerts.is_empty() {
-            let body: Vec<String> = alerts.iter().map(|a| format!("- {a}")).collect();
-            let message = oxploy_notifications::NotificationMessage::new(
-                "Server Alert: local".to_string(),
-                format!("Host triggered {} alert(s):\n{}", alerts.len(), body.join("\n")),
-            )
-            .severity(oxploy_notifications::Severity::Warn)
-            .field("server".to_string(), "local".to_string())
-            .field(
-                "event".to_string(),
-                oxploy_notifications::NotificationEvent::ServerThreshold.as_str().to_string(),
+        let policy = ThrottlePolicy::default();
+        for alert in &alerts {
+            let key = AlertKey::server_metric(
+                NotificationEvent::ServerThreshold,
+                LOCAL_SERVER_ID,
+                &alert.metric,
             );
-            if let Err(e) = fanout::dispatch_event(
-                db,
-                oxploy_notifications::NotificationEvent::ServerThreshold,
-                &message,
-            )
-            .await
+            let message = server_threshold_message(
+                LOCAL_SERVER_ID,
+                &alert.metric,
+                alert.current_value,
+                alert.threshold,
+            );
+            notify_firing(db, &key, message, policy).await;
+        }
+        for (metric, current_value, threshold_opt) in [
+            ("cpu", host.cpu_percent, thresholds.cpu_percent),
+            ("memory", mem_pct, thresholds.memory_percent),
+            ("disk", disk_pct, thresholds.disk_percent),
+        ] {
+            if let Some(threshold) = threshold_opt
+                && !alerts.iter().any(|a| a.metric == metric)
             {
-                tracing::warn!(error = %e, "failed to dispatch threshold alert");
+                let key = AlertKey::server_metric(
+                    NotificationEvent::ServerThreshold,
+                    LOCAL_SERVER_ID,
+                    metric,
+                );
+                let recovery = server_threshold_recovered_message(
+                    LOCAL_SERVER_ID,
+                    metric,
+                    current_value,
+                    threshold,
+                );
+                notify_recovery(db, &key, recovery).await;
             }
         }
     }

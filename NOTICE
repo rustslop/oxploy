@@ -318,3 +318,12 @@ gated by `docker_cleanup_threshold` with execution history), Copyright Coolify
 Contributors, licensed under the Apache License, Version 2.0. No code was
 taken; the behaviour was read and rebuilt.
 
+Persistent alert throttling and state-change recovery tracking
+(core/crates/oxploy-notifications/src/throttle.rs and the
+`notification_throttle` table) follow the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Models/NotificationThrottle.php:
+keying alerts by event and resource in the database, claiming sends with a
+re-alert interval, and releasing state on recovery so restarts do not re-send),
+Copyright Coolify Contributors, licensed under the Apache License, Version 2.0.
+No code was taken; the behaviour was read and rebuilt.
+

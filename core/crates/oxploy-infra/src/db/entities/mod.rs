@@ -58,6 +58,7 @@ pub mod mysql;
 pub mod network;
 pub mod no_relation;
 pub mod notification;
+pub mod notification_throttle;
 pub mod ntfy;
 pub mod organization;
 pub mod organization_role;

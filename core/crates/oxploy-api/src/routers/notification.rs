@@ -841,33 +841,51 @@ pub async fn receive_threshold_alert(
             "server_name must be <=255 chars and metric <=64 chars".to_owned(),
         ));
     }
-    let message = oxploy_notifications::types::NotificationMessage {
-        title: "Server threshold alert".into(),
-        body: format!(
-            "{}: {} is at {:.1}% (threshold {:.1}%)",
-            body.server_name, body.metric, body.value, body.threshold
-        ),
-        severity: if body.value >= body.threshold {
-            oxploy_notifications::types::Severity::Error
-        } else {
-            oxploy_notifications::types::Severity::Warn
-        },
-        url: None,
-        fields: std::collections::BTreeMap::new(),
-    };
-    let report = oxploy_notifications::fanout::dispatch_event(
-        &state.db,
+    let key = oxploy_notifications::AlertKey::server_metric(
         oxploy_notifications::NotificationEvent::ServerThreshold,
-        &message,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(format!("threshold fan-out failed: {e}")))?;
-
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "subscribed": report.subscribed,
-        "delivered": report.delivered,
-    })))
+        &body.server_name,
+        &body.metric,
+    );
+    if body.value >= body.threshold {
+        let message = oxploy_notifications::fanout::server_threshold_message(
+            &body.server_name,
+            &body.metric,
+            body.value,
+            body.threshold,
+        );
+        let outcome = oxploy_notifications::throttle::dispatch_firing(
+            &state.db,
+            &key,
+            &message,
+            oxploy_notifications::ThrottlePolicy::default(),
+        )
+        .await
+        .map_err(|e| ApiError::Internal(format!("threshold fan-out failed: {e}")))?;
+        let report = outcome.report().unwrap_or_default();
+        Ok(Json(serde_json::json!({
+            "status": "ok",
+            "throttled": outcome.is_suppressed(),
+            "subscribed": report.subscribed,
+            "delivered": report.delivered,
+        })))
+    } else {
+        let recovery = oxploy_notifications::fanout::server_threshold_recovered_message(
+            &body.server_name,
+            &body.metric,
+            body.value,
+            body.threshold,
+        );
+        let outcome = oxploy_notifications::throttle::dispatch_recovery(&state.db, &key, &recovery)
+            .await
+            .map_err(|e| ApiError::Internal(format!("threshold recovery failed: {e}")))?;
+        let report = outcome.report().unwrap_or_default();
+        Ok(Json(serde_json::json!({
+            "status": "ok",
+            "recovered": outcome.was_sent(),
+            "subscribed": report.subscribed,
+            "delivered": report.delivered,
+        })))
+    }
 }
 
 /// List available notification channel types.

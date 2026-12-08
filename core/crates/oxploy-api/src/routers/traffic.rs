@@ -23,8 +23,9 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::server_traffic;
 use oxploy_infra::db::services::core::{find_application_by_id, find_compose_by_id};
 use oxploy_jobs::traffic::{
-    AccessLogChange, LOCAL_SERVER, Target, access_log_path_of, geoip_dir, log_size, reload_proxy,
-    set_access_log, set_site_logs, set_trusted_proxies, trusted_proxies_of,
+    AccessLogChange, LOCAL_SERVER, Target, TrustedProxiesChange, access_log_path_of, geoip_dir,
+    log_size, reload_proxy, restore_caddyfile, set_access_log, set_site_logs, set_trusted_proxies,
+    trusted_proxies_of,
 };
 use oxploy_monitoring::traffic::{
     Counters, DAILY_RETENTION_DAYS, Dimension, Grain, HOURLY_RETENTION_DAYS, IpMode, RollupRow,
@@ -130,7 +131,8 @@ pub struct UpdateTrafficRequest {
     /// address, or a network in the form `address/prefix`, as `10.0.0.1` or
     /// `10.0.0.0/8`. An empty list trusts none, so the peer is the visitor.
     /// Written into Traefik's `forwardedHeaders.trustedIPs`, which starts
-    /// again to read it.
+    /// again to read it, or into the `servers` block of Caddy's Caddyfile,
+    /// which is read again from a reload (OBS-031).
     pub trusted_proxies: Option<Vec<String>>,
 }
 
@@ -320,7 +322,10 @@ pub async fn server_status(
 ///
 /// `trusted_proxies` is written into `forwardedHeaders.trustedIPs` of every
 /// entry point of Traefik's `traefik.yml`, and Traefik is started again to
-/// read it. Where the server cannot be reached, a list that is not empty is
+/// read it; on a server that routes through Caddy it is written into the
+/// `servers` block of its Caddyfile, which is read again from a reload, and
+/// where Caddy does not take it, the Caddyfile is written back as it was
+/// (OBS-031). Where the server cannot be reached, a list that is not empty is
 /// not saved, as the log is not turned on; an emptied one is, and the header
 /// is ignored from then on.
 #[instrument(skip_all, fields(server_id = %id))]
@@ -361,12 +366,6 @@ pub async fn update_server(
         && !trusted_proxies.is_empty()
     {
         match proxy_type {
-            ProxyType::Caddy => {
-                return Err(field_validation_error(
-                    "trusted_proxies",
-                    "Caddy is not told the trusted proxies of a server, so on this server the peer is the visitor".to_owned(),
-                ));
-            }
             ProxyType::None => {
                 return Err(field_validation_error(
                     "trusted_proxies",
@@ -374,7 +373,7 @@ pub async fn update_server(
                         .to_owned(),
                 ));
             }
-            ProxyType::Traefik => {}
+            ProxyType::Traefik | ProxyType::Caddy => {}
         }
     }
 
@@ -483,32 +482,49 @@ pub async fn update_server(
             }
         }
     }
-    // Caddy is not told any (`named_proxies` is refused for it above), so a
-    // list emptied on a Caddy server is saved alone.
+    // A server routing through none has no configuration of Oxploy's, so a
+    // list emptied there is saved alone.
     if body.trusted_proxies.is_some()
         && trusted_proxies != saved_trusted
-        && proxy_type == ProxyType::Traefik
+        && proxy_type != ProxyType::None
     {
         match state.resolve_server(server_id.as_deref()).await {
             Ok(ctx) => {
                 let written = set_trusted_proxies(
                     &ctx,
+                    proxy_type,
                     &state.config.data_dir,
                     &trusted_proxies,
                     &saved_trusted,
                 )
                 .await;
                 let restart = match &written {
-                    Ok(false) => Ok(false),
-                    _ => reload_proxy(&ctx, ProxyType::Traefik).await,
+                    Ok(TrustedProxiesChange::Unchanged) => Ok(false),
+                    _ => reload_proxy(&ctx, proxy_type).await,
                 };
+                // Caddy keeps serving what it read when it does not take its
+                // Caddyfile again, but would read it when it next starts: the
+                // Caddyfile is written back as it was, and Caddy is told
+                // nothing.
+                if let (Ok(TrustedProxiesChange::Caddy(before)), Err(e)) = (&written, &restart) {
+                    let restored = restore_caddyfile(&ctx, &state.config.data_dir, before).await;
+                    ctx.close().await;
+                    return Err(ApiError::Upstream(match restored {
+                        Ok(()) => format!(
+                            "Caddy did not take its Caddyfile again, so it was written back as it was and Caddy was not told the trusted proxies: {e}"
+                        ),
+                        Err(restored) => format!(
+                            "Caddy did not take its Caddyfile again ({e}), and the Caddyfile could not be written back as it was either: {restored}"
+                        ),
+                    }));
+                }
                 ctx.close().await;
-                if written.map_err(|e| {
+                let written = written.map_err(|e| {
                     ApiError::Upstream(format!(
-                        "the proxies to take X-Forwarded-For from could not be written into the static configuration of Traefik on this server: {e}"
+                        "the proxies to take X-Forwarded-For from could not be written into the configuration of {proxy_type} on this server: {e}"
                     ))
-                })? && restarted.is_none()
-                {
+                })?;
+                if written != TrustedProxiesChange::Unchanged && restarted.is_none() {
                     restarted = Some(match restart {
                         Ok(restarted) => restarted,
                         Err(e) => {
@@ -524,11 +540,11 @@ pub async fn update_server(
                 }
             }
             // Nothing is believed from the header while the list is empty, so
-            // Traefik keeping the proxies it was told is harmless.
+            // the proxy keeping the proxies it was told is harmless.
             Err(e) if trusted_proxies.is_empty() => warn(
                 &mut warning,
                 format!(
-                    "no proxy is trusted now, but Traefik still takes X-Forwarded-For from those named before, since the server could not be reached: {e}"
+                    "no proxy is trusted now, but {proxy_type} still takes X-Forwarded-For from those named before, since the server could not be reached: {e}"
                 ),
             ),
             Err(e) => {

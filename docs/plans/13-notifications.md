@@ -18,16 +18,16 @@
 | NTF-006 | Events: deploy success, build failure | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:220`; live, reached a webhook | — |
 | NTF-007 | Events: database, volume, server backups | DC | ✅ | `core/crates/oxploy-jobs/src/backup.rs:118`; database event live | — |
 | NTF-008 | Events: Docker cleanup, server restart, threshold | DC | ✅ | `core/crates/oxploy-jobs/src/cleanup.rs:103`, `core/crates/oxploy-cli/src/serve.rs:205`, `core/crates/oxploy-jobs/src/monitoring.rs:98` | — |
-| NTF-009 | Event: container status changed | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S08: `NotificationEvent::ContainerStatusChanged` with its `container_status_changed` flag, sent by the status poller (`core/crates/oxploy-jobs/src/reconcile.rs`) on each status change. Still open in P13.S01: the message builder per type and the test per channel format. Not yet verified: that is the final pass (D-21). | P13.S01 |
-| NTF-010 | Event: restart limit reached | C | 🟡 | Implemented on 2026-12-03 in the commit of P04.S08: `NotificationEvent::RestartLimitReached` with its `restart_limit_reached` flag, sent once by the status poller when it stops a resource at `max_restart_count`. Still open in P13.S01: the message builder per type and the test per channel format. Not yet verified: that is the final pass (D-21). | P13.S01 |
-| NTF-011 | Events: backup failed and missing | C | ❌ | Coolify `BackupFailed`, `BackupMissing`; emitted by P08.S04 | P13.S01 |
-| NTF-012 | Events: server unreachable, recovered | C | ❌ | Coolify `Unreachable`, `Reachable`; emitted by P11.S05 | P13.S01 |
-| NTF-013 | Event: high disk usage | C | ❌ | Coolify `HighDiskUsage`; emitted by P11.S05 | P13.S01 |
-| NTF-014 | Event: patches pending | C | ❌ | Coolify `ServerPatchCheck`; emitted by P11.S04 | P13.S01 |
-| NTF-015 | Event: Traefik outdated | C | ❌ | Coolify `TraefikVersionOutdated`; emitted by P09.S02 | P13.S01 |
-| NTF-016 | Event: certificate expiring | C | ❌ | Coolify `SslExpirationNotification`; emitted by P09.S07 | P13.S01 |
-| NTF-017 | Event: API token expiring | C | ❌ | Coolify `ApiTokenExpiringNotification`; emitted by P14.S04 | P13.S01 |
-| NTF-018 | Events: scheduled task success and failure | C | ❌ | Coolify `ScheduledTask/*` | P13.S01 |
+| NTF-009 | Event: container status changed | C | 🟡 | Implemented in the commit of P13.S01 on 2026-12-08: `container_status_changed_message` (`core/crates/oxploy-notifications/src/fanout.rs`) builds, with the words it had, the message that the status poller of P04.S08 now sends for the event and the flag that step made (`core/crates/oxploy-jobs/src/reconcile.rs`). No test per channel format is written. Not yet verified: that is the final pass (D-21). | P13.S01 |
+| NTF-010 | Event: restart limit reached | C | 🟡 | Implemented in the commit of P13.S01 on 2026-12-08: `restart_limit_reached_message` (`core/crates/oxploy-notifications/src/fanout.rs`) builds, with the words it had, the message that the status poller of P04.S08 sends once at the limit, for the event and the flag that step made (`core/crates/oxploy-jobs/src/reconcile.rs`). No test per channel format is written. Not yet verified: that is the final pass (D-21). | P13.S01 |
+| NTF-011 | Events: backup failed and missing | C | 🟡 | Implemented in the commit of P13.S01 on 2026-12-08: `NotificationEvent::BackupFailed`, one event for both, with its `backup_failed` flag (`core/crates/oxploy-infra/src/db/migrations/m20261208_000006_add_event_catalog_flags.rs`, off until a channel turns it on) and the builders `backup_failed_message` and `backup_missing_message` in `core/crates/oxploy-notifications/src/fanout.rs`. Nothing sends it yet: that is P08.S04. Not yet verified: that is the final pass (D-21). | P13.S01 |
+| NTF-012 | Events: server unreachable, recovered | C | 🟡 | Implemented in the commit of P13.S01 on 2026-12-08: `NotificationEvent::ServerUnreachable`, one event whose recovery is its second message, with its `server_unreachable` flag (`core/crates/oxploy-infra/src/db/migrations/m20261208_000006_add_event_catalog_flags.rs`, off until a channel turns it on) and the builders `server_unreachable_message` and `server_recovered_message` in `core/crates/oxploy-notifications/src/fanout.rs`. Nothing sends it yet: that is P11.S05. Not yet verified: that is the final pass (D-21). | P13.S01 |
+| NTF-013 | Event: high disk usage | C | 🟡 | Implemented in the commit of P13.S01 on 2026-12-08: `NotificationEvent::HighDiskUsage` with its `high_disk_usage` flag (`core/crates/oxploy-infra/src/db/migrations/m20261208_000006_add_event_catalog_flags.rs`, off until a channel turns it on) and `high_disk_usage_message` in `core/crates/oxploy-notifications/src/fanout.rs`. Nothing sends it yet: that is P11.S05. Not yet verified: that is the final pass (D-21). | P13.S01 |
+| NTF-014 | Event: patches pending | C | 🟡 | No new event: `NotificationEvent::ServerUpdatesPending` with its `server_updates_pending` flag and `server_updates_pending_message` (`core/crates/oxploy-notifications/src/fanout.rs`) has been sent by the daily check of P11.S04 since `9dd4f810` (`core/crates/oxploy-jobs/src/server_patching.rs`), and the catalog of P13.S01 lists it in `GET /notifications/events` instead of adding a second one. Not yet verified: that is the final pass (D-21). | P13.S01 |
+| NTF-015 | Event: Traefik outdated | C | 🟡 | No new event: `NotificationEvent::ProxyOutdated` with its `proxy_outdated` flag and `proxy_outdated_message` (`core/crates/oxploy-notifications/src/fanout.rs`) has been raised by the daily check of P09.S02 since `cb4eca7d` (`core/crates/oxploy-api/src/routers/proxy_ops.rs`), and the catalog of P13.S01 lists it instead of adding a second one. The migration of that step made the column `proxy_outdated`, but the entity read `proxyOutdated`, so P13.S01 put the entity back on the name of the column (the same for `proxy_down`). Not yet verified: that is the final pass (D-21). | P13.S01 |
+| NTF-016 | Event: certificate expiring | C | 🟡 | Implemented in the commit of P13.S01 on 2026-12-08: `NotificationEvent::CertificateExpiring` with its `certificate_expiring` flag (`core/crates/oxploy-infra/src/db/migrations/m20261208_000006_add_event_catalog_flags.rs`, off until a channel turns it on) and `certificate_expiring_message` in `core/crates/oxploy-notifications/src/fanout.rs`. Nothing sends it yet: that is P09.S07. Not yet verified: that is the final pass (D-21). | P13.S01 |
+| NTF-017 | Event: API token expiring | C | 🟡 | Implemented in the commit of P13.S01 on 2026-12-08: `NotificationEvent::ApiTokenExpiring` with its `api_token_expiring` flag (`core/crates/oxploy-infra/src/db/migrations/m20261208_000006_add_event_catalog_flags.rs`, off until a channel turns it on) and `api_token_expiring_message` in `core/crates/oxploy-notifications/src/fanout.rs`, which names the token and never shows it. Nothing sends it yet: that is P14.S04. Not yet verified: that is the final pass (D-21). | P13.S01 |
+| NTF-018 | Events: scheduled task success and failure | C | 🟡 | Implemented in the commit of P13.S01 on 2026-12-08: `NotificationEvent::ScheduledTask`, one event for both, with its `scheduled_task` flag (`core/crates/oxploy-infra/src/db/migrations/m20261208_000006_add_event_catalog_flags.rs`, off until a channel turns it on) and the builders `scheduled_task_success_message` and `scheduled_task_failure_message` in `core/crates/oxploy-notifications/src/fanout.rs`. Nothing sends it and no step was listed for that: NTF-032. Not yet verified: that is the final pass (D-21). | P13.S01 |
 | NTF-019 | Alert throttling | C | ❌ | Coolify `NotificationThrottle`; a flapping check sends every time | P13.S02 |
 | NTF-020 | Alert on state change, with a recovery message | C | ❌ | Fan-out has no state | P13.S02 |
 | NTF-021 | Email templates | DC | ✅ | `core/crates/oxploy-notifications/src/templates` | — |
@@ -41,6 +41,7 @@
 | NTF-029 | Alert history: list, inspect, close | KP | ❌ | `ref/komodo/client/core/rs/src/api/read/alert.rs`, `ref/pier/crates/pier-core/src/api/alerts.rs` | P13.S04 |
 | NTF-030 | Weekly digest | T | ❌ | `ref/temps/crates/temps-notifications` | P13.S04 |
 | NTF-031 | Route events to channels, with a coverage report | T | ❌ | `ref/temps/crates/temps-notifications` | P13.S04 |
+| NTF-032 | Scheduled task results are sent | O | ❌ | The catalog of P13.S01 gives the `scheduled_task` event, its flag and its two builders, but no step sends them: NTF-018 names no emitting step and `finish` in `core/crates/oxploy-jobs/src/schedule_history.rs` raises no event when a run ends. Found while P13.S01 was implemented | P13.S05 |
 
 ## Steps
 
@@ -53,6 +54,7 @@
 - **Acceptance:** Each event renders correctly for all 12 channels in a table test. Disabling a flag stops delivery.
 - **Verify:** `cargo test -p oxploy-notifications events_`
 - **Size:** M
+- **Implemented:** 2026-12-08. Verification is deferred to the final pass (D-21). Check first that `migrations_run_up_and_down_and_entities_match_the_live_schema` passes with the six new columns and the two proxy flags, since the test per channel format still has to be written.
 
 ### P13.S02 — Throttling and state changes
 - **Features:** NTF-019, NTF-020
@@ -79,3 +81,11 @@
 - **Acceptance:** An alert appears in history and can be closed. The digest reaches a test channel on schedule. The report lists an unrouted event.
 - **Verify:** `cargo test -p oxploy-notifications alert_history`
 - **Size:** M
+
+### P13.S05 — Scheduled task events are sent
+- **Features:** NTF-032
+- **Depends on:** P13.S01
+- **Do:** When the run of a schedule finishes in `core/crates/oxploy-jobs/src/schedule_history.rs`, call `oxploy_notifications::fanout::notify` with `ScheduledTask` and `scheduled_task_success_message`, or with `scheduled_task_failure_message` holding the exit code and the last lines of the run.
+- **Acceptance:** A scheduled command that exits 0 and one that exits 1 each reach a test channel with the message of their own result.
+- **Verify:** `cargo test -p oxploy-jobs scheduled_task_`
+- **Size:** S

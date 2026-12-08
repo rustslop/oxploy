@@ -31,12 +31,10 @@ pub struct Model {
     pub image_update_available: bool,
     /// The proxy of a server runs an older version than the recommended one
     /// (PRX-011). Off until a channel turns it on.
-    #[sea_orm(column_name = "proxyOutdated")]
     pub proxy_outdated: bool,
     /// The proxy of a server stopped answering and the watchdog restarted it,
     /// or Docker restarted it on its own (PRX-019). Off until a channel turns
     /// it on.
-    #[sea_orm(column_name = "proxyDown")]
     pub proxy_down: bool,
     /// A server has package updates waiting (SRV-010). Off until a channel
     /// turns it on.
@@ -51,6 +49,24 @@ pub struct Model {
     /// turns it on.
     #[sea_orm(column_name = "appUnhealthy")]
     pub app_unhealthy: bool,
+    /// A backup failed, or a schedule made none in time (NTF-011). Off until
+    /// a channel turns it on.
+    pub backup_failed: bool,
+    /// A server stopped answering its check, and answers again (NTF-012).
+    /// Off until a channel turns it on.
+    pub server_unreachable: bool,
+    /// The disk of a server is fuller than its threshold (NTF-013). Off
+    /// until a channel turns it on.
+    pub high_disk_usage: bool,
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016).
+    /// Off until a channel turns it on.
+    pub certificate_expiring: bool,
+    /// An API token runs out in less than 7 days (NTF-017). Off until a
+    /// channel turns it on.
+    pub api_token_expiring: bool,
+    /// A scheduled task finished, well or badly (NTF-018). Off until a
+    /// channel turns it on.
+    pub scheduled_task: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

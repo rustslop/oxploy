@@ -52,15 +52,15 @@ pub mod worker;
 /// (notifications-git task 1).
 ///
 /// Job outcomes must never fail because a notification channel is down —
-/// errors are logged and swallowed.
+/// errors are logged and swallowed. The work is done by
+/// [`oxploy_notifications::fanout::notify`], which any crate that depends on
+/// the notifications crate can call the same way.
 pub async fn notify_event(
     db: &sea_orm::DatabaseConnection,
     event: oxploy_notifications::NotificationEvent,
     message: oxploy_notifications::NotificationMessage,
 ) {
-    if let Err(e) = oxploy_notifications::fanout::dispatch_event(db, event, &message).await {
-        tracing::warn!(event = event.as_str(), error = %e, "notification fan-out failed");
-    }
+    oxploy_notifications::fanout::notify(db, event, message).await;
 }
 
 /// Job execution error type.

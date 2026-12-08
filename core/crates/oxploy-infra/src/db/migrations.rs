@@ -103,6 +103,7 @@ mod m20261208_000002_add_server_traffic_request_log;
 mod m20261208_000003_add_server_traffic_trusted_proxies;
 mod m20261208_000004_add_server_traffic_left_logs;
 mod m20261208_000005_add_server_traffic_trusted_proxies_written;
+mod m20261208_000006_add_event_catalog_flags;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -207,6 +208,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261208_000003_add_server_traffic_trusted_proxies::Migration),
             Box::new(m20261208_000004_add_server_traffic_left_logs::Migration),
             Box::new(m20261208_000005_add_server_traffic_trusted_proxies_written::Migration),
+            Box::new(m20261208_000006_add_event_catalog_flags::Migration),
         ]
     }
 }

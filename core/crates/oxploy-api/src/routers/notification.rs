@@ -63,6 +63,18 @@ pub struct NotificationResponse {
     pub proxy_down: bool,
     /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
     pub app_unhealthy: bool,
+    /// A backup failed, or a schedule made none in time (NTF-011).
+    pub backup_failed: bool,
+    /// A server stopped answering its check, and answers again (NTF-012).
+    pub server_unreachable: bool,
+    /// The disk of a server is fuller than its threshold (NTF-013).
+    pub high_disk_usage: bool,
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016).
+    pub certificate_expiring: bool,
+    /// An API token runs out in less than 7 days (NTF-017).
+    pub api_token_expiring: bool,
+    /// A scheduled task finished, well or badly (NTF-018).
+    pub scheduled_task: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -91,6 +103,12 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             proxy_outdated: m.proxy_outdated,
             proxy_down: m.proxy_down,
             app_unhealthy: m.app_unhealthy,
+            backup_failed: m.backup_failed,
+            server_unreachable: m.server_unreachable,
+            high_disk_usage: m.high_disk_usage,
+            certificate_expiring: m.certificate_expiring,
+            api_token_expiring: m.api_token_expiring,
+            scheduled_task: m.scheduled_task,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -205,6 +223,33 @@ pub struct CreateNotificationRequest {
     #[garde(skip)]
     /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
     pub app_unhealthy: bool,
+    // The events added by the event catalog (P13.S01). Unlike the ones above
+    // they are off when the request leaves them out: nothing is sent for them
+    // until the channel turns them on.
+    #[serde(default)]
+    #[garde(skip)]
+    /// A backup failed, or a schedule made none in time (NTF-011).
+    pub backup_failed: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// A server stopped answering its check, and answers again (NTF-012).
+    pub server_unreachable: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// The disk of a server is fuller than its threshold (NTF-013).
+    pub high_disk_usage: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016).
+    pub certificate_expiring: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// An API token runs out in less than 7 days (NTF-017).
+    pub api_token_expiring: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// A scheduled task finished, well or badly (NTF-018).
+    pub scheduled_task: bool,
 }
 
 /// New channels get every event. A channel that silently receives nothing is a
@@ -250,6 +295,18 @@ pub struct EventFlags {
     pub proxy_down: Option<bool>,
     /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
     pub app_unhealthy: Option<bool>,
+    /// A backup failed, or a schedule made none in time (NTF-011).
+    pub backup_failed: Option<bool>,
+    /// A server stopped answering its check, and answers again (NTF-012).
+    pub server_unreachable: Option<bool>,
+    /// The disk of a server is fuller than its threshold (NTF-013).
+    pub high_disk_usage: Option<bool>,
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016).
+    pub certificate_expiring: Option<bool>,
+    /// An API token runs out in less than 7 days (NTF-017).
+    pub api_token_expiring: Option<bool>,
+    /// A scheduled task finished, well or badly (NTF-018).
+    pub scheduled_task: Option<bool>,
 }
 
 /// Apply the event choices a channel was created with.
@@ -309,6 +366,24 @@ async fn apply_event_flags(
     }
     if let Some(v) = events.app_unhealthy {
         active.app_unhealthy = sea_orm::Set(v);
+    }
+    if let Some(v) = events.backup_failed {
+        active.backup_failed = sea_orm::Set(v);
+    }
+    if let Some(v) = events.server_unreachable {
+        active.server_unreachable = sea_orm::Set(v);
+    }
+    if let Some(v) = events.high_disk_usage {
+        active.high_disk_usage = sea_orm::Set(v);
+    }
+    if let Some(v) = events.certificate_expiring {
+        active.certificate_expiring = sea_orm::Set(v);
+    }
+    if let Some(v) = events.api_token_expiring {
+        active.api_token_expiring = sea_orm::Set(v);
+    }
+    if let Some(v) = events.scheduled_task {
+        active.scheduled_task = sea_orm::Set(v);
     }
     Ok(sea_orm::ActiveModelTrait::update(active, &state.db).await?)
 }
@@ -377,6 +452,12 @@ pub async fn create_notification(
             proxy_outdated: Set(body.proxy_outdated),
             proxy_down: Set(body.proxy_down),
             app_unhealthy: Set(body.app_unhealthy),
+            backup_failed: Set(body.backup_failed),
+            server_unreachable: Set(body.server_unreachable),
+            high_disk_usage: Set(body.high_disk_usage),
+            certificate_expiring: Set(body.certificate_expiring),
+            api_token_expiring: Set(body.api_token_expiring),
+            scheduled_task: Set(body.scheduled_task),
             notification_type: Set(notification_type),
             created_at: Set(now.clone()),
             updated_at: Set(now),
@@ -446,6 +527,18 @@ pub struct UpdateNotificationRequest {
     pub proxy_down: Option<bool>,
     /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
     pub app_unhealthy: Option<bool>,
+    /// A backup failed, or a schedule made none in time (NTF-011).
+    pub backup_failed: Option<bool>,
+    /// A server stopped answering its check, and answers again (NTF-012).
+    pub server_unreachable: Option<bool>,
+    /// The disk of a server is fuller than its threshold (NTF-013).
+    pub high_disk_usage: Option<bool>,
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016).
+    pub certificate_expiring: Option<bool>,
+    /// An API token runs out in less than 7 days (NTF-017).
+    pub api_token_expiring: Option<bool>,
+    /// A scheduled task finished, well or badly (NTF-018).
+    pub scheduled_task: Option<bool>,
 }
 
 /// Update a notification by ID.
@@ -515,6 +608,24 @@ pub async fn update_notification(
     }
     if let Some(app_unhealthy) = body.app_unhealthy {
         active.app_unhealthy = Set(app_unhealthy);
+    }
+    if let Some(backup_failed) = body.backup_failed {
+        active.backup_failed = Set(backup_failed);
+    }
+    if let Some(server_unreachable) = body.server_unreachable {
+        active.server_unreachable = Set(server_unreachable);
+    }
+    if let Some(high_disk_usage) = body.high_disk_usage {
+        active.high_disk_usage = Set(high_disk_usage);
+    }
+    if let Some(certificate_expiring) = body.certificate_expiring {
+        active.certificate_expiring = Set(certificate_expiring);
+    }
+    if let Some(api_token_expiring) = body.api_token_expiring {
+        active.api_token_expiring = Set(api_token_expiring);
+    }
+    if let Some(scheduled_task) = body.scheduled_task {
+        active.scheduled_task = Set(scheduled_task);
     }
 
     let updated = oxploy_infra::db::services::infra::update_notification(&state.db, active).await?;
@@ -773,19 +884,17 @@ pub async fn list_channels(auth: AuthUser) -> Result<Json<serde_json::Value>, Ap
 }
 
 /// List available notification event types.
+///
+/// The catalog itself answers: every event a channel can turn on, by the name
+/// `NotificationEvent::as_str` gives it, which is the name of its flag.
 #[instrument(skip_all)]
 pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
-    Ok(Json(serde_json::json!({
-        "events": [
-            "app_build_error", "database_backup", "volume_backup",
-            "server_threshold", "docker_cleanup", "build_success",
-            "server_backup", "server_restart", "container_status_changed",
-            "restart_limit_reached", "image_update_available", "proxy_outdated",
-            "proxy_down", "server_updates_pending", "cloud_provision_failed",
-            "app_unhealthy"
-        ]
-    })))
+    let events: Vec<String> = oxploy_notifications::NotificationEvent::ALL
+        .iter()
+        .map(|event| event.as_str().to_owned())
+        .collect();
+    Ok(Json(serde_json::json!({ "events": events })))
 }
 
 // ===========================================================================
@@ -2439,6 +2548,12 @@ mod tests {
             proxy_outdated: false,
             proxy_down: false,
             app_unhealthy: false,
+            backup_failed: false,
+            server_unreachable: false,
+            high_disk_usage: false,
+            certificate_expiring: false,
+            api_token_expiring: false,
+            scheduled_task: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
         };
@@ -2486,6 +2601,12 @@ mod tests {
             proxy_outdated: false,
             proxy_down: false,
             app_unhealthy: false,
+            backup_failed: false,
+            server_unreachable: false,
+            high_disk_usage: false,
+            certificate_expiring: false,
+            api_token_expiring: false,
+            scheduled_task: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };

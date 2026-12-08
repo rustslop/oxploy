@@ -50,7 +50,44 @@ pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool 
         NotificationEvent::ServerUpdatesPending => n.server_updates_pending,
         NotificationEvent::CloudProvisionFailed => n.cloud_provision_failed,
         NotificationEvent::AppUnhealthy => n.app_unhealthy,
+        NotificationEvent::BackupFailed => n.backup_failed,
+        NotificationEvent::ServerUnreachable => n.server_unreachable,
+        NotificationEvent::HighDiskUsage => n.high_disk_usage,
+        NotificationEvent::CertificateExpiring => n.certificate_expiring,
+        NotificationEvent::ApiTokenExpiring => n.api_token_expiring,
+        NotificationEvent::ScheduledTask => n.scheduled_task,
     }
+}
+
+/// Tell the channels that turned `event` on about `message`.
+///
+/// This is the function an emitter calls, and it never fails its caller. An
+/// event that no channel turned on sends nothing. A channel table that
+/// cannot be read, or a channel that cannot be reached, is logged and left
+/// behind: a broken channel must not fail the job that raised the event.
+#[instrument(skip(db, message), fields(event = event.as_str()))]
+pub async fn notify(
+    db: &DatabaseConnection,
+    event: NotificationEvent,
+    message: NotificationMessage,
+) {
+    if let Err(e) = dispatch_event(db, event, &message).await {
+        tracing::warn!(event = event.as_str(), error = %e, "notification fan-out failed");
+    }
+}
+
+/// The same for an event that arrives as its name, from a stored alert or a
+/// routing table.
+///
+/// A name the catalog does not have sends nothing and is logged: an unknown
+/// event never fails the caller either.
+#[instrument(skip(db, message), fields(event))]
+pub async fn notify_named(db: &DatabaseConnection, event: &str, message: NotificationMessage) {
+    let Some(known) = NotificationEvent::parse(event) else {
+        tracing::debug!(event, "not an event of the catalog: nothing sent");
+        return;
+    };
+    notify(db, known, message).await;
 }
 
 /// Dispatch `message` to every channel subscribed to `event`.
@@ -594,6 +631,257 @@ pub fn app_restart_limit_message(
     .field("restarts", restarts.to_string())
 }
 
+/// What changed about the status of a resource, for
+/// [`container_status_changed_message`] (NTF-009).
+#[derive(Debug, Clone, Copy)]
+pub struct StatusChange<'a> {
+    /// The kind of the resource as the API names it, such as `application`.
+    pub resource_type: &'a str,
+    /// The kind of the resource as a person reads it, such as `Application`.
+    pub kind: &'a str,
+    /// The id of the resource.
+    pub resource_id: &'a str,
+    /// The name of the resource.
+    pub name: &'a str,
+    /// The status the resource had.
+    pub previous_status: &'a str,
+    /// The status it has now.
+    pub status: &'a str,
+    /// Why it has that status, as a sentence without a full stop.
+    pub reason: &'a str,
+    /// How bad the new status is.
+    pub severity: Severity,
+}
+
+/// Status changed message (NTF-009): the live status of a resource went from
+/// the status it had to the one it has now.
+#[must_use]
+pub fn container_status_changed_message(change: StatusChange<'_>) -> NotificationMessage {
+    NotificationMessage::new(
+        format!("{} {} is {}", change.kind, change.name, change.status),
+        format!(
+            "{} {} is {} (it was {}): {}.",
+            change.kind, change.name, change.status, change.previous_status, change.reason
+        ),
+    )
+    .severity(change.severity)
+    .field("resource_type", change.resource_type.to_owned())
+    .field("resource_id", change.resource_id.to_owned())
+    .field("status", change.status.to_owned())
+    .field("previous_status", change.previous_status.to_owned())
+    .field("event", NotificationEvent::ContainerStatusChanged.as_str().to_owned())
+}
+
+/// Restart limit reached message (NTF-010).
+///
+/// `kind` `name` restarted itself `restarts` times, the limit of `max_restart`
+/// its server sets. Its automatic restarts are off; deploy or start it to run
+/// it again.
+#[must_use]
+pub fn restart_limit_reached_message(
+    resource_type: &str,
+    kind: &str,
+    resource_id: &str,
+    name: &str,
+    restarts: i32,
+    max_restart: i32,
+) -> NotificationMessage {
+    NotificationMessage::new(
+        format!("{kind} {name} stopped: restart limit reached"),
+        format!(
+            "{kind} {name} restarted {restarts} times on its own, which is the limit of {max_restart}. Its automatic restarts are off; deploy or start it to run it again."
+        ),
+    )
+    .severity(Severity::Error)
+    .field("resource_type", resource_type.to_owned())
+    .field("resource_id", resource_id.to_owned())
+    .field("restart_count", restarts.to_string())
+    .field("max_restart_count", max_restart.to_string())
+    .field("event", NotificationEvent::RestartLimitReached.as_str().to_owned())
+}
+
+/// Backup failed message (NTF-011).
+///
+/// The backup of `name` did not finish: `error` says why.
+#[must_use]
+pub fn backup_failed_message(name: &str, error: &str) -> NotificationMessage {
+    NotificationMessage::new("Backup Failed", format!("The backup of \"{name}\" failed: {error}"))
+        .severity(Severity::Error)
+        .field("resource", name.to_owned())
+        .field("event", NotificationEvent::BackupFailed.as_str().to_owned())
+}
+
+/// Backup missing message (NTF-011).
+///
+/// No backup of `name` succeeded in the last `expected_within`, longer than
+/// its schedule allows. `last_success_at` says when the last one did, where
+/// one ever did.
+#[must_use]
+pub fn backup_missing_message(
+    name: &str,
+    expected_within: &str,
+    last_success_at: Option<&str>,
+) -> NotificationMessage {
+    let last = last_success_at.map_or_else(
+        || " It never made one.".to_owned(),
+        |at| format!(" The last one succeeded at {at}."),
+    );
+    NotificationMessage::new(
+        "Backup Missing",
+        format!(
+            "No backup of \"{name}\" succeeded in the last {expected_within}, longer than its schedule allows.{last}"
+        ),
+    )
+    .severity(Severity::Error)
+    .field("resource", name.to_owned())
+    .field("expected_within", expected_within.to_owned())
+    .field_opt("last_success_at", last_success_at.map(str::to_owned))
+    .field("event", NotificationEvent::BackupFailed.as_str().to_owned())
+}
+
+/// Server unreachable message (NTF-012).
+///
+/// The server `server` did not answer its check: `reason` says what the
+/// check saw.
+#[must_use]
+pub fn server_unreachable_message(server: &str, reason: &str) -> NotificationMessage {
+    NotificationMessage::new(
+        "Server Unreachable",
+        format!(
+            "The server \"{server}\" did not answer: {reason}. Check that it runs and that this panel can reach it."
+        ),
+    )
+    .severity(Severity::Error)
+    .field("server", server.to_owned())
+    .field("reason", reason.to_owned())
+    .field("event", NotificationEvent::ServerUnreachable.as_str().to_owned())
+}
+
+/// Server recovered message (NTF-012): the server answers again.
+///
+/// `down_for` says how long it was unreachable, where the check knows.
+#[must_use]
+pub fn server_recovered_message(server: &str, down_for: Option<&str>) -> NotificationMessage {
+    let how_long = down_for.map_or_else(String::new, |span| format!(" after {span}"));
+    NotificationMessage::new(
+        "Server Recovered",
+        format!("The server \"{server}\" answers again{how_long}."),
+    )
+    .severity(Severity::Info)
+    .field("server", server.to_owned())
+    .field_opt("down_for", down_for.map(str::to_owned))
+    .field("event", NotificationEvent::ServerUnreachable.as_str().to_owned())
+}
+
+/// High disk usage message (NTF-013).
+///
+/// The disk `disk` of the server `server` is `used_percent` full, over the
+/// `threshold_percent` it is watched at. `cleanup` says that a Docker cleanup
+/// ran on the server for it.
+#[must_use]
+pub fn high_disk_usage_message(
+    server: &str,
+    disk: &str,
+    used_percent: u32,
+    threshold_percent: u32,
+    cleanup: bool,
+) -> NotificationMessage {
+    let ran = if cleanup { " A Docker cleanup ran on it." } else { "" };
+    NotificationMessage::new(
+        "High Disk Usage",
+        format!(
+            "The disk {disk} of the server \"{server}\" is {used_percent}% full, over its threshold of {threshold_percent}%.{ran}"
+        ),
+    )
+    .severity(Severity::Warn)
+    .field("server", server.to_owned())
+    .field("disk", disk.to_owned())
+    .field("used_percent", used_percent.to_string())
+    .field("threshold_percent", threshold_percent.to_string())
+    .field("cleanup_ran", cleanup.to_string())
+    .field("event", NotificationEvent::HighDiskUsage.as_str().to_owned())
+}
+
+/// Certificate expiring message (NTF-016).
+///
+/// The certificate of `domain` on `server` expires on `expires_at`, which is
+/// `days_left` days away. `server` is the name of the local host when it is
+/// empty.
+#[must_use]
+pub fn certificate_expiring_message(
+    server: &str,
+    domain: &str,
+    expires_at: &str,
+    days_left: u32,
+) -> NotificationMessage {
+    NotificationMessage::new(
+        "Certificate Expiring",
+        format!(
+            "The certificate of {domain} on {} expires on {expires_at}, in {days_left} day(s).",
+            if server.is_empty() { "this server" } else { server }
+        ),
+    )
+    .severity(Severity::Warn)
+    .field("server", server.to_owned())
+    .field("domain", domain.to_owned())
+    .field("expires_at", expires_at.to_owned())
+    .field("days_left", days_left.to_string())
+    .field("event", NotificationEvent::CertificateExpiring.as_str().to_owned())
+}
+
+/// API token expiring message (NTF-017).
+///
+/// The API token named `token_name` expires on `expires_at`, `days_left` days
+/// away. It names the token and never shows it.
+#[must_use]
+pub fn api_token_expiring_message(
+    token_name: &str,
+    expires_at: &str,
+    days_left: u32,
+) -> NotificationMessage {
+    NotificationMessage::new(
+        "API Token Expiring",
+        format!(
+            "The API token \"{token_name}\" expires on {expires_at}, in {days_left} day(s). Make a new one before then and move what uses it over."
+        ),
+    )
+    .severity(Severity::Warn)
+    .field("token_name", token_name.to_owned())
+    .field("expires_at", expires_at.to_owned())
+    .field("days_left", days_left.to_string())
+    .field("event", NotificationEvent::ApiTokenExpiring.as_str().to_owned())
+}
+
+/// Scheduled task success message (NTF-018).
+///
+/// The scheduled task `name` finished well. `what` says what it ran: its
+/// command, or that it ran its script.
+#[must_use]
+pub fn scheduled_task_success_message(name: &str, what: &str) -> NotificationMessage {
+    NotificationMessage::new(
+        "Scheduled Task Succeeded",
+        format!("The scheduled task \"{name}\" finished well: {what}."),
+    )
+    .severity(Severity::Info)
+    .field("schedule", name.to_owned())
+    .field("event", NotificationEvent::ScheduledTask.as_str().to_owned())
+}
+
+/// Scheduled task failure message (NTF-018).
+///
+/// The scheduled task `name` failed running `what`: `error` says how it
+/// failed, with the last lines of what it wrote where there are any.
+#[must_use]
+pub fn scheduled_task_failure_message(name: &str, what: &str, error: &str) -> NotificationMessage {
+    NotificationMessage::new(
+        "Scheduled Task Failed",
+        format!("The scheduled task \"{name}\" failed running {what}:\n{error}"),
+    )
+    .severity(Severity::Error)
+    .field("schedule", name.to_owned())
+    .field("event", NotificationEvent::ScheduledTask.as_str().to_owned())
+}
+
 /// Database backup completion message (`database-backup.ts`).
 #[must_use]
 pub fn database_backup_message(
@@ -694,6 +982,12 @@ mod tests {
             server_updates_pending: false,
             cloud_provision_failed: false,
             app_unhealthy: false,
+            backup_failed: false,
+            server_unreachable: false,
+            high_disk_usage: false,
+            certificate_expiring: false,
+            api_token_expiring: false,
+            scheduled_task: false,
             notification_type: enums::NotificationType::Slack,
             created_at: String::new(),
             updated_at: String::new(),

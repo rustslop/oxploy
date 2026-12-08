@@ -52,6 +52,14 @@ pub struct Model {
     /// database can be restored to a moment (P08.S05, BAK-022).
     #[sea_orm(column_name = "walArchiving")]
     pub wal_archiving: bool,
+    /// Optional second S3 destination that receives a copy after the primary upload (BAK-013).
+    pub replica_destination_id: Option<String>,
+    /// When the backup configuration was created (baseline for BAK-014 before any run succeeds).
+    pub created_at: TimeDateTimeWithTimeZone,
+    /// When the backup last completed successfully (BAK-014).
+    pub last_success_at: Option<TimeDateTimeWithTimeZone>,
+    /// When a missed-backup alert was sent for the current overdue window; cleared on success.
+    pub missing_alert_sent_at: Option<TimeDateTimeWithTimeZone>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

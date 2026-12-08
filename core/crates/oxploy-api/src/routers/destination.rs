@@ -28,10 +28,23 @@ pub struct DestinationResponse {
     pub additional_flags: Option<serde_json::Value>,
     pub organization_id: String,
     pub created_at: String,
+    /// Whether this destination passed its last connectivity test or upload (BAK-015).
+    pub is_usable: bool,
+    /// When the destination was marked unusable, as RFC 3339; `None` when usable.
+    pub unusable_since: Option<String>,
+    /// Why the last connectivity test or upload failed; `None` when usable.
+    pub last_error: Option<String>,
+    /// When the destination was last tested or used, as RFC 3339.
+    pub last_checked_at: Option<String>,
 }
 
 impl From<oxploy_infra::db::entities::destination::Model> for DestinationResponse {
     fn from(m: oxploy_infra::db::entities::destination::Model) -> Self {
+        let stamp = |at: Option<time::OffsetDateTime>| {
+            at.map(|at| {
+                at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+            })
+        };
         Self {
             id: m.destination_id,
             name: m.name,
@@ -42,6 +55,10 @@ impl From<oxploy_infra::db::entities::destination::Model> for DestinationRespons
             additional_flags: m.additional_flags,
             organization_id: m.organization_id,
             created_at: m.created_at.to_string(),
+            is_usable: m.is_usable,
+            unusable_since: stamp(m.unusable_since),
+            last_error: m.last_error,
+            last_checked_at: stamp(m.last_checked_at),
         }
     }
 }
@@ -346,15 +363,30 @@ pub async fn test_destination(
         crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let s3 = oxploy_infra::s3::S3Service::for_destination(&destination, &access_key, &secret_key)
-        .await
-        .map_err(|e| ApiError::Upstream(format!("S3 configuration error: {e}")))?;
+    let s3 =
+        match oxploy_infra::s3::S3Service::for_destination(&destination, &access_key, &secret_key)
+            .await
+        {
+            Ok(client) => client,
+            Err(e) => {
+                let msg = format!("S3 configuration error: {e}");
+                oxploy_jobs::backup_safety::mark_destination_unusable(&state.db, &id, &msg).await;
+                return Err(ApiError::Upstream(msg));
+            }
+        };
 
     // Perform a list operation with empty prefix to verify connectivity
-    let objects = s3
-        .list_objects("")
-        .await
-        .map_err(|e| ApiError::Upstream(format!("S3 connectivity test failed: {e}")))?;
+    let objects = match s3.list_objects("").await {
+        Ok(objects) => {
+            oxploy_jobs::backup_safety::mark_destination_usable(&state.db, &id).await;
+            objects
+        }
+        Err(e) => {
+            let msg = format!("S3 connectivity test failed: {e}");
+            oxploy_jobs::backup_safety::mark_destination_unusable(&state.db, &id, &msg).await;
+            return Err(ApiError::Upstream(msg));
+        }
+    };
 
     tracing::info!(
         destination_id = %id,
@@ -393,6 +425,10 @@ mod tests {
             additional_flags: None,
             organization_id: "org_abc".into(),
             created_at: "2025-06-15T10:30:00Z".into(),
+            is_usable: true,
+            unusable_since: None,
+            last_error: None,
+            last_checked_at: None,
         };
         let val = serde_json::to_value(&resp).expect("serialize should succeed");
         assert_eq!(val["id"], "dst_01HXYZ");
@@ -417,6 +453,10 @@ mod tests {
             additional_flags: None,
             organization_id: "org_1".into(),
             created_at: "2025-01-01T00:00:00Z".into(),
+            is_usable: true,
+            unusable_since: None,
+            last_error: None,
+            last_checked_at: None,
         };
         let val = serde_json::to_value(&resp).expect("serialize should succeed");
         assert_eq!(val["provider"], serde_json::Value::Null);

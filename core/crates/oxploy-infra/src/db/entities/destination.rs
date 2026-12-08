@@ -20,6 +20,16 @@ pub struct Model {
     pub additional_flags: Option<Json>,
     pub organization_id: String,
     pub created_at: DateTime,
+    /// Whether this destination passed its last check or upload (BAK-015).
+    pub is_usable: bool,
+    /// When the destination became unusable; cleared on recovery.
+    pub unusable_since: Option<TimeDateTimeWithTimeZone>,
+    /// Why the last check or upload failed; cleared on recovery.
+    pub last_error: Option<String>,
+    /// When the destination was last tested or used.
+    pub last_checked_at: Option<TimeDateTimeWithTimeZone>,
+    /// When an alert was sent for the current outage; cleared on recovery.
+    pub alert_sent_at: Option<TimeDateTimeWithTimeZone>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

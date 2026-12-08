@@ -189,14 +189,50 @@ pub async fn run_backup(
     let outcome = Box::pin(run(db, job_id, s3, &job, &log)).await;
     match &outcome {
         Ok(result) => {
-            log.say(format!(
-                "Backup completed: {} written to {}",
-                size(result.size_bytes),
-                result.s3_key
-            ))
+            crate::backup_safety::mark_destination_usable(db, &job.destination_id).await;
+            crate::backup_safety::record_backup_success(
+                db,
+                &job.backup_id,
+                job.backup_type == VOLUME_BACKUP_TYPE,
+            )
             .await;
+            if let Some(warning) = result.replica_warning.as_deref() {
+                log.say(format!(
+                    "Backup completed with replica warning: {} written to {} (replica warning: {warning})",
+                    size(result.size_bytes),
+                    result.s3_key
+                ))
+                .await;
+            } else {
+                log.say(format!(
+                    "Backup completed: {} written to {}",
+                    size(result.size_bytes),
+                    result.s3_key
+                ))
+                .await;
+            }
         }
-        Err(e) => log.say(format!("Backup failed: {e}")).await,
+        Err(e) => {
+            log.say(format!("Backup failed: {e}")).await;
+            if matches!(e, JobError::S3(_)) {
+                crate::backup_safety::mark_destination_unusable(
+                    db,
+                    &job.destination_id,
+                    &e.to_string(),
+                )
+                .await;
+            } else {
+                crate::notify_event(
+                    db,
+                    oxploy_notifications::NotificationEvent::BackupFailed,
+                    oxploy_notifications::fanout::backup_failed_message(
+                        &job.app_name,
+                        &e.to_string(),
+                    ),
+                )
+                .await;
+            }
+        }
     }
     outcome
 }
@@ -323,6 +359,19 @@ async fn run(
         crate::wal_archive::rotate(s3, &job.app_name, &job.prefix, keep as usize, log).await?;
     }
 
+    // 6. Optional replica destination (P08.S04, BAK-013): copy after primary;
+    // any replica error is reported as a warning and never fails the backup.
+    let (replica_destination_id, replica_uploaded, replica_warning) =
+        match job.replica_destination_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+            Some(replica_id) => {
+                let rep =
+                    replicate_to_destination(db, s3, replica_id, &s3_key, job, of_a_volume, log)
+                        .await;
+                (Some(replica_id.to_owned()), Some(rep.uploaded), rep.warning)
+            }
+            None => (None, None, None),
+        };
+
     info!(backup_id = %job.backup_id, "backup completed successfully");
 
     // Notification fan-out (notifications-git task 1): the backup type
@@ -350,7 +399,179 @@ async fn run(
     };
     crate::notify_event(db, event, message).await;
 
-    Ok(BackupResult { backup_id: job.backup_id.clone(), s3_key, size_bytes })
+    Ok(BackupResult {
+        backup_id: job.backup_id.clone(),
+        s3_key,
+        size_bytes,
+        replica_destination_id,
+        replica_uploaded,
+        replica_warning,
+    })
+}
+
+/// Outcome of copying a completed primary backup to a replica destination.
+struct ReplicaOutcome {
+    uploaded: bool,
+    warning: Option<String>,
+}
+
+/// Distinguishes a replica-side S3 failure (which marks the replica destination
+/// unusable) from a read failure on the primary or a missing destination row.
+enum ReplicaTransferError {
+    Replica(String),
+    Other(String),
+}
+
+/// Copy `s3_key` from the primary destination to `replica_id`, reporting any
+/// failure as a warning so the primary backup still succeeds (BAK-013).
+async fn replicate_to_destination(
+    db: &DatabaseConnection,
+    primary_s3: &S3Service,
+    replica_id: &str,
+    s3_key: &str,
+    job: &BackupJob,
+    of_a_volume: bool,
+    log: &Log<'_>,
+) -> ReplicaOutcome {
+    if replica_id == job.destination_id {
+        let warning = "replica destination matches primary destination; skipping replica copy";
+        warn!(backup_id = %job.backup_id, replica_id, "{warning}");
+        log.say(format!("Warning: {warning}")).await;
+        return ReplicaOutcome { uploaded: false, warning: Some(warning.to_owned()) };
+    }
+
+    log.say(format!("Replicating {s3_key} to replica destination {replica_id}")).await;
+
+    let replica_s3 = match crate::worker::build_s3_for_destination(db, replica_id).await {
+        Ok(client) => client,
+        Err(JobError::S3(e)) => {
+            let reason = e.to_string();
+            crate::backup_safety::mark_destination_unusable(db, replica_id, &reason).await;
+            warn!(backup_id = %job.backup_id, replica_id, error = %reason, "replica S3 client build failed");
+            log.say(format!("Warning: replica upload to {replica_id} failed: {reason}")).await;
+            return ReplicaOutcome { uploaded: false, warning: Some(reason) };
+        }
+        Err(e) => {
+            let reason = e.to_string();
+            warn!(backup_id = %job.backup_id, replica_id, error = %reason, "replica destination could not be opened");
+            log.say(format!("Warning: replica upload to {replica_id} failed: {reason}")).await;
+            return ReplicaOutcome { uploaded: false, warning: Some(reason) };
+        }
+    };
+
+    match stream_s3_object_to_replica(primary_s3, &replica_s3, s3_key).await {
+        Ok(copied_bytes) => {
+            crate::backup_safety::mark_destination_usable(db, replica_id).await;
+            info!(
+                backup_id = %job.backup_id,
+                replica_id,
+                s3_key,
+                copied_bytes,
+                "backup replicated to secondary S3 destination"
+            );
+            log.say(format!(
+                "Replicated {} to replica destination {replica_id} at {s3_key}",
+                size(copied_bytes)
+            ))
+            .await;
+
+            if job.backup_type == "web-server"
+                && job.include_encryption_key
+                && let Ok(key_hex) = std::env::var("OXPLOY_DATA_KEY")
+            {
+                let key_key = encryption_key_key(s3_key, BACKUP_FILE_EXTENSION);
+                if let Err(e) = replica_s3.put_object(&key_key, key_hex.as_bytes()).await {
+                    warn!(replica_id, s3_key = %key_key, error = %e, "failed to replicate encryption key");
+                    log.say(format!(
+                        "Warning: encryption key was not replicated to {replica_id}: {e}"
+                    ))
+                    .await;
+                }
+            }
+
+            if let Some(keep) = job.keep_latest_count
+                && keep > 0
+            {
+                let rotate_res = if of_a_volume {
+                    rotate_volume_backups(
+                        &replica_s3,
+                        &job.app_name,
+                        &job.prefix,
+                        &job.service_name,
+                        keep as usize,
+                        log,
+                    )
+                    .await
+                } else {
+                    rotate_backups(
+                        &replica_s3,
+                        &job.app_name,
+                        &job.prefix,
+                        &job.database_type,
+                        keep as usize,
+                        log,
+                    )
+                    .await
+                };
+                if let Err(e) = rotate_res {
+                    warn!(backup_id = %job.backup_id, replica_id, error = %e, "replica rotation failed");
+                    log.say(format!("Warning: replica rotation on {replica_id} failed: {e}")).await;
+                }
+            }
+
+            ReplicaOutcome { uploaded: true, warning: None }
+        }
+        Err(ReplicaTransferError::Replica(reason)) => {
+            crate::backup_safety::mark_destination_unusable(db, replica_id, &reason).await;
+            warn!(backup_id = %job.backup_id, replica_id, s3_key, error = %reason, "replica upload failed");
+            log.say(format!("Warning: replica upload to {replica_id} failed: {reason}")).await;
+            ReplicaOutcome { uploaded: false, warning: Some(reason) }
+        }
+        Err(ReplicaTransferError::Other(reason)) => {
+            warn!(backup_id = %job.backup_id, replica_id, s3_key, error = %reason, "replica copy failed while reading primary object");
+            log.say(format!("Warning: replica upload to {replica_id} failed: {reason}")).await;
+            ReplicaOutcome { uploaded: false, warning: Some(reason) }
+        }
+    }
+}
+
+/// Stream an object from `primary` straight into `replica` using a bounded
+/// 64 KiB buffer so the Oxploy host never buffers the full dump in memory.
+async fn stream_s3_object_to_replica(
+    primary: &S3Service,
+    replica: &S3Service,
+    s3_key: &str,
+) -> Result<u64, ReplicaTransferError> {
+    use tokio::io::AsyncReadExt as _;
+
+    let stream = primary
+        .get_object_stream(s3_key)
+        .await
+        .map_err(|e| ReplicaTransferError::Other(format!("failed to read primary object: {e}")))?;
+    let mut reader = stream.into_async_read();
+    let mut uploader = replica.start_stream_upload(s3_key);
+    let mut buf = vec![0_u8; 64 * 1024];
+
+    loop {
+        let n = match reader.read(&mut buf).await {
+            Ok(n) => n,
+            Err(e) => {
+                uploader.abort().await;
+                return Err(ReplicaTransferError::Other(format!(
+                    "failed while streaming primary object: {e}"
+                )));
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        if let Err(e) = uploader.write_chunk(&buf[..n]).await {
+            uploader.abort().await;
+            return Err(ReplicaTransferError::Replica(e.to_string()));
+        }
+    }
+
+    uploader.finish().await.map_err(|e| ReplicaTransferError::Replica(e.to_string()))
 }
 
 // ---------------------------------------------------------------------------
@@ -438,6 +659,7 @@ pub async fn enqueue_backup(
         log_path: Some(log_path.clone()),
         turn_off: false,
         wal_archiving: record.wal_archiving,
+        replica_destination_id: record.replica_destination_id.clone(),
     };
     let new_job = NewJob::new(JobKind::Backup, &job, server_id.as_deref(), actor)?;
     let queued = enqueue_in(&tx, new_job).await?;
@@ -453,6 +675,9 @@ pub async fn enqueue_backup(
         created_at: NotSet,
         started_at: NotSet,
         finished_at: NotSet,
+        replica_destination_id: NotSet,
+        replica_uploaded: NotSet,
+        replica_warning: NotSet,
     }
     .insert(&tx)
     .await?;
@@ -728,6 +953,7 @@ pub async fn enqueue_volume_backup(
         log_path: Some(log_path.clone()),
         turn_off: record.turn_off,
         wal_archiving: false,
+        replica_destination_id: record.replica_destination_id.clone(),
     };
     let new_job = NewJob::new(JobKind::Backup, &job, server_id.as_deref(), actor)?;
     let queued = enqueue_in(&tx, new_job).await?;
@@ -2406,6 +2632,7 @@ mod tests {
             log_path: None,
             turn_off: false,
             wal_archiving: false,
+            replica_destination_id: None,
         }
     }
 
@@ -2447,6 +2674,9 @@ mod tests {
             backup_id: "bak_1".to_string(),
             s3_key: "backups/app/pg/20250101.dump".to_string(),
             size_bytes: 1024,
+            replica_destination_id: None,
+            replica_uploaded: None,
+            replica_warning: None,
         };
         assert_eq!(result.backup_id, "bak_1");
         assert_eq!(result.size_bytes, 1024);

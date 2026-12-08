@@ -252,6 +252,11 @@ pub async fn create_destination(
         additional_flags: Set(None),
         organization_id: Set(organization_id),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        is_usable: Set(true),
+        unusable_since: Set(None),
+        last_error: Set(None),
+        last_checked_at: Set(None),
+        alert_sent_at: Set(None),
     };
     model.insert(db).await
 }
@@ -324,6 +329,10 @@ pub async fn create_backup(
         metadata: Set(None),
         include_encryption_key: Set(true),
         wal_archiving: Set(false),
+        replica_destination_id: Set(None),
+        created_at: NotSet,
+        last_success_at: Set(None),
+        missing_alert_sent_at: Set(None),
     };
     model.insert(db).await
 }
@@ -1119,6 +1128,9 @@ pub async fn create_volume_backup(
         compose_id: Set(None),
         created_at: Set(now_rfc3339()),
         destination_id: Set(destination_id),
+        replica_destination_id: Set(None),
+        last_success_at: Set(None),
+        missing_alert_sent_at: Set(None),
     };
     model.insert(db).await
 }

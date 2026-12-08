@@ -36,6 +36,12 @@ pub struct Model {
     pub started_at: Option<TimeDateTimeWithTimeZone>,
     /// When the job reached `done`, `failed` or `cancelled`.
     pub finished_at: Option<TimeDateTimeWithTimeZone>,
+    /// The replica destination targeted by this run, when one was configured (BAK-013).
+    pub replica_destination_id: Option<String>,
+    /// Whether the replica copy succeeded (`Some(true)`), failed (`Some(false)`), or none was configured (`None`).
+    pub replica_uploaded: Option<bool>,
+    /// Warning detail when the replica upload failed; the backup itself still succeeded.
+    pub replica_warning: Option<String>,
 }
 
 /// This table is reached through [`super::backup`], whose rows it follows.

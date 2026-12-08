@@ -279,3 +279,15 @@ Version 2.0. The connection tests are a translation of those of its adapters;
 the rest was read and rebuilt, and Oxploy ships through an OpenTelemetry
 Collector whose config it generates, where Dokploy ships through Vector.
 
+The backup safety net (core/crates/oxploy-jobs/src/backup_safety.rs and the
+replica upload path of core/crates/oxploy-jobs/src/backup.rs) follows the
+behaviour of Coolify (https://github.com/coollabsio/coolify,
+app/Jobs/CheckMissingDatabaseBackupsJob.php,
+app/Jobs/RevalidateUnusableS3StoragesJob.php, app/Models/S3Storage.php and
+app/Models/DatabaseBackupS3Replica.php: secondary S3 replication after the
+primary upload, hourly missed-backup detection, and marking failing S3
+destinations unusable with a single alert and hourly revalidation within a
+bounded time budget), Copyright Coolify Contributors, licensed under the
+Apache License, Version 2.0. No code was taken; the behaviour was read and
+rebuilt.
+

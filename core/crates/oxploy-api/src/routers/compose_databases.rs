@@ -354,6 +354,10 @@ pub async fn schedule_service_database_backup(
             metadata: sea_orm::Set(None),
             include_encryption_key: sea_orm::Set(false),
             wal_archiving: sea_orm::Set(false),
+            replica_destination_id: sea_orm::Set(None),
+            created_at: sea_orm::NotSet,
+            last_success_at: sea_orm::Set(None),
+            missing_alert_sent_at: sea_orm::Set(None),
         }
         .insert(&tx)
         .await?

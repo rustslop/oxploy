@@ -325,7 +325,7 @@ async fn local_server(state: &AppState) -> FleetServer {
             return row;
         }
     }
-    let host = match oxploy_monitoring::metrics::collect_host() {
+    let host = match oxploy_monitoring::metrics::collect_host().await {
         Ok(host) => host,
         Err(e) => {
             row.message = Some(format!("this host could not be read: {e}"));

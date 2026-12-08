@@ -90,7 +90,7 @@ pub async fn run_monitoring_sample(
     // 2. Host threshold evaluation → notification fan-out.
     let thresholds = load_thresholds(data_dir);
     if thresholds.is_configured()
-        && let Ok(host) = oxploy_monitoring::metrics::collect_host()
+        && let Ok(host) = oxploy_monitoring::metrics::collect_host().await
     {
         #[allow(clippy::cast_precision_loss)]
         let mem_pct = if host.memory_total_bytes > 0 {

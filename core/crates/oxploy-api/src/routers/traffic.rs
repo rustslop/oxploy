@@ -301,6 +301,9 @@ pub async fn update_server(
 
     let was_enabled = saved.as_ref().is_some_and(|saved| saved.enabled);
     let mut added_by_oxploy = saved.as_ref().is_some_and(|saved| saved.access_log_added);
+    // The switch of the request log (`POST /settings/requests/toggle`) keeps
+    // the log in where it is on (OBS-026).
+    let kept_by_switch = !enabled && saved.as_ref().is_some_and(|saved| saved.request_log_on);
     let mut log_offset = saved.as_ref().map_or(0, |saved| saved.log_offset);
     let mut restarted = None;
     let mut warning = None;
@@ -315,7 +318,7 @@ pub async fn update_server(
                     proxy_type,
                     &state.config.data_dir,
                     enabled,
-                    added_by_oxploy,
+                    added_by_oxploy && !kept_by_switch,
                 )
                 .await;
                 let restart = match &written {

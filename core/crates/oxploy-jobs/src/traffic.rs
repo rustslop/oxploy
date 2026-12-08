@@ -330,6 +330,48 @@ pub async fn set_access_log(
     Ok(change)
 }
 
+/// Whether the static configuration of Traefik on a server has an
+/// `accessLog` block, whoever wrote it: Traefik writes an access log only
+/// with one, and it is the same test [`set_access_log`] makes.
+///
+/// # Errors
+///
+/// [`InfraError`] when the configuration cannot be read or does not parse.
+/// The host the panel runs on with no `traefik.yml` has no Traefik of
+/// Oxploy's, which is `Ok(false)`; a remote server that cannot be read is an
+/// error, as it is for [`set_access_log`].
+#[instrument(skip_all, fields(local = ctx.is_local()))]
+pub async fn access_log_on(ctx: &ServerContext, data_dir: &str) -> Result<bool, InfraError> {
+    let path = traefik_config_path(data_dir);
+    let bytes = match ctx.files().read(&path).await {
+        Ok(bytes) => bytes,
+        Err(InfraError::Io(e)) if ctx.is_local() && e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(false);
+        }
+        Err(e) => {
+            return Err(InfraError::OperationFailed(format!(
+                "the static configuration of Traefik could not be read ({}): {e}",
+                path.display()
+            )));
+        }
+    };
+    has_access_log(&path, &bytes)
+}
+
+/// Whether the static configuration of Traefik, as it was read from `path`,
+/// has an `accessLog` block, whoever wrote it.
+///
+/// # Errors
+///
+/// [`InfraError`] when it does not parse.
+pub fn has_access_log(path: &Path, config: &[u8]) -> Result<bool, InfraError> {
+    let root: serde_yaml::Value = serde_yaml::from_slice(config).map_err(|e| {
+        InfraError::OperationFailed(format!("{} does not parse: {e}", path.display()))
+    })?;
+    let key = serde_yaml::Value::String("accessLog".to_owned());
+    Ok(matches!(root, serde_yaml::Value::Mapping(ref map) if map.contains_key(&key)))
+}
+
 /// Make the running proxy of a server read its configuration again.
 ///
 /// Traefik reads its static configuration when it starts, so its container

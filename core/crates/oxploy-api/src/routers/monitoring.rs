@@ -40,6 +40,7 @@ pub async fn host_stats(
 ) -> Result<Json<HostStatsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     let metrics = oxploy_monitoring::metrics::collect_host()
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let mem_pct = if metrics.memory_total_bytes > 0 {
@@ -148,6 +149,7 @@ pub async fn test_alert(
 
     let thresholds = load_thresholds(&state.config.data_dir).await?;
     let metrics = oxploy_monitoring::metrics::collect_host()
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let mem_pct = if metrics.memory_total_bytes > 0 {

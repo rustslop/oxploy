@@ -220,7 +220,7 @@ pub async fn evaluate_and_dispatch(
         return Ok(Vec::new());
     }
 
-    let metrics = crate::metrics::collect_host()?;
+    let metrics = crate::metrics::collect_host().await?;
 
     let _cpu_pct = if metrics.memory_total_bytes > 0 {
         (metrics.memory_used_bytes as f64 / metrics.memory_total_bytes as f64) * 100.0

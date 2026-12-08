@@ -536,7 +536,8 @@ async fn follow_access_log(
 ) -> Result<Option<oxploy_jobs::traffic::SwitchedLog>, ApiError> {
     // `none` has no access log of Oxploy's, and where neither the analytics
     // nor the switch of the request log is on there is nothing to follow.
-    // Where only the switch is on, `follow_switch` answers `None` (OBS-034).
+    // Where only the switch is on, `follow_switch` puts the `accessLog` block
+    // into the `traefik.yml` a switch to Traefik starts from (OBS-034).
     // A block of Oxploy's in the `traefik.yml` the server leaves is taken out
     // all the same, with the analytics off (OBS-033).
     let followed = proxy_type != oxploy_proxy::ProxyType::None
@@ -600,6 +601,11 @@ pub struct SwitchProxyRequest {
 /// the log of the old proxy was left is kept in the same transaction, and
 /// the collector reads that log once more when the hour of the switch has
 /// closed (OBS-032).
+///
+/// Where the switch of the request log of the host is on and its analytics
+/// are off, a switch to Traefik puts the `accessLog` block into `traefik.yml`
+/// all the same, before the container starts, and nothing is counted (OBS-034):
+/// the Requests and Access Logs pages keep their entries.
 ///
 /// Where the server leaves Traefik and the switch of the request log is off,
 /// the `accessLog` block Oxploy wrote into its `traefik.yml` is taken out

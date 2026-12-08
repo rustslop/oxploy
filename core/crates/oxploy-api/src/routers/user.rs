@@ -316,6 +316,17 @@ pub async fn update_user(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
 
+    if body.password.is_some()
+        && oxploy_infra::db::services::groups::is_service_user(&state.db, &id).await?
+    {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "password".to_owned(),
+                vec!["a service user has no password: it signs in by no method".to_owned()],
+            ))
+            .collect(),
+        });
+    }
     let mut active: oxploy_infra::db::entities::user::ActiveModel = existing.into();
     if let Some(email) = body.email {
         active.email = Set(email);

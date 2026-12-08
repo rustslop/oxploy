@@ -182,7 +182,19 @@ pub async fn create_api_key(
     auth.require_root_if_api_key()?;
     require_api_key_permission(&auth, Action::Create)?;
 
-    let scopes = parse_requested_scopes(body.scopes)?;
+    let response = issue_api_key(&state.db, &auth.user_id(), &body).await?;
+    Ok(Json(response))
+}
+
+/// Store a new key owned by `owner_user_id`, and return it with the key
+/// itself, which is shown this once. Shared by `POST /api-keys`, which
+/// issues a key to its caller, and by the keys of a service user (IAM-034).
+pub(crate) async fn issue_api_key(
+    db: &sea_orm::DatabaseConnection,
+    owner_user_id: &str,
+    body: &CreateApiKeyRequest,
+) -> Result<CreateApiKeyResponse, ApiError> {
+    let scopes = parse_requested_scopes(body.scopes.clone())?;
     let now = chrono::Utc::now().naive_utc();
     let expires_at = compute_expires_at(now, body.expires_in_days)?;
 
@@ -195,19 +207,17 @@ pub async fn create_api_key(
     let key_body = raw_key.strip_prefix("oxploy_").unwrap_or(&raw_key);
     let prefix = key_body.get(..8).unwrap_or(key_body).to_string();
     let start = raw_key.get(..16).unwrap_or(&raw_key).to_string();
-
-    let user_id = auth.user_id();
     let scopes_json = serde_json::to_value(scopes.as_slice())
         .map_err(|e| ApiError::Internal(format!("failed to serialize scopes: {e}")))?;
 
     let active = oxploy_infra::db::entities::api_key::ActiveModel {
         id: Set(oxploy_domain::id::ApiKeyId::new().to_string()),
-        name: Set(body.name),
+        name: Set(body.name.clone()),
         start: Set(Some(start)),
         prefix: Set(Some(prefix.clone())),
         key: Set(key_hash),
         config_id: Set("default".to_string()),
-        reference_id: Set(user_id),
+        reference_id: Set(owner_user_id.to_owned()),
         refill_interval: Set(None),
         refill_amount: Set(None),
         last_refill_at: Set(None),
@@ -229,11 +239,11 @@ pub async fn create_api_key(
     };
 
     let result = active
-        .insert(&state.db)
+        .insert(db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to store API key: {e}")))?;
 
-    Ok(Json(CreateApiKeyResponse {
+    Ok(CreateApiKeyResponse {
         id: result.id,
         name: result.name,
         prefix,
@@ -241,7 +251,7 @@ pub async fn create_api_key(
         scopes: scopes.into_vec(),
         expires_at: result.expires_at.map(|dt| dt.to_string()),
         created_at: result.created_at.to_string(),
-    }))
+    })
 }
 
 /// Get an API key by ID.

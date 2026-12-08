@@ -5,4 +5,5 @@
 
 pub mod auth;
 pub mod core;
+pub mod groups;
 pub mod infra;

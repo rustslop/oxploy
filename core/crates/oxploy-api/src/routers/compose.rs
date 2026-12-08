@@ -10,6 +10,7 @@ use axum::{
     extract::{Path, Query, State},
 };
 use garde::Validate;
+use oxploy_domain::groups::{Capability, CapabilityResource};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::ApplicationStatus;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
@@ -416,6 +417,7 @@ pub async fn create_compose(
     Json(body): Json<CreateComposeRequest>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
+    super::require_attach_to_server(&auth, body.server_id.as_deref(), None)?;
     body.validate()?;
     // J-22 (run 6): the name doubles as `app_name` and later becomes a
     // docker CLI argv token (`docker compose -p <name>`, `docker stack rm`)
@@ -808,6 +810,11 @@ pub async fn update_compose(
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+    super::require_attach_to_server(
+        &auth,
+        body.server_id.as_deref(),
+        existing.server_id.as_deref(),
+    )?;
 
     let requested_network_id = match body.network_id.as_ref() {
         Some(opt) => opt.as_deref(),
@@ -3365,6 +3372,7 @@ pub async fn read_logs(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     use crate::ws::LogSource;
     auth.require_permission(Action::Read, ResourceType::Compose)?;
+    auth.require_capability(CapabilityResource::Compose, Capability::Logs)?;
     if let Some(service) = query.service.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let (ctx, source) = service_log_source(&state, &id, service).await?;
         let (logs, container_id) = match &source {

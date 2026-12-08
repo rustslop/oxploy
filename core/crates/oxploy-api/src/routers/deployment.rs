@@ -10,6 +10,7 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
+use oxploy_domain::groups::{Capability, CapabilityResource};
 use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -207,6 +208,7 @@ pub async fn get_deployment(
     Path(id): Path<String>,
 ) -> Result<Json<DeploymentResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    auth.require_capability(CapabilityResource::Deployment, Capability::Logs)?;
     let dep = oxploy_infra::db::services::core::find_deployment_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;

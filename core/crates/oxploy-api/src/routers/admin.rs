@@ -64,6 +64,13 @@ pub(crate) async fn create_full_session(
     active_organization_id: Option<String>,
 ) -> Result<(String, chrono::NaiveDateTime), ApiError> {
     use oxploy_infra::db::entities::session;
+    // A service user owns keys and nothing else: it signs in by no method,
+    // so it never gets a session (IAM-034).
+    if oxploy_infra::db::services::groups::is_service_user(db, user_id).await? {
+        return Err(ApiError::Forbidden(
+            "a service user cannot sign in: use one of its API keys".to_owned(),
+        ));
+    }
     let token =
         oxploy_auth::generate_session_token().map_err(|e| ApiError::Internal(e.to_string()))?;
     let expires_at =

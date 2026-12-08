@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use oxploy_domain::groups::{Capability, CapabilityResource};
 use oxploy_infra::db::services::core::find_server_by_id;
 use oxploy_infra::docker::{AttachedExec, DockerClient, ExecChunk};
 use oxploy_infra::error::InfraError;
@@ -213,8 +214,18 @@ pub async fn list_terminals(
     Query(query): Query<ListTerminalsQuery>,
 ) -> Result<Json<Vec<TerminalView>>, ApiError> {
     use oxploy_domain::permissions::{Action, ResourceType};
-    let may_servers = auth.require_permission(Action::Execute, ResourceType::Server).is_ok();
-    let may_containers = auth.require_permission(Action::Execute, ResourceType::Docker).is_ok();
+    let may_servers = auth.require_permission(Action::Execute, ResourceType::Server).is_ok()
+        && auth.has_capability(CapabilityResource::Server, Capability::Terminal);
+    let may_containers = auth.require_permission(Action::Execute, ResourceType::Docker).is_ok()
+        && [
+            CapabilityResource::Server,
+            CapabilityResource::Application,
+            CapabilityResource::Compose,
+            CapabilityResource::Database,
+            CapabilityResource::Redis,
+        ]
+        .iter()
+        .any(|resource| auth.has_capability(*resource, Capability::Terminal));
     if !may_servers && !may_containers {
         return Err(ApiError::Forbidden(
             "terminal access required: execute on a server, or on Docker for a container"
@@ -256,6 +267,7 @@ pub async fn create_terminal(
 ) -> Result<(StatusCode, Json<TerminalView>), ApiError> {
     let target = target_of(body.container_id.as_deref(), body.server_id.as_deref())?;
     target.require_terminal(&auth)?;
+    crate::ws::require_target_capability(&state.db, &auth, &target, Capability::Terminal).await?;
     if body.name.is_empty() || body.name.chars().count() > MAX_NAME_CHARS {
         return Err(field_validation_error(
             "name",
@@ -354,6 +366,8 @@ pub async fn get_terminal(
         .get(&id)
         .ok_or_else(|| ApiError::NotFound(format!("terminal session {id} is gone")))?;
     session.target().require_terminal(&auth)?;
+    crate::ws::require_target_capability(&state.db, &auth, session.target(), Capability::Terminal)
+        .await?;
     Ok(Json(session.view()))
 }
 
@@ -373,6 +387,8 @@ pub async fn delete_terminal(
         .get(&id)
         .ok_or_else(|| ApiError::NotFound(format!("terminal session {id} is gone")))?;
     session.target().require_terminal(&auth)?;
+    crate::ws::require_target_capability(&state.db, &auth, session.target(), Capability::Terminal)
+        .await?;
     if !body.confirm {
         return Err(field_validation_error(
             "confirm",
@@ -517,6 +533,7 @@ pub async fn execute(
 ) -> Result<Json<ExecuteResponse>, ApiError> {
     let target = target_of(body.container_id.as_deref(), body.server_id.as_deref())?;
     target.require_terminal(&auth)?;
+    crate::ws::require_target_capability(&state.db, &auth, &target, Capability::Terminal).await?;
     if body.command.trim().is_empty() {
         return Err(field_validation_error("command", "command is empty".to_owned()));
     }

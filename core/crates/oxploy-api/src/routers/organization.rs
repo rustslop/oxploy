@@ -534,6 +534,19 @@ pub async fn update_member_role(
     if target.user_id == org.owner_id {
         return Err(ApiError::Forbidden("the organization owner's role cannot be changed".into()));
     }
+    // A service user is a member and stays one: its keys hold what its
+    // groups grant, never the rights of an admin or an owner (IAM-034).
+    if body.role != "member"
+        && oxploy_infra::db::services::groups::is_service_user(&state.db, &target.user_id).await?
+    {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "role".to_owned(),
+                vec!["a service user has the member role".to_owned()],
+            ))
+            .collect(),
+        });
+    }
 
     // Privilege change: invalidate the affected user's sessions so the new
     // role takes effect on next authentication.

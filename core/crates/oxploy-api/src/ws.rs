@@ -54,6 +54,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use crate::terminal::{self, Event, Session};
+use oxploy_domain::groups::{Capability, CapabilityResource};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::server::{ServerContext, is_local_server_id};
 
@@ -436,34 +437,45 @@ fn match_app_name(container_id: &str, app_name: &str) -> Option<(bool, usize)> {
     }
 }
 
-/// Look up the owning `server_id` for a container name matching a managed
-/// application, compose stack, database, or preview deployment.
+/// A managed resource that a container belongs to: its kind, for the
+/// capability checks (IAM-033), and the server it is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ContainerOwner {
+    /// The kind of the resource, which tells what capability is asked.
+    pub resource: CapabilityResource,
+    /// The server the resource is on (`None` means the local host).
+    pub server_id: Option<String>,
+}
+
+/// Look up the managed resource a container name stands for: an
+/// application, a preview of one, a compose, a database or a redis service.
 ///
-/// Returns `Ok(Some(server_id))` when a resource matched (`None` inside means
-/// local host), or `Ok(None)` when `container_id` does not match any stored
-/// resource name (for example, a raw Docker container hex ID).
-async fn lookup_container_server_id(
+/// Returns `Ok(Some(owner))` when a resource matched, or `Ok(None)` when
+/// `container_id` does not match any stored resource name (for example, a
+/// raw Docker container hex ID or a container the panel does not manage).
+async fn lookup_container_owner(
     db: &sea_orm::DatabaseConnection,
     container_id: &str,
-) -> Result<Option<Option<String>>, oxploy_infra::error::InfraError> {
+) -> Result<Option<ContainerOwner>, oxploy_infra::error::InfraError> {
     use oxploy_infra::db::services::{core as core_svc, infra as infra_svc};
     use oxploy_infra::error::InfraError;
 
-    let mut best: Option<((bool, usize), Option<String>)> = None;
-    let mut consider = |app_name: &str, server_id: &Option<String>| {
-        if let Some(rank) = match_app_name(container_id, app_name)
-            && best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank)
-        {
-            best = Some((rank, server_id.clone()));
-        }
-    };
+    let mut best: Option<((bool, usize), ContainerOwner)> = None;
+    let mut consider =
+        |app_name: &str, server_id: &Option<String>, resource: CapabilityResource| {
+            if let Some(rank) = match_app_name(container_id, app_name)
+                && best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank)
+            {
+                best = Some((rank, ContainerOwner { resource, server_id: server_id.clone() }));
+            }
+        };
 
     let apps = core_svc::find_all_applications(db)
         .await
         .map_err(|e| InfraError::OperationFailed(format!("failed to list applications: {e}")))?;
     let mut app_servers = std::collections::HashMap::with_capacity(apps.len());
     for app in &apps {
-        consider(&app.app_name, &app.server_id);
+        consider(&app.app_name, &app.server_id, CapabilityResource::Application);
         app_servers.insert(app.application_id.as_str(), app.server_id.clone());
     }
 
@@ -472,59 +484,102 @@ async fn lookup_container_server_id(
     })?;
     for preview in &previews {
         let server_id = app_servers.get(preview.application_id.as_str()).cloned().flatten();
-        consider(&preview.app_name, &server_id);
+        consider(&preview.app_name, &server_id, CapabilityResource::Application);
     }
 
     let composes = core_svc::find_all_composes(db)
         .await
         .map_err(|e| InfraError::OperationFailed(format!("failed to list composes: {e}")))?;
     for compose in &composes {
-        consider(&compose.app_name, &compose.server_id);
+        consider(&compose.app_name, &compose.server_id, CapabilityResource::Compose);
     }
 
     let postgres_list = infra_svc::find_all_postgres(db)
         .await
         .map_err(|e| InfraError::OperationFailed(format!("failed to list postgres: {e}")))?;
     for pg in &postgres_list {
-        consider(&pg.app_name, &pg.server_id);
+        consider(&pg.app_name, &pg.server_id, CapabilityResource::Database);
     }
 
     let mysql_list = infra_svc::find_all_mysql(db)
         .await
         .map_err(|e| InfraError::OperationFailed(format!("failed to list mysql: {e}")))?;
     for m in &mysql_list {
-        consider(&m.app_name, &m.server_id);
+        consider(&m.app_name, &m.server_id, CapabilityResource::Database);
     }
 
     let mariadb_list = infra_svc::find_all_mariadb(db)
         .await
         .map_err(|e| InfraError::OperationFailed(format!("failed to list mariadb: {e}")))?;
     for m in &mariadb_list {
-        consider(&m.app_name, &m.server_id);
+        consider(&m.app_name, &m.server_id, CapabilityResource::Database);
     }
 
     let mongo_list = infra_svc::find_all_mongo(db)
         .await
         .map_err(|e| InfraError::OperationFailed(format!("failed to list mongo: {e}")))?;
     for m in &mongo_list {
-        consider(&m.app_name, &m.server_id);
+        consider(&m.app_name, &m.server_id, CapabilityResource::Database);
     }
 
     let redis_list = infra_svc::find_all_redis(db)
         .await
         .map_err(|e| InfraError::OperationFailed(format!("failed to list redis: {e}")))?;
     for r in &redis_list {
-        consider(&r.app_name, &r.server_id);
+        consider(&r.app_name, &r.server_id, CapabilityResource::Redis);
     }
 
     let libsql_list = infra_svc::find_all_libsql(db)
         .await
         .map_err(|e| InfraError::OperationFailed(format!("failed to list libsql: {e}")))?;
     for l in &libsql_list {
-        consider(&l.app_name, &l.server_id);
+        consider(&l.app_name, &l.server_id, CapabilityResource::Database);
     }
 
-    Ok(best.map(|(_, server_id)| server_id))
+    Ok(best.map(|(_, owner)| owner))
+}
+
+/// The kind a capability is asked on for `container_id`: the kind of the
+/// managed resource the container belongs to, or the server when the panel
+/// manages none by that name. A capability granted on the server covers
+/// every container on it.
+pub(crate) async fn container_capability_resource(
+    db: &sea_orm::DatabaseConnection,
+    container_id: &str,
+) -> Result<CapabilityResource, ApiError> {
+    Ok(lookup_container_owner(db, container_id)
+        .await
+        .map_err(ApiError::from)?
+        .map_or(CapabilityResource::Server, |owner| owner.resource))
+}
+
+/// Require `capability` on the resource that owns `container_id` (IAM-033).
+pub(crate) async fn require_container_capability(
+    db: &sea_orm::DatabaseConnection,
+    auth: &AuthUser,
+    container_id: &str,
+    capability: Capability,
+) -> Result<(), ApiError> {
+    let resource = container_capability_resource(db, container_id).await?;
+    auth.require_capability(resource, capability)
+}
+
+/// Require `capability` on what a terminal target opens: the server for a
+/// shell on it, or the resource that owns the container.
+pub(crate) async fn require_target_capability(
+    db: &sea_orm::DatabaseConnection,
+    auth: &AuthUser,
+    target: &crate::terminal_sessions::Target,
+    capability: Capability,
+) -> Result<(), ApiError> {
+    match target {
+        crate::terminal_sessions::Target::Server { .. } => {
+            auth.require_capability(CapabilityResource::Server, capability)
+        }
+        crate::terminal_sessions::Target::Container { container_id, .. } => {
+            require_container_capability(db, auth, container_id, capability).await
+        }
+    }
 }
 
 /// Resolve a single [`ServerContext`] (and SSH tunnel, when remote) for a
@@ -547,8 +602,8 @@ pub(crate) async fn resolve_container_server(
         return ServerContext::resolve(db, Some(sid)).await;
     }
 
-    if let Some(resource_server_id) = lookup_container_server_id(db, container_id).await? {
-        return ServerContext::resolve(db, resource_server_id.as_deref()).await;
+    if let Some(owner) = lookup_container_owner(db, container_id).await? {
+        return ServerContext::resolve(db, owner.server_id.as_deref()).await;
     }
 
     if let Ok(local) = ServerContext::resolve(db, None).await {
@@ -604,6 +659,13 @@ pub async fn terminal_ws(
     // Interactive shell on a remote server — mirror the REST server terminal
     // routes (Execute/Server).
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    match query.container_id.as_deref().filter(|id| !id.is_empty()) {
+        Some(container_id) => {
+            require_container_capability(&state.db, &auth, container_id, Capability::Terminal)
+                .await?;
+        }
+        None => auth.require_capability(CapabilityResource::Server, Capability::Terminal)?,
+    }
     let reauth = WsCredential::from_headers(&headers);
     let session =
         Session::new(&auth, Some(query.server_id.clone()), query.container_id.clone(), address);
@@ -993,6 +1055,7 @@ pub async fn container_logs_ws(
     Query(query): Query<ContainerLogsQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    require_container_capability(&state.db, &auth, &container_id, Capability::Logs).await?;
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| {
         stream_container_logs(socket, state, container_id, query, reauth)
@@ -1146,6 +1209,7 @@ pub async fn compose_service_logs_ws(
     Query(query): Query<ComposeServiceLogsQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
+    auth.require_capability(CapabilityResource::Compose, Capability::Logs)?;
     let (ctx, source) =
         crate::routers::compose::service_log_source(&state, &compose_id, &query.service).await?;
     let reauth = WsCredential::from_headers(&headers);
@@ -1179,10 +1243,13 @@ pub async fn container_terminal_ws(
     // Exec shell in a container — mirror the REST docker exec routes
     // (Execute/Docker).
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    require_container_capability(&state.db, &auth, &container_id, Capability::Terminal).await?;
     let reauth = WsCredential::from_headers(&headers);
     let server_id = match query.server_id.as_deref().filter(|s| !s.is_empty()) {
         Some(id) => Some(id.to_owned()),
-        None => lookup_container_server_id(&state.db, &container_id).await?.flatten(),
+        None => lookup_container_owner(&state.db, &container_id)
+            .await?
+            .and_then(|owner| owner.server_id),
     };
     let session = Session::new(&auth, server_id, Some(container_id.clone()), address);
     check_before_upgrade(&state, &session).await?;
@@ -1374,6 +1441,7 @@ pub async fn terminal_session_ws(
         .get(&id)
         .ok_or_else(|| ApiError::NotFound(format!("terminal session {id} is gone")))?;
     session.target().require_terminal(&auth)?;
+    require_target_capability(&state.db, &auth, session.target(), Capability::Terminal).await?;
     let audit = Session::new(
         &auth,
         session.server_id().map(str::to_owned),
@@ -1512,6 +1580,7 @@ pub async fn deployment_logs_ws(
     Path(deployment_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    auth.require_capability(CapabilityResource::Deployment, Capability::Logs)?;
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| stream_deployment_logs(socket, state, deployment_id, reauth)))
 }
@@ -1726,6 +1795,7 @@ pub async fn drawer_logs_ws(
     Query(query): Query<DrawerLogsQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    auth.require_capability(CapabilityResource::Deployment, Capability::Logs)?;
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| stream_drawer_logs(socket, state, query.path, reauth)))
 }

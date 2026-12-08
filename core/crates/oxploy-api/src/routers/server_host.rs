@@ -25,6 +25,7 @@ use super::field_validation_error;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use oxploy_domain::groups::{Capability, CapabilityResource};
 
 impl From<ContainersError> for ApiError {
     fn from(err: ContainersError) -> Self {
@@ -218,6 +219,7 @@ pub async fn processes(
     Query(query): Query<ProcessesQuery>,
 ) -> Result<Json<views::ProcessList>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    auth.require_capability(CapabilityResource::Server, Capability::Processes)?;
     let limit = query.limit.unwrap_or(DEFAULT_PROCESSES).clamp(1, MAX_PROCESSES);
 
     let ctx = context_of(&state, &id).await?;
@@ -235,6 +237,7 @@ pub async fn log_units(
     Path(id): Path<String>,
 ) -> Result<Json<views::LogUnits>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    auth.require_capability(CapabilityResource::Server, Capability::Logs)?;
     let ctx = context_of(&state, &id).await?;
     let units = views::log_units(&ctx).await;
     ctx.close().await;
@@ -272,6 +275,7 @@ pub async fn unit_logs(
     Query(query): Query<UnitLogsQuery>,
 ) -> Result<Json<views::UnitLogs>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    auth.require_capability(CapabilityResource::Server, Capability::Logs)?;
     let unit: &'static LogUnit = log_unit(&query.unit).ok_or_else(|| {
         field_validation_error(
             "unit",

@@ -46,6 +46,7 @@ pub mod gitea;
 pub mod github;
 pub mod github_manifest;
 pub mod gitlab;
+pub mod groups;
 pub mod health;
 pub mod image_update;
 pub mod log_drain;
@@ -83,6 +84,7 @@ pub mod server_health;
 pub mod server_host;
 pub mod server_security;
 pub mod server_transfer;
+pub mod service_user;
 pub mod settings;
 pub mod ssh_key;
 pub mod swarm;
@@ -125,6 +127,28 @@ pub(crate) fn actor_of(auth: &crate::extractors::AuthUser) -> oxploy_jobs::queue
     } else {
         oxploy_jobs::queue::Actor::User(user_id)
     }
+}
+
+/// Require the `attach` capability (IAM-033) when a create or an update
+/// points an application, compose, database or redis service at a server.
+/// An update that leaves the resource on the server it is on asks nothing.
+pub(crate) fn require_attach_to_server(
+    auth: &crate::extractors::AuthUser,
+    requested: Option<&str>,
+    current: Option<&str>,
+) -> Result<(), crate::error::ApiError> {
+    use oxploy_domain::groups::{Capability, CapabilityResource};
+
+    match (named_server(requested), named_server(current)) {
+        (Some(new), Some(old)) if new == old => Ok(()),
+        (Some(_), _) => auth.require_capability(CapabilityResource::Server, Capability::Attach),
+        (None, _) => Ok(()),
+    }
+}
+
+/// `id` trimmed, and `None` when it names no server.
+fn named_server(id: Option<&str>) -> Option<&str> {
+    id.map(str::trim).filter(|id| !id.is_empty())
 }
 
 /// Refuse, with a `409`, the deploy of `what` to `server_id` while this
@@ -313,6 +337,33 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(organization::list_organizations).post(organization::create_organization),
         )
         .route("/organizations/mine", get(organization::list_my_organizations))
+        // Groups that hold permissions and capabilities (IAM-032, IAM-033).
+        .route("/capabilities", get(groups::get_capability_matrix))
+        .route("/organizations/{id}/groups", get(groups::list_groups).post(groups::create_group))
+        .route(
+            "/organizations/{id}/groups/{group_id}",
+            get(groups::get_group).patch(groups::update_group).delete(groups::delete_group),
+        )
+        .route("/organizations/{id}/groups/{group_id}/members", post(groups::add_group_members))
+        .route(
+            "/organizations/{id}/groups/{group_id}/members/{user_id}",
+            delete(groups::remove_group_member),
+        )
+        // Service users: keys without a sign-in (IAM-034).
+        .route(
+            "/organizations/{id}/service-users",
+            get(service_user::list_service_users).post(service_user::create_service_user),
+        )
+        .route(
+            "/organizations/{id}/service-users/{user_id}",
+            get(service_user::get_service_user)
+                .patch(service_user::update_service_user)
+                .delete(service_user::delete_service_user),
+        )
+        .route(
+            "/organizations/{id}/service-users/{user_id}/api-keys",
+            get(service_user::list_service_user_keys).post(service_user::create_service_user_key),
+        )
         .route(
             "/organizations/{id}",
             get(organization::get_organization).patch(organization::update_organization),

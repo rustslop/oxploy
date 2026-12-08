@@ -11,6 +11,7 @@ use axum::{
     extract::{Multipart, Path, Query, State},
 };
 use garde::Validate;
+use oxploy_domain::groups::{Capability, CapabilityResource};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::{
     ApplicationStatus, BuildType, HealthCheckType, SourceType, WwwRedirect,
@@ -1856,6 +1857,7 @@ pub async fn create_application(
     Json(body): Json<CreateApplicationRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
+    super::require_attach_to_server(&auth, body.server_id.as_deref(), None)?;
     body.validate()?;
     // J-22 (run 6): the name doubles as `app_name` and later becomes a
     // docker CLI argv token (swarm service / `docker stack rm`) — reject
@@ -2706,6 +2708,11 @@ pub async fn update_application(
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    super::require_attach_to_server(
+        &auth,
+        body.server_id.as_deref(),
+        existing.server_id.as_deref(),
+    )?;
 
     let preview_options = PreviewOptionsPatch::parse(
         body.is_preview_deployments_active,
@@ -5807,6 +5814,7 @@ pub async fn read_logs(
     Query(params): Query<ReadLogsParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    auth.require_capability(CapabilityResource::Application, Capability::Logs)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;

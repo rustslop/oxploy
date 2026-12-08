@@ -66,7 +66,7 @@ pub async fn create_organization(
 
     member::ActiveModel {
         id: Set(generate_id()),
-        organization_id: Set(org_id),
+        organization_id: Set(org_id.clone()),
         user_id: Set(owner_id),
         role: Set("owner".to_owned()),
         created_at: Set(now),
@@ -92,6 +92,8 @@ pub async fn create_organization(
     }
     .insert(&txn)
     .await?;
+
+    super::groups::create_everyone_group(&txn, &org_id).await?;
 
     txn.commit().await?;
     Ok(org)

@@ -16,8 +16,9 @@ use axum::http::request::Parts;
 use oxploy_auth::{
     AuthContext, MemberRole, TokenScopes, extract_session_token, hash_session_token,
 };
+use oxploy_domain::groups::{Capability, CapabilityResource, CapabilitySet};
 use oxploy_domain::permissions::{Action, ResourceType, is_ip_in_allowlist};
-use oxploy_infra::db::services::auth as auth_service;
+use oxploy_infra::db::services::{auth as auth_service, groups as groups_service};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
@@ -211,6 +212,43 @@ impl AuthUser {
         Err(ApiError::Forbidden(
             "API token scope does not allow reading environment variables".to_owned(),
         ))
+    }
+
+    /// Require `capability` on `resource` (IAM-033): reading logs does not
+    /// need a terminal, and a terminal is not given with the logs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Forbidden`] when no group of the member grants
+    /// the capability, or when a terminal is asked of a token that cannot
+    /// execute.
+    pub fn require_capability(
+        &self,
+        resource: CapabilityResource,
+        capability: Capability,
+    ) -> Result<(), ApiError> {
+        if !self.ctx.has_capability(resource, capability) {
+            return Err(ApiError::Forbidden(format!(
+                "capability required: {capability} on {resource}"
+            )));
+        }
+        if capability == Capability::Terminal
+            && !self
+                .ctx
+                .token_scopes
+                .as_ref()
+                .is_none_or(|scopes| scopes.allows_write() || scopes.allows_deploy())
+        {
+            return Err(ApiError::Forbidden(
+                "API token scope does not permit a terminal".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the caller may use `capability` on `resource`.
+    pub fn has_capability(&self, resource: CapabilityResource, capability: Capability) -> bool {
+        self.ctx.has_capability(resource, capability)
     }
 
     /// The API token scopes for this request, or `None` for session auth.
@@ -573,7 +611,7 @@ async fn resolve_auth_context_from_db(
     is_api_key: bool,
 ) -> AuthContext {
     use oxploy_domain::id::{ApplicationId, EnvironmentId, OrganizationId, ProjectId, UserId};
-    use oxploy_domain::permissions::{AccessTier, Permission, ResourceAccess};
+    use oxploy_domain::permissions::{AccessTier, Permission, PermissionSet, ResourceAccess};
     use oxploy_infra::db::entities::member;
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
     use std::collections::BTreeMap;
@@ -608,19 +646,36 @@ async fn resolve_auth_context_from_db(
         MemberRole::Member
     };
 
-    let mut permissions = member_role.permission_set();
+    // A service user holds only what its groups grant; a person also holds
+    // what their membership flags grant (IAM-034). A failed lookup treats
+    // the caller as a service user, which gives less.
+    let is_service_user =
+        is_api_key && groups_service::is_service_user(db, user_id).await.unwrap_or(true);
+
+    let mut permissions =
+        if is_service_user { PermissionSet::new() } else { member_role.permission_set() };
+    let mut capabilities = CapabilitySet::new();
     let mut resource_access = None;
 
     if member_role == MemberRole::Member
         && let Some(ref m) = membership
     {
-        if m.can_create_projects {
+        // Groups are read on every request, so that taking a user out of a
+        // group holds from the next request on (IAM-032). A failed read
+        // gives nothing.
+        if let Ok((granted, granted_capabilities)) =
+            groups_service::resolve_group_grants(db, &m.organization_id, user_id).await
+        {
+            permissions.merge(&granted);
+            capabilities = granted_capabilities;
+        }
+        if !is_service_user && m.can_create_projects {
             permissions.insert(Permission::new(Action::Create, ResourceType::Project));
         }
-        if m.can_delete_projects {
+        if !is_service_user && m.can_delete_projects {
             permissions.insert(Permission::new(Action::Delete, ResourceType::Project));
         }
-        if m.can_create_services {
+        if !is_service_user && m.can_create_services {
             for r in [
                 ResourceType::Application,
                 ResourceType::Compose,
@@ -630,7 +685,7 @@ async fn resolve_auth_context_from_db(
                 permissions.insert(Permission::new(Action::Create, r));
             }
         }
-        if m.can_delete_services {
+        if !is_service_user && m.can_delete_services {
             for r in [
                 ResourceType::Application,
                 ResourceType::Compose,
@@ -640,24 +695,24 @@ async fn resolve_auth_context_from_db(
                 permissions.insert(Permission::new(Action::Delete, r));
             }
         }
-        if m.can_create_environments {
+        if !is_service_user && m.can_create_environments {
             permissions.insert(Permission::new(Action::Create, ResourceType::Environment));
         }
-        if m.can_delete_environments {
+        if !is_service_user && m.can_delete_environments {
             permissions.insert(Permission::new(Action::Delete, ResourceType::Environment));
         }
-        if m.can_access_to_ssh_keys {
+        if !is_service_user && m.can_access_to_ssh_keys {
             permissions.insert(Permission::new(Action::Create, ResourceType::SshKey));
             permissions.insert(Permission::new(Action::Update, ResourceType::SshKey));
         }
-        if m.can_access_to_docker {
+        if !is_service_user && m.can_access_to_docker {
             permissions.insert(Permission::new(Action::Execute, ResourceType::Docker));
         }
-        if m.can_access_to_api {
+        if !is_service_user && m.can_access_to_api {
             permissions.insert(Permission::new(Action::Create, ResourceType::ApiKey));
             permissions.insert(Permission::new(Action::Delete, ResourceType::ApiKey));
         }
-        if m.can_access_to_git_providers {
+        if !is_service_user && m.can_access_to_git_providers {
             permissions.insert(Permission::new(Action::Create, ResourceType::GitProvider));
             permissions.insert(Permission::new(Action::Update, ResourceType::GitProvider));
         }
@@ -722,6 +777,7 @@ async fn resolve_auth_context_from_db(
         resource_access,
         token_scopes: None,
         owner_permissions: None,
+        capabilities,
     }
 }
 

@@ -23,6 +23,7 @@
 //! - [`error`] - Domain error types
 //! - [`path`] - Safe filesystem path types
 //! - [`permissions`] - RBAC permission types
+//! - [`groups`] - Groups, and the capabilities a member holds per kind of resource
 //! - [`traefik`] - Traefik reverse-proxy configuration types
 //! - [`command`] - POSIX shell-word command and argument parsing
 //! - [`compose`] - Docker Compose parsing, suffix randomization, and validation
@@ -60,6 +61,7 @@ pub mod entity;
 pub mod env;
 pub mod error;
 pub mod git_branch;
+pub mod groups;
 pub mod health_check;
 pub mod id;
 pub mod image_update;
@@ -99,6 +101,11 @@ pub use entity::{
 pub use env::{EnvPair, EnvResolver, EnvScopes, EnvValue};
 pub use error::DomainError;
 pub use git_branch::{is_valid_branch_name, validate_branch_name};
+pub use groups::{
+    Capability, CapabilityGrant, CapabilityResource, CapabilitySet, EVERYONE_GROUP_NAME,
+    bound_group_permissions, capability_matrix, default_everyone_capabilities,
+    parse_permission_json,
+};
 pub use health_check::{
     AppHealthCheckConfig, GeneratedHealthCheck, HealthCheckType, HealthCheckValidationError,
     deploy_readiness_timeout_secs, generate_health_check, swarm_update_monitor_ns,

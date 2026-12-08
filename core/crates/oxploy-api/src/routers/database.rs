@@ -492,6 +492,7 @@ pub async fn create<S: EngineStore>(
     Json(body): Json<CreateDatabaseRequest>,
 ) -> Result<Json<DatabaseResponse>, ApiError> {
     auth.require_permission(Action::Create, resource_type(S::ENGINE))?;
+    super::require_attach_to_server(&auth, body.server_id.as_deref(), None)?;
     body.validate()?;
     let engine = S::ENGINE;
     check_create_fields(engine, &body)?;
@@ -2027,6 +2028,11 @@ pub async fn update<S: EngineStore>(
     check_update_fields(engine, &body)?;
     checked_tls(&state, engine, body.enable_ssl, body.ssl_mode.as_deref())?;
     let existing = load::<S>(&state.db, &id).await?;
+    super::require_attach_to_server(
+        &auth,
+        body.server_id.as_deref(),
+        existing.server_id.as_deref(),
+    )?;
 
     let requested_network_id = match body.network_id.as_ref() {
         Some(opt) => opt.as_deref(),

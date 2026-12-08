@@ -3,6 +3,7 @@
 //! Provides the [`AuthContext`] struct that carries user identity and permissions
 //! through request handling, along with functions for enforcing permission checks.
 
+use oxploy_domain::groups::{Capability, CapabilityResource, CapabilitySet};
 use oxploy_domain::id::{OrganizationId, UserId};
 use oxploy_domain::permissions::{
     Action, PermissionSet, ResourceAccess, ResourceType, TokenScopes,
@@ -94,6 +95,10 @@ pub struct AuthContext {
     /// intersection (`None` when `permissions` has not been narrowed by a
     /// token scope).
     pub owner_permissions: Option<PermissionSet>,
+    /// The capabilities the principal holds through their groups (IAM-033).
+    /// Read on each request; owners and admins have every capability
+    /// whatever it holds.
+    pub capabilities: CapabilitySet,
 }
 
 impl AuthContext {
@@ -109,6 +114,7 @@ impl AuthContext {
             resource_access: None,
             token_scopes: None,
             owner_permissions: None,
+            capabilities: CapabilitySet::new(),
         }
     }
 
@@ -129,6 +135,7 @@ impl AuthContext {
             resource_access: None,
             token_scopes: None,
             owner_permissions: None,
+            capabilities: CapabilitySet::new(),
         }
     }
 
@@ -144,6 +151,7 @@ impl AuthContext {
             resource_access: None,
             token_scopes: None,
             owner_permissions: None,
+            capabilities: CapabilitySet::new(),
         }
     }
 
@@ -160,6 +168,7 @@ impl AuthContext {
             resource_access: None,
             token_scopes: None,
             owner_permissions: None,
+            capabilities: CapabilitySet::new(),
         }
     }
 
@@ -210,6 +219,13 @@ impl AuthContext {
     #[must_use]
     pub fn token_allows_read(&self) -> bool {
         self.token_scopes.as_ref().is_none_or(TokenScopes::allows_read)
+    }
+
+    /// Whether the principal may use `capability` on `resource` (IAM-033).
+    /// Owners and admins may always; a member needs a group that grants it.
+    #[must_use]
+    pub fn has_capability(&self, resource: CapabilityResource, capability: Capability) -> bool {
+        self.is_admin() || self.capabilities.has(resource, capability)
     }
 
     /// Check if the user has admin or higher role.

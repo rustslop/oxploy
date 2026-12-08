@@ -11,6 +11,7 @@ use axum::{
     extract::{Path, Query, State},
     http::HeaderMap,
 };
+use oxploy_domain::groups::Capability;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::docker::volume_files::{self, VolumeFile, VolumeFileError, VolumeListing};
 use oxploy_infra::process::ProcessExecutor;
@@ -79,6 +80,7 @@ pub async fn inspect_container(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::ws::require_container_capability(&state.db, &auth, &id, Capability::Inspect).await?;
 
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let result = ctx.docker().inspect_container(&id).await;

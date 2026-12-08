@@ -19,8 +19,13 @@
 //! the MaxMind database the user put under `{data_dir}/geoip`, where there
 //! is one.
 //!
-//! Only Traefik is read: Caddy writes no access log Oxploy can turn on, and
-//! a server with the `none` proxy has none of Oxploy's.
+//! Traefik writes one log for all it serves, which [`set_access_log`] turns
+//! on in its static configuration. Caddy logs site by site (OBS-025): its
+//! site files carry a `log` directive where the server's analytics are on
+//! ([`crate::proxy_routes`]), and [`set_access_log`] writes them all again
+//! with it or without it; the file is rolled by Caddy itself, and a log found
+//! shorter than the offset was, is read from its start. A server with the
+//! `none` proxy has no access log of Oxploy's, and nothing is read there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -29,6 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, TimeDelta, Utc};
+use oxploy_caddy::routes::ACCESS_LOG_FILE;
 use oxploy_infra::db::entities::{domain, server, server_traffic, traffic_rollup};
 use oxploy_infra::error::InfraError;
 use oxploy_infra::process::ProcessExecutor;
@@ -156,6 +162,25 @@ pub fn access_log_path(data_dir: &str) -> PathBuf {
     Path::new(data_dir).join("traefik").join("dynamic").join("access.log")
 }
 
+/// Where the access log of Caddy is on a server, under its data dir: the
+/// file its sites write in the directory the container mounts at
+/// `/etc/caddy`.
+#[must_use]
+pub fn caddy_access_log_path(data_dir: &str) -> PathBuf {
+    Path::new(data_dir).join("caddy").join(ACCESS_LOG_FILE)
+}
+
+/// Where the access log of the proxy of a server is, under its data dir:
+/// Caddy's where it routes through Caddy, else where Traefik would write
+/// its, which a server routing through none never has.
+#[must_use]
+pub fn access_log_path_of(proxy_type: ProxyType, data_dir: &str) -> PathBuf {
+    match proxy_type {
+        ProxyType::Caddy => caddy_access_log_path(data_dir),
+        ProxyType::Traefik | ProxyType::None => access_log_path(data_dir),
+    }
+}
+
 /// Where the static configuration of Traefik is on a server, under its data
 /// dir.
 #[must_use]
@@ -181,7 +206,54 @@ fn access_log_block() -> serde_yaml::Value {
     .unwrap_or(serde_yaml::Value::Null)
 }
 
-/// What became of the access log in the static configuration of the proxy.
+/// Turn the access log of Caddy on or off on a server (OBS-025).
+///
+/// Every site file is written again from the rows with a `log` directive in
+/// each site, or without it, as the reconcile of a server writes them
+/// ([`crate::proxy_reconcile::write_all`]). A site file that belongs to no
+/// row is left as it is, as the reconcile leaves it, and logs as it did.
+/// Every other is Oxploy's, so the directive in it is too, and turning the
+/// log off takes it out of each.
+///
+/// # Errors
+///
+/// [`InfraError`] when the rows cannot be read or a file could not be
+/// written: the sites written by then are as asked, and Caddy still serves
+/// what it last read.
+#[instrument(skip_all, fields(local = ctx.is_local(), enable))]
+pub async fn set_site_logs(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    data_dir: &str,
+    enable: bool,
+) -> Result<AccessLogChange, InfraError> {
+    let proxy_type = crate::proxy_routes::proxy_type_for_server(db, ctx.server_id()).await;
+    let written = crate::proxy_reconcile::write_all(db, ctx, proxy_type, data_dir, Some(enable))
+        .await
+        .map_err(|e| {
+            InfraError::OperationFailed(format!(
+                "the sites of Caddy could not be written again: {e}"
+            ))
+        })?;
+    if written.failed > 0 {
+        let failed: Vec<String> = written
+            .routes
+            .iter()
+            .filter(|route| route.status == "failed")
+            .map(|route| {
+                format!("{} ({})", route.target, route.error.as_deref().unwrap_or_default())
+            })
+            .collect();
+        return Err(InfraError::OperationFailed(format!(
+            "the `log` directive could not be turned {} in every site: {}",
+            if enable { "on" } else { "off" },
+            failed.join("; ")
+        )));
+    }
+    Ok(if enable { AccessLogChange::Added } else { AccessLogChange::Removed })
+}
+
+/// What became of the access log in the configuration of the proxy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessLogChange {
@@ -193,14 +265,18 @@ pub enum AccessLogChange {
     Unchanged,
 }
 
-/// Turn the access log of Traefik on or off in the static configuration on
-/// a server.
+/// Turn the access log of the proxy of a server on or off in its
+/// configuration.
 ///
+/// Traefik writes one log for all it serves, in its static configuration.
 /// Turning it on leaves an `accessLog` block that is there already, which
 /// the admin configured, as it is. Turning it off takes the block out only
 /// where Oxploy put it in (`added_by_oxploy`), never one of the admin's.
+/// Caddy is [`set_site_logs`], which needs no `added_by_oxploy`.
+///
 /// Traefik reads its static configuration when it starts, so the container
-/// is to be started again after a change; [`restart_traefik`] does.
+/// is to be started again after a change; [`reload_proxy`] does. A server
+/// routing through none has no configuration of Oxploy's.
 ///
 /// # Errors
 ///
@@ -209,11 +285,16 @@ pub enum AccessLogChange {
 /// Oxploy's, and nothing can be turned on there.
 #[instrument(skip_all, fields(local = ctx.is_local(), enable))]
 pub async fn set_access_log(
+    db: &DatabaseConnection,
     ctx: &ServerContext,
+    proxy_type: ProxyType,
     data_dir: &str,
     enable: bool,
     added_by_oxploy: bool,
 ) -> Result<AccessLogChange, InfraError> {
+    if proxy_type == ProxyType::Caddy {
+        return set_site_logs(db, ctx, data_dir, enable).await;
+    }
     let path = traefik_config_path(data_dir);
     let bytes = ctx.files().read(&path).await.map_err(|e| {
         InfraError::OperationFailed(format!(
@@ -249,20 +330,58 @@ pub async fn set_access_log(
     Ok(change)
 }
 
-/// Start the container of Traefik again, so it reads its static
-/// configuration.
+/// Make the running proxy of a server read its configuration again.
+///
+/// Traefik reads its static configuration when it starts, so its container
+/// is started again. Caddy is asked to reload through its admin API, which
+/// costs no connection.
 ///
 /// # Errors
 ///
-/// [`InfraError`] when the daemon refused. One that has no such container is
-/// not an error: the proxy is not running there, and reads the configuration
-/// when it next starts.
-#[instrument(skip_all, fields(local = ctx.is_local()))]
-pub async fn restart_traefik(ctx: &ServerContext) -> Result<bool, InfraError> {
-    match ctx.docker().restart_container(oxploy_traefik::TRAEFIK_CONTAINER_NAME, Some(10)).await {
-        Ok(()) => Ok(true),
-        Err(e) if crate::proxy_ops::is_no_container(&e) => Ok(false),
-        Err(e) => Err(e),
+/// [`InfraError`] when the daemon refused, or Caddy did not take its files
+/// again. A proxy that has no container there is not an error: it is not
+/// running on that server, and reads the configuration when it next starts.
+#[instrument(skip_all, fields(local = ctx.is_local(), proxy = %proxy_type))]
+pub async fn reload_proxy(ctx: &ServerContext, proxy_type: ProxyType) -> Result<bool, InfraError> {
+    match proxy_type {
+        ProxyType::Traefik => {
+            match ctx
+                .docker()
+                .restart_container(oxploy_traefik::TRAEFIK_CONTAINER_NAME, Some(10))
+                .await
+            {
+                Ok(()) => Ok(true),
+                Err(e) if crate::proxy_ops::is_no_container(&e) => Ok(false),
+                Err(e) => Err(e),
+            }
+        }
+        ProxyType::Caddy => {
+            let run = ctx
+                .docker()
+                .exec_in_container(
+                    crate::proxy_routes::proxy_of(proxy_type).container_name(),
+                    "sh",
+                    oxploy_caddy::routes::RELOAD_COMMAND,
+                )
+                .await;
+            match run {
+                Ok(run) if run.exit_code == 0 => Ok(true),
+                Ok(run) => {
+                    let said = if run.stderr.trim().is_empty() {
+                        run.stdout.trim().to_owned()
+                    } else {
+                        run.stderr.trim().to_owned()
+                    };
+                    Err(InfraError::OperationFailed(format!(
+                        "caddy reload ended with {} and Caddy still serves what it last read: {said}",
+                        run.exit_code
+                    )))
+                }
+                Err(e) if crate::proxy_ops::is_no_container(&e) => Ok(false),
+                Err(e) => Err(e),
+            }
+        }
+        ProxyType::None => Ok(false),
     }
 }
 
@@ -282,9 +401,41 @@ pub struct Collected {
     pub offset: u64,
 }
 
+/// How the proxy of a server writes its access log: each a JSON line, with
+/// names of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    /// The log of Traefik.
+    Traefik,
+    /// The log of Caddy.
+    Caddy,
+}
+
+impl LogFormat {
+    /// The format the proxy writes; a server routing through none has none,
+    /// and reads as one of Traefik.
+    #[must_use]
+    pub const fn of(proxy_type: ProxyType) -> Self {
+        match proxy_type {
+            ProxyType::Traefik | ProxyType::None => Self::Traefik,
+            ProxyType::Caddy => Self::Caddy,
+        }
+    }
+
+    /// The request one line tells of, in this format.
+    fn parse(self, line: &str) -> Option<TrafficEvent> {
+        match self {
+            Self::Traefik => TrafficEvent::from_traefik_line(line),
+            Self::Caddy => TrafficEvent::from_caddy_line(line),
+        }
+    }
+}
+
 /// How the lines of an access log are counted.
 #[derive(Debug, Clone, Copy)]
 pub struct LineReader<'a> {
+    /// Which proxy wrote the log.
+    pub format: LogFormat,
     /// The hour that is still open: a line of it, or after it, is left in
     /// the log until the hour has closed.
     pub open_hour: DateTime<Utc>,
@@ -317,7 +468,7 @@ impl LineReader<'_> {
         while let Some(newline) = chunk[at..].iter().position(|byte| *byte == b'\n') {
             let end = at + newline + 1;
             let line = std::str::from_utf8(&chunk[at..at + newline]).unwrap_or_default();
-            let Some(event) = TrafficEvent::from_traefik_line(line) else {
+            let Some(event) = self.format.parse(line) else {
                 at = end;
                 taken = end;
                 continue;
@@ -399,14 +550,15 @@ pub async fn read_log(
     Ok(Some((size, rest.as_bytes().to_vec())))
 }
 
-/// How long the access log is on a server; `0` where there is none.
+/// How long the access log at `path` is on a server; `0` where there is
+/// none.
 ///
 /// # Errors
 ///
 /// [`InfraError`] when the server cannot be asked, or answers with an error.
-#[instrument(skip_all, fields(local = ctx.is_local()))]
-pub async fn log_size(ctx: &ServerContext, data_dir: &str) -> Result<u64, InfraError> {
-    let file = quote(&access_log_path(data_dir).to_string_lossy());
+#[instrument(skip_all, fields(path = %path.display(), local = ctx.is_local()))]
+pub async fn log_size(ctx: &ServerContext, path: &Path) -> Result<u64, InfraError> {
+    let file = quote(&path.to_string_lossy());
     let command = format!("f={file}; if [ ! -f \"$f\" ]; then echo 0; exit 0; fi; wc -c < \"$f\"");
     let out = ctx.executor().exec(&command).await?;
     if out.exit_code != 0 {
@@ -579,11 +731,13 @@ async fn collect_on(
     setting: &server_traffic::Model,
     pass: &Pass<'_>,
     geoip: Option<&GeoIp>,
+    proxy_type: ProxyType,
 ) -> Result<Option<Collected>, InfraError> {
-    let path = access_log_path(pass.data_dir);
+    let path = access_log_path_of(proxy_type, pass.data_dir);
     let since = u64::try_from(setting.log_offset).unwrap_or(0);
     let ip_mode = IpMode::parse(&setting.ip_mode).unwrap_or_default();
     let reader = LineReader {
+        format: LogFormat::of(proxy_type),
         open_hour: pass.open_hour,
         kept_from: pass.kept_from,
         hosts: pass.hosts,
@@ -597,7 +751,8 @@ async fn collect_on(
             break;
         };
         if size < collected.offset {
-            // The log was cut short or started over: read it from its start.
+            // The log was cut short, emptied, or rolled into another file, as
+            // Caddy does: read it from its start.
             collected.offset = 0;
             continue;
         }
@@ -619,9 +774,10 @@ async fn collect(
     setting: &server_traffic::Model,
     pass: &Pass<'_>,
     geoip: Option<&GeoIp>,
+    proxy_type: ProxyType,
 ) -> Result<Option<Collected>, InfraError> {
     let ctx = ServerContext::resolve(db, server_id).await?;
-    let read = collect_on(&ctx, setting, pass, geoip).await;
+    let read = collect_on(&ctx, setting, pass, geoip, proxy_type).await;
     ctx.close().await;
     read
 }
@@ -857,15 +1013,14 @@ impl TrafficCollector {
             for setting in settings {
                 let key = setting.server_id.clone();
                 let server_id = (key != LOCAL_SERVER).then_some(key.as_str());
-                if crate::proxy_routes::proxy_type_for_server(db, server_id).await
-                    != ProxyType::Traefik
-                {
-                    debug!(server = %key, "traffic analytics: the proxy of this server writes no access log Oxploy reads");
+                let proxy_type = crate::proxy_routes::proxy_type_for_server(db, server_id).await;
+                if proxy_type == ProxyType::None {
+                    debug!(server = %key, "traffic analytics: this server routes through no proxy of Oxploy's, so there is no access log to read");
                     continue;
                 }
                 let read = tokio::time::timeout(
                     SERVER_TIMEOUT,
-                    collect(db, server_id, &setting, pass, geoip.as_deref()),
+                    collect(db, server_id, &setting, pass, geoip.as_deref(), proxy_type),
                 )
                 .await;
                 let read = match read {

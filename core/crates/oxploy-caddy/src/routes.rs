@@ -31,6 +31,10 @@
 //! that names none is refused, as it cannot be served; one over plain HTTP is
 //! served no certificate, so its `http://` site is written without a `tls`
 //! line (PRX-030).
+//!
+//! On a server whose traffic analytics are on, every site it writes, the
+//! redirect and `404` sites included, logs its requests as JSON into one file
+//! (OBS-025), which the panel reads: [`ProxyAppRoutes::access_log`] says so.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -55,6 +59,11 @@ pub const CONTAINER_CADDYFILE: &str = "/etc/caddy/Caddyfile";
 /// through the admin API, which the main Caddyfile keeps on the container's
 /// own loopback.
 pub const RELOAD_COMMAND: &str = "caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile";
+
+/// The name of the file a site writes its access log to (OBS-025), in the
+/// directory the container mounts at [`CONTAINER_CONFIG_DIR`]: on the host it
+/// is `{data_dir}/caddy/access.log`.
+pub const ACCESS_LOG_FILE: &str = "access.log";
 
 /// The port the admin API listens on inside the Caddy container, where the
 /// main Caddyfile keeps it.
@@ -98,7 +107,7 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
             && routes.routes.iter().any(|r| r.https && r.host == site.host)
         {
             if !redirected.contains(&site.host.as_str()) {
-                write_force_https_site(&mut out, &site.host);
+                write_force_https_site(&mut out, &site.host, routes.access_log);
                 redirected.push(site.host.as_str());
             }
             if !site.https {
@@ -109,6 +118,9 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
 
         out.push_str(&address);
         out.push_str(" {\n");
+        if routes.access_log {
+            out.push_str(&log_directive());
+        }
         // A secondary domain only sends its requests to the primary one.
         if let Some(target) = routes.primary_redirect(site) {
             let _ = writeln!(out, "\tredir {target}{{uri}} 301");
@@ -220,8 +232,29 @@ fn write_uploaded_certificate(out: &mut String, certificate_id: &str) -> Result<
 /// The plain-HTTP site of a host under the force-HTTPS option: a `301` to
 /// the same address over HTTPS, written with its code, since Caddy's
 /// `permanent` would send a `308`.
-fn write_force_https_site(out: &mut String, host: &str) {
-    let _ = writeln!(out, "http://{host} {{\n\tredir https://{{host}}{{uri}} 301\n}}\n");
+fn write_force_https_site(out: &mut String, host: &str, access_log: bool) {
+    let log = if access_log { log_directive() } else { String::new() };
+    let _ = writeln!(out, "http://{host} {{\n{log}\tredir https://{{host}}{{uri}} 301\n}}\n");
+}
+
+/// The `log` directive of a site whose server counts its access log
+/// (OBS-025): every request of the site, as JSON, into one file of the
+/// directory the container mounts, which is `{data_dir}/caddy/access.log` on
+/// the host.
+///
+/// The entry is that of `format json`, with the headers of the request left
+/// out: they carry cookies and tokens, and nothing is counted of them. That
+/// takes the `filter` encoder of Caddy 2.8 and later around the `json` one.
+#[must_use]
+fn log_directive() -> String {
+    let mut out = String::from("\tlog {\n");
+    let _ = writeln!(out, "\t\toutput file {CONTAINER_CONFIG_DIR}/{ACCESS_LOG_FILE}");
+    out.push_str("\t\tformat filter {\n");
+    out.push_str("\t\t\twrap json\n");
+    out.push_str("\t\t\trequest>headers delete\n");
+    out.push_str("\t\t}\n");
+    out.push_str("\t}\n");
+    out
 }
 
 /// The sites of the disabled domains (P09.S05), which answer `404`.
@@ -262,6 +295,9 @@ fn write_disabled_sites(routes: &ProxyAppRoutes, out: &mut String) -> Result<(),
             written.push(address.clone());
             out.push_str(&address);
             out.push_str(" {\n");
+            if routes.access_log {
+                out.push_str(&log_directive());
+            }
             if address == disabled.host
                 && let Some(id) = disabled.certificate_id.as_deref()
             {

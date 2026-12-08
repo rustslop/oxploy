@@ -2,10 +2,11 @@
 //! server, counted per resource.
 //!
 //! A server is turned on with `PUT /servers/{id}/traffic`, which makes its
-//! Traefik write an access log and starts the container again to read the
-//! new configuration; the panel reads that log every minute and keeps hourly
-//! rows, added up into daily rows ([`oxploy_jobs::traffic`]). An application
-//! and a compose answer what was counted of them.
+//! proxy write an access log and reads the new configuration again: Traefik
+//! from a restart, Caddy from a reload, its sites being written again
+//! (OBS-025); the panel reads that log every minute and keeps hourly rows,
+//! added up into daily rows ([`oxploy_jobs::traffic`]). An application and a
+//! compose answer what was counted of them.
 //!
 //! How a client address is kept is the server's `ip_mode`: `hashed`, a hash
 //! keyed with the data key of the panel, unless the admin asks for `full` or
@@ -19,8 +20,8 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::server_traffic;
 use oxploy_infra::db::services::core::{find_application_by_id, find_compose_by_id};
 use oxploy_jobs::traffic::{
-    AccessLogChange, LOCAL_SERVER, Target, access_log_path, geoip_dir, log_size, restart_traefik,
-    set_access_log,
+    AccessLogChange, LOCAL_SERVER, Target, access_log_path_of, geoip_dir, log_size, reload_proxy,
+    set_access_log, set_site_logs,
 };
 use oxploy_monitoring::traffic::{
     Counters, DAILY_RETENTION_DAYS, Dimension, Grain, HOURLY_RETENTION_DAYS, IpMode, RollupRow,
@@ -84,8 +85,9 @@ pub struct ServerTrafficResponse {
     pub proxy_type: ProxyType,
     /// Where the access log is on the server.
     pub access_log: String,
-    /// Whether the `accessLog` block of the proxy is one Oxploy wrote, which
-    /// turning analytics off takes out again.
+    /// Whether the `accessLog` block of Traefik, or the `log` directive of
+    /// each site of Caddy, is one Oxploy wrote, which turning analytics off
+    /// takes out again.
     pub access_log_added_by_oxploy: bool,
     /// How many bytes of the access log the panel has read and kept.
     pub log_offset: i64,
@@ -223,7 +225,7 @@ fn response_for(
             IpMode::parse(&saved.ip_mode).unwrap_or_default()
         }),
         proxy_type,
-        access_log: access_log_path(&state.config.data_dir).display().to_string(),
+        access_log: access_log_path_of(proxy_type, &state.config.data_dir).display().to_string(),
         access_log_added_by_oxploy: saved.is_some_and(|saved| saved.access_log_added),
         log_offset: saved.map_or(0, |saved| saved.log_offset),
         collected_at: saved.and_then(|saved| saved.collected_at).map(chrono_of),
@@ -265,10 +267,10 @@ pub async fn server_status(
 /// `PUT /servers/{id}/traffic`: turn analytics on or off, and say how to
 /// keep a client address.
 ///
-/// Turning analytics on makes Traefik write an access log, and starts its
-/// container again to read that; the log is counted from where it is then.
-/// Turning them off takes the log out of the configuration where Oxploy put
-/// it in, and starts the container again; where the server cannot be
+/// Turning analytics on makes the proxy write an access log, and makes it
+/// read its configuration again to start so; the log is counted from where
+/// it is then. Turning them off takes the log out of the configuration where
+/// Oxploy put it in, and has that read again; where the server cannot be
 /// reached for that, analytics are off all the same and `warning` says so.
 #[instrument(skip_all, fields(server_id = %id))]
 pub async fn update_server(
@@ -290,17 +292,11 @@ pub async fn update_server(
             IpMode::parse(&saved.ip_mode).unwrap_or_default()
         }),
     };
-    if enabled && proxy_type != ProxyType::Traefik {
-        let why = match proxy_type {
-            ProxyType::None => {
-                "this server routes through none: Oxploy writes no proxy configuration here, so there is no access log to count"
-            }
-            ProxyType::Caddy => {
-                "Caddy writes no access log Oxploy can turn on: traffic analytics read Traefik only"
-            }
-            ProxyType::Traefik => "",
-        };
-        return Err(field_validation_error("enabled", why.to_owned()));
+    if enabled && proxy_type == ProxyType::None {
+        return Err(field_validation_error(
+            "enabled",
+            "this server routes through none: Oxploy writes no proxy configuration here, so there is no access log to count".to_owned(),
+        ));
     }
 
     let was_enabled = saved.as_ref().is_some_and(|saved| saved.enabled);
@@ -313,14 +309,45 @@ pub async fn update_server(
         let reached = state.resolve_server(server_id.as_deref()).await;
         match reached {
             Ok(ctx) => {
-                let written =
-                    set_access_log(&ctx, &state.config.data_dir, enabled, added_by_oxploy).await;
+                let written = set_access_log(
+                    &state.db,
+                    &ctx,
+                    proxy_type,
+                    &state.config.data_dir,
+                    enabled,
+                    added_by_oxploy,
+                )
+                .await;
                 let restart = match &written {
                     Ok(AccessLogChange::Unchanged) => Ok(false),
-                    _ => restart_traefik(&ctx).await,
+                    _ => reload_proxy(&ctx, proxy_type).await,
                 };
-                let size =
-                    if enabled { log_size(&ctx, &state.config.data_dir).await.ok() } else { None };
+                let size = if enabled {
+                    log_size(&ctx, &access_log_path_of(proxy_type, &state.config.data_dir))
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+                // Caddy keeps serving what it read when it refuses a file, but
+                // would read the refused one when it next starts: the sites
+                // are written back as they were, and nothing is turned on.
+                if let (Ok(_), Err(e)) = (&written, &restart)
+                    && proxy_type == ProxyType::Caddy
+                {
+                    let restored =
+                        set_site_logs(&state.db, &ctx, &state.config.data_dir, !enabled).await;
+                    ctx.close().await;
+                    return Err(ApiError::Upstream(match restored {
+                        Ok(_) => format!(
+                            "Caddy did not take its site files again, so they were written back as they were and the access log was not turned {}: {e}",
+                            if enabled { "on" } else { "off" }
+                        ),
+                        Err(restored) => format!(
+                            "Caddy did not take its site files again ({e}), and they could not be written back as they were either: {restored}"
+                        ),
+                    }));
+                }
                 ctx.close().await;
                 let written = written.map_err(|e| {
                     ApiError::Upstream(format!(

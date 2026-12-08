@@ -294,6 +294,88 @@ impl TrafficEvent {
             client_ip,
         })
     }
+
+    /// The request of one line of the access log of Caddy (OBS-025), which is
+    /// JSON: what was asked under `request`, and the time, the status, the
+    /// size of the answer and the duration at the top.
+    ///
+    /// The time is the seconds since the epoch and the duration is in
+    /// seconds, as its `json` format writes them. The address is `client_ip`,
+    /// which Caddy writes where it is told which proxies to trust, else
+    /// `remote_ip`, the peer. A field is read under `request` or at the top,
+    /// and one that is missing counts as nothing: `None` only for a line that
+    /// is not one, or that tells of no time.
+    #[must_use]
+    pub fn from_caddy_line(line: &str) -> Option<Self> {
+        let raw: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        if !raw.is_object() {
+            return None;
+        }
+        let request = raw.get("request").filter(|request| request.is_object());
+        let field = |name: &str| {
+            request
+                .and_then(|request| request.get(name))
+                .filter(|value| !value.is_null())
+                .or_else(|| raw.get(name))
+        };
+        let text = |name: &str| field(name).and_then(serde_json::Value::as_str);
+        let number = |name: &str| {
+            field(name)
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|n| i64::try_from(n).ok())
+                .unwrap_or(0)
+        };
+        let instant = |value: &serde_json::Value| match value {
+            serde_json::Value::String(text) => DateTime::parse_from_rfc3339(text)
+                .ok()
+                .map(|at| at.with_timezone(&Utc))
+                .or_else(|| text.trim().parse::<f64>().ok().and_then(epoch_of)),
+            serde_json::Value::Number(_) => value.as_f64().and_then(epoch_of),
+            _ => None,
+        };
+        let at = instant(field("ts")?)?;
+        let client_ip = ["client_ip", "remote_ip"]
+            .into_iter()
+            .find_map(|name| text(name).and_then(|ip| ip.trim().parse::<IpAddr>().ok()));
+        Some(Self {
+            at,
+            host: {
+                let host = text("host").unwrap_or_default().trim().to_lowercase();
+                host[..host.floor_char_boundary(MAX_HOST_BYTES)].to_owned()
+            },
+            path: normalize_path(text("uri").unwrap_or("/")),
+            status: u16::try_from(number("status")).unwrap_or(0),
+            bytes_in: number("bytes_read"),
+            bytes_out: number("size"),
+            duration_ms: duration_ms(
+                field("duration").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+            ),
+            client_ip,
+        })
+    }
+}
+
+/// A count as a whole number, where it is not negative and not too large to
+/// be one.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn whole(value: f64) -> Option<i64> {
+    let value = value.round();
+    (value.is_finite() && (0.0..=9.0e15).contains(&value)).then_some(value as i64)
+}
+
+/// The instant `seconds` after the epoch.
+fn epoch_of(seconds: f64) -> Option<DateTime<Utc>> {
+    let nanos = whole(seconds * 1_000_000_000.0)?;
+    DateTime::<Utc>::from_timestamp(
+        nanos.div_euclid(1_000_000_000),
+        u32::try_from(nanos.rem_euclid(1_000_000_000)).ok()?,
+    )
+}
+
+/// A duration Caddy writes in seconds, in milliseconds; missing where it is
+/// not a number that can be one.
+fn duration_ms(seconds: f64) -> i64 {
+    whole(seconds * 1_000.0).unwrap_or(0)
 }
 
 /// The address of Traefik's `ClientAddr`, which is `1.2.3.4:5678` for IPv4

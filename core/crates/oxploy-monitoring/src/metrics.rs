@@ -50,10 +50,8 @@ pub struct HostMetrics {
     pub uptime_secs: u64,
 }
 
-/// Collect metrics for all running containers.
-///
-/// Lists all containers with status "running", then fetches one-shot stats
-/// for each via the Docker stats API.
+/// Collect metrics for all running containers, one after another through
+/// [`collect_one`], which takes Docker about a second a container.
 #[instrument(skip(docker), fields(container_count))]
 pub async fn collect_all(docker: &bollard::Docker) -> Vec<ContainerMetrics> {
     let span = span!(Level::INFO, "collect_all_metrics");
@@ -92,14 +90,15 @@ pub async fn collect_all(docker: &bollard::Docker) -> Vec<ContainerMetrics> {
     metrics
 }
 
-/// Collect metrics for a single container using a one-shot stats request.
+/// Collect metrics for a single container from two samples Docker takes
+/// about a second apart. `cpu_percent` is the CPU in use between them, and
+/// `0.0` where Docker gives no earlier sample to measure against.
 #[instrument(skip(docker), fields(container_id))]
 pub async fn collect_one(docker: &bollard::Docker, container_id: &str) -> Option<ContainerMetrics> {
-    let stats_opts = StatsOptionsBuilder::default().stream(false).one_shot(true).build();
+    let stats_opts = StatsOptionsBuilder::default().stream(false).build();
 
     let mut stats_stream = docker.stats(container_id, Some(stats_opts));
 
-    // Take the first (and only, since one-shot) message from the stream.
     let stats_response = stats_stream.next().await?.ok()?;
 
     parse_stats(&stats_response)
@@ -126,10 +125,6 @@ fn parse_stats(stats: &ContainerStatsResponse) -> Option<ContainerMetrics> {
     })
 }
 
-/// Calculate CPU usage percentage from stats.
-///
-/// Uses the delta between `cpu_stats` and `precpu_stats` when available,
-/// otherwise falls back to a single-sample approximation.
 #[allow(clippy::cast_precision_loss)]
 fn calculate_cpu_percent(stats: &ContainerStatsResponse) -> f64 {
     let Some(cpu) = &stats.cpu_stats else {
@@ -138,27 +133,22 @@ fn calculate_cpu_percent(stats: &ContainerStatsResponse) -> f64 {
     let Some(cpu_usage) = &cpu.cpu_usage else {
         return 0.0;
     };
+    let Some(precpu) = &stats.precpu_stats else {
+        return 0.0;
+    };
 
     let total_usage = cpu_usage.total_usage.unwrap_or(0) as f64;
     let system_usage = cpu.system_cpu_usage.unwrap_or(0) as f64;
     let online_cpus = f64::from(cpu.online_cpus.unwrap_or(1));
 
-    // Check for precpu stats to compute a proper delta.
-    if let Some(precpu) = &stats.precpu_stats {
-        let pre_total = precpu.cpu_usage.as_ref().and_then(|u| u.total_usage).unwrap_or(0) as f64;
-        let pre_system = precpu.system_cpu_usage.unwrap_or(0) as f64;
+    let pre_total = precpu.cpu_usage.as_ref().and_then(|u| u.total_usage).unwrap_or(0) as f64;
+    let pre_system = precpu.system_cpu_usage.unwrap_or(0) as f64;
 
-        let cpu_delta = total_usage - pre_total;
-        let system_delta = system_usage - pre_system;
+    let cpu_delta = total_usage - pre_total;
+    let system_delta = system_usage - pre_system;
 
-        if system_delta > 0.0 && cpu_delta > 0.0 {
-            return (cpu_delta / system_delta) * online_cpus * 100.0;
-        }
-    }
-
-    // Fallback: single-sample approximation.
-    if system_usage > 0.0 {
-        return (total_usage / system_usage) * online_cpus * 100.0;
+    if system_delta > 0.0 && cpu_delta > 0.0 {
+        return (cpu_delta / system_delta) * online_cpus * 100.0;
     }
 
     0.0
@@ -369,8 +359,7 @@ mod tests {
         };
 
         let cpu = calculate_cpu_percent(&stats);
-        // (500M / 2000M) * 4 * 100 = 100.0
-        assert!((cpu - 100.0).abs() < 0.01);
+        assert_eq!(cpu, 0.0);
     }
 
     #[test]

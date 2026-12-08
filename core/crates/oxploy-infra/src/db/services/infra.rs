@@ -1493,6 +1493,7 @@ pub async fn create_web_server_settings(
         wildcard_domain: Set(None),
         panel_domains: Set(None),
         is_registration_enabled: Set(true),
+        is_passkey_enabled: Set(true),
         api_allowed_ips: Set(None),
     };
     model.insert(db).await

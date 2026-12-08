@@ -60,6 +60,7 @@ pub mod oauth_settings;
 pub mod organization;
 pub mod overview;
 pub mod panel_domain;
+pub mod passkey;
 pub mod patch;
 pub mod port;
 pub mod preset;
@@ -243,6 +244,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/auth/2fa/challenge", post(auth::challenge_2fa))
         .route("/auth/2fa/disable", post(auth::disable_2fa))
         .route("/auth/2fa/backup-codes", post(auth::generate_backup_codes))
+        // WebAuthn passkeys (IAM-021, P14.S08)
+        .route("/auth/passkey/status", get(passkey::passkey_status))
+        .route("/auth/passkey/register/start", post(passkey::register_start))
+        .route("/auth/passkey/register/finish", post(passkey::register_finish))
+        .route("/auth/passkey/login/start", post(passkey::login_start))
+        .route("/auth/passkey/login/finish", post(passkey::login_finish))
         // Social OAuth sign-in/linking (public credential flows — rate-limited)
         .route("/auth/oauth/providers", get(oauth_settings::list_public_providers))
         .route("/auth/oauth/{provider}", get(auth::oauth_authorize))
@@ -284,6 +291,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/users/me/delete-account/request", post(user::request_account_deletion))
         .route("/users/me/permissions", get(user::get_permissions))
         .route("/users/me/sessions", get(user::list_sessions))
+        .route("/users/me/passkeys", get(passkey::list_passkeys))
+        .route(
+            "/users/me/passkeys/{id}",
+            patch(passkey::rename_passkey).delete(passkey::delete_passkey),
+        )
         .route("/users/me/bookmarks", get(user::list_bookmarks))
         .route("/users/me/bookmarks/{template_id}", post(user::toggle_bookmark))
         .route("/users/me/sessions/{id}", delete(user::revoke_session))
@@ -1214,6 +1226,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route(
             "/settings/registration",
             get(settings::get_registration_settings).put(settings::set_registration_settings),
+        )
+        .route(
+            "/settings/passkeys",
+            get(settings::get_passkey_settings).put(settings::set_passkey_settings),
         )
         .route(
             "/settings/api-ip-allowlist",

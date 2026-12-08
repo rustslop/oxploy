@@ -9,6 +9,8 @@ repository.workspace = true
 [dependencies]
 oxploy-domain = { path = "../oxploy-domain" }
 saml-rs = { workspace = true }
+webauthn-rs = { workspace = true }
+url = { workspace = true }
 argon2 = { workspace = true }
 rand = { workspace = true }
 totp-rs = { workspace = true, features = ["gen_secret", "otpauth"] }

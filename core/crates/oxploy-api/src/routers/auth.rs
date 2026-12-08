@@ -129,12 +129,18 @@ pub async fn login(
 /// Blocks password, passkey, and social sign-in alike — only SSO flows
 /// remain (upstream auth.ts:137-145; self-hosted, not cloud-gated).
 async fn reject_enforced_sso(state: &AppState) -> Result<(), ApiError> {
+    reject_non_sso_sign_in(state, "password").await
+}
+
+/// Reject a sign-in that is not SSO while `enforceSSO` is on. `method` names
+/// the one asked for in the refusal, so the answer is true for each of them.
+pub(crate) async fn reject_non_sso_sign_in(state: &AppState, method: &str) -> Result<(), ApiError> {
     let settings =
         oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
     if settings.is_some_and(|s| s.enforce_sso) {
-        return Err(ApiError::Forbidden(
-            "password sign-in is disabled: SSO is enforced on this instance".into(),
-        ));
+        return Err(ApiError::Forbidden(format!(
+            "{method} sign-in is disabled: SSO is enforced on this instance"
+        )));
     }
     Ok(())
 }
@@ -595,7 +601,7 @@ pub async fn disable_2fa(
 /// Create a session and return it as a cookie header.
 ///
 /// Records the client IP and user agent on the session row (auth-org task 5).
-async fn create_session_and_cookie(
+pub(crate) async fn create_session_and_cookie(
     state: &AppState,
     headers: &HeaderMap,
     user_id: String,

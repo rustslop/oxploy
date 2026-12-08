@@ -68,6 +68,7 @@ pub mod oauth_provider_setting;
 pub mod organization;
 pub mod organization_role;
 pub mod passkey;
+pub mod passkey_challenge;
 pub mod patch;
 pub mod port;
 pub mod postgres;

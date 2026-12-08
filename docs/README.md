@@ -23,9 +23,9 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 602 | 170 | 313 | 119 | 28% |
-| Dokploy | 308 | 168 | 132 | 8 | 55% |
-| Coolify | 342 | 118 | 200 | 24 | 35% |
+| **All reference features** | 602 | 170 | 314 | 118 | 28% |
+| Dokploy | 308 | 168 | 133 | 7 | 55% |
+| Coolify | 342 | 118 | 201 | 23 | 35% |
 | Komodo | 79 | 27 | 32 | 20 | 34% |
 | Pier | 107 | 56 | 27 | 24 | 52% |
 | Temps | 128 | 34 | 26 | 68 | 27% |
@@ -52,7 +52,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 17 | 59 | 19 | 40 | 0 | 32% | 71 | P00, P01, P02, P03, P13 |
 | P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 26 | 42 | 8 | 34 | 0 | 19% | 50 | P00, P01, P02, P03, P13 |
 | P13 | [Notifications](plans/13-notifications.md) | 5 | 32 | 11 | 21 | 0 | 34% | 9 | P00, P01, P02 |
-| P14 | [Identity and access](plans/14-identity-access.md) | 11 | 39 | 18 | 14 | 7 | 46% | 42 | P00, P01, P13 |
+| P14 | [Identity and access](plans/14-identity-access.md) | 11 | 39 | 18 | 15 | 6 | 46% | 42 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 7 | 22 | 7 | 4 | 11 | 32% | 29 | P00, P01, P02, P03 |
 | P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 8 | 26 | 14 | 4 | 8 | 54% | 43 | P00, P01, P02, P03, P08, P14 |
 | P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 13 | 26 | 3 | 18 | 5 | 12% | 34 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |

@@ -517,6 +517,146 @@ impl ServerContext {
         Ok(())
     }
 
+    /// Atomically write `data` to `path` on this server with POSIX `mode`
+    /// applied to the temporary file before it is renamed into place.
+    ///
+    /// Suitable for files holding private keys (such as Traefik's `acme.json`
+    /// and its backup snapshots): the file is created with restrictive
+    /// permissions before key material is written and never appears at `path`
+    /// with broader permissions.
+    #[instrument(skip(self, data), fields(path = %path.display(), mode = format!("{mode:o}"), local = self.is_local()))]
+    pub async fn write_file_atomic_mode(
+        &self,
+        path: &Path,
+        data: &[u8],
+        mode: u32,
+    ) -> Result<(), InfraError> {
+        let parent = path.parent().ok_or_else(|| InfraError::InvalidPath(path.to_path_buf()))?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| InfraError::InvalidPath(path.to_path_buf()))?;
+
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+        if self.is_local() {
+            use tokio::io::AsyncWriteExt as _;
+
+            tokio::fs::create_dir_all(parent).await.map_err(InfraError::Io)?;
+            let write_res = async {
+                let mut opts = tokio::fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    opts.mode(mode);
+                }
+                let mut file = opts.open(&tmp_path).await.map_err(InfraError::Io)?;
+                file.write_all(data).await.map_err(InfraError::Io)?;
+                file.sync_all().await.map_err(InfraError::Io)?;
+                Ok::<(), InfraError>(())
+            }
+            .await;
+            if let Err(e) = write_res {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(e);
+            }
+            if let Err(e) = tokio::fs::rename(&tmp_path, path).await {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(InfraError::Io(e));
+            }
+            return Ok(());
+        }
+
+        let parent_str = path_str(parent)?;
+        let tmp_str = path_str(&tmp_path)?;
+        let dst_str = path_str(path)?;
+
+        // Pre-create the temp file with restrictive permissions before any bytes
+        // are uploaded over SFTP.
+        let prep = self
+            .executor()
+            .exec(&format!(
+                "umask 077 && mkdir -p {} && : > {} && chmod {:o} {}",
+                shell_quote(parent_str),
+                shell_quote(tmp_str),
+                mode,
+                shell_quote(tmp_str),
+            ))
+            .await?;
+        if prep.exit_code != 0 {
+            return Err(InfraError::OperationFailed(format!(
+                "prepare temp file {tmp_str} failed (exit {}): {}",
+                prep.exit_code,
+                prep.stderr.trim()
+            )));
+        }
+
+        if let Err(e) = self.files().write(&tmp_path, data).await {
+            let _ = self.files().remove(&tmp_path).await;
+            return Err(e);
+        }
+
+        let commit = self
+            .executor()
+            .exec(&format!(
+                "chmod {:o} {} && mv -f {} {}",
+                mode,
+                shell_quote(tmp_str),
+                shell_quote(tmp_str),
+                shell_quote(dst_str),
+            ))
+            .await?;
+        if commit.exit_code != 0 {
+            let _ = self.files().remove(&tmp_path).await;
+            return Err(InfraError::OperationFailed(format!(
+                "atomic replace {dst_str} failed (exit {}): {}",
+                commit.exit_code,
+                commit.stderr.trim()
+            )));
+        }
+
+        Ok(())
+    }
+
+    /// Return the byte size of regular file `path` on this server, or `None`
+    /// if the file does not exist.
+    #[instrument(skip(self), fields(path = %path.display(), local = self.is_local()))]
+    pub async fn file_size(&self, path: &Path) -> Result<Option<u64>, InfraError> {
+        if self.is_local() {
+            return match tokio::fs::metadata(path).await {
+                Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+                Ok(_) => Ok(None),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(InfraError::Io(e)),
+            };
+        }
+        let target = path_str(path)?;
+        let out = self
+            .executor()
+            .exec(&format!(
+                "if [ ! -f {} ]; then exit 0; else wc -c < {}; fi",
+                shell_quote(target),
+                shell_quote(target)
+            ))
+            .await?;
+        if out.exit_code != 0 {
+            return Err(InfraError::OperationFailed(format!(
+                "stat {target} failed (exit {}): {}",
+                out.exit_code,
+                out.stderr.trim()
+            )));
+        }
+        let trimmed = out.stdout.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let size = trimmed.parse::<u64>().map_err(|_| {
+            InfraError::OperationFailed(format!("unexpected byte count for {target}"))
+        })?;
+        Ok(Some(size))
+    }
+
     /// Create `path` and every directory above it on this server, as the
     /// first config of a proxy needs its directories before any file is
     /// written into one (PRX-025).

@@ -4662,6 +4662,7 @@ name = "oxploy-traefik"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "hex",
  "oxploy-domain",
  "oxploy-proxy",
  "ring",
@@ -4670,8 +4671,10 @@ dependencies = [
  "serde_yaml",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]

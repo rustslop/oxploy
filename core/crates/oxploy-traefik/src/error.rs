@@ -33,6 +33,10 @@ pub enum TraefikError {
     /// A domain-layer error propagated from [`oxploy_domain`].
     #[error("Domain error: {0}")]
     Domain(#[from] DomainError),
+
+    /// An ACME certificate store error.
+    #[error("ACME error: {0}")]
+    Acme(#[from] crate::acme::AcmeError),
 }
 
 impl TraefikError {

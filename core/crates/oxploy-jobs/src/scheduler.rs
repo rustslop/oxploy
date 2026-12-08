@@ -257,6 +257,13 @@ impl JobScheduler {
             warn!(error = %e, "failed to register unusable S3 destination revalidation cron");
         }
 
+        // Certificate expiry alerts (P09.S07, DOM-012): daily check across
+        // Traefik ACME stores, Caddy stores, uploaded certificates, and
+        // internal CAs, alerting 14 days before expiry.
+        if let Err(e) = self.register_certificate_expiry_cron().await {
+            warn!(error = %e, "failed to register certificate expiry alert cron");
+        }
+
         Ok(count)
     }
 
@@ -422,6 +429,37 @@ impl JobScheduler {
             "registered S3 destination revalidation cron ({})",
             crate::backup_safety::DESTINATION_REVALIDATE_CRON
         );
+        Ok(())
+    }
+
+    /// Register the daily certificate expiry alert check on
+    /// [`crate::acme::CERT_EXPIRY_CHECK_CRON`] (P09.S07, DOM-012).
+    ///
+    /// Inspects Traefik `acme.json`, Caddy stores, custom uploaded certificates,
+    /// and internal CA certificates, raising one
+    /// [`oxploy_notifications::NotificationEvent::CertificateExpiring`] alert
+    /// 14 days before any certificate expires. Not tracked in `job_ids`, so no
+    /// sweep or remove path touches it.
+    #[instrument(skip(self))]
+    pub async fn register_certificate_expiry_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+        let data_dir = self.data_dir.clone();
+
+        let job = Job::new_async(crate::acme::CERT_EXPIRY_CHECK_CRON, move |_uuid, _l| {
+            let db = db.clone();
+            let data_dir = data_dir.clone();
+            Box::pin(async move {
+                let _ = crate::acme::check_certificate_expiry(&db, &data_dir).await;
+            })
+        })
+        .map_err(|e| {
+            JobError::Other(format!("failed to build certificate expiry check cron: {e}"))
+        })?;
+
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add certificate expiry check cron: {e}"))
+        })?;
+        info!("registered certificate expiry check cron ({})", crate::acme::CERT_EXPIRY_CHECK_CRON);
         Ok(())
     }
 

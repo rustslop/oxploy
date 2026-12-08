@@ -128,8 +128,18 @@ pub async fn list_servers(
         oxploy_infra::db::entities::server::Entity,
     >(&state.db, params.page as u64, params.limit())
     .await?;
-    let items: Vec<ServerResponse> = result.data.into_iter().map(ServerResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let caller_org = auth.organization_id();
+    let items: Vec<ServerResponse> = result
+        .data
+        .into_iter()
+        .filter(|s| {
+            caller_org.as_ref().is_none_or(|org| s.organization_id == *org)
+                && auth.can_access_server(&s.server_id)
+        })
+        .map(ServerResponse::from)
+        .collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Validate an optional `jump_server_id` for a server create or update.
@@ -294,6 +304,10 @@ pub async fn get_server(
     let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    auth.require_org_match(&server.organization_id, &format!("server {id}"))?;
+    if !auth.can_access_server(&server.server_id) {
+        return Err(ApiError::NotFound(format!("server {id} not found")));
+    }
     Ok(Json(ServerResponse::from(server)))
 }
 

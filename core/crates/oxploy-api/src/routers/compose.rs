@@ -210,6 +210,14 @@ pub async fn list_composes(
         .await?
         .data
     };
+    let allowed_envs = auth.allowed_environment_ids(&state.db).await?;
+    let composes: Vec<_> = composes
+        .into_iter()
+        .filter(|c| {
+            allowed_envs.as_ref().is_none_or(|set| set.contains(&c.environment_id))
+                && auth.can_access_service(&c.compose_id)
+        })
+        .collect();
     let total = composes.len();
     let items = compose_responses(&state.db, composes).await?;
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -554,6 +562,14 @@ pub async fn get_compose(
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+    auth.require_env_and_service_access(
+        &state.db,
+        &compose.environment_id,
+        &compose.compose_id,
+        Action::Read,
+        &format!("compose {id}"),
+    )
+    .await?;
     Ok(Json(ComposeResponse::read(&state.db, compose).await?))
 }
 

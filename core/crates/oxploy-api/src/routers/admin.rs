@@ -161,6 +161,14 @@ pub async fn admin_setup(
     )
     .await?;
 
+    // Create default organization with the first admin as owner member (IAM-039).
+    oxploy_infra::db::services::core::create_organization(
+        &state.db,
+        "Default Organization".to_owned(),
+        user.id.clone(),
+    )
+    .await?;
+
     tracing::info!(user_id = %user.id, email = %body.email, "Admin user created via setup endpoint");
 
     Ok(Json(AdminSetupResponse { user_id: user.id, email: body.email, is_admin: true }))

@@ -3,7 +3,7 @@
 //! Provides [`Action`], [`ResourceType`], and [`Permission`] types that
 //! compose into a [`PermissionSet`] for checking access control.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -553,6 +553,67 @@ pub fn should_enforce_permission(
 }
 
 // ---------------------------------------------------------------------------
+// AccessTier — environment/project access tiers (IAM-031)
+// ---------------------------------------------------------------------------
+
+/// Access tier for an environment or project scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessTier {
+    /// Read-only access (view resources, logs, status).
+    Read,
+    /// Read + trigger deployments and execute actions.
+    Deploy,
+    /// Read + deploy + create/update resources.
+    Write,
+    /// Full access including delete and administrative operations.
+    Admin,
+}
+
+impl AccessTier {
+    /// Whether this tier permits the given [`Action`].
+    #[must_use]
+    pub const fn allows(&self, action: Action) -> bool {
+        match self {
+            Self::Read => matches!(action, Action::Read),
+            Self::Deploy => matches!(action, Action::Read | Action::Execute),
+            Self::Write => {
+                matches!(action, Action::Read | Action::Create | Action::Update | Action::Execute)
+            }
+            Self::Admin => true,
+        }
+    }
+}
+
+impl fmt::Display for AccessTier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read => write!(f, "read"),
+            Self::Deploy => write!(f, "deploy"),
+            Self::Write => write!(f, "write"),
+            Self::Admin => write!(f, "admin"),
+        }
+    }
+}
+
+impl FromStr for AccessTier {
+    type Err = DomainError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "read" => Ok(Self::Read),
+            "deploy" => Ok(Self::Deploy),
+            "write" => Ok(Self::Write),
+            "admin" => Ok(Self::Admin),
+            _ => Err(DomainError::PermissionDenied {
+                action: format!("unknown access tier: {s}"),
+                resource_type: "environment".to_owned(),
+            }),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // ResourceAccess — fine-grained scoping of permissions to specific entities
 // ---------------------------------------------------------------------------
 
@@ -572,6 +633,71 @@ pub struct ResourceAccess {
     /// Services (applications/compose) the principal can access.
     #[serde(default)]
     pub accessed_services: Vec<crate::id::ApplicationId>,
+    /// Servers the principal can access (`None` = unrestricted).
+    #[serde(default)]
+    pub accessed_servers: Option<Vec<String>>,
+    /// Git providers the principal can access (`None` = unrestricted).
+    #[serde(default)]
+    pub accessed_git_providers: Option<Vec<String>>,
+    /// Per-environment access tier overrides (`environment_id -> AccessTier`).
+    #[serde(default)]
+    pub environment_access_tiers: BTreeMap<String, AccessTier>,
+    /// When `true`, `accessed_projects` is not restricted (DB column was `NULL`).
+    #[serde(default)]
+    pub projects_unrestricted: bool,
+    /// When `true`, `accessed_environments` is not restricted (DB column was `NULL`).
+    #[serde(default)]
+    pub environments_unrestricted: bool,
+    /// When `true`, `accessed_services` is not restricted (DB column was `NULL`).
+    #[serde(default)]
+    pub services_unrestricted: bool,
+}
+
+impl ResourceAccess {
+    /// Whether the principal can access the given project ID.
+    #[must_use]
+    pub fn allows_project(&self, project_id: &str) -> bool {
+        self.projects_unrestricted
+            || self.accessed_projects.iter().any(|id| id.to_string() == project_id)
+    }
+
+    /// Whether the principal can access the given environment ID.
+    #[must_use]
+    pub fn allows_environment(&self, environment_id: &str) -> bool {
+        self.environments_unrestricted
+            || self.accessed_environments.iter().any(|id| id.to_string() == environment_id)
+            || self.environment_access_tiers.contains_key(environment_id)
+    }
+
+    /// Whether the principal can perform `action` in `environment_id`.
+    #[must_use]
+    pub fn allows_environment_action(&self, environment_id: &str, action: Action) -> bool {
+        if let Some(tier) = self.environment_access_tiers.get(environment_id) {
+            return tier.allows(action);
+        }
+        self.allows_environment(environment_id)
+    }
+
+    /// Whether the principal can access the given service (application/compose) ID.
+    #[must_use]
+    pub fn allows_service(&self, service_id: &str) -> bool {
+        self.services_unrestricted
+            || self.accessed_services.iter().any(|id| id.to_string() == service_id)
+    }
+
+    /// Whether the principal can access the given server ID.
+    #[must_use]
+    pub fn allows_server(&self, server_id: &str) -> bool {
+        self.accessed_servers.as_ref().is_none_or(|ids| ids.iter().any(|id| id == server_id))
+    }
+
+    /// Whether the principal can access the given git provider ID.
+    #[must_use]
+    pub fn allows_git_provider(&self, provider_id: &str) -> bool {
+        self.accessed_git_providers
+            .as_ref()
+            .is_none_or(|ids| ids.iter().any(|id| id == provider_id))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -718,6 +844,7 @@ mod tests {
             accessed_projects: vec![crate::id::ProjectId::new()],
             accessed_environments: vec![crate::id::EnvironmentId::new()],
             accessed_services: vec![crate::id::ApplicationId::new()],
+            ..Default::default()
         };
         let json = serde_json::to_string(&access).unwrap();
         let back: ResourceAccess = serde_json::from_str(&json).unwrap();

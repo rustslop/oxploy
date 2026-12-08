@@ -86,9 +86,19 @@ pub async fn list_environments(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<EnvironmentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Environment)?;
-    let envs =
+    let project = oxploy_infra::db::services::core::find_project_by_id(&state.db, &project_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("project {project_id} not found")))?;
+    auth.require_org_match(&project.organization_id, &format!("project {project_id}"))?;
+    if !auth.can_access_project(&project.project_id) {
+        return Err(ApiError::NotFound(format!("project {project_id} not found")));
+    }
+    let envs: Vec<_> =
         oxploy_infra::db::services::core::find_environments_by_project(&state.db, &project_id)
-            .await?;
+            .await?
+            .into_iter()
+            .filter(|e| auth.can_access_environment(&e.environment_id))
+            .collect();
     let total = envs.len();
     let items: Vec<EnvironmentResponse> = envs.into_iter().map(EnvironmentResponse::from).collect();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -161,6 +171,13 @@ pub async fn update_environment(
     let existing = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("environment {id} not found")))?;
+    if let Some(project) =
+        oxploy_infra::db::services::core::find_project_by_id(&state.db, &existing.project_id)
+            .await?
+    {
+        auth.require_org_match(&project.organization_id, &format!("environment {id}"))?;
+    }
+    auth.require_environment_access(&existing.environment_id, Action::Update)?;
 
     use sea_orm::ActiveModelTrait as _;
     let mut active: oxploy_infra::db::entities::environment::ActiveModel = existing.into();
@@ -186,6 +203,13 @@ pub async fn delete_environment(
     let existing = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("environment {id} not found")))?;
+    if let Some(project) =
+        oxploy_infra::db::services::core::find_project_by_id(&state.db, &existing.project_id)
+            .await?
+    {
+        auth.require_org_match(&project.organization_id, &format!("environment {id}"))?;
+    }
+    auth.require_environment_access(&existing.environment_id, Action::Delete)?;
 
     let apps = oxploy_infra::db::services::core::find_applications_by_environment(
         &state.db,

@@ -88,6 +88,7 @@ pub async fn get_organization(
     let org = oxploy_infra::db::services::core::find_organization_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("organization {id} not found")))?;
+    auth.require_org_match(&org.id, &format!("organization {id}"))?;
     Ok(Json(OrganizationResponse::from(org)))
 }
 
@@ -549,6 +550,7 @@ async fn create_member_row(
         accessed_services: Set(None),
         accessed_git_providers: Set(None),
         accessed_servers: Set(None),
+        environment_access_tiers: Set(None),
     }
     .insert(db)
     .await
@@ -617,12 +619,25 @@ pub struct UpdateMemberPermissionsRequest {
     pub can_delete_environments: Option<bool>,
     #[garde(skip)]
     pub can_create_environments: Option<bool>,
+    /// IDs of projects the member may access (`null` = unrestricted).
+    #[garde(skip)]
+    pub accessed_projects: Option<Vec<String>>,
+    /// IDs of environments the member may access (`null` = unrestricted).
+    #[garde(skip)]
+    pub accessed_environments: Option<Vec<String>>,
+    /// IDs of services (applications/compose) the member may access (`null` = unrestricted).
+    #[garde(skip)]
+    pub accessed_services: Option<Vec<String>>,
     /// IDs of servers the member may access (`null` = unrestricted).
     #[garde(skip)]
     pub accessed_servers: Option<Vec<String>>,
     /// IDs of git providers the member may access (`null` = unrestricted).
     #[garde(skip)]
     pub accessed_git_providers: Option<Vec<String>>,
+    /// Per-environment access tier overrides (`environment_id -> "read"|"deploy"|"write"|"admin"`).
+    #[garde(skip)]
+    pub environment_access_tiers:
+        Option<std::collections::BTreeMap<String, oxploy_domain::permissions::AccessTier>>,
 }
 
 fn ids_json(ids: &[String]) -> sea_orm::prelude::Json {
@@ -681,11 +696,25 @@ pub async fn update_member_permissions(
     if let Some(v) = body.can_create_environments {
         active.can_create_environments = Set(v);
     }
+    if let Some(ref ids) = body.accessed_projects {
+        active.accessed_projects = Set(Some(ids_json(ids)));
+    }
+    if let Some(ref ids) = body.accessed_environments {
+        active.accessed_environments = Set(Some(ids_json(ids)));
+    }
+    if let Some(ref ids) = body.accessed_services {
+        active.accessed_services = Set(Some(ids_json(ids)));
+    }
     if let Some(ref ids) = body.accessed_servers {
         active.accessed_servers = Set(Some(ids_json(ids)));
     }
     if let Some(ref ids) = body.accessed_git_providers {
         active.accessed_git_providers = Set(Some(ids_json(ids)));
+    }
+    if let Some(ref tiers) = body.environment_access_tiers {
+        let json = serde_json::to_value(tiers)
+            .map_err(|e| ApiError::Internal(format!("failed to serialize access tiers: {e}")))?;
+        active.environment_access_tiers = Set(Some(json));
     }
     let updated = active.update(&state.db).await?;
     revoke_user_sessions(&state.db, &updated.user_id).await?;

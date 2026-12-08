@@ -488,6 +488,7 @@ async fn insert_member_row(
         accessed_services: Set(None),
         accessed_git_providers: Set(None),
         accessed_servers: Set(None),
+        environment_access_tiers: Set(None),
     }
     .insert(db)
     .await?;

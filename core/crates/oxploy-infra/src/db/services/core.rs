@@ -40,25 +40,61 @@ fn now_rfc3339() -> String {
 // Organization
 // ===========================================================================
 
-/// Create a new organization and persist it.
+/// Create a new organization and persist it along with an owner membership row.
 #[instrument(skip(db), fields(org_name = %name))]
 pub async fn create_organization(
     db: &DatabaseConnection,
     name: String,
     owner_id: String,
 ) -> Result<organization::Model, DbErr> {
-    let model = organization::ActiveModel {
-        id: Set(generate_id()),
+    let now = chrono::Utc::now().naive_utc();
+    let org_id = generate_id();
+    let txn = db.begin().await?;
+
+    let org = organization::ActiveModel {
+        id: Set(org_id.clone()),
         name: Set(name),
         slug: Set(None),
         logo: Set(None),
-        created_at: Set(chrono::Utc::now().naive_utc()),
+        created_at: Set(now),
         metadata: Set(None),
-        owner_id: Set(owner_id),
+        owner_id: Set(owner_id.clone()),
         default_role: Set(None),
-    };
+    }
+    .insert(&txn)
+    .await?;
 
-    model.insert(db).await
+    member::ActiveModel {
+        id: Set(generate_id()),
+        organization_id: Set(org_id),
+        user_id: Set(owner_id),
+        role: Set("owner".to_owned()),
+        created_at: Set(now),
+        team_id: Set(None),
+        is_default: Set(true),
+        can_create_projects: Set(true),
+        can_access_to_ssh_keys: Set(true),
+        can_create_services: Set(true),
+        can_delete_projects: Set(true),
+        can_delete_services: Set(true),
+        can_access_to_docker: Set(true),
+        can_access_to_api: Set(true),
+        can_access_to_git_providers: Set(true),
+        can_access_to_traefik_files: Set(true),
+        can_delete_environments: Set(true),
+        can_create_environments: Set(true),
+        accessed_projects: Set(None),
+        accessed_environments: Set(None),
+        accessed_services: Set(None),
+        accessed_git_providers: Set(None),
+        accessed_servers: Set(None),
+        environment_access_tiers: Set(None),
+    }
+    .insert(&txn)
+    .await?;
+
+    txn.commit().await?;
+    Ok(org)
 }
 
 /// Find an organization by its primary key.

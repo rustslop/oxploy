@@ -101,6 +101,170 @@ impl AuthUser {
             Err(ApiError::Forbidden("owner access required".to_owned()))
         }
     }
+
+    /// The caller's active organization ID, if resolved from membership.
+    pub fn organization_id(&self) -> Option<String> {
+        self.ctx.organization_id.as_ref().map(ToString::to_string)
+    }
+
+    /// Enforce organization isolation: returns `404 Not Found` (not `403`) when
+    /// the resource belongs to a different organization than the caller's active
+    /// organization.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::NotFound`] on cross-organization access.
+    pub fn require_org_match(
+        &self,
+        resource_org_id: &str,
+        resource_label: &str,
+    ) -> Result<(), ApiError> {
+        if let Some(ref caller_org) = self.ctx.organization_id
+            && caller_org.to_string() != resource_org_id
+        {
+            return Err(ApiError::NotFound(format!("{resource_label} not found")));
+        }
+        Ok(())
+    }
+
+    /// Whether the caller's resource scope allows access to `project_id`.
+    pub fn can_access_project(&self, project_id: &str) -> bool {
+        self.ctx.resource_access.as_ref().is_none_or(|a| a.allows_project(project_id))
+    }
+
+    /// Whether the caller's resource scope allows access to `environment_id`.
+    pub fn can_access_environment(&self, environment_id: &str) -> bool {
+        self.ctx.resource_access.as_ref().is_none_or(|a| a.allows_environment(environment_id))
+    }
+
+    /// Whether the caller's resource scope and environment tier allow `action` on `environment_id`.
+    pub fn can_access_environment_action(&self, environment_id: &str, action: Action) -> bool {
+        self.ctx
+            .resource_access
+            .as_ref()
+            .is_none_or(|a| a.allows_environment_action(environment_id, action))
+    }
+
+    /// Require that the caller can perform `action` in `environment_id`.
+    ///
+    /// Returns `404` when the environment is outside the caller's read scope,
+    /// and `403` when the environment is visible but the caller's tier does not
+    /// permit `action`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::NotFound`] or [`ApiError::Forbidden`].
+    pub fn require_environment_access(
+        &self,
+        environment_id: &str,
+        action: Action,
+    ) -> Result<(), ApiError> {
+        if !self.can_access_environment(environment_id) {
+            return Err(ApiError::NotFound(format!("environment {environment_id} not found")));
+        }
+        if !self.can_access_environment_action(environment_id, action) {
+            return Err(ApiError::Forbidden(format!(
+                "environment access tier does not allow {action}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether the caller's resource scope allows access to `service_id`.
+    pub fn can_access_service(&self, service_id: &str) -> bool {
+        self.ctx.resource_access.as_ref().is_none_or(|a| a.allows_service(service_id))
+    }
+
+    /// Whether the caller's resource scope allows access to `server_id`.
+    pub fn can_access_server(&self, server_id: &str) -> bool {
+        self.ctx.resource_access.as_ref().is_none_or(|a| a.allows_server(server_id))
+    }
+
+    /// Whether the caller's resource scope allows access to `provider_id`.
+    pub fn can_access_git_provider(&self, provider_id: &str) -> bool {
+        self.ctx.resource_access.as_ref().is_none_or(|a| a.allows_git_provider(provider_id))
+    }
+
+    /// Enforce organization isolation, project/environment/service scope, and
+    /// environment access tier for a service living in `environment_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `404` on cross-org or out-of-scope access, `403` when the
+    /// environment access tier denies `action`.
+    pub async fn require_env_and_service_access(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+        environment_id: &str,
+        service_id: &str,
+        action: Action,
+        label: &str,
+    ) -> Result<(), ApiError> {
+        if let Some(env) =
+            oxploy_infra::db::services::core::find_environment_by_id(db, environment_id).await?
+            && let Some(project) =
+                oxploy_infra::db::services::core::find_project_by_id(db, &env.project_id).await?
+        {
+            self.require_org_match(&project.organization_id, label)?;
+            if !self.can_access_project(&project.project_id) {
+                return Err(ApiError::NotFound(format!("{label} not found")));
+            }
+        }
+        self.require_environment_access(environment_id, action)?;
+        if !self.can_access_service(service_id) {
+            return Err(ApiError::NotFound(format!("{label} not found")));
+        }
+        Ok(())
+    }
+
+    /// Return the set of environment IDs visible to this caller, or `None` when
+    /// neither organization scoping nor resource scoping restricts the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] on database failure.
+    pub async fn allowed_environment_ids(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+    ) -> Result<Option<std::collections::HashSet<String>>, ApiError> {
+        use oxploy_infra::db::entities::{environment, project};
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+        if self.ctx.organization_id.is_none() && self.ctx.resource_access.is_none() {
+            return Ok(None);
+        }
+
+        let projects = if let Some(ref org_id) = self.ctx.organization_id {
+            project::Entity::find()
+                .filter(project::Column::OrganizationId.eq(org_id.to_string()))
+                .all(db)
+                .await?
+        } else {
+            project::Entity::find().all(db).await?
+        };
+
+        let project_ids: Vec<String> = projects
+            .into_iter()
+            .filter(|p| self.can_access_project(&p.project_id))
+            .map(|p| p.project_id)
+            .collect();
+
+        if project_ids.is_empty() {
+            return Ok(Some(std::collections::HashSet::new()));
+        }
+
+        let envs = environment::Entity::find()
+            .filter(environment::Column::ProjectId.is_in(project_ids))
+            .all(db)
+            .await?;
+
+        let allowed = envs
+            .into_iter()
+            .filter(|e| self.can_access_environment(&e.environment_id))
+            .map(|e| e.environment_id)
+            .collect();
+        Ok(Some(allowed))
+    }
 }
 
 impl FromRequestParts<AppState> for AuthUser {
@@ -277,12 +441,170 @@ async fn touch_ci_token(
     Ok(())
 }
 
-/// Resolve a DB user's `role` field into an [`AuthContext`].
-fn resolve_auth_context(user_id: &str, role: &str) -> AuthContext {
-    let member_role = if role == "admin" { MemberRole::Owner } else { MemberRole::Member };
-    let uid = oxploy_domain::id::UserId::parse(user_id)
-        .unwrap_or_else(|_| oxploy_domain::id::UserId::new());
-    AuthContext::from_role(uid, member_role)
+/// Parse a JSON array of string IDs from a `member` column.
+fn parse_id_list(val: &Option<sea_orm::prelude::Json>) -> Option<Vec<String>> {
+    val.as_ref().and_then(|v| {
+        v.as_array().map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+    })
+}
+
+/// Resolve a DB user + active/default organization membership into a full [`AuthContext`].
+async fn resolve_auth_context_from_db(
+    db: &sea_orm::DatabaseConnection,
+    user_id: &str,
+    user_role: &str,
+    active_org_id: Option<&str>,
+    is_api_key: bool,
+) -> AuthContext {
+    use oxploy_domain::id::{ApplicationId, EnvironmentId, OrganizationId, ProjectId, UserId};
+    use oxploy_domain::permissions::{AccessTier, Permission, ResourceAccess};
+    use oxploy_infra::db::entities::member;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+    use std::collections::BTreeMap;
+
+    let uid = UserId::parse(user_id).unwrap_or_else(|_| UserId::new());
+
+    // Look up the user's membership in the active org (or their default membership).
+    let membership = if let Some(org_id) = active_org_id {
+        member::Entity::find()
+            .filter(member::Column::UserId.eq(user_id))
+            .filter(member::Column::OrganizationId.eq(org_id))
+            .one(db)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        member::Entity::find()
+            .filter(member::Column::UserId.eq(user_id))
+            .order_by_desc(member::Column::IsDefault)
+            .order_by_asc(member::Column::CreatedAt)
+            .one(db)
+            .await
+            .ok()
+            .flatten()
+    };
+
+    let member_role = if user_role == "admin" {
+        MemberRole::Owner
+    } else if let Some(ref m) = membership {
+        MemberRole::from_str(&m.role).unwrap_or(MemberRole::Member)
+    } else {
+        MemberRole::Member
+    };
+
+    let mut permissions = member_role.permission_set();
+    let mut resource_access = None;
+
+    if member_role == MemberRole::Member
+        && let Some(ref m) = membership
+    {
+        if m.can_create_projects {
+            permissions.insert(Permission::new(Action::Create, ResourceType::Project));
+        }
+        if m.can_delete_projects {
+            permissions.insert(Permission::new(Action::Delete, ResourceType::Project));
+        }
+        if m.can_create_services {
+            for r in [
+                ResourceType::Application,
+                ResourceType::Compose,
+                ResourceType::Database,
+                ResourceType::Redis,
+            ] {
+                permissions.insert(Permission::new(Action::Create, r));
+            }
+        }
+        if m.can_delete_services {
+            for r in [
+                ResourceType::Application,
+                ResourceType::Compose,
+                ResourceType::Database,
+                ResourceType::Redis,
+            ] {
+                permissions.insert(Permission::new(Action::Delete, r));
+            }
+        }
+        if m.can_create_environments {
+            permissions.insert(Permission::new(Action::Create, ResourceType::Environment));
+        }
+        if m.can_delete_environments {
+            permissions.insert(Permission::new(Action::Delete, ResourceType::Environment));
+        }
+        if m.can_access_to_ssh_keys {
+            permissions.insert(Permission::new(Action::Create, ResourceType::SshKey));
+            permissions.insert(Permission::new(Action::Update, ResourceType::SshKey));
+        }
+        if m.can_access_to_docker {
+            permissions.insert(Permission::new(Action::Execute, ResourceType::Docker));
+        }
+        if m.can_access_to_api {
+            permissions.insert(Permission::new(Action::Create, ResourceType::ApiKey));
+            permissions.insert(Permission::new(Action::Delete, ResourceType::ApiKey));
+        }
+        if m.can_access_to_git_providers {
+            permissions.insert(Permission::new(Action::Create, ResourceType::GitProvider));
+            permissions.insert(Permission::new(Action::Update, ResourceType::GitProvider));
+        }
+
+        let has_any_scope = m.accessed_projects.is_some()
+            || m.accessed_environments.is_some()
+            || m.accessed_services.is_some()
+            || m.accessed_servers.is_some()
+            || m.accessed_git_providers.is_some()
+            || m.environment_access_tiers.is_some();
+
+        if has_any_scope {
+            let accessed_projects = parse_id_list(&m.accessed_projects)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|s| ProjectId::parse(&s).ok())
+                .collect();
+            let accessed_environments = parse_id_list(&m.accessed_environments)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|s| EnvironmentId::parse(&s).ok())
+                .collect();
+            let accessed_services = parse_id_list(&m.accessed_services)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|s| ApplicationId::parse(&s).ok())
+                .collect();
+            let accessed_servers = parse_id_list(&m.accessed_servers);
+            let accessed_git_providers = parse_id_list(&m.accessed_git_providers);
+            let environment_access_tiers: BTreeMap<String, AccessTier> = m
+                .environment_access_tiers
+                .as_ref()
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+
+            resource_access = Some(ResourceAccess {
+                accessed_projects,
+                accessed_environments,
+                accessed_services,
+                accessed_servers,
+                accessed_git_providers,
+                environment_access_tiers,
+                projects_unrestricted: m.accessed_projects.is_none(),
+                environments_unrestricted: m.accessed_environments.is_none(),
+                services_unrestricted: m.accessed_services.is_none(),
+            });
+        }
+    }
+
+    let organization_id = membership
+        .as_ref()
+        .map(|m| m.organization_id.as_str())
+        .or(active_org_id)
+        .and_then(|id| OrganizationId::parse(id).ok());
+
+    AuthContext {
+        user_id: uid,
+        organization_id,
+        member_role,
+        permissions,
+        is_api_key,
+        resource_access,
+    }
 }
 
 /// Pure session liveness checks: not revoked, 3-day absolute expiry, and the
@@ -376,11 +698,7 @@ pub(crate) async fn authenticate_api_key(
     // Look up the user and resolve permissions.
     let user_id = api_key_model.reference_id;
     let user = auth_service::find_user_by_id(db, &user_id).await?.ok_or(ApiError::Unauthorized)?;
-    let ctx = AuthContext::api_key_context(
-        oxploy_domain::id::UserId::parse(&user_id)
-            .unwrap_or_else(|_| oxploy_domain::id::UserId::new()),
-        MemberRole::from_str(&user.role).unwrap_or(MemberRole::Member).permission_set(),
-    );
+    let ctx = resolve_auth_context_from_db(db, &user_id, &user.role, None, true).await;
 
     Ok(Some(AuthUser { ctx }))
 }
@@ -431,7 +749,14 @@ async fn try_session_cookie(
         return Ok(None);
     }
 
-    let ctx = resolve_auth_context(&session.user_id, &user.role);
+    let ctx = resolve_auth_context_from_db(
+        db,
+        &session.user_id,
+        &user.role,
+        session.active_organization_id.as_deref(),
+        false,
+    )
+    .await;
 
     Ok(Some(AuthUser { ctx }))
 }

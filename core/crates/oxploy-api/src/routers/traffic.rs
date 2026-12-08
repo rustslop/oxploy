@@ -347,7 +347,13 @@ pub async fn server_status(
 /// the server routes through was told, or nothing where it was emptied, so
 /// that a switch back to that proxy, where the server names none by then,
 /// takes out what it was told. Where the server cannot be reached, what it
-/// was told stays kept, since it still names it.
+/// was told is kept, since it still names it.
+///
+/// An emptied list that equals what is saved is written all the same where
+/// what is kept says the configuration of the proxy the server routes through
+/// names a list (OBS-040): sent again after the server could not be reached,
+/// the `PUT` has the proxy told as the first meant to, and answers no warning
+/// where that came to be.
 ///
 /// Where the access log and the trusted proxies both change, the proxy reads
 /// its configuration again after each, and `proxy_restarted` says what came of
@@ -530,10 +536,16 @@ pub async fn update_server(
             }
         }
     }
+    // An emptied list that equals what is saved is written all the same where
+    // what is kept says the configuration of this proxy names a list
+    // (OBS-040): sent again after the server could not be reached, the `PUT`
+    // has the proxy told, as the first meant to.
+    //
     // A server routing through none has no configuration of Oxploy's, so a
     // list emptied there is saved alone.
     if body.trusted_proxies.is_some()
-        && trusted_proxies != saved_trusted
+        && (trusted_proxies != saved_trusted
+            || (trusted_proxies.is_empty() && !in_config.is_empty()))
         && proxy_type != ProxyType::None
     {
         match state.resolve_server(server_id.as_deref()).await {
@@ -604,14 +616,21 @@ pub async fn update_server(
             }
             // Nothing is believed from the header while the list is empty, so
             // the proxy keeping the proxies it was told is harmless. What it
-            // was told stays kept, since its configuration still names it: a
-            // switch back to this proxy takes it out (OBS-039).
-            Err(e) if trusted_proxies.is_empty() => warn(
-                &mut warning,
-                format!(
-                    "no proxy is trusted now, but {proxy_type} still takes X-Forwarded-For from those named before, since the server could not be reached: {e}"
-                ),
-            ),
+            // was told is kept, since its configuration still names it: a
+            // switch back to this proxy takes it out (OBS-039), and a `PUT`
+            // that sends the emptied list again has it told (OBS-040). Where
+            // nothing was kept for this proxy yet, what would have been taken
+            // out is kept, since that is what its configuration names.
+            Err(e) if trusted_proxies.is_empty() => {
+                kept.note(&TrustedProxiesWritten { proxy: proxy_type, proxies: in_config.clone() });
+                proxies_written = true;
+                warn(
+                    &mut warning,
+                    format!(
+                        "no proxy is trusted now, but {proxy_type} still takes X-Forwarded-For from those named before, since the server could not be reached: {e}"
+                    ),
+                );
+            }
             Err(e) => {
                 return Err(ApiError::Upstream(format!(
                     "the server could not be reached, so its proxy was not told the trusted proxies: {e}"

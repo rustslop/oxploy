@@ -40,6 +40,12 @@ pub struct Model {
     /// was forwarded; from any other peer the header is ignored.
     #[sea_orm(column_name = "trusted_proxies")]
     pub trusted_proxies: Json,
+    /// The logs a switch of proxy left behind (OBS-032), in the order of the
+    /// switches: for each, the proxy that wrote it, how many bytes of it
+    /// were counted before the switch, and the hour of the switch. Each is
+    /// read once more when its hour has closed, and taken out then.
+    #[sea_orm(column_name = "left_logs")]
+    pub left_logs: Json,
     /// When rows of this server were last written.
     #[sea_orm(column_name = "collected_at")]
     pub collected_at: Option<TimeDateTimeWithTimeZone>,

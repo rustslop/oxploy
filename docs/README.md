@@ -30,7 +30,7 @@ The full story, including what was and was not tested, is in [evidence](status/e
 | Pier | 107 | 56 | 26 | 25 | 52% |
 | Temps | 128 | 34 | 24 | 70 | 27% |
 | Ployer | 38 | 20 | 15 | 3 | 53% |
-| Oxploy engineering (O) | 268 | 71 | 177 | 20 | 26% |
+| Oxploy engineering (O) | 268 | 71 | 178 | 19 | 26% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -50,7 +50,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 31 | 71 | 18 | 50 | 3 | 25% | 77 | P00, P01, P02, P03, P04, P11, P13 |
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 59 | 75 | 7 | 68 | 0 | 9% | 69 | P00, P01 |
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 17 | 59 | 19 | 37 | 3 | 32% | 71 | P00, P01, P02, P03, P13 |
-| P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 20 | 36 | 8 | 23 | 5 | 22% | 44 | P00, P01, P02, P03, P13 |
+| P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 20 | 36 | 8 | 24 | 4 | 22% | 44 | P00, P01, P02, P03, P13 |
 | P13 | [Notifications](plans/13-notifications.md) | 4 | 31 | 11 | 4 | 16 | 35% | 8 | P00, P01, P02 |
 | P14 | [Identity and access](plans/14-identity-access.md) | 11 | 39 | 18 | 3 | 18 | 46% | 42 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 7 | 22 | 7 | 4 | 11 | 32% | 29 | P00, P01, P02, P03 |

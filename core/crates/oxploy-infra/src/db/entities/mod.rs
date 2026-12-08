@@ -4,6 +4,7 @@ pub mod enums;
 
 pub mod account;
 pub mod ai;
+pub mod alert_history;
 pub mod api_key;
 pub mod application;
 pub mod application_health_monitor;
@@ -58,6 +59,9 @@ pub mod mysql;
 pub mod network;
 pub mod no_relation;
 pub mod notification;
+pub mod notification_digest_settings;
+pub mod notification_route;
+pub mod notification_route_channel;
 pub mod notification_throttle;
 pub mod ntfy;
 pub mod organization;

@@ -22,6 +22,7 @@ pub mod db_tls;
 pub mod dependencies;
 pub mod deploy;
 mod deploy_hooks;
+pub mod digest;
 pub mod dns_check;
 pub mod git_token;
 pub mod github_app;

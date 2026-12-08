@@ -67,6 +67,15 @@ pub struct Model {
     /// A scheduled task finished, well or badly (NTF-018). Off until a
     /// channel turns it on.
     pub scheduled_task: bool,
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028). Off
+    /// until a channel turns it on.
+    pub swarm_unhealthy: bool,
+    /// A server agent or component version differs from the panel (NTF-028).
+    /// Off until a channel turns it on.
+    pub version_mismatch: bool,
+    /// Scheduled weekly summary digest (NTF-030). Off until a channel turns it
+    /// on.
+    pub weekly_digest: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

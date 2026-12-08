@@ -124,12 +124,18 @@ pub enum NotificationEvent {
     /// A scheduled task finished, well or badly (NTF-018). Its success and its
     /// failure are two messages of one event.
     ScheduledTask,
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028).
+    SwarmUnhealthy,
+    /// A server agent or component version does not match the panel (NTF-028).
+    VersionMismatch,
+    /// Scheduled weekly summary digest (NTF-030).
+    WeeklyDigest,
 }
 
 impl NotificationEvent {
     /// Every event of the catalog, in the order a channel's settings list
     /// them.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 25] = [
         Self::AppDeploy,
         Self::AppBuildError,
         Self::DatabaseBackup,
@@ -152,6 +158,9 @@ impl NotificationEvent {
         Self::CertificateExpiring,
         Self::ApiTokenExpiring,
         Self::ScheduledTask,
+        Self::SwarmUnhealthy,
+        Self::VersionMismatch,
+        Self::WeeklyDigest,
     ];
 
     /// The event that `name` names, as [`as_str`](Self::as_str) spells it.
@@ -188,6 +197,9 @@ impl NotificationEvent {
             Self::CertificateExpiring => "Certificate Expiring",
             Self::ApiTokenExpiring => "API Token Expiring",
             Self::ScheduledTask => "Scheduled Task",
+            Self::SwarmUnhealthy => "Swarm Unhealthy",
+            Self::VersionMismatch => "Version Mismatch",
+            Self::WeeklyDigest => "Weekly Digest",
         }
     }
 
@@ -217,11 +229,14 @@ impl NotificationEvent {
             Self::CertificateExpiring => "certificate_expiring",
             Self::ApiTokenExpiring => "api_token_expiring",
             Self::ScheduledTask => "scheduled_task",
+            Self::SwarmUnhealthy => "swarm_unhealthy",
+            Self::VersionMismatch => "version_mismatch",
+            Self::WeeklyDigest => "weekly_digest",
         }
     }
 
-    /// Returns `true` when this event is a deployment or backup result and must
-    /// never be throttled (NTF-019).
+    /// Returns `true` when this event is a deployment, backup result, or digest
+    /// and must never be throttled (NTF-019, NTF-030).
     #[must_use]
     pub fn is_throttle_exempt(&self) -> bool {
         matches!(
@@ -232,6 +247,7 @@ impl NotificationEvent {
                 | Self::VolumeBackup
                 | Self::ServerBackup
                 | Self::BackupFailed
+                | Self::WeeklyDigest
         )
     }
 }
@@ -243,7 +259,9 @@ impl std::fmt::Display for NotificationEvent {
 }
 
 /// Message severity level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 pub enum Severity {
     /// Informational.
     #[default]
@@ -255,6 +273,30 @@ pub enum Severity {
 }
 
 impl Severity {
+    /// Every severity level in ascending order.
+    pub const ALL: [Self; 3] = [Self::Info, Self::Warn, Self::Error];
+
+    /// Parse a lowercase severity name (`"info"`, `"warn"`/`"warning"`, `"error"`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "info" => Some(Self::Info),
+            "warn" | "warning" => Some(Self::Warn),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+
+    /// Numeric rank in ascending order (`Info = 0`, `Warn = 1`, `Error = 2`).
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Info => 0,
+            Self::Warn => 1,
+            Self::Error => 2,
+        }
+    }
+
     /// Returns the string representation.
     #[must_use]
     pub fn as_str(&self) -> &'static str {

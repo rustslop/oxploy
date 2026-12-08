@@ -56,6 +56,9 @@ pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool 
         NotificationEvent::CertificateExpiring => n.certificate_expiring,
         NotificationEvent::ApiTokenExpiring => n.api_token_expiring,
         NotificationEvent::ScheduledTask => n.scheduled_task,
+        NotificationEvent::SwarmUnhealthy => n.swarm_unhealthy,
+        NotificationEvent::VersionMismatch => n.version_mismatch,
+        NotificationEvent::WeeklyDigest => n.weekly_digest,
     }
 }
 
@@ -90,30 +93,56 @@ pub async fn notify_named(db: &DatabaseConnection, event: &str, message: Notific
     notify(db, known, message).await;
 }
 
-/// Dispatch `message` to every channel subscribed to `event`.
+/// Dispatch `message` to every channel subscribed to `event` (via per-channel
+/// event flags or enabled routing rules) and record the alert in history.
 ///
-/// Best-effort: per-channel failures are logged and do not propagate.
-/// Only a database read failure aborts the whole fan-out (returns `Err`).
+/// Best-effort: per-channel delivery failures and alert-history write errors
+/// are logged and do not propagate. Only a database read failure while loading
+/// channels/routes aborts the fan-out (returns `Err`).
 ///
 /// # Errors
 ///
-/// Returns [`NotificationError`] when the notification table cannot be read.
+/// Returns [`NotificationError`] when the notification or routing tables cannot
+/// be read.
 #[instrument(skip(db, message), fields(event = event.as_str()))]
 pub async fn dispatch_event(
     db: &DatabaseConnection,
     event: NotificationEvent,
     message: &NotificationMessage,
 ) -> Result<FanoutReport, NotificationError> {
-    let rows = notification::Entity::find().all(db).await.map_err(|e| {
-        NotificationError::config("notification", format!("failed to load channels: {e}"))
-    })?;
+    let report = dispatch_event_without_history(db, event, message).await?;
+    if let Err(e) = crate::alert_history::record_fanout_event(
+        db,
+        event,
+        message,
+        report,
+        time::OffsetDateTime::now_utc(),
+    )
+    .await
+    {
+        tracing::warn!(
+            event = event.as_str(),
+            error = %e,
+            "failed to record dispatched notification in alert_history"
+        );
+    }
+    Ok(report)
+}
 
-    let subscribed: Vec<&notification::Model> =
-        rows.iter().filter(|n| event_enabled(n, event)).collect();
+/// Dispatch `message` to every channel matching `event` and `message.severity`
+/// without writing an `alert_history` row (used by [`crate::throttle`], which
+/// manages alert history state transitions directly).
+#[instrument(skip(db, message), fields(event = event.as_str()))]
+pub(crate) async fn dispatch_event_without_history(
+    db: &DatabaseConnection,
+    event: NotificationEvent,
+    message: &NotificationMessage,
+) -> Result<FanoutReport, NotificationError> {
+    let subscribed = crate::routing::resolve_target_channels(db, event, message.severity).await?;
 
     let mut report = FanoutReport { subscribed: subscribed.len(), delivered: 0 };
 
-    for n in subscribed {
+    for n in &subscribed {
         match register_and_send_for_event(db, n, Some(event), message).await {
             Ok(()) => report.delivered += 1,
             Err(e) => {
@@ -889,6 +918,7 @@ pub fn server_recovered_message(server: &str, down_for: Option<&str>) -> Notific
     )
     .severity(Severity::Info)
     .field("server", server.to_owned())
+    .field("recovered", "true".to_owned())
     .field_opt("down_for", down_for.map(str::to_owned))
     .field("event", NotificationEvent::ServerUnreachable.as_str().to_owned())
 }
@@ -1067,6 +1097,81 @@ pub fn server_restart_message() -> NotificationMessage {
         .field("event", NotificationEvent::ServerRestart.as_str().to_owned())
 }
 
+/// Swarm unhealthy message (NTF-028): Docker Swarm on `server` has unhealthy
+/// nodes, lost manager reachability, or services below desired replicas.
+#[must_use]
+pub fn swarm_unhealthy_message(
+    server: &str,
+    detail: &str,
+    unhealthy_nodes: Option<usize>,
+    unhealthy_services: Option<usize>,
+) -> NotificationMessage {
+    let place = if server.is_empty() { "this server" } else { server };
+    NotificationMessage::new(
+        "Swarm Unhealthy",
+        format!("Docker Swarm on \"{place}\" is unhealthy: {detail}"),
+    )
+    .severity(Severity::Error)
+    .field("server", place.to_owned())
+    .field("detail", detail.to_owned())
+    .field_opt("unhealthy_nodes", unhealthy_nodes.map(|n| n.to_string()))
+    .field_opt("unhealthy_services", unhealthy_services.map(|n| n.to_string()))
+    .field("event", NotificationEvent::SwarmUnhealthy.as_str().to_owned())
+}
+
+/// Swarm recovered message (NTF-028, NTF-020): Docker Swarm on `server` is
+/// healthy again.
+#[must_use]
+pub fn swarm_recovered_message(server: &str) -> NotificationMessage {
+    let place = if server.is_empty() { "this server" } else { server };
+    NotificationMessage::new(
+        "Swarm Recovered",
+        format!("Docker Swarm on \"{place}\" is healthy again."),
+    )
+    .severity(Severity::Info)
+    .field("server", place.to_owned())
+    .field("recovered", "true".to_owned())
+    .field("event", NotificationEvent::SwarmUnhealthy.as_str().to_owned())
+}
+
+/// Version mismatch message (NTF-028): a server's agent or component reports
+/// `actual_version` while the panel runs `expected_version`.
+#[must_use]
+pub fn version_mismatch_message(
+    server: &str,
+    expected_version: &str,
+    actual_version: &str,
+) -> NotificationMessage {
+    let place = if server.is_empty() { "this server" } else { server };
+    NotificationMessage::new(
+        "Version Mismatch",
+        format!(
+            "Server \"{place}\" reports version {actual_version}, which differs from panel version {expected_version}."
+        ),
+    )
+    .severity(Severity::Warn)
+    .field("server", place.to_owned())
+    .field("expected_version", expected_version.to_owned())
+    .field("actual_version", actual_version.to_owned())
+    .field("event", NotificationEvent::VersionMismatch.as_str().to_owned())
+}
+
+/// Version mismatch recovered message (NTF-028, NTF-020): server version now
+/// matches the panel.
+#[must_use]
+pub fn version_matched_message(server: &str, version: &str) -> NotificationMessage {
+    let place = if server.is_empty() { "this server" } else { server };
+    NotificationMessage::new(
+        "Version Matched",
+        format!("Server \"{place}\" now matches panel version {version}."),
+    )
+    .severity(Severity::Info)
+    .field("server", place.to_owned())
+    .field("version", version.to_owned())
+    .field("recovered", "true".to_owned())
+    .field("event", NotificationEvent::VersionMismatch.as_str().to_owned())
+}
+
 impl NotificationMessage {
     /// Add a field only when `value` is `Some`.
     fn field_opt(mut self, key: &str, value: Option<String>) -> Self {
@@ -1108,6 +1213,9 @@ mod tests {
             certificate_expiring: false,
             api_token_expiring: false,
             scheduled_task: false,
+            swarm_unhealthy: false,
+            version_mismatch: false,
+            weekly_digest: false,
             notification_type: enums::NotificationType::Slack,
             created_at: String::new(),
             updated_at: String::new(),

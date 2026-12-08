@@ -320,15 +320,56 @@ pub async fn dispatch_firing_at(
     now: OffsetDateTime,
 ) -> Result<ThrottleOutcome, NotificationError> {
     if key.event.is_throttle_exempt() {
-        let report = fanout::dispatch_event(db, key.event, message).await?;
+        let report = fanout::dispatch_event_without_history(db, key.event, message).await?;
+        let (state, resolution, actor) = if key.event == NotificationEvent::WeeklyDigest {
+            (crate::alert_history::AlertHistoryState::Resolved, Some("delivered"), Some("system"))
+        } else {
+            (crate::alert_history::AlertHistoryState::Open, None, None)
+        };
+        if let Err(e) = crate::alert_history::record_alert_at(
+            db,
+            key.event,
+            Some(&key.resource_type),
+            Some(&key.resource_id),
+            message,
+            report,
+            state,
+            resolution,
+            actor,
+            now,
+        )
+        .await
+        {
+            tracing::warn!(
+                event = key.event.as_str(),
+                resource_type = %key.resource_type,
+                resource_id = %key.resource_id,
+                error = %e,
+                "failed to record throttle-exempt alert in alert_history"
+            );
+        }
         return Ok(ThrottleOutcome::Sent { reason: SendReason::Exempt, report });
     }
 
     let detail = summarize_detail(message);
     match claim_firing(db, key, policy, detail, now).await? {
         FiringClaim::Send { reason, previous } => {
-            match fanout::dispatch_event(db, key.event, message).await {
-                Ok(report) => Ok(ThrottleOutcome::Sent { reason, report }),
+            match fanout::dispatch_event_without_history(db, key.event, message).await {
+                Ok(report) => {
+                    if let Err(e) =
+                        crate::alert_history::record_firing_alert(db, key, message, report, now)
+                            .await
+                    {
+                        tracing::warn!(
+                            event = key.event.as_str(),
+                            resource_type = %key.resource_type,
+                            resource_id = %key.resource_id,
+                            error = %e,
+                            "failed to record firing alert in alert_history"
+                        );
+                    }
+                    Ok(ThrottleOutcome::Sent { reason, report })
+                }
                 Err(err) => {
                     restore_snapshot(db, &previous, AlertState::Firing, now).await;
                     Err(err)
@@ -336,6 +377,15 @@ pub async fn dispatch_firing_at(
             }
         }
         FiringClaim::Suppressed { consecutive_triggers } => {
+            if let Err(e) = crate::alert_history::bump_open_alert(db, key, message, now).await {
+                tracing::warn!(
+                    event = key.event.as_str(),
+                    resource_type = %key.resource_type,
+                    resource_id = %key.resource_id,
+                    error = %e,
+                    "failed to bump suppressed alert occurrence count in alert_history"
+                );
+            }
             tracing::debug!(
                 event = key.event.as_str(),
                 resource_type = %key.resource_type,
@@ -393,11 +443,25 @@ pub async fn dispatch_recovery_at(
         return Ok(ThrottleOutcome::NotFiring);
     };
 
-    match fanout::dispatch_event(db, key.event, recovery_message).await {
-        Ok(report) => Ok(ThrottleOutcome::Recovered {
-            report,
-            triggers_before_recovery: claim.triggers_before_recovery,
-        }),
+    match fanout::dispatch_event_without_history(db, key.event, recovery_message).await {
+        Ok(report) => {
+            if let Err(e) =
+                crate::alert_history::resolve_open_alerts(db, key, "recovered", Some("system"), now)
+                    .await
+            {
+                tracing::warn!(
+                    event = key.event.as_str(),
+                    resource_type = %key.resource_type,
+                    resource_id = %key.resource_id,
+                    error = %e,
+                    "failed to resolve alert in alert_history on recovery"
+                );
+            }
+            Ok(ThrottleOutcome::Recovered {
+                report,
+                triggers_before_recovery: claim.triggers_before_recovery,
+            })
+        }
         Err(err) => {
             restore_snapshot(db, &claim.previous, AlertState::Ok, now).await;
             Err(err)

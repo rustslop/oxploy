@@ -35,10 +35,11 @@ use oxploy_infra::db::services::core::{find_all_servers, find_server_by_id};
 use oxploy_infra::process::{LocalExecutor, ProcessExecutor};
 use oxploy_infra::server::{ServerContext, ServerExecutor, is_local_server_id};
 use oxploy_infra::ssh::SshPool;
-use oxploy_notifications::NotificationEvent;
 use oxploy_notifications::fanout::{
     high_disk_usage_message, server_recovered_message, server_unreachable_message,
+    swarm_recovered_message, swarm_unhealthy_message,
 };
+use oxploy_notifications::{AlertKey, NotificationEvent, ThrottlePolicy};
 use sea_orm::sea_query::{LockType, OnConflict};
 use sea_orm::{
     ActiveModelTrait, DatabaseConnection, EntityTrait, QuerySelect, Set, TransactionTrait,
@@ -48,7 +49,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::{debug, info, instrument, warn};
 
-use crate::{JobError, JobResult, cleanup, notify_event};
+use crate::{JobError, JobResult, cleanup, notify_event, notify_firing, notify_recovery};
 
 /// Cron cadence of the server health monitor tick (every 15 seconds).
 pub const TICK_CRON: &str = "*/15 * * * * *";
@@ -1095,6 +1096,14 @@ async fn run_checks_for_target(
         }
     }
 
+    if run_reachability
+        && current_row.is_reachable
+        && current_row.is_usable
+        && let Some(ref ctx) = open_ctx
+    {
+        check_swarm_health(db, ctx, target).await;
+    }
+
     let mut disk_alert_sent = false;
     let mut cleanup_job_id: Option<String> = None;
 
@@ -1155,6 +1164,122 @@ async fn run_checks_for_target(
         disk_alert_sent,
         cleanup_job_id,
     })
+}
+
+/// Inspect Docker Swarm cluster health on a reachable Swarm manager (NTF-028).
+///
+/// Standalone hosts (`LocalNodeState::INACTIVE`) and non-manager workers are
+/// skipped. Emits throttled [`NotificationEvent::SwarmUnhealthy`] alerts when
+/// the local Swarm node is in error/locked state, any cluster node is not ready
+/// or unreachable as a manager, or any replicated service has fewer running
+/// tasks than desired replicas, and emits one recovery when healthy again.
+async fn check_swarm_health(db: &DatabaseConnection, ctx: &ServerContext, target: &CheckTarget) {
+    use bollard::models::{LocalNodeState, NodeState, Reachability, TaskState};
+
+    let Ok(Ok(info)) =
+        tokio::time::timeout(DOCKER_PROBE_TIMEOUT, ctx.docker().inspect_system()).await
+    else {
+        return;
+    };
+    let Some(swarm) = info.swarm.as_ref() else {
+        return;
+    };
+
+    let key = AlertKey::server(NotificationEvent::SwarmUnhealthy, &target.canonical_id);
+    match swarm.local_node_state {
+        Some(state @ (LocalNodeState::ERROR | LocalNodeState::LOCKED)) => {
+            let detail = format!("local Swarm node state is {state}");
+            notify_firing(
+                db,
+                &key,
+                swarm_unhealthy_message(&target.display_name, &detail, Some(1), None),
+                ThrottlePolicy::default(),
+            )
+            .await;
+            return;
+        }
+        Some(LocalNodeState::ACTIVE) if swarm.control_available == Some(true) => {}
+        _ => return,
+    }
+
+    let Ok(Ok(nodes)) = tokio::time::timeout(DOCKER_PROBE_TIMEOUT, ctx.docker().list_nodes()).await
+    else {
+        return;
+    };
+    let Ok(Ok(services)) =
+        tokio::time::timeout(DOCKER_PROBE_TIMEOUT, ctx.docker().list_services(None)).await
+    else {
+        return;
+    };
+    let Ok(Ok(tasks)) =
+        tokio::time::timeout(DOCKER_PROBE_TIMEOUT, ctx.docker().list_tasks(None)).await
+    else {
+        return;
+    };
+
+    let mut unhealthy_nodes = 0usize;
+    for node in &nodes {
+        let state_bad = node.status.as_ref().and_then(|s| s.state) != Some(NodeState::READY);
+        let manager_unreachable = node.manager_status.as_ref().and_then(|m| m.reachability)
+            == Some(Reachability::UNREACHABLE);
+        if state_bad || manager_unreachable {
+            unhealthy_nodes += 1;
+        }
+    }
+
+    let mut running_by_service: HashMap<&str, usize> = HashMap::new();
+    for task in &tasks {
+        if task.desired_state == Some(TaskState::RUNNING)
+            && task.status.as_ref().and_then(|s| s.state) == Some(TaskState::RUNNING)
+            && let Some(service_id) = task.service_id.as_deref()
+        {
+            *running_by_service.entry(service_id).or_insert(0) += 1;
+        }
+    }
+
+    let mut unhealthy_services = 0usize;
+    for svc in &services {
+        let desired = svc
+            .spec
+            .as_ref()
+            .and_then(|s| s.mode.as_ref())
+            .and_then(|m| m.replicated.as_ref())
+            .and_then(|r| r.replicas)
+            .unwrap_or(0);
+        if desired <= 0 {
+            continue;
+        }
+        let running =
+            svc.id.as_deref().and_then(|id| running_by_service.get(id).copied()).unwrap_or(0);
+        if usize::try_from(desired).is_ok_and(|want| running < want) {
+            unhealthy_services += 1;
+        }
+    }
+
+    if unhealthy_nodes > 0 || unhealthy_services > 0 {
+        let mut reasons = Vec::new();
+        if unhealthy_nodes > 0 {
+            reasons.push(format!("{unhealthy_nodes} node(s) unhealthy"));
+        }
+        if unhealthy_services > 0 {
+            reasons.push(format!("{unhealthy_services} service(s) below desired replicas"));
+        }
+        let detail = reasons.join(", ");
+        notify_firing(
+            db,
+            &key,
+            swarm_unhealthy_message(
+                &target.display_name,
+                &detail,
+                Some(unhealthy_nodes),
+                Some(unhealthy_services),
+            ),
+            ThrottlePolicy::default(),
+        )
+        .await;
+    } else {
+        notify_recovery(db, &key, swarm_recovered_message(&target.display_name)).await;
+    }
 }
 
 async fn persist_reachability_success(

@@ -75,6 +75,12 @@ pub struct NotificationResponse {
     pub api_token_expiring: bool,
     /// A scheduled task finished, well or badly (NTF-018).
     pub scheduled_task: bool,
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028).
+    pub swarm_unhealthy: bool,
+    /// A server agent or component version differs from the panel (NTF-028).
+    pub version_mismatch: bool,
+    /// Scheduled weekly summary digest (NTF-030).
+    pub weekly_digest: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -109,6 +115,9 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             certificate_expiring: m.certificate_expiring,
             api_token_expiring: m.api_token_expiring,
             scheduled_task: m.scheduled_task,
+            swarm_unhealthy: m.swarm_unhealthy,
+            version_mismatch: m.version_mismatch,
+            weekly_digest: m.weekly_digest,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -250,6 +259,18 @@ pub struct CreateNotificationRequest {
     #[garde(skip)]
     /// A scheduled task finished, well or badly (NTF-018).
     pub scheduled_task: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028).
+    pub swarm_unhealthy: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// A server agent or component version differs from the panel (NTF-028).
+    pub version_mismatch: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// Scheduled weekly summary digest (NTF-030).
+    pub weekly_digest: bool,
 }
 
 /// New channels get every event. A channel that silently receives nothing is a
@@ -307,6 +328,12 @@ pub struct EventFlags {
     pub api_token_expiring: Option<bool>,
     /// A scheduled task finished, well or badly (NTF-018).
     pub scheduled_task: Option<bool>,
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028).
+    pub swarm_unhealthy: Option<bool>,
+    /// A server agent or component version differs from the panel (NTF-028).
+    pub version_mismatch: Option<bool>,
+    /// Scheduled weekly summary digest (NTF-030).
+    pub weekly_digest: Option<bool>,
 }
 
 /// Apply the event choices a channel was created with.
@@ -385,6 +412,15 @@ async fn apply_event_flags(
     if let Some(v) = events.scheduled_task {
         active.scheduled_task = sea_orm::Set(v);
     }
+    if let Some(v) = events.swarm_unhealthy {
+        active.swarm_unhealthy = sea_orm::Set(v);
+    }
+    if let Some(v) = events.version_mismatch {
+        active.version_mismatch = sea_orm::Set(v);
+    }
+    if let Some(v) = events.weekly_digest {
+        active.weekly_digest = sea_orm::Set(v);
+    }
     Ok(sea_orm::ActiveModelTrait::update(active, &state.db).await?)
 }
 
@@ -458,6 +494,9 @@ pub async fn create_notification(
             certificate_expiring: Set(body.certificate_expiring),
             api_token_expiring: Set(body.api_token_expiring),
             scheduled_task: Set(body.scheduled_task),
+            swarm_unhealthy: Set(body.swarm_unhealthy),
+            version_mismatch: Set(body.version_mismatch),
+            weekly_digest: Set(body.weekly_digest),
             notification_type: Set(notification_type),
             created_at: Set(now.clone()),
             updated_at: Set(now),
@@ -539,6 +578,12 @@ pub struct UpdateNotificationRequest {
     pub api_token_expiring: Option<bool>,
     /// A scheduled task finished, well or badly (NTF-018).
     pub scheduled_task: Option<bool>,
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028).
+    pub swarm_unhealthy: Option<bool>,
+    /// A server agent or component version differs from the panel (NTF-028).
+    pub version_mismatch: Option<bool>,
+    /// Scheduled weekly summary digest (NTF-030).
+    pub weekly_digest: Option<bool>,
 }
 
 /// Update a notification by ID.
@@ -626,6 +671,15 @@ pub async fn update_notification(
     }
     if let Some(scheduled_task) = body.scheduled_task {
         active.scheduled_task = Set(scheduled_task);
+    }
+    if let Some(swarm_unhealthy) = body.swarm_unhealthy {
+        active.swarm_unhealthy = Set(swarm_unhealthy);
+    }
+    if let Some(version_mismatch) = body.version_mismatch {
+        active.version_mismatch = Set(version_mismatch);
+    }
+    if let Some(weekly_digest) = body.weekly_digest {
+        active.weekly_digest = Set(weekly_digest);
     }
 
     let updated = oxploy_infra::db::services::infra::update_notification(&state.db, active).await?;
@@ -2792,6 +2846,9 @@ mod tests {
             certificate_expiring: false,
             api_token_expiring: false,
             scheduled_task: false,
+            swarm_unhealthy: false,
+            version_mismatch: false,
+            weekly_digest: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
         };
@@ -2845,6 +2902,9 @@ mod tests {
             certificate_expiring: false,
             api_token_expiring: false,
             scheduled_task: false,
+            swarm_unhealthy: false,
+            version_mismatch: false,
+            weekly_digest: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };

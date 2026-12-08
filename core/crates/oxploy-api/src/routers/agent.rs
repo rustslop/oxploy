@@ -607,10 +607,12 @@ pub async fn ingest(
         Some(token) => agent::server_for_token(&state.db, &id, token).await?,
         None => None,
     };
-    if authorized.is_none() {
+    let Some(server) = authorized else {
         tracing::warn!(server_id = %id, "an agent pushed metrics without the token of its server");
         return Err(ApiError::Unauthorized);
-    }
+    };
+    let previous_version = server.agent_version;
+    let server_name = if server.name.trim().is_empty() { id.clone() } else { server.name };
 
     let batch: MetricsBatch = serde_json::from_slice(&body).map_err(|_| {
         ApiError::BadRequest("the body is not a metrics batch of this protocol".to_owned())
@@ -657,6 +659,46 @@ pub async fn ingest(
         )));
     }
     agent::note_push(&state.db, &id, &version).await;
+
+    let panel_version = env!("CARGO_PKG_VERSION");
+    if !version.is_empty() && version != panel_version {
+        let notify_db = state.db.clone();
+        let server_id = id.clone();
+        let actual = version;
+        tokio::spawn(async move {
+            let key = oxploy_notifications::AlertKey::server(
+                oxploy_notifications::NotificationEvent::VersionMismatch,
+                server_id,
+            );
+            let message = oxploy_notifications::version_mismatch_message(
+                &server_name,
+                panel_version,
+                &actual,
+            );
+            oxploy_notifications::notify_firing(
+                &notify_db,
+                &key,
+                message,
+                oxploy_notifications::ThrottlePolicy::default(),
+            )
+            .await;
+        });
+    } else if !version.is_empty()
+        && previous_version.as_deref().is_some_and(|prev| !prev.is_empty() && prev != panel_version)
+    {
+        let notify_db = state.db.clone();
+        let server_id = id.clone();
+        let matched = version;
+        tokio::spawn(async move {
+            let key = oxploy_notifications::AlertKey::server(
+                oxploy_notifications::NotificationEvent::VersionMismatch,
+                server_id,
+            );
+            let message = oxploy_notifications::version_matched_message(&server_name, &matched);
+            oxploy_notifications::notify_recovery(&notify_db, &key, message).await;
+        });
+    }
+
     Ok(Json(ingested))
 }
 

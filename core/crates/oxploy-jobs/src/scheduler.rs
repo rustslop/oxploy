@@ -115,6 +115,9 @@ pub struct JobScheduler {
     /// to. [`Self::share_history`] sets it, before [`Self::load_from_db`]
     /// registers the sampler.
     history: OnceLock<Arc<oxploy_monitoring::history::ContainerHistory>>,
+    /// Live job UUID of the scheduled weekly notification digest (NTF-030),
+    /// kept so settings updates can reschedule it without restarting.
+    weekly_digest_job_id: Arc<RwLock<Option<Uuid>>>,
 }
 
 impl std::fmt::Debug for JobScheduler {
@@ -145,6 +148,7 @@ impl JobScheduler {
             docker,
             data_dir: data_dir.to_string(),
             history: OnceLock::new(),
+            weekly_digest_job_id: Arc::new(RwLock::new(None)),
         })
     }
 
@@ -269,6 +273,12 @@ impl JobScheduler {
         // alerts, and threshold-triggered Docker cleanup.
         if let Err(e) = self.register_server_health_cron().await {
             warn!(error = %e, "failed to register server health monitor cron");
+        }
+
+        // Weekly notification digest (P13.S04, NTF-030): sends a 7-day summary
+        // of deployments, backups, alerts, and server health on schedule.
+        if let Err(e) = self.register_weekly_digest_cron_locked().await {
+            warn!(error = %e, "failed to register weekly digest cron");
         }
 
         Ok(count)
@@ -600,6 +610,54 @@ impl JobScheduler {
             JobError::Other(format!("failed to add server health monitor cron: {e}"))
         })?;
         info!("registered server health monitor cron ({})", crate::server_health::TICK_CRON);
+        Ok(())
+    }
+
+    /// Register or refresh the weekly notification digest cron from persisted
+    /// `notification_digest_settings` (P13.S04, NTF-030).
+    ///
+    /// Safe to call at runtime after settings are updated via the API.
+    #[instrument(skip(self))]
+    pub async fn reschedule_weekly_digest_cron(&self) -> Result<(), JobError> {
+        let _mutations = self.mutation_lock.lock().await;
+        self.register_weekly_digest_cron_locked().await
+    }
+
+    async fn register_weekly_digest_cron_locked(&self) -> Result<(), JobError> {
+        if let Some(prev_id) = self.weekly_digest_job_id.write().await.take()
+            && let Err(e) = self.inner.remove(&prev_id).await
+        {
+            warn!(job_id = %prev_id, error = %e, "failed to remove prior weekly digest cron");
+        }
+
+        let settings = oxploy_notifications::digest::get_or_init_settings(&self.db)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to load weekly digest settings: {e}")))?;
+
+        if !settings.enabled {
+            info!("weekly digest cron disabled in settings");
+            return Ok(());
+        }
+
+        let cron_expr = normalize_cron_expression(&settings.cron_expression).into_owned();
+        let tz = resolve_instance_timezone(&self.db).await;
+        let db = self.db.clone();
+
+        let job = Job::new_async_tz(&cron_expr, tz, move |_uuid, _l| {
+            let db = db.clone();
+            Box::pin(async move { crate::digest::run_weekly_digest(&db).await })
+        })
+        .map_err(|e| {
+            JobError::Other(format!("failed to build weekly digest cron '{cron_expr}': {e}"))
+        })?;
+
+        let uuid = self
+            .inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add weekly digest cron: {e}")))?;
+        *self.weekly_digest_job_id.write().await = Some(uuid);
+        info!(cron = %cron_expr, tz = %tz, "registered weekly digest cron");
         Ok(())
     }
 
@@ -2191,6 +2249,7 @@ mod tz_refresh_tests {
             docker: DockerClient::connect_without_daemon().unwrap(),
             data_dir: "/tmp".to_string(),
             history: OnceLock::new(),
+            weekly_digest_job_id: Arc::new(RwLock::new(None)),
         };
         (scheduler, live)
     }

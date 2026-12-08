@@ -242,7 +242,9 @@ impl QueueDispatcher {
             JobKind::Cleanup => {
                 let payload: CleanupJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid cleanup payload: {e}")))?;
-                Ok(output(cleanup::run_cleanup(db, &self.docker, payload).await?)?)
+                Ok(output(
+                    cleanup::run_cleanup_for_job(db, &self.docker, Some(&job.id), payload).await?,
+                )?)
             }
             JobKind::ResourceTransfer => {
                 let payload: ResourceTransferJob = serde_json::from_value(job.payload.clone())

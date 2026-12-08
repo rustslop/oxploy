@@ -23,13 +23,13 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 602 | 170 | 291 | 141 | 28% |
+| **All reference features** | 602 | 170 | 294 | 138 | 28% |
 | Dokploy | 308 | 168 | 128 | 12 | 55% |
-| Coolify | 342 | 118 | 185 | 39 | 35% |
+| Coolify | 342 | 118 | 188 | 36 | 35% |
 | Komodo | 79 | 27 | 29 | 23 | 34% |
 | Pier | 107 | 56 | 26 | 25 | 52% |
 | Temps | 128 | 34 | 24 | 70 | 27% |
-| Ployer | 38 | 20 | 15 | 3 | 53% |
+| Ployer | 38 | 20 | 16 | 2 | 53% |
 | Oxploy engineering (O) | 275 | 71 | 188 | 16 | 26% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
@@ -49,7 +49,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 8 | 19 | 3 | 27% | 33 | P00, P01, P02, P03, P07, P13 |
 | P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 31 | 71 | 18 | 53 | 0 | 25% | 77 | P00, P01, P02, P03, P04, P11, P13 |
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 59 | 75 | 7 | 68 | 0 | 9% | 69 | P00, P01 |
-| P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 17 | 59 | 19 | 37 | 3 | 32% | 71 | P00, P01, P02, P03, P13 |
+| P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 17 | 59 | 19 | 40 | 0 | 32% | 71 | P00, P01, P02, P03, P13 |
 | P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 26 | 42 | 8 | 34 | 0 | 19% | 50 | P00, P01, P02, P03, P13 |
 | P13 | [Notifications](plans/13-notifications.md) | 5 | 32 | 11 | 12 | 9 | 34% | 9 | P00, P01, P02 |
 | P14 | [Identity and access](plans/14-identity-access.md) | 11 | 39 | 18 | 3 | 18 | 46% | 42 | P00, P01, P13 |

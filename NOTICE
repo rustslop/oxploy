@@ -304,3 +304,17 @@ retention, and restoring snapshots with pre-restore backup before pruning),
 Copyright Coolify Contributors, licensed under the Apache License, Version 2.0.
 No code was taken; the behaviour was read and rebuilt.
 
+Periodic server health checks, disk usage alerting, and disk-threshold Docker
+cleanup history (core/crates/oxploy-jobs/src/server_health.rs,
+core/crates/oxploy-jobs/src/cleanup.rs and
+core/crates/oxploy-api/src/routers/server_health.rs) follow the behaviour of
+Coolify (https://github.com/coollabsio/coolify,
+app/Jobs/ServerManagerJob.php, app/Jobs/ServerConnectionCheckJob.php,
+app/Jobs/ServerStorageCheckJob.php, app/Jobs/DockerCleanupJob.php and
+app/Notifications/Server/HighDiskUsage.php: consecutive failure thresholds and
+backoff before marking a server unreachable, single unreachable/recovered
+state-change alerts, disk usage alert recovery hysteresis, and Docker cleanup
+gated by `docker_cleanup_threshold` with execution history), Copyright Coolify
+Contributors, licensed under the Apache License, Version 2.0. No code was
+taken; the behaviour was read and rebuilt.
+

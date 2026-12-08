@@ -30,7 +30,7 @@ The full story, including what was and was not tested, is in [evidence](status/e
 | Pier | 107 | 56 | 26 | 25 | 52% |
 | Temps | 128 | 34 | 24 | 70 | 27% |
 | Ployer | 38 | 20 | 15 | 3 | 53% |
-| Oxploy engineering (O) | 265 | 71 | 174 | 20 | 27% |
+| Oxploy engineering (O) | 265 | 71 | 175 | 19 | 27% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -47,7 +47,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 16 | 40 | 0 | 29% | 43 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 22 | 49 | 12 | 35 | 2 | 24% | 69 | P00, P01, P02, P03, P04, P09 |
 | P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 8 | 16 | 6 | 27% | 33 | P00, P01, P02, P03, P07, P13 |
-| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 31 | 71 | 18 | 49 | 4 | 25% | 77 | P00, P01, P02, P03, P04, P11, P13 |
+| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 31 | 71 | 18 | 50 | 3 | 25% | 77 | P00, P01, P02, P03, P04, P11, P13 |
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 59 | 75 | 7 | 68 | 0 | 9% | 69 | P00, P01 |
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 17 | 59 | 19 | 37 | 3 | 32% | 71 | P00, P01, P02, P03, P13 |
 | P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 17 | 33 | 8 | 21 | 4 | 24% | 41 | P00, P01, P02, P03, P13 |

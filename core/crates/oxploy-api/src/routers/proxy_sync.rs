@@ -18,11 +18,14 @@ use crate::state::AppState;
 use oxploy_infra::db::entities::application;
 use oxploy_infra::db::services::core::find_application_by_id;
 use oxploy_infra::server::ServerContext;
+use oxploy_jobs::proxy_reconcile::{forward_auth_routes_of, running_preview_routes};
 use oxploy_jobs::proxy_routes::{
     application_routes, proxy_of, proxy_type_for_server, reload as reload_proxy,
     write_application_routes, write_panel_route_files_for, write_route_files,
 };
-use oxploy_proxy::{PANEL_UPSTREAM, ProxyCertificate, ProxyFeature, ProxyType};
+use oxploy_proxy::{
+    FORWARD_AUTH_CONTAINER, PANEL_UPSTREAM, ProxyCertificate, ProxyFeature, ProxyType, ReverseProxy,
+};
 use sea_orm::DatabaseConnection;
 use tracing::{instrument, warn};
 
@@ -349,6 +352,30 @@ pub struct SwitchedApplication {
     pub error: Option<String>,
 }
 
+/// One running preview of the server, and why its routes were not rewritten
+/// when they were not (PRX-034).
+#[derive(Debug, serde::Serialize)]
+pub struct SwitchedPreview {
+    /// The preview deployment.
+    pub preview_deployment_id: String,
+    /// The application it is a preview of.
+    pub application_id: String,
+    /// Its name, which keys its config files.
+    pub app_name: String,
+    /// Set when the new proxy could not write its routes.
+    pub error: Option<String>,
+}
+
+/// The routes of the auth service of forward auth after a switch of proxy
+/// (PRX-034).
+#[derive(Debug, serde::Serialize)]
+pub struct SwitchedForwardAuth {
+    /// The host the auth service answers at.
+    pub auth_domain: String,
+    /// Set when the new proxy could not write its routes.
+    pub error: Option<String>,
+}
+
 /// The routes of the panel itself after a switch of the proxy of the local
 /// host (DOM-019).
 #[derive(Debug, serde::Serialize)]
@@ -368,10 +395,16 @@ pub struct ProxySwitch {
     pub changed: bool,
     /// Every application of the server, and whether its routes were rewritten.
     pub applications: Vec<SwitchedApplication>,
+    /// Every running preview of the server, and whether its routes were
+    /// rewritten (PRX-034).
+    pub previews: Vec<SwitchedPreview>,
     /// The routes of the panel itself, which the proxy of the local host
     /// routes (DOM-019). `None` on a remote server, where no panel runs, and
     /// when nothing changed.
     pub panel: Option<SwitchedPanel>,
+    /// The routes of the auth service of forward auth (PRX-034). `None` where
+    /// the server deploys none, and when nothing changed.
+    pub forward_auth: Option<SwitchedForwardAuth>,
     /// Whether the proxy container of the server was replaced.
     pub proxy_container_replaced: Option<bool>,
     /// What is left to do by hand, when something is.
@@ -531,15 +564,36 @@ pub async fn require_panel_routable(
     Ok(())
 }
 
-/// Rewrite the routing config of every application of a server, and on the
-/// local host that of the panel itself (DOM-019), through its new proxy, once
-/// the files of the old one are gone.
+/// Remove the files `proxy` wrote for the routes of `app_name` on the server.
+///
+/// `proxy` is the one a server was switched away from. A file that cannot be
+/// removed is left: the container of that proxy is going, and the switch does
+/// not undo itself over a file.
+#[instrument(skip_all, fields(app_name, proxy = %proxy.proxy_type()))]
+async fn remove_old_route_files(
+    ctx: &ServerContext,
+    proxy: &dyn ReverseProxy,
+    app_name: &str,
+    data_dir: &str,
+) {
+    for relative in proxy.app_route_files(app_name) {
+        let _ = ctx.remove_file_if_exists(&PathBuf::from(data_dir).join(relative)).await;
+    }
+}
+
+/// Rewrite the routing config of a server through its new proxy, once the
+/// files of the old one are gone.
+///
+/// That of every application, of every running preview and of its auth
+/// service of forward auth (PRX-034), and on the local host that of the panel
+/// itself (DOM-019).
 ///
 /// Only the files are written. The container of the new proxy is replaced
 /// after this and reads them when it starts, so it is not asked to read them
-/// again here, which could only fail before it is there. An application the
-/// new proxy cannot route keeps its rows and is listed with the reason: the
-/// switch does not undo itself over one application.
+/// again here, which could only fail before it is there. An application, a
+/// preview or the auth service the new proxy cannot route keeps its rows and
+/// is listed with the reason: the switch does not undo itself over one of
+/// them.
 pub async fn regenerate_server_routes(
     db: &DatabaseConnection,
     data_dir: &str,
@@ -557,25 +611,29 @@ pub async fn regenerate_server_routes(
         query = query.filter(application::Column::ServerId.eq(server_id.unwrap_or_default()));
     }
     let apps = query.all(db).await?;
+    // A preview belongs to an application of the server, so a server without
+    // applications has none to route.
+    let previews = running_preview_routes(db, server_id, &apps).await?;
+    let forward_auth = forward_auth_routes_of(db, server_id).await?;
     let mut switched = ProxySwitch {
         previous,
         proxy_type,
         changed: true,
         applications: Vec::new(),
+        previews: Vec::new(),
         panel: None,
+        forward_auth: None,
         proxy_container_replaced: None,
         note: None,
     };
-    if apps.is_empty() && !local {
+    if apps.is_empty() && forward_auth.is_none() && !local {
         return Ok(switched);
     }
     let ctx = ServerContext::resolve(db, server_id).await?;
     let old_proxy = proxy_of(previous);
     let new_proxy = proxy_of(proxy_type);
     for app in &apps {
-        for relative in old_proxy.app_route_files(&app.app_name) {
-            let _ = ctx.remove_file_if_exists(&PathBuf::from(data_dir).join(relative)).await;
-        }
+        remove_old_route_files(&ctx, old_proxy.as_ref(), &app.app_name, data_dir).await;
         let service_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
         let written = match application_routes(
             db,
@@ -598,12 +656,35 @@ pub async fn regenerate_server_routes(
             error: written.err(),
         });
     }
+    // Every running preview and the auth service are routed through the proxy
+    // of the server as an application is (PRV-008, P09.S04), so their files
+    // follow the switch as an application's do.
+    for (preview, routes) in &previews {
+        remove_old_route_files(&ctx, old_proxy.as_ref(), &preview.app_name, data_dir).await;
+        let written = write_route_files(&ctx, new_proxy.as_ref(), routes, data_dir)
+            .await
+            .map_err(|e| e.to_string());
+        switched.previews.push(SwitchedPreview {
+            preview_deployment_id: preview.preview_deployment_id.clone(),
+            application_id: preview.application_id.clone(),
+            app_name: preview.app_name.clone(),
+            error: written.err(),
+        });
+    }
+    if let Some((settings, routes)) = &forward_auth {
+        remove_old_route_files(&ctx, old_proxy.as_ref(), FORWARD_AUTH_CONTAINER, data_dir).await;
+        let written = write_route_files(&ctx, new_proxy.as_ref(), routes, data_dir)
+            .await
+            .map_err(|e| e.to_string());
+        switched.forward_auth = Some(SwitchedForwardAuth {
+            auth_domain: settings.auth_domain.clone(),
+            error: written.err(),
+        });
+    }
     // The panel is routed through the proxy of the local host (DOM-015), so
     // its file follows the switch as an application's does.
     if local {
-        for relative in old_proxy.app_route_files(PANEL_UPSTREAM) {
-            let _ = ctx.remove_file_if_exists(&PathBuf::from(data_dir).join(relative)).await;
-        }
+        remove_old_route_files(&ctx, old_proxy.as_ref(), PANEL_UPSTREAM, data_dir).await;
         let error = write_panel_route_files_for(db, &ctx, proxy_type, data_dir)
             .await
             .err()

@@ -56,6 +56,7 @@ pub mod mount;
 pub mod network;
 pub mod notification;
 pub mod notification_alerts;
+pub mod oauth_settings;
 pub mod organization;
 pub mod overview;
 pub mod panel_domain;
@@ -243,6 +244,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/auth/2fa/disable", post(auth::disable_2fa))
         .route("/auth/2fa/backup-codes", post(auth::generate_backup_codes))
         // Social OAuth sign-in/linking (public credential flows — rate-limited)
+        .route("/auth/oauth/providers", get(oauth_settings::list_public_providers))
         .route("/auth/oauth/{provider}", get(auth::oauth_authorize))
         .route("/auth/oauth/{provider}/callback", get(auth::oauth_callback))
         // Invitation acceptance (public token redemption — rate-limited)
@@ -1214,6 +1216,13 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route(
             "/settings/api-ip-allowlist",
             get(settings::get_api_ip_allowlist).put(settings::set_api_ip_allowlist),
+        )
+        .route("/settings/oauth", get(oauth_settings::list_providers))
+        .route(
+            "/settings/oauth/{provider}",
+            get(oauth_settings::get_provider)
+                .put(oauth_settings::upsert_provider)
+                .delete(oauth_settings::delete_provider),
         )
         // Monitoring
         .route("/monitoring/host", get(monitoring::host_stats))

@@ -26,7 +26,7 @@
 | IAM-012 | API token scopes | C | 🟡 | Implemented in the commit of P14.S04 on 2026-12-08: added `TokenScope`/`TokenScopes` (`read`, `read:sensitive`, `write`, `deploy`, `root`) in `oxploy-domain` and `oxploy-auth`, forward migration `m20261208_000014_add_api_token_scopes_and_ip_allowlist.rs` backfilling existing keys to `["root"]` with `legacy_root_warning = true`, permission intersection + HTTP method guard in `extractors.rs` (tokens never exceed owner rights; `read` gets 403 on writes; `deploy` can deploy and gets 403 on env reads), and secret masking without `read:sensitive` across env, database connection, Docker inspect, Traefik env, and cloud-init endpoints. Not yet verified: that is the final pass (D-21). | P14.S04 |
 | IAM-013 | Token expiry warning | C | 🟡 | Implemented in the commit of P14.S04 on 2026-12-08: added `apikey.expiration_warning_sent_at`, hourly scheduled job `oxploy_jobs::token_expiry::check_api_token_expiry` (7-day warning window, 24-hour window for short-lived tokens <= 7 days, atomic at-most-once claim emitting `NotificationEvent::ApiTokenExpiring`), `POST /api-keys/check-expiry`, and expired-key rejection in `extractors.rs`. Not yet verified: that is the final pass (D-21). | P14.S04 |
 | IAM-014 | OAuth: GitHub and Google | DC | ✅ | `core/crates/oxploy-api/src/routers/auth.rs:863` | — |
-| IAM-015 | OAuth: Azure, Authentik, Clerk, Zitadel, GitLab, Bitbucket, Discord, Infomaniak | C | ❌ | Coolify `OauthSetting`; only two providers here | P14.S05 |
+| IAM-015 | OAuth: Azure, Authentik, Clerk, Zitadel, GitLab, Bitbucket, Discord, Infomaniak | C | 🟡 | Implemented in the commit of P14.S05 on 2026-12-08: added table-driven 10-provider registry (`oxploy-domain::oauth::OAUTH_PROVIDERS`), forward migration `m20261208_000015_create_oauth_provider_settings.rs` storing AES-256-GCM encrypted per-provider configs (`enc:...`) rotated by `oxploy migrate-secret`, admin/public OAuth settings endpoints (`/settings/oauth`, `/settings/oauth/{provider}`, `/auth/oauth/providers`), and strict provider-verified email linking in `routers/auth.rs` with issuer-scoped account identities. Not yet verified: that is the final pass (D-21). | P14.S05 |
 | IAM-016 | Generic OIDC SSO | DC | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:244`; secrets encrypted | — |
 | IAM-017 | SAML SSO | D | ❌ | Always stored empty: `core/crates/oxploy-api/src/routers/sso.rs:152`. No SAML flow exists | P14.S06 |
 | IAM-018 | Enforce SSO | D | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:577` | — |
@@ -100,6 +100,7 @@
 - **Acceptance:** Each provider signs in against a fake endpoint. An unverified email from a provider does not link to an existing account.
 - **Verify:** `cargo test -p oxploy-api oauth_`
 - **Size:** M
+- **Implemented:** 2026-12-08. Verification is deferred to the final pass (D-21). Check first by writing and running `oauth_` wire tests against real Postgres and a local fake OAuth HTTP endpoint for all 10 providers (GitHub, Google, Azure, Authentik, Clerk, Zitadel, GitLab, Bitbucket, Discord, Infomaniak), confirming encrypted DB storage (`enc:` without plaintext secret), refusing unverified emails from linking to existing accounts (403), and checking migration append-only ledger validation.
 
 ### P14.S06 — SAML
 - **Features:** IAM-017

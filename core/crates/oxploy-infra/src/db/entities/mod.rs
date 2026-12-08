@@ -64,6 +64,7 @@ pub mod notification_route;
 pub mod notification_route_channel;
 pub mod notification_throttle;
 pub mod ntfy;
+pub mod oauth_provider_setting;
 pub mod organization;
 pub mod organization_role;
 pub mod passkey;

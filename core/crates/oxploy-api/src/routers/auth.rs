@@ -22,7 +22,6 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
-use std::fmt::Write as _;
 use tracing::instrument;
 
 /// Login request body.
@@ -936,54 +935,8 @@ fn parse_expiry(s: &str) -> Result<time::OffsetDateTime, ApiError> {
 }
 
 // ---------------------------------------------------------------------------
-// Social OAuth sign-in & account linking (auth-org plan task 7)
+// Social OAuth sign-in & account linking (IAM-014, IAM-015)
 // ---------------------------------------------------------------------------
-
-/// Endpoints for a supported social provider, configured via env:
-/// `OXPLOY_OAUTH_{PROVIDER}_CLIENT_ID` / `OXPLOY_OAUTH_{PROVIDER}_CLIENT_SECRET`.
-struct SocialProvider {
-    authorize_url: &'static str,
-    token_url: &'static str,
-    userinfo_url: &'static str,
-    scopes: &'static str,
-}
-
-fn social_provider(name: &str) -> Result<Option<SocialProvider>, ApiError> {
-    let p = match name.to_ascii_lowercase().as_str() {
-        "github" => SocialProvider {
-            authorize_url: "https://github.com/login/oauth/authorize",
-            token_url: "https://github.com/login/oauth/access_token",
-            userinfo_url: "https://api.github.com/user",
-            scopes: "read:user user:email",
-        },
-        "google" => SocialProvider {
-            authorize_url: "https://accounts.google.com/o/oauth2/v2/auth",
-            token_url: "https://oauth2.googleapis.com/token",
-            userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo",
-            scopes: "openid email profile",
-        },
-        _ => return Err(ApiError::BadRequest(format!("unsupported OAuth provider '{name}'"))),
-    };
-    Ok(Some(p))
-}
-
-fn social_credentials(name: &str) -> Option<(String, String)> {
-    let upper = name.to_ascii_uppercase();
-    let client_id = std::env::var(format!("OXPLOY_OAUTH_{upper}_CLIENT_ID")).ok()?;
-    let client_secret = std::env::var(format!("OXPLOY_OAUTH_{upper}_CLIENT_SECRET")).ok()?;
-    if client_id.is_empty() || client_secret.is_empty() {
-        None
-    } else {
-        Some((client_id, client_secret))
-    }
-}
-
-fn oauth_redirect_uri(state: &AppState, provider: &str) -> String {
-    format!(
-        "{}/api/v1/auth/oauth/{provider}/callback",
-        state.config.admin_url().trim_end_matches('/')
-    )
-}
 
 /// Query params for starting an OAuth flow.
 #[derive(Debug, Deserialize)]
@@ -994,9 +947,9 @@ pub struct OAuthAuthorizeQuery {
 
 /// Start a social OAuth flow: returns the provider authorization URL.
 ///
-/// The `state` is HMAC-signed and carries the provider (and the linking user
-/// id when `?link=true` and the caller is authenticated), so the public
-/// callback cannot be redirected to another provider or used to link an
+/// The `state` is HMAC-signed and carries the canonical provider slug (and the
+/// linking user id when `?link=true` and the caller is authenticated), so the
+/// public callback cannot be redirected to another provider or used to link an
 /// arbitrary account.
 #[instrument(skip_all)]
 pub async fn oauth_authorize(
@@ -1006,13 +959,8 @@ pub async fn oauth_authorize(
     Query(query): Query<OAuthAuthorizeQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     reject_enforced_sso(&state).await?;
-    let provider = name_and_provider(&provider_name)?;
-    let Some((client_id, _secret)) = social_credentials(&provider_name) else {
-        return Err(ApiError::Unavailable(format!(
-            "OAuth provider '{provider_name}' is not configured (set OXPLOY_OAUTH_{}_CLIENT_ID/SECRET)",
-            provider_name.to_ascii_uppercase()
-        )));
-    };
+    let active =
+        crate::routers::oauth_settings::resolve_active_provider(&state, &provider_name).await?;
 
     let mut link_user_id = None;
     if query.link.unwrap_or(false) {
@@ -1033,42 +981,21 @@ pub async fn oauth_authorize(
     }
 
     let state_token = oxploy_auth::sign_state(&oxploy_auth::SsoStatePayload::new(
-        provider_name.clone(),
+        active.spec.id.to_owned(),
         link_user_id,
     ));
-    let redirect_uri = oauth_redirect_uri(&state, &provider_name);
+    let redirect_uri = active.config.redirect_uri.clone().unwrap_or_else(|| {
+        crate::routers::oauth_settings::default_redirect_uri(&state, active.spec.id)
+    });
 
-    let mut url = format!(
-        "{}?client_id={}&redirect_uri={}&response_type=code&state={}",
-        provider.authorize_url,
-        urlencode(&client_id),
-        urlencode(&redirect_uri),
-        urlencode(&state_token),
+    let url = oxploy_domain::oauth::build_authorize_url(
+        &active.endpoints,
+        &active.client_id,
+        &redirect_uri,
+        &state_token,
     );
-    url.push_str("&scope=");
-    url.push_str(&urlencode(provider.scopes));
 
     Ok(Json(serde_json::json!({"redirect_url": url})))
-}
-
-fn name_and_provider(provider_name: &str) -> Result<SocialProvider, ApiError> {
-    social_provider(provider_name)?
-        .ok_or_else(|| ApiError::BadRequest(format!("unsupported provider '{provider_name}'")))
-}
-
-fn urlencode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => {
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
-    }
-    out
 }
 
 /// Query params for the OAuth callback.
@@ -1078,65 +1005,100 @@ pub struct OAuthCallbackQuery {
     pub state: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct SocialUserInfo {
-    id: serde_json::Value,
-    email: Option<String>,
-}
+async fn resolve_verified_oauth_email(
+    http: &reqwest::Client,
+    active: &crate::routers::oauth_settings::ActiveOAuthProvider,
+    access_token: &str,
+    raw_userinfo: &serde_json::Value,
+) -> Result<String, ApiError> {
+    use oxploy_domain::oauth::{
+        BitbucketEmailsResponse, EmailVerificationStrategy, GitHubEmailEntry, OAuthEmailError,
+        extract_verified_email_from_userinfo, pick_primary_verified_bitbucket_email,
+        pick_primary_verified_github_email,
+    };
 
-/// One entry of GitHub's `GET /user/emails` payload.
-#[derive(Debug, Deserialize)]
-struct GitHubEmailEntry {
-    email: String,
-    primary: Option<bool>,
-    verified: Option<bool>,
-}
-
-/// Pick the primary AND verified address from GitHub's email list (defer #25).
-fn pick_primary_verified_github_email(entries: &[GitHubEmailEntry]) -> Option<&str> {
-    entries
-        .iter()
-        .find(|e| e.primary.unwrap_or(false) && e.verified.unwrap_or(false))
-        .map(|e| e.email.as_str())
-}
-
-/// Read the OIDC `email_verified` claim (bool, or the string spelling some
-/// IdPs emit) from a Google userinfo payload (defer #25).
-fn google_email_verified(userinfo: &serde_json::Value) -> bool {
-    match userinfo.get("email_verified") {
-        Some(serde_json::Value::Bool(b)) => *b,
-        Some(serde_json::Value::String(s)) => s.eq_ignore_ascii_case("true"),
-        _ => false,
+    match active.spec.email_verification {
+        EmailVerificationStrategy::GitHubEmails => {
+            let emails_url = active
+                .endpoints
+                .emails_url
+                .as_deref()
+                .ok_or_else(|| ApiError::Internal("github emails endpoint missing".into()))?;
+            let emails: Vec<GitHubEmailEntry> = http
+                .get(emails_url)
+                .bearer_auth(access_token)
+                .header("User-Agent", "oxploy")
+                .header(reqwest::header::ACCEPT, "application/json")
+                .send()
+                .await
+                .map_err(|e| ApiError::Upstream(format!("github emails fetch failed: {e}")))?
+                .error_for_status()
+                .map_err(|e| ApiError::Upstream(format!("github emails fetch failed: {e}")))?
+                .json()
+                .await
+                .map_err(|e| ApiError::Upstream(format!("github emails parse failed: {e}")))?;
+            pick_primary_verified_github_email(&emails).ok_or_else(|| {
+                ApiError::Forbidden(
+                    "GitHub reports no verified primary email — verify an email address on GitHub first"
+                        .into(),
+                )
+            })
+        }
+        EmailVerificationStrategy::BitbucketEmails => {
+            let emails_url =
+                active.endpoints.emails_url.as_deref().ok_or_else(|| {
+                    ApiError::Internal("bitbucket emails endpoint missing".into())
+                })?;
+            let payload: BitbucketEmailsResponse = http
+                .get(emails_url)
+                .bearer_auth(access_token)
+                .header("User-Agent", "oxploy")
+                .header(reqwest::header::ACCEPT, "application/json")
+                .send()
+                .await
+                .map_err(|e| ApiError::Upstream(format!("bitbucket emails fetch failed: {e}")))?
+                .error_for_status()
+                .map_err(|e| ApiError::Upstream(format!("bitbucket emails fetch failed: {e}")))?
+                .json()
+                .await
+                .map_err(|e| ApiError::Upstream(format!("bitbucket emails parse failed: {e}")))?;
+            pick_primary_verified_bitbucket_email(&payload).ok_or_else(|| {
+                ApiError::Forbidden(
+                    "Bitbucket reports no verified primary email — verify an email address on Bitbucket first"
+                        .into(),
+                )
+            })
+        }
+        EmailVerificationStrategy::OidcEmailVerified
+        | EmailVerificationStrategy::DiscordVerified
+        | EmailVerificationStrategy::GitLabConfirmedAt
+        | EmailVerificationStrategy::AzureUpnOrVerified => {
+            extract_verified_email_from_userinfo(active.spec, raw_userinfo).map_err(|err| match err
+            {
+                OAuthEmailError::Unverified => ApiError::Forbidden(err.to_string()),
+                OAuthEmailError::Missing => ApiError::Upstream(err.to_string()),
+                OAuthEmailError::RequiresEmailsEndpoint => ApiError::Internal(err.to_string()),
+            })
+        }
     }
 }
 
-/// Fetch GitHub's email list and require a primary+verified entry (defer #25).
-async fn match_verified_github_email(
-    http: &reqwest::Client,
-    access_token: &str,
-) -> Result<String, ApiError> {
-    let emails: Vec<GitHubEmailEntry> = http
-        .get("https://api.github.com/user/emails")
-        .bearer_auth(access_token)
-        .header("User-Agent", "oxploy")
-        .send()
+async fn find_user_by_email_ci(
+    db: &sea_orm::DatabaseConnection,
+    email_lower: &str,
+) -> Result<Option<user::Model>, sea_orm::DbErr> {
+    if let Some(found) = auth_service::find_user_by_email(db, email_lower).await? {
+        return Ok(Some(found));
+    }
+    use sea_orm::sea_query::{Expr, Func};
+    user::Entity::find()
+        .filter(Expr::expr(Func::lower(Expr::col(user::Column::Email))).eq(email_lower))
+        .one(db)
         .await
-        .map_err(|e| ApiError::Upstream(format!("github emails fetch failed: {e}")))?
-        .error_for_status()
-        .map_err(|e| ApiError::Upstream(format!("github emails fetch failed: {e}")))?
-        .json()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("github emails parse failed: {e}")))?;
-    pick_primary_verified_github_email(&emails).map(str::to_owned).ok_or_else(|| {
-        ApiError::Forbidden(
-            "GitHub reports no verified primary email — verify an email address on GitHub first"
-                .into(),
-        )
-    })
 }
 
-/// Handle the OAuth callback: exchange the code, find-or-create/link the
-/// account, and issue a session cookie.
+/// Handle the OAuth callback: exchange the code, verify the provider-attested
+/// email, find-or-create/link the account, and issue a session cookie.
 #[instrument(skip_all)]
 pub async fn oauth_callback(
     State(state): State<AppState>,
@@ -1145,27 +1107,26 @@ pub async fn oauth_callback(
     Query(query): Query<OAuthCallbackQuery>,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
     reject_enforced_sso(&state).await?;
-    let provider = name_and_provider(&provider_name)?;
-    let Some((client_id, client_secret)) = social_credentials(&provider_name) else {
-        return Err(ApiError::Unavailable(format!(
-            "OAuth provider '{provider_name}' is not configured"
-        )));
-    };
+    let active =
+        crate::routers::oauth_settings::resolve_active_provider(&state, &provider_name).await?;
 
-    let payload = oxploy_auth::verify_state(&query.state, &provider_name)
+    let payload = oxploy_auth::verify_state(&query.state, active.spec.id)
         .map_err(|_| ApiError::BadRequest("invalid or expired state".into()))?;
-    let redirect_uri = oauth_redirect_uri(&state, &provider_name);
+    let redirect_uri = active.config.redirect_uri.clone().unwrap_or_else(|| {
+        crate::routers::oauth_settings::default_redirect_uri(&state, active.spec.id)
+    });
 
     let http = reqwest::Client::new();
     let token_resp = http
-        .post(provider.token_url)
+        .post(&active.endpoints.token_url)
         .header(reqwest::header::ACCEPT, "application/json")
+        .header("User-Agent", "oxploy")
         .form(&[
             ("grant_type", "authorization_code"),
             ("code", query.code.as_str()),
             ("redirect_uri", redirect_uri.as_str()),
-            ("client_id", client_id.as_str()),
-            ("client_secret", client_secret.as_str()),
+            ("client_id", active.client_id.as_str()),
+            ("client_secret", active.client_secret.as_str()),
         ])
         .send()
         .await
@@ -1183,9 +1144,10 @@ pub async fn oauth_callback(
         .ok_or_else(|| ApiError::Upstream("no access_token in token response".into()))?;
 
     let raw_userinfo: serde_json::Value = http
-        .get(provider.userinfo_url)
+        .get(&active.endpoints.userinfo_url)
         .bearer_auth(access_token)
         .header("User-Agent", "oxploy")
+        .header(reqwest::header::ACCEPT, "application/json")
         .send()
         .await
         .map_err(|e| ApiError::Upstream(format!("userinfo fetch failed: {e}")))?
@@ -1194,36 +1156,54 @@ pub async fn oauth_callback(
         .json()
         .await
         .map_err(|e| ApiError::Upstream(format!("userinfo parse failed: {e}")))?;
-    let info = SocialUserInfo {
-        id: raw_userinfo.get("id").cloned().unwrap_or(serde_json::Value::Null),
-        email: raw_userinfo.get("email").and_then(|v| v.as_str()).map(str::to_owned),
-    };
 
-    // Email verification (defer #25): only a provider-VERIFIED address may
-    // drive find-or-create — an unverified email would let anyone claim an
-    // account by setting it on the IdP side.
-    let email = if provider_name.eq_ignore_ascii_case("github") {
-        match_verified_github_email(&http, access_token).await?
-    } else {
-        // Google (OIDC): honor the email_verified claim.
-        if !google_email_verified(&raw_userinfo) {
-            return Err(ApiError::Forbidden(
-                "identity provider did not verify this email address".into(),
-            ));
-        }
-        info.email
-            .clone()
-            .filter(|e| !e.is_empty())
-            .ok_or_else(|| ApiError::Upstream("provider did not return an email address".into()))?
-    };
+    let provider_user_id =
+        oxploy_domain::oauth::extract_provider_user_id(active.spec, &raw_userinfo).ok_or_else(
+            || ApiError::Upstream("provider did not return a user identifier".into()),
+        )?;
+
+    if active.spec.id == "google"
+        && !oxploy_domain::oauth::google_workspace_allowed(
+            active.config.tenant.as_deref(),
+            &raw_userinfo,
+        )
+    {
+        return Err(ApiError::Forbidden(
+            "Google account is not in the configured Workspace".into(),
+        ));
+    }
+
+    // Strict email verification (IAM-015): only a provider-VERIFIED address
+    // may link to an existing account or create one, preventing account
+    // takeover via an unverified email on the IdP.
+    let email = resolve_verified_oauth_email(&http, &active, access_token, &raw_userinfo).await?;
+
+    let provider_account_id =
+        oxploy_domain::oauth::identity_key(active.spec, &active.config, &provider_user_id);
+    let existing_link = account::Entity::find()
+        .filter(account::Column::ProviderId.eq(&provider_account_id))
+        .one(&state.db)
+        .await?;
 
     // Link mode: attach the provider identity to the authenticated user from
-    // the signed state; otherwise find-or-create by email.
+    // the signed state; otherwise look up an existing link first, then
+    // find-or-create by verified email.
     let user_model = if let Some(link_user_id) = payload.user_id {
+        if let Some(ref link) = existing_link
+            && link.user_id != link_user_id
+        {
+            return Err(ApiError::Conflict(
+                "this OAuth identity is already linked to another account".into(),
+            ));
+        }
         auth_service::find_user_by_id(&state.db, &link_user_id)
             .await?
             .ok_or(ApiError::Unauthorized)?
-    } else if let Some(u) = auth_service::find_user_by_email(&state.db, &email).await? {
+    } else if let Some(ref link) = existing_link {
+        auth_service::find_user_by_id(&state.db, &link.user_id)
+            .await?
+            .ok_or(ApiError::Unauthorized)?
+    } else if let Some(u) = find_user_by_email_ci(&state.db, &email).await? {
         u
     } else {
         let user_count = auth_service::count_users(&state.db).await?;
@@ -1231,16 +1211,15 @@ pub async fn oauth_callback(
         if !is_admin && !crate::routers::settings::is_registration_enabled(&state.db).await? {
             return Err(ApiError::Forbidden("public registration is disabled".into()));
         }
-        auth_service::create_user(&state.db, email.clone(), is_admin).await?
+        let created = auth_service::create_user(&state.db, email.clone(), is_admin).await?;
+        let mut active_user: user::ActiveModel = created.into();
+        active_user.email_verified = Set(true);
+        use sea_orm::ActiveModelTrait;
+        active_user.update(&state.db).await?
     };
     ensure_not_banned(&user_model)?;
 
     // Persist the provider-account link (idempotent — one row per identity).
-    let provider_account_id = format!("oauth:{provider_name}:{}", info.id);
-    let existing_link = account::Entity::find()
-        .filter(account::Column::ProviderId.eq(&provider_account_id))
-        .one(&state.db)
-        .await?;
     if existing_link.is_none() {
         auth_service::create_account(
             &state.db,
@@ -1271,7 +1250,7 @@ pub async fn oauth_callback(
         "auth.oauth_login",
         "user",
         Some(&user_model.id),
-        Some(&provider_name),
+        Some(active.spec.id),
         None,
     )
     .await;
@@ -1282,33 +1261,39 @@ pub async fn oauth_callback(
         SET_COOKIE,
         cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
     );
-    Ok((out, Json(serde_json::json!({"ok": true, "user_id": user_model.id}))))
+    Ok((
+        out,
+        Json(serde_json::json!({"ok": true, "user_id": user_model.id, "provider": active.spec.id})),
+    ))
 }
 
-/// urlencode tests mirror oxploy-domain::sso but kept local (private helper).
+/// OAuth unit tests kept in sync with the table-driven registry in `oxploy-domain::oauth`.
 #[cfg(test)]
 mod oauth_tests {
     use super::*;
 
     #[test]
     fn urlencode_encodes_specials() {
-        assert_eq!(urlencode("a b/c?d=e&f"), "a%20b%2Fc%3Fd%3De%26f");
-        assert_eq!(urlencode("plain-1_2.3~4"), "plain-1_2.3~4");
+        assert_eq!(oxploy_domain::oauth::urlencode("a b/c?d=e&f"), "a%20b%2Fc%3Fd%3De%26f");
+        assert_eq!(oxploy_domain::oauth::urlencode("plain-1_2.3~4"), "plain-1_2.3~4");
     }
 
     #[test]
     fn unsupported_provider_rejected() {
-        assert!(social_provider("nope").is_err());
-        assert!(social_provider("github").unwrap().is_some());
-        assert!(social_provider("google").unwrap().is_some());
+        assert!(oxploy_domain::oauth::find_oauth_provider("nope").is_none());
+        assert!(oxploy_domain::oauth::find_oauth_provider("github").is_some());
+        assert!(oxploy_domain::oauth::find_oauth_provider("google").is_some());
     }
 
     #[test]
     fn social_user_info_parse_github_shape() {
-        let info: SocialUserInfo =
+        let spec = oxploy_domain::oauth::find_oauth_provider("github").unwrap();
+        let raw: serde_json::Value =
             serde_json::from_str(r#"{"id":12345,"email":"o@GitHub.com"}"#).unwrap();
-        assert_eq!(info.email.as_deref(), Some("o@GitHub.com"));
-        assert_eq!(info.id, serde_json::json!(12345));
+        assert_eq!(
+            oxploy_domain::oauth::extract_provider_user_id(spec, &raw).as_deref(),
+            Some("12345")
+        );
     }
 
     #[test]
@@ -2046,6 +2031,7 @@ mod tests {
 
     #[test]
     fn github_verified_primary_email_selection() {
+        use oxploy_domain::oauth::{GitHubEmailEntry, pick_primary_verified_github_email};
         let entries = vec![
             GitHubEmailEntry {
                 email: "unverified@x.com".into(),
@@ -2063,7 +2049,7 @@ mod tests {
                 verified: Some(true),
             },
         ];
-        assert_eq!(pick_primary_verified_github_email(&entries), Some("ok@x.com"));
+        assert_eq!(pick_primary_verified_github_email(&entries).as_deref(), Some("ok@x.com"));
         // None primary+verified -> sign-in refused
         let bad = vec![GitHubEmailEntry {
             email: "unverified@x.com".into(),
@@ -2079,10 +2065,13 @@ mod tests {
 
     #[test]
     fn google_email_verified_claim_shapes() {
-        assert!(google_email_verified(&serde_json::json!({"email_verified": true})));
-        assert!(google_email_verified(&serde_json::json!({"email_verified": "true"})));
-        assert!(!google_email_verified(&serde_json::json!({"email_verified": false})));
-        assert!(!google_email_verified(&serde_json::json!({"email_verified": "false"})));
-        assert!(!google_email_verified(&serde_json::json!({})));
+        use oxploy_domain::oauth::claim_is_true;
+        assert!(claim_is_true(serde_json::json!({"email_verified": true}).get("email_verified")));
+        assert!(claim_is_true(serde_json::json!({"email_verified": "true"}).get("email_verified")));
+        assert!(!claim_is_true(serde_json::json!({"email_verified": false}).get("email_verified")));
+        assert!(!claim_is_true(
+            serde_json::json!({"email_verified": "false"}).get("email_verified")
+        ));
+        assert!(!claim_is_true(serde_json::json!({}).get("email_verified")));
     }
 }

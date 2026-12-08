@@ -136,7 +136,9 @@ pub struct UpdateTrafficRequest {
     /// `10.0.0.0/8`. An empty list trusts none, so the peer is the visitor.
     /// Written into Traefik's `forwardedHeaders.trustedIPs`, which starts
     /// again to read it, or into the `servers` block of Caddy's Caddyfile,
-    /// which is read again from a reload (OBS-031).
+    /// which is read again from a reload (OBS-031). A switch of proxy writes
+    /// them into the configuration of the new proxy before its container
+    /// starts (OBS-035).
     pub trusted_proxies: Option<Vec<String>>,
 }
 

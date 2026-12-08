@@ -319,6 +319,8 @@ pub async fn server_status(
 /// it is then. Turning them off takes the log out of the configuration where
 /// Oxploy put it in, and has that read again; where the server cannot be
 /// reached for that, analytics are off all the same and `warning` says so.
+/// Either forgets the logs a switch of proxy left behind (OBS-032), since
+/// nothing of before is counted from then on.
 ///
 /// `trusted_proxies` is written into `forwardedHeaders.trustedIPs` of every
 /// entry point of Traefik's `traefik.yml`, and Traefik is started again to
@@ -569,6 +571,14 @@ pub async fn update_server(
         }),
         log_offset: Set(log_offset),
         access_log_added: Set(added_by_oxploy),
+        // Turning the analytics on or off counts the log from now on, or not
+        // any more: the logs a switch left behind (OBS-032) go with what came
+        // before.
+        left_logs: if enabled == was_enabled {
+            NotSet
+        } else {
+            Set(serde_json::Value::Array(Vec::new()))
+        },
         ..Default::default()
     }
     .save(&state.db)

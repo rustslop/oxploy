@@ -588,7 +588,10 @@ pub struct SwitchProxyRequest {
 /// the proxy (OBS-029): the `accessLog` block is put into `traefik.yml` where
 /// the new proxy is Traefik, the log of the new proxy is counted from its
 /// end, and that is stored with the choice, in one transaction. Where that
-/// cannot be done the proxy is not switched, and the error says why.
+/// cannot be done the proxy is not switched, and the error says why. Where
+/// the log of the old proxy was left is kept in the same transaction, and
+/// the collector reads that log once more when the hour of the switch has
+/// closed (OBS-032).
 ///
 /// A switch of the local host to Caddy is refused with `422` before anything
 /// is stored while the settings ask for HTTPS with certificate type `custom`
@@ -631,6 +634,11 @@ pub async fn switch_server_proxy(
     let followed = follow_access_log(&state, server_id.as_deref(), proxy_type).await?;
     let tx = state.db.begin().await?;
     proxy_sync::store_server_proxy_type(&tx, server_id.as_deref(), proxy_type).await?;
+    // Where the analytics of the server are on, the log of the proxy it
+    // leaves is kept, to be read once more when the hour of this switch has
+    // closed (OBS-032): before the offset moves to the log of the new proxy.
+    oxploy_jobs::traffic::keep_left_log(&tx, server_id.as_deref(), previous, chrono::Utc::now())
+        .await?;
     if let Some(followed) = followed {
         oxploy_jobs::traffic::keep_switch(&tx, server_id.as_deref(), followed).await?;
     }

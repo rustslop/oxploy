@@ -45,6 +45,14 @@
 //! of the server is stored, in one transaction. The offset into a log is
 //! moved only from where a pass read it ([`TrafficCollector`]), so a pass that
 //! read one log while the server changed to another keeps nothing of it.
+//!
+//! The lines the proxy a server leaves wrote to the hour of a switch are
+//! counted for it too (OBS-032): [`keep_left_log`] keeps, in the transaction
+//! that stores the choice, where that log was left and the hour of the switch
+//! ([`LeftLog`]), and the collector reads that log once more when that hour
+//! has closed, writes what it counted, and only then forgets it. Until the
+//! hour has closed those lines are in no row. A log is read to where the next
+//! of its proxy is counted from, so a switch back to it counts no line twice.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -67,9 +75,9 @@ use oxploy_traefik::TRAEFIK_CONTAINER_CONFIG_DIR;
 use sea_orm::sea_query::{Expr, OnConflict, Query};
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait, IdenStatic,
-    QueryFilter, Set, TransactionTrait,
+    QueryFilter, QuerySelect, Set, TransactionTrait,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tracing::{debug, instrument, warn};
 
@@ -761,7 +769,8 @@ pub async fn follow_switch(
 /// To be written in the transaction that stores the proxy the server routes
 /// through now, as `POST /servers/{id}/proxy` does: the collector reads the
 /// two apart, and where they disagree it reads one log from where the other
-/// ended.
+/// ended. It comes after [`keep_left_log`], which keeps where the log of the
+/// proxy the server leaves was left before this moves the offset.
 ///
 /// # Errors
 ///
@@ -789,6 +798,135 @@ pub async fn keep_switch<C: ConnectionTrait>(
             setting_key(server_id)
         )));
     }
+    Ok(())
+}
+
+/// Where the access log of a proxy a server left at a switch was left
+/// (OBS-032): to be read once more when the hour of the switch has closed.
+///
+/// Kept for a server in `server_traffic.left_logs`, in the order of the
+/// switches, as [`keep_left_log`] puts them there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeftLog {
+    /// The proxy that wrote the log.
+    pub proxy: ProxyType,
+    /// How many bytes of it were counted, or gone past, before the switch.
+    pub offset: u64,
+    /// The hour of the switch: the log is read once more once it has closed.
+    pub hour: DateTime<Utc>,
+}
+
+impl LeftLog {
+    /// The logs kept for a server. One that does not parse is left out, and
+    /// goes when the rest is written.
+    fn kept(setting: &server_traffic::Model) -> Vec<Self> {
+        setting.left_logs.as_array().map_or_else(Vec::new, |logs| {
+            logs.iter().filter_map(|log| serde_json::from_value(log.clone()).ok()).collect()
+        })
+    }
+
+    /// Whether a log kept for a server has an hour that closed.
+    fn any_due(setting: &server_traffic::Model, open_hour: DateTime<Utc>) -> bool {
+        Self::kept(setting).iter().any(|log| log.hour < open_hour)
+    }
+
+    /// The logs kept for a server whose hour has closed, each with the byte
+    /// what it counts ends at.
+    ///
+    /// A log is counted from where it was left to where the next of its proxy
+    /// is counted from: the log a later switch of the same proxy left, or,
+    /// where the server routes through that proxy again, where its log is
+    /// counted from now. The log of a proxy the server left for good has
+    /// nothing after it that is counted, so it is read to the end of what has
+    /// closed.
+    fn due(
+        setting: &server_traffic::Model,
+        proxy_type: ProxyType,
+        open_hour: DateTime<Utc>,
+    ) -> Vec<(Self, u64)> {
+        let logs = Self::kept(setting);
+        logs.iter()
+            .enumerate()
+            .filter(|(_, log)| log.hour < open_hour)
+            .map(|(at, log)| {
+                let end = logs[at + 1..].iter().find(|later| later.proxy == log.proxy).map_or_else(
+                    || {
+                        if log.proxy == proxy_type {
+                            u64::try_from(setting.log_offset).unwrap_or(0)
+                        } else {
+                            u64::MAX
+                        }
+                    },
+                    |later| later.offset,
+                );
+                (*log, end)
+            })
+            .collect()
+    }
+
+    /// This log, counted to `offset`: where a pass stopped before it was done.
+    fn counted_to(self, offset: u64) -> Self {
+        Self { offset, ..self }
+    }
+
+    /// The logs as `server_traffic.left_logs` keeps them.
+    fn column(logs: &[Self]) -> serde_json::Value {
+        serde_json::Value::Array(
+            logs.iter()
+                .map(|log| serde_json::to_value(log).unwrap_or(serde_json::Value::Null))
+                .collect(),
+        )
+    }
+}
+
+/// Keep where the access log of the proxy a server leaves was left, to be
+/// read once more when the hour of the switch has closed (OBS-032).
+///
+/// Nothing where the analytics of the server are off, where it has no
+/// settings, or where it leaves `none`, which has no access log of Oxploy's:
+/// a server that switches to `none` keeps one, since the log its proxy wrote
+/// is still there to be read.
+///
+/// To be written in the transaction that stores the proxy the server routes
+/// through now, as `POST /servers/{id}/proxy` does, and before [`keep_switch`]
+/// moves the offset to the log of the new proxy. The row is locked and read
+/// there, so the offset kept is the one the collector last kept: a pass that
+/// counted the log since is written first, and its lines are not kept twice.
+///
+/// # Errors
+///
+/// [`DbErr`] when the row cannot be read or written.
+#[instrument(skip_all, fields(server = setting_key(server_id), proxy = %left))]
+pub async fn keep_left_log<C: ConnectionTrait>(
+    db: &C,
+    server_id: Option<&str>,
+    left: ProxyType,
+    switched_at: DateTime<Utc>,
+) -> Result<(), DbErr> {
+    if left == ProxyType::None {
+        return Ok(());
+    }
+    let saved = server_traffic::Entity::find_by_id(setting_key(server_id).to_owned())
+        .lock_exclusive()
+        .one(db)
+        .await?;
+    // Where the analytics are off no log is counted, so none is left behind.
+    let Some(saved) = saved.filter(|saved| saved.enabled) else {
+        return Ok(());
+    };
+    let mut logs = LeftLog::kept(&saved);
+    logs.push(LeftLog {
+        proxy: left,
+        offset: u64::try_from(saved.log_offset).unwrap_or(0),
+        hour: Grain::Hourly.truncate(switched_at),
+    });
+    server_traffic::Entity::update_many()
+        .col_expr(server_traffic::Column::LeftLogs, Expr::value(LeftLog::column(&logs)))
+        .col_expr(server_traffic::Column::UpdatedAt, Expr::current_timestamp().into())
+        .filter(server_traffic::Column::ServerId.eq(setting_key(server_id)))
+        .exec(db)
+        .await?;
     Ok(())
 }
 
@@ -916,6 +1054,10 @@ pub struct LineReader<'a> {
     /// The proxies whose `X-Forwarded-For` the log is believed from
     /// (OBS-027).
     pub trusted_proxies: &'a [TrustedProxy],
+    /// The byte what this read counts ends at, where another counts on from
+    /// there: a line that ends past it is left to that one. The log of the
+    /// proxy a server routes through is counted to its end.
+    pub until: u64,
 }
 
 impl LineReader<'_> {
@@ -934,6 +1076,11 @@ impl LineReader<'_> {
         let mut at = 0usize;
         while let Some(newline) = chunk[at..].iter().position(|byte| *byte == b'\n') {
             let end = at + newline + 1;
+            // A line that ends past `until` is counted by the read that
+            // starts there.
+            if u64::try_from(end).unwrap_or(u64::MAX) > self.until.saturating_sub(start) {
+                break;
+            }
             let line = std::str::from_utf8(&chunk[at..at + newline]).unwrap_or_default();
             let Some(event) = self.format.parse(line, self.trusted_proxies) else {
                 at = end;
@@ -1145,6 +1292,24 @@ fn add_up() -> OnConflict {
     conflict.value(C::Folded, false).value(C::UpdatedAt, Expr::current_timestamp()).to_owned()
 }
 
+/// Add rows to those that are there for a server, and make none where there
+/// is none already.
+async fn add_rows<C: ConnectionTrait>(
+    db: &C,
+    server_key: &str,
+    rows: &[(Target, RollupRow)],
+) -> JobResult<()> {
+    let models: Vec<traffic_rollup::ActiveModel> =
+        rows.iter().map(|(target, row)| model_of(server_key, target, row)).collect();
+    for chunk in models.chunks(INSERT_CHUNK) {
+        traffic_rollup::Entity::insert_many(chunk.iter().cloned())
+            .on_conflict(add_up())
+            .exec(db)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Write what was read of a server: its rows, added to those that are
 /// there, and the offset to read on from, in one transaction.
 ///
@@ -1165,14 +1330,7 @@ async fn keep(
     read: &Collected,
 ) -> JobResult<()> {
     let tx = db.begin().await?;
-    let models: Vec<traffic_rollup::ActiveModel> =
-        read.rows.iter().map(|(target, row)| model_of(&setting.server_id, target, row)).collect();
-    for chunk in models.chunks(INSERT_CHUNK) {
-        traffic_rollup::Entity::insert_many(chunk.iter().cloned())
-            .on_conflict(add_up())
-            .exec(&tx)
-            .await?;
-    }
+    add_rows(&tx, &setting.server_id, &read.rows).await?;
     let offset = i64::try_from(read.offset).unwrap_or(i64::MAX);
     let moved = server_traffic::Entity::update_many()
         .col_expr(server_traffic::Column::LogOffset, Expr::value(offset))
@@ -1192,6 +1350,83 @@ async fn keep(
     Ok(())
 }
 
+/// What one pass read of a log a switch left behind (OBS-032).
+#[derive(Debug)]
+struct LeftRead {
+    /// The log, as the pass read it kept.
+    log: LeftLog,
+    /// What is to be kept; `None` where nothing is.
+    counted: Option<Collected>,
+    /// Whether the log has nothing more to take this pass: it is forgotten
+    /// then, and left from where the pass got to else.
+    complete: bool,
+}
+
+/// Write what was read of a log a switch left behind (OBS-032), and forget
+/// that log, in one transaction. Where the pass did not get to the end of
+/// it, the log is left from where the pass got to instead, and read on from
+/// there.
+///
+/// The row is locked and read again, and the log is found in what is kept by
+/// what the pass read of it: a log a switch kept since stays, and where this
+/// one is gone already, as where the analytics were turned off or on again,
+/// nothing is written. As in [`keep`], where the offset of the server moved
+/// since the pass read it, the server switched proxy since, and where each
+/// log counts to was not what the pass took it to be: nothing is written
+/// then. So this is to come before [`keep`], which moves that offset.
+///
+/// # Errors
+///
+/// [`JobError::Database`] when nothing could be written, the offset moved
+/// meanwhile, or the settings of the server are gone; the transaction is then
+/// dropped, the log stays kept, and it is read again next pass.
+#[instrument(skip_all, fields(server = setting.server_id, rows = read.counted.as_ref().map_or(0, |counted| counted.rows.len()), offset = read.log.offset))]
+async fn keep_left(
+    db: &DatabaseConnection,
+    setting: &server_traffic::Model,
+    read: &LeftRead,
+) -> JobResult<()> {
+    let tx = db.begin().await?;
+    let saved = server_traffic::Entity::find_by_id(setting.server_id.clone())
+        .lock_exclusive()
+        .one(&tx)
+        .await?
+        .ok_or_else(|| {
+            JobError::Other(format!(
+                "the settings of the server are gone ({}), so what was read of a log it left behind is not kept",
+                setting.server_id
+            ))
+        })?;
+    if saved.log_offset != setting.log_offset {
+        return Err(JobError::Other(
+            "the access log is counted from another place since this pass read it, as after a switch of proxy; what was read of a log it left behind is not kept"
+                .to_owned(),
+        ));
+    }
+    let mut logs = LeftLog::kept(&saved);
+    let Some(at) = logs.iter().position(|log| *log == read.log) else {
+        return Ok(());
+    };
+    if read.complete {
+        logs.remove(at);
+    } else {
+        logs[at] = read
+            .log
+            .counted_to(read.counted.as_ref().map_or(read.log.offset, |counted| counted.offset));
+    }
+    if let Some(counted) = &read.counted {
+        add_rows(&tx, &setting.server_id, &counted.rows).await?;
+    }
+    server_traffic::Entity::update_many()
+        .col_expr(server_traffic::Column::LeftLogs, Expr::value(LeftLog::column(&logs)))
+        .col_expr(server_traffic::Column::UpdatedAt, Expr::current_timestamp().into())
+        .filter(server_traffic::Column::ServerId.eq(setting.server_id.as_str()))
+        .exec(&tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// What one pass holds for every server.
 #[derive(Debug, Clone, Copy)]
 struct Pass<'a> {
@@ -1207,32 +1442,49 @@ struct Pass<'a> {
     pepper: Option<&'a [u8]>,
 }
 
-/// Read the access log of a server from where it was left, and count it:
-/// `None` where there is nothing new to write.
-async fn collect_on(
-    ctx: &ServerContext,
+/// How the lines of an access log of a server are counted: as its settings
+/// and the pass say, in the format of `format`, to the byte `until`.
+fn reader_of<'a>(
     setting: &server_traffic::Model,
-    pass: &Pass<'_>,
-    geoip: Option<&GeoIp>,
-    proxy_type: ProxyType,
-) -> Result<Option<Collected>, InfraError> {
-    let path = access_log_path_of(proxy_type, pass.data_dir);
-    let since = u64::try_from(setting.log_offset).unwrap_or(0);
-    let ip_mode = IpMode::parse(&setting.ip_mode).unwrap_or_default();
-    let trusted_proxies = trusted_proxies_of(setting);
-    let reader = LineReader {
-        format: LogFormat::of(proxy_type),
+    pass: &Pass<'a>,
+    geoip: Option<&'a GeoIp>,
+    trusted_proxies: &'a [TrustedProxy],
+    format: LogFormat,
+    until: u64,
+) -> LineReader<'a> {
+    LineReader {
+        format,
         open_hour: pass.open_hour,
         kept_from: pass.kept_from,
         hosts: pass.hosts,
-        ip_mode,
+        ip_mode: IpMode::parse(&setting.ip_mode).unwrap_or_default(),
         pepper: pass.pepper,
         geoip,
-        trusted_proxies: &trusted_proxies,
-    };
+        trusted_proxies,
+        until,
+    }
+}
+
+/// Read a log on a server from its byte `since` and count it, up to
+/// [`READS_PER_PASS`] reads: what is to be kept, `None` where there is
+/// nothing new to write, and whether the log has nothing more to take this
+/// pass, which is so where a read took nothing, or there is no log.
+///
+/// # Errors
+///
+/// [`InfraError`] when the server cannot be asked, or answers with an error.
+#[instrument(skip_all, fields(path = %path.display(), offset = since, local = ctx.is_local()))]
+async fn count_log(
+    ctx: &ServerContext,
+    reader: &LineReader<'_>,
+    path: &Path,
+    since: u64,
+) -> Result<(Option<Collected>, bool), InfraError> {
     let mut collected = Collected { rows: Vec::new(), offset: since };
+    let mut complete = false;
     for _ in 0..READS_PER_PASS {
-        let Some((size, chunk)) = read_log(ctx, &path, collected.offset).await? else {
+        let Some((size, chunk)) = read_log(ctx, path, collected.offset).await? else {
+            complete = true;
             break;
         };
         if size < collected.offset {
@@ -1243,16 +1495,86 @@ async fn collect_on(
         }
         let read = reader.read(&chunk, collected.offset);
         if read.offset == collected.offset {
+            complete = true;
             break;
         }
         collected.rows.extend(read.rows);
         collected.offset = read.offset;
     }
-    Ok((!collected.rows.is_empty() || collected.offset != since).then_some(collected))
+    let kept = (!collected.rows.is_empty() || collected.offset != since).then_some(collected);
+    Ok((kept, complete))
 }
 
-/// Reach a server through its [`ServerContext`], read its access log there
-/// and close the context, whatever came of it.
+/// Read the access log of the proxy a server routes through from where it
+/// was left, and count it: `None` where there is nothing new to write.
+///
+/// # Errors
+///
+/// [`InfraError`] when the server cannot be asked, or answers with an error.
+async fn collect_on(
+    ctx: &ServerContext,
+    setting: &server_traffic::Model,
+    pass: &Pass<'_>,
+    geoip: Option<&GeoIp>,
+    proxy_type: ProxyType,
+) -> Result<Option<Collected>, InfraError> {
+    let trusted = trusted_proxies_of(setting);
+    let reader = reader_of(setting, pass, geoip, &trusted, LogFormat::of(proxy_type), u64::MAX);
+    let path = access_log_path_of(proxy_type, pass.data_dir);
+    let since = u64::try_from(setting.log_offset).unwrap_or(0);
+    let (read, _) = count_log(ctx, &reader, &path, since).await?;
+    Ok(read)
+}
+
+/// Read the logs a switch left behind on a server, each once its hour has
+/// closed (OBS-032): what is to be kept of each.
+///
+/// They are read in the order of their switches, since where each counts to
+/// is where the next of its proxy counts from. From the first that cannot be
+/// read on they wait for the next pass; the log of the proxy the server
+/// routes through now is read all the same.
+async fn collect_left_on(
+    ctx: &ServerContext,
+    setting: &server_traffic::Model,
+    pass: &Pass<'_>,
+    geoip: Option<&GeoIp>,
+    proxy_type: ProxyType,
+) -> Vec<LeftRead> {
+    let trusted = trusted_proxies_of(setting);
+    let mut read = Vec::new();
+    for (log, until) in LeftLog::due(setting, proxy_type, pass.open_hour) {
+        let format = LogFormat::of(log.proxy);
+        let reader = reader_of(setting, pass, geoip, &trusted, format, until);
+        let path = access_log_path_of(log.proxy, pass.data_dir);
+        let counted = count_log(ctx, &reader, &path, log.offset).await;
+        match counted {
+            Ok((counted, complete)) => read.push(LeftRead { log, counted, complete }),
+            Err(e) => {
+                warn!(server = %setting.server_id, error = %e, "traffic analytics: a log a switch left behind could not be read; it is read from the same place next pass, and the logs of the switches after it wait for that pass");
+                break;
+            }
+        }
+    }
+    read
+}
+
+/// What one pass read on a server.
+#[derive(Debug)]
+struct ServerRead {
+    /// Of the access log of the proxy the server routes through now, as
+    /// [`collect_on`] answers; `Err` where it could not be read, so nothing
+    /// of it is kept. A server routing through none has none.
+    current: Result<Option<Collected>, InfraError>,
+    /// Of the logs a switch left behind whose hour has closed (OBS-032).
+    left: Vec<LeftRead>,
+}
+
+/// Reach a server through its [`ServerContext`], read the logs it has there
+/// and close the context, whatever came of them.
+///
+/// # Errors
+///
+/// [`InfraError`] when the server cannot be reached.
 async fn collect(
     db: &DatabaseConnection,
     server_id: Option<&str>,
@@ -1260,11 +1582,16 @@ async fn collect(
     pass: &Pass<'_>,
     geoip: Option<&GeoIp>,
     proxy_type: ProxyType,
-) -> Result<Option<Collected>, InfraError> {
+) -> Result<ServerRead, InfraError> {
     let ctx = ServerContext::resolve(db, server_id).await?;
-    let read = collect_on(&ctx, setting, pass, geoip, proxy_type).await;
+    let left = collect_left_on(&ctx, setting, pass, geoip, proxy_type).await;
+    let current = if proxy_type == ProxyType::None {
+        Ok(None)
+    } else {
+        collect_on(&ctx, setting, pass, geoip, proxy_type).await
+    };
     ctx.close().await;
-    read
+    Ok(ServerRead { current, left })
 }
 
 /// Add the hours that closed since the last pass into the daily rows of
@@ -1499,7 +1826,7 @@ impl TrafficCollector {
                 let key = setting.server_id.clone();
                 let server_id = (key != LOCAL_SERVER).then_some(key.as_str());
                 let proxy_type = crate::proxy_routes::proxy_type_for_server(db, server_id).await;
-                if proxy_type == ProxyType::None {
+                if proxy_type == ProxyType::None && !LeftLog::any_due(&setting, pass.open_hour) {
                     debug!(server = %key, "traffic analytics: this server routes through no proxy of Oxploy's, so there is no access log to read");
                     continue;
                 }
@@ -1519,10 +1846,24 @@ impl TrafficCollector {
                         continue;
                     }
                 };
-                if let Some(read) = read
-                    && let Err(e) = keep(db, &setting, &read).await
-                {
-                    warn!(server = %key, error = %e, "traffic analytics: what was read could not be kept; it is read again next pass");
+                // The logs a switch left behind are kept first: `keep_left`
+                // is to find the offset where the pass read it, which `keep`
+                // moves.
+                for left in &read.left {
+                    if let Err(e) = keep_left(db, &setting, left).await {
+                        warn!(server = %key, error = %e, "traffic analytics: what was read of a log a switch left behind could not be kept; it is read again next pass");
+                    }
+                }
+                match read.current {
+                    Ok(Some(read)) => {
+                        if let Err(e) = keep(db, &setting, &read).await {
+                            warn!(server = %key, error = %e, "traffic analytics: what was read could not be kept; it is read again next pass");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        warn!(server = %key, error = %e, "traffic analytics: the access log could not be read; it is read on from the same place next pass");
+                    }
                 }
             }
         }

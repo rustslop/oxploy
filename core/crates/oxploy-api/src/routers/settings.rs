@@ -13,6 +13,14 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::managed_dns::ManagedDns;
+use oxploy_infra::db::entities::server_traffic;
+use oxploy_jobs::proxy_routes::proxy_type_for_server;
+use oxploy_jobs::traffic::{
+    AccessLogChange, LOCAL_SERVER, access_log_on, has_access_log, reload_proxy, set_access_log,
+    traefik_config_path,
+};
+use oxploy_monitoring::traffic::IpMode;
+use oxploy_proxy::ProxyType;
 use sea_orm::{ConnectionTrait, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -1481,19 +1489,92 @@ pub async fn update_deployment_queue_limit(
     })))
 }
 
-/// Check if access request logging is enabled.
+/// What the switch of the access log of Traefik answers:
+/// `GET /settings/requests/active` and `POST /settings/requests/toggle`
+/// (OBS-026).
+#[derive(Debug, Serialize)]
+pub struct AccessLogSwitchResponse {
+    /// Whether the configuration of Traefik on the host of the panel has an
+    /// `accessLog` block, so that it writes the log `GET /monitoring/access-logs`
+    /// reads: by this switch, by the traffic analytics of the host, or by the
+    /// admin.
+    pub enabled: bool,
+    /// The proxy the host routes through; the switch is Traefik's alone.
+    pub proxy_type: ProxyType,
+    /// Whether this switch is on, which turning the traffic analytics of the
+    /// host off leaves the log in for.
+    pub request_log_on: bool,
+    /// What became of the `accessLog` block; `GET` leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<AccessLogChange>,
+    /// Whether Traefik was started again to read its configuration; `GET`
+    /// leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy_restarted: Option<bool>,
+    /// What did not go as asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// What a request did, or why the log is as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// The traffic settings saved for the host the panel runs on, where any are.
+async fn local_traffic(state: &AppState) -> Result<Option<server_traffic::Model>, ApiError> {
+    use sea_orm::EntityTrait;
+    Ok(server_traffic::Entity::find_by_id(LOCAL_SERVER.to_owned()).one(&state.db).await?)
+}
+
+/// The `422` for a host the switch cannot configure (D-08).
+fn refuse_switch(proxy_type: ProxyType) -> ApiError {
+    let detail = match proxy_type {
+        ProxyType::Caddy => {
+            "the Requests and Access Logs pages read the access log of Traefik, and the log of Caddy is turned on with the traffic analytics of this host"
+        }
+        ProxyType::None | ProxyType::Traefik => {
+            "Oxploy writes no configuration of Traefik here, so there is no access log of its to turn on or off"
+        }
+    };
+    ApiError::Validation {
+        fields: HashMap::from([(
+            "enabled".to_owned(),
+            vec![format!("this host routes through {proxy_type}: {detail}")],
+        )]),
+    }
+}
+
+/// `GET /settings/requests/active`: whether Traefik writes an access log on
+/// the host of the panel, which is whether its configuration has an
+/// `accessLog` block, whoever put it there.
 #[instrument(skip_all)]
 pub async fn have_activate_requests(
     auth: AuthUser,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<AccessLogSwitchResponse>, ApiError> {
     auth.require_admin()?;
-    let access_log_path = std::path::Path::new(&state.config.data_dir)
-        .join("traefik")
-        .join("dynamic")
-        .join("access.log");
-    let enabled = access_log_path.exists();
-    Ok(Json(serde_json::json!({ "enabled": enabled })))
+    let proxy_type = proxy_type_for_server(&state.db, None).await;
+    let saved = local_traffic(&state).await?;
+    let config = traefik_config_path(&state.config.data_dir);
+    let enabled = match proxy_type {
+        ProxyType::Traefik => match tokio::fs::read(&config).await {
+            Ok(bytes) => has_access_log(&config, &bytes)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(oxploy_infra::error::InfraError::Io(e).into()),
+        },
+        ProxyType::Caddy | ProxyType::None => false,
+    };
+    let message = (proxy_type != ProxyType::Traefik).then(|| {
+        format!("this host routes through {proxy_type}: Traefik writes no access log here")
+    });
+    Ok(Json(AccessLogSwitchResponse {
+        enabled,
+        proxy_type,
+        request_log_on: saved.as_ref().is_some_and(|saved| saved.request_log_on),
+        change: None,
+        proxy_restarted: None,
+        warning: None,
+        message,
+    }))
 }
 
 /// Request body for toggling request logging.
@@ -1503,31 +1584,131 @@ pub struct ToggleRequestsRequest {
     pub enabled: bool,
 }
 
-/// Enable or disable access request logging.
-#[instrument(skip_all)]
+/// `POST /settings/requests/toggle`: turn the access log of Traefik on the
+/// host of the panel on or off.
+///
+/// The `accessLog` block goes into `traefik.yml` as `PUT /servers/{id}/traffic`
+/// puts it ([`oxploy_jobs::traffic::set_access_log`]), and Traefik is started
+/// again to read it. Turning the log off takes out a block Oxploy wrote,
+/// never one the admin configured, and is refused with `409` while the
+/// traffic analytics of this host count it; turning them off leaves the log
+/// in where this switch is on.
+#[instrument(skip_all, fields(enabled = body.enabled))]
 pub async fn toggle_requests(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<ToggleRequestsRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
-    let access_log_dir =
-        std::path::Path::new(&state.config.data_dir).join("traefik").join("dynamic");
+) -> Result<Json<AccessLogSwitchResponse>, ApiError> {
+    use sea_orm::{EntityTrait, sea_query::OnConflict};
 
-    if body.enabled {
-        let _ = std::fs::create_dir_all(&access_log_dir);
-        // Create the access log file if it doesn't exist
-        let log_path = access_log_dir.join("access.log");
-        if !log_path.exists() {
-            let _ = std::fs::File::create(&log_path);
-        }
-    } else {
-        // Remove the access log file to signal disabled state
-        let log_path = access_log_dir.join("access.log");
-        let _ = std::fs::remove_file(&log_path);
+    auth.require_admin()?;
+    let proxy_type = proxy_type_for_server(&state.db, None).await;
+    if proxy_type != ProxyType::Traefik {
+        return Err(refuse_switch(proxy_type));
+    }
+    let saved = local_traffic(&state).await?;
+    let was_added = saved.as_ref().is_some_and(|saved| saved.access_log_added);
+    let analytics_on = saved.as_ref().is_some_and(|saved| saved.enabled);
+    if !body.enabled && analytics_on {
+        return Err(ApiError::Conflict(
+            "the traffic analytics of this host count the access log: turn them off first (PUT /servers/local/traffic with enabled false), which takes the log out where this switch is not on"
+                .to_owned(),
+        ));
     }
 
-    Ok(Json(serde_json::json!({ "status": "ok", "enabled": body.enabled })))
+    let ctx = state.resolve_server(None).await.map_err(|e| {
+        ApiError::Upstream(format!("the host of the panel could not be reached: {e}"))
+    })?;
+    let said = |e: oxploy_infra::error::InfraError| {
+        ApiError::Upstream(format!(
+            "the access log of Traefik could not be turned {} on the host of the panel: {e}",
+            if body.enabled { "on" } else { "off" }
+        ))
+    };
+    let was_on = access_log_on(&ctx, &state.config.data_dir).await.map_err(said)?;
+    let written = set_access_log(
+        &state.db,
+        &ctx,
+        ProxyType::Traefik,
+        &state.config.data_dir,
+        body.enabled,
+        was_added,
+    )
+    .await;
+    let restart = match &written {
+        Ok(AccessLogChange::Unchanged) => Ok(false),
+        _ => reload_proxy(&ctx, ProxyType::Traefik).await,
+    };
+    ctx.close().await;
+    let change = written.map_err(said)?;
+
+    server_traffic::Entity::insert(server_traffic::ActiveModel {
+        server_id: Set(LOCAL_SERVER.to_owned()),
+        enabled: Set(false),
+        ip_mode: Set(IpMode::default().as_str().to_owned()),
+        log_offset: Set(0),
+        access_log_added: Set(match change {
+            AccessLogChange::Added => true,
+            AccessLogChange::Removed => false,
+            AccessLogChange::Unchanged => was_added,
+        }),
+        request_log_on: Set(body.enabled),
+        collected_at: Set(None),
+        ..Default::default()
+    })
+    .on_conflict(
+        OnConflict::columns([server_traffic::Column::ServerId])
+            .update_columns([
+                server_traffic::Column::AccessLogAdded,
+                server_traffic::Column::RequestLogOn,
+            ])
+            .to_owned(),
+    )
+    .exec(&state.db)
+    .await?;
+
+    let enabled = match change {
+        AccessLogChange::Added => true,
+        AccessLogChange::Removed => false,
+        AccessLogChange::Unchanged => body.enabled || was_on,
+    };
+    let (proxy_restarted, warning) = match restart {
+        Ok(restarted) => (restarted, None),
+        Err(e) => (
+            false,
+            Some(format!(
+                "the configuration is saved, but Traefik could not be started again, so it reads it when it next starts: {e}"
+            )),
+        ),
+    };
+    let message = Some(match (body.enabled, change, proxy_restarted) {
+        (true, AccessLogChange::Added, true) => {
+            "The access log of Traefik is on: Traefik was started again and writes it, so a request to an application shows in GET /monitoring/access-logs"
+                .to_owned()
+        }
+        (true, AccessLogChange::Added, false) => {
+            "The access log of Traefik is on in traefik.yml, which Traefik writes from its next start"
+                .to_owned()
+        }
+        (true, _, _) => "The access log of Traefik was on already".to_owned(),
+        (false, AccessLogChange::Removed, _) => {
+            "The access log of Traefik is off".to_owned()
+        }
+        (false, _, _) if was_on => {
+            "The access log is still on: the accessLog block of traefik.yml is one the admin configured, which Oxploy leaves as it is"
+                .to_owned()
+        }
+        (false, _, _) => "The access log of Traefik was off already".to_owned(),
+    });
+    Ok(Json(AccessLogSwitchResponse {
+        enabled,
+        proxy_type,
+        request_log_on: body.enabled,
+        change: Some(change),
+        proxy_restarted: Some(proxy_restarted),
+        warning,
+        message,
+    }))
 }
 
 // ---------------------------------------------------------------------------

@@ -989,6 +989,18 @@ interface AccessLogsResponseWire {
 	total_count: number;
 }
 
+// Backend wire format for GET /settings/requests/active and POST
+// /settings/requests/toggle (routers/settings.rs AccessLogSwitchResponse).
+export interface AccessLogSwitch {
+	enabled: boolean;
+	proxy_type: "traefik" | "caddy" | "none";
+	request_log_on: boolean;
+	change?: "added" | "removed" | "unchanged";
+	proxy_restarted?: boolean;
+	warning?: string | null;
+	message?: string | null;
+}
+
 // Backend wire format for GET /monitoring/access-logs/summary.
 interface AccessLogSummaryWire {
 	total_requests: number;
@@ -2335,12 +2347,11 @@ export const serverSettingsApi = {
 		}),
 
 	// Requests activation + log cleanup (task 7)
-	// NOTE: backend returns {"enabled": bool} (settings.rs have_activate_requests).
-	requestsActive: () =>
-		apiFetch<{ enabled: boolean }>("/settings/requests/active"),
+	// NOTE: backend returns AccessLogSwitch (settings.rs have_activate_requests).
+	requestsActive: () => apiFetch<AccessLogSwitch>("/settings/requests/active"),
 
 	toggleRequests: (enabled: boolean) =>
-		apiFetch<{ ok: boolean }>("/settings/requests/toggle", {
+		apiFetch<AccessLogSwitch>("/settings/requests/toggle", {
 			method: "POST",
 			body: JSON.stringify({ enabled }),
 		}),

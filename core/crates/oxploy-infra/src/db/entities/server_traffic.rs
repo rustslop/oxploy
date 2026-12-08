@@ -29,6 +29,11 @@ pub struct Model {
     /// again; one the admin had configured is left as it is.
     #[sea_orm(column_name = "access_log_added")]
     pub access_log_added: bool,
+    /// Whether the access log is on by its own switch
+    /// (`POST /settings/requests/toggle`, OBS-026), which only the host the
+    /// panel runs on has: turning analytics off then leaves the log in.
+    #[sea_orm(column_name = "request_log_on")]
+    pub request_log_on: bool,
     /// When rows of this server were last written.
     #[sea_orm(column_name = "collected_at")]
     pub collected_at: Option<TimeDateTimeWithTimeZone>,

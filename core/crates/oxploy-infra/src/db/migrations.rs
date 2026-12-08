@@ -99,6 +99,7 @@ mod m20261207_000011_add_server_log_drain;
 mod m20261207_000012_create_telemetry_provider;
 mod m20261207_000013_create_traffic_rollup;
 mod m20261208_000001_add_application_health_monitor;
+mod m20261208_000002_add_server_traffic_request_log;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -199,6 +200,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261207_000012_create_telemetry_provider::Migration),
             Box::new(m20261207_000013_create_traffic_rollup::Migration),
             Box::new(m20261208_000001_add_application_health_monitor::Migration),
+            Box::new(m20261208_000002_add_server_traffic_request_log::Migration),
         ]
     }
 }

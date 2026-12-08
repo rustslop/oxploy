@@ -1,5 +1,6 @@
 //! The `server_traffic` table: whether the access log of the proxy of a
-//! server is counted, and how (OBS-019).
+//! server is counted, and how (OBS-019), and which proxies it takes the
+//! forwarded address from (OBS-027).
 //!
 //! One row is a server; see the migration that creates the table and
 //! `oxploy_jobs::traffic`.
@@ -46,6 +47,12 @@ pub struct Model {
     /// read once more when its hour has closed, and taken out then.
     #[sea_orm(column_name = "left_logs")]
     pub left_logs: Json,
+    /// Which trusted proxies Oxploy wrote into the configuration of each proxy
+    /// (OBS-039): a JSON array with, for each proxy that was told a list, the
+    /// proxy and the proxies its configuration names as Oxploy wrote them
+    /// last, none where Oxploy took them out.
+    #[sea_orm(column_name = "trusted_proxies_written")]
+    pub trusted_proxies_written: Json,
     /// When rows of this server were last written.
     #[sea_orm(column_name = "collected_at")]
     pub collected_at: Option<TimeDateTimeWithTimeZone>,

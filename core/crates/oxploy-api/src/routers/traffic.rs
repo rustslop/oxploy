@@ -23,9 +23,9 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::server_traffic;
 use oxploy_infra::db::services::core::{find_application_by_id, find_compose_by_id};
 use oxploy_jobs::traffic::{
-    AccessLogChange, LOCAL_SERVER, Target, TrustedProxiesChange, access_log_path_of, geoip_dir,
-    log_size, reload_proxy, restore_caddyfile, set_access_log, set_site_logs, set_trusted_proxies,
-    trusted_proxies_of,
+    AccessLogChange, LOCAL_SERVER, Target, TrustedProxiesChange, TrustedProxiesWritten,
+    WrittenProxies, access_log_path_of, geoip_dir, log_size, reload_proxy, restore_caddyfile,
+    set_access_log, set_site_logs, set_trusted_proxies, trusted_proxies_of,
 };
 use oxploy_monitoring::traffic::{
     Counters, DAILY_RETENTION_DAYS, Dimension, Grain, HOURLY_RETENTION_DAYS, IpMode, RollupRow,
@@ -342,6 +342,13 @@ pub async fn server_status(
 /// not saved, as the log is not turned on; an emptied one is, and the header
 /// is ignored from then on.
 ///
+/// Which proxies Oxploy wrote into the configuration of each proxy is kept in
+/// `server_traffic.trusted_proxies_written` (OBS-039): here the list the proxy
+/// the server routes through was told, or nothing where it was emptied, so
+/// that a switch back to that proxy, where the server names none by then,
+/// takes out what it was told. Where the server cannot be reached, what it
+/// was told stays kept, since it still names it.
+///
 /// Where the access log and the trusted proxies both change, the proxy reads
 /// its configuration again after each, and `proxy_restarted` says what came of
 /// the last, the one after the proxies were written. A failed start of Traefik
@@ -376,6 +383,12 @@ pub async fn update_server(
     // The proxies named replace those saved; where the body names none, what
     // is saved is kept.
     let saved_trusted = saved.as_ref().map_or_default(trusted_proxies_of);
+    // Which proxies Oxploy wrote into the configuration of each proxy
+    // (OBS-039). For the proxy the server routes through, where nothing is
+    // kept, what is saved: nothing was kept of what was written before.
+    let mut kept = saved.as_ref().map_or_else(WrittenProxies::default, WrittenProxies::kept);
+    let in_config = kept.in_config(proxy_type, &saved_trusted);
+    let mut proxies_written = false;
     let trusted_proxies = match &body.trusted_proxies {
         Some(names) => named_proxies(names)?,
         None => saved_trusted.clone(),
@@ -530,7 +543,7 @@ pub async fn update_server(
                     proxy_type,
                     &state.config.data_dir,
                     &trusted_proxies,
-                    &saved_trusted,
+                    &in_config,
                 )
                 .await;
                 let restart = match &written {
@@ -559,6 +572,13 @@ pub async fn update_server(
                         "the proxies to take X-Forwarded-For from could not be written into the configuration of {proxy_type} on this server: {e}"
                     ))
                 })?;
+                // The configuration of this proxy names the list as asked
+                // now, or nothing of Oxploy's where it was emptied (OBS-039).
+                kept.note(&TrustedProxiesWritten {
+                    proxy: proxy_type,
+                    proxies: trusted_proxies.clone(),
+                });
+                proxies_written = true;
                 // This start came after the proxies were written, so what came
                 // of it is answered over what came of the one for the access
                 // log: a failed one leaves Traefik taking `X-Forwarded-For`
@@ -583,7 +603,9 @@ pub async fn update_server(
                 }
             }
             // Nothing is believed from the header while the list is empty, so
-            // the proxy keeping the proxies it was told is harmless.
+            // the proxy keeping the proxies it was told is harmless. What it
+            // was told stays kept, since its configuration still names it: a
+            // switch back to this proxy takes it out (OBS-039).
             Err(e) if trusted_proxies.is_empty() => warn(
                 &mut warning,
                 format!(
@@ -614,6 +636,9 @@ pub async fn update_server(
                     .collect(),
             ))
         }),
+        // Which proxies the configuration of each proxy names as Oxploy wrote
+        // them last, where this request wrote any (OBS-039).
+        trusted_proxies_written: if proxies_written { Set(kept.column()) } else { NotSet },
         log_offset: Set(log_offset),
         access_log_added: Set(added_by_oxploy),
         // Turning the analytics on or off counts the log from now on, or not

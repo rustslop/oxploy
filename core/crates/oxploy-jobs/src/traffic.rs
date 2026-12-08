@@ -64,8 +64,16 @@
 //! The trusted proxies of a server follow the switch too (OBS-035): where it
 //! names some, [`follow_switch`] writes them into the configuration of the new
 //! proxy through [`set_trusted_proxies`] before its container starts, which
-//! reads them there. Nothing is kept of that, since the setting names them
-//! still.
+//! reads them there.
+//!
+//! Which proxies Oxploy wrote into the configuration of each proxy is kept
+//! ([`WrittenProxies`], OBS-039): by `PUT /servers/{id}/traffic` for the proxy
+//! the server routes through, and by [`keep_switch`] for the one it switches
+//! to. Where the server names none and switches to a proxy whose configuration
+//! still names a list, [`follow_switch`] takes it out through
+//! [`set_trusted_proxies`] as the `PUT` does for an emptied list, so a proxy
+//! the server comes back to takes `X-Forwarded-For` from what is saved and
+//! from nothing else.
 //!
 //! The lines the proxy a server leaves wrote to the hour of a switch are
 //! counted for it too (OBS-032): [`keep_left_log`] keeps, in the transaction
@@ -389,7 +397,8 @@ pub enum TrustedProxiesChange {
 /// names the visitor in `client_ip` of its access log where the peer of a
 /// request is one of them. Under either, a list that is not empty takes the
 /// place of what the configuration named, and an emptied one takes out only
-/// what Oxploy wrote last (`previous`), leaving one the admin wrote.
+/// what Oxploy wrote last (`previous`, which [`WrittenProxies`] keeps),
+/// leaving one the admin wrote.
 ///
 /// Traefik reads its static configuration when it starts, so its container is
 /// to be started again after a change; Caddy reads its Caddyfile again from a
@@ -493,6 +502,79 @@ pub async fn restore_caddyfile(
     before: &[u8],
 ) -> Result<(), InfraError> {
     ctx.write_file_atomic(&caddy_config_path(data_dir), before).await
+}
+
+/// What a switch of proxy wrote into the configuration of the new proxy
+/// (OBS-039), which [`keep_switch`] keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedProxiesWritten {
+    /// The proxy whose configuration was written.
+    pub proxy: ProxyType,
+    /// The proxies its configuration names now: those the server names, or
+    /// none where those Oxploy wrote into it before were taken out.
+    pub proxies: Vec<TrustedProxy>,
+}
+
+/// One record of `server_traffic.trusted_proxies_written`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    proxy: ProxyType,
+    proxies: Vec<String>,
+}
+
+/// Which trusted proxies Oxploy wrote into the configuration of each proxy
+/// of a server (OBS-039).
+///
+/// Kept as `server_traffic.trusted_proxies_written`: for each proxy that was
+/// told a list, the proxies its configuration names as Oxploy wrote them
+/// last, and none where Oxploy took them out.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct WrittenProxies(Vec<Record>);
+
+impl WrittenProxies {
+    /// What is kept for a server. A record that does not parse is left out,
+    /// and goes when the rest is written.
+    #[must_use]
+    pub fn kept(setting: &server_traffic::Model) -> Self {
+        Self(setting.trusted_proxies_written.as_array().map_or_else(Vec::new, |kept| {
+            kept.iter().filter_map(|kept| serde_json::from_value(kept.clone()).ok()).collect()
+        }))
+    }
+
+    /// The proxies the configuration of `proxy_type` names as Oxploy wrote
+    /// them last, which an emptied list takes out.
+    ///
+    /// What is kept for that proxy; where nothing is, what the server names
+    /// (`saved`), since nothing was kept of what was written before this was.
+    #[must_use]
+    pub fn in_config(&self, proxy_type: ProxyType, saved: &[TrustedProxy]) -> Vec<TrustedProxy> {
+        let Some(kept) = self.0.iter().find(|kept| kept.proxy == proxy_type) else {
+            return saved.to_vec();
+        };
+        kept.proxies.iter().filter_map(|name| TrustedProxy::parse(name)).collect()
+    }
+
+    /// Keep that the configuration of the proxy of `written` names its
+    /// proxies as Oxploy wrote them last: none where they were taken out.
+    pub fn note(&mut self, written: &TrustedProxiesWritten) {
+        let proxies = written.proxies.iter().map(ToString::to_string).collect();
+        match self.0.iter_mut().find(|kept| kept.proxy == written.proxy) {
+            Some(kept) => kept.proxies = proxies,
+            None => self.0.push(Record { proxy: written.proxy, proxies }),
+        }
+    }
+
+    /// As `server_traffic.trusted_proxies_written` keeps them.
+    #[must_use]
+    pub fn column(&self) -> serde_json::Value {
+        serde_json::Value::Array(
+            self.0
+                .iter()
+                .map(|kept| serde_json::to_value(kept).unwrap_or(serde_json::Value::Null))
+                .collect(),
+        )
+    }
 }
 
 /// Turn the access log of Caddy on or off on a server (OBS-025).
@@ -738,28 +820,69 @@ pub async fn takes_out_access_log(
             .is_some_and(|saved| takes_out(&saved, left))
 }
 
-/// Whether a switch of proxy has trusted proxies to write into the
-/// configuration of the new one (OBS-035), from what is saved for a server.
+/// What a switch of proxy comes to for the trusted proxies of a server
+/// (OBS-035, OBS-039): what [`set_trusted_proxies`] is asked of the new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchedProxies {
+    /// The proxies the configuration of the new proxy is to name: those the
+    /// server names, or none where those Oxploy wrote into it before are
+    /// taken out.
+    pub trusted: Vec<TrustedProxy>,
+    /// The proxies that configuration names as Oxploy wrote them last, which
+    /// an emptied list takes out.
+    pub written: Vec<TrustedProxy>,
+}
+
+impl SwitchedProxies {
+    /// From what is saved for a server; `None` where the configuration of
+    /// `proxy_type` is not written, which is so for `none`.
+    #[must_use]
+    pub fn of(setting: &server_traffic::Model, proxy_type: ProxyType) -> Option<Self> {
+        if proxy_type == ProxyType::None {
+            return None;
+        }
+        let trusted = trusted_proxies_of(setting);
+        let written = WrittenProxies::kept(setting).in_config(proxy_type, &trusted);
+        if trusted.is_empty() && written.is_empty() {
+            return None;
+        }
+        Some(Self { trusted, written })
+    }
+
+    /// The proxies the configuration of the new proxy names once they are
+    /// written, to be kept for it.
+    #[must_use]
+    pub fn written_into(&self, proxy_type: ProxyType) -> TrustedProxiesWritten {
+        TrustedProxiesWritten { proxy: proxy_type, proxies: self.trusted.clone() }
+    }
+}
+
+/// Whether a switch of proxy comes to the trusted proxies in the
+/// configuration of the new one (OBS-035, OBS-039), from what is saved for a
+/// server.
+///
+/// Proxies to write where it names some, or ones Oxploy wrote there to take
+/// out where it names none.
 ///
 /// For where the server is to be reached for that alone, as its analytics are
 /// off and there is no block of Oxploy's to take out of a `traefik.yml` it
 /// leaves. A switch to `none` has no configuration to write them into.
-pub async fn names_trusted_proxies(
+pub async fn writes_trusted_proxies(
     db: &DatabaseConnection,
     server_id: Option<&str>,
     proxy_type: ProxyType,
 ) -> bool {
-    proxy_type != ProxyType::None
-        && setting_of(db, server_id)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|saved| !trusted_proxies_of(&saved).is_empty())
+    setting_of(db, server_id)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|saved| SwitchedProxies::of(&saved, proxy_type).is_some())
 }
 
 /// What a switch of proxy comes to for the access log of a server (OBS-029,
-/// OBS-033).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// OBS-033), and for the trusted proxies in the configuration of the new proxy
+/// (OBS-035, OBS-039).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwitchedLog {
     /// How long the log of the new proxy is while none of it runs: where it
     /// is counted from; `None` where nothing is counted from the switch on,
@@ -770,17 +893,21 @@ pub struct SwitchedLog {
     /// `Removed` where the block Oxploy wrote was taken out as the server
     /// left Traefik, and `Unchanged` where it did neither.
     pub change: AccessLogChange,
+    /// The trusted proxies the switch wrote into the configuration of the new
+    /// proxy: those it names now, or none where it took them out. `None` where
+    /// the switch wrote none there.
+    pub trusted_proxies: Option<TrustedProxiesWritten>,
 }
 
 /// Make the access log and the trusted proxies of a server follow a switch of
 /// its proxy, before the container of the old one goes and that of the new
-/// one starts (OBS-029, OBS-033, OBS-035).
+/// one starts (OBS-029, OBS-033, OBS-035, OBS-039).
 ///
 /// `None` where the server has no settings, and where neither its analytics
 /// are on, nor the switch of the request log keeps the log in with Traefik as
 /// the new proxy, nor it leaves Traefik with a block of Oxploy's to take out
-/// ([`takes_out_access_log`]), nor it names trusted proxies
-/// ([`names_trusted_proxies`]).
+/// ([`takes_out_access_log`]), nor the trusted proxies come to the
+/// configuration of the new proxy ([`writes_trusted_proxies`]).
 ///
 /// Where the analytics of the server are on, the log of the new proxy is
 /// counted, unless that is `none`, which has no access log of Oxploy's.
@@ -820,18 +947,25 @@ pub struct SwitchedLog {
 /// named, so none is needed of what Oxploy wrote there before. They are
 /// written before the `accessLog` block: where that cannot be written, the
 /// proxies are in the file of a proxy the server was not switched to, and say
-/// what the setting says. Nothing is kept of them, since the setting names
-/// them still.
+/// what the setting says.
 ///
-/// What comes of the access log is kept by [`keep_switch`], where the proxy
-/// of the server is stored.
+/// Where the server names none and the configuration of the new proxy names a
+/// list as Oxploy wrote it ([`WrittenProxies`]), that list is taken out the
+/// same way, as the `PUT` on the traffic of the server does for an emptied
+/// list (OBS-039): the container the switch then starts reads it, so the
+/// proxy takes `X-Forwarded-For` from what is saved, nothing, and from nothing
+/// else. A list the admin wrote by hand is left as it is. What the new proxy
+/// names now is kept by [`keep_switch`] with the choice.
+///
+/// What comes of the access log is kept by [`keep_switch`] too, where the
+/// proxy of the server is stored.
 ///
 /// # Errors
 ///
 /// [`InfraError`] when the settings cannot be read, the server cannot be
 /// asked, the first config of the new proxy cannot be written, the trusted
-/// proxies cannot be written into its configuration, or the static
-/// configuration of Traefik does not parse or cannot be written.
+/// proxies cannot be written into its configuration or taken out of it, or
+/// the static configuration of Traefik does not parse or cannot be written.
 #[instrument(skip_all, fields(local = ctx.is_local(), left = %left, proxy = %proxy_type))]
 pub async fn follow_switch(
     db: &DatabaseConnection,
@@ -855,22 +989,31 @@ pub async fn follow_switch(
     // of the panel (OBS-034).
     let block_in = proxy_type == ProxyType::Traefik && (counted || setting.request_log_on);
     let taken_out = takes_out(&setting, left);
-    let trusted = trusted_proxies_of(&setting);
-    let proxies_named = proxy_type != ProxyType::None && !trusted.is_empty();
-    if !counted && !block_in && !taken_out && !proxies_named {
+    let trusted = SwitchedProxies::of(&setting, proxy_type);
+    if !counted && !block_in && !taken_out && trusted.is_none() {
         return Ok(None);
     }
-    let mut switched = SwitchedLog { log_offset: None, change: AccessLogChange::Unchanged };
+    let mut switched =
+        SwitchedLog { log_offset: None, change: AccessLogChange::Unchanged, trusted_proxies: None };
     if counted {
         switched.log_offset = Some(log_size(ctx, &access_log_path_of(proxy_type, data_dir)).await?);
     }
-    if block_in || proxies_named {
+    if block_in || trusted.is_some() {
         let file = if proxy_type == ProxyType::Caddy { "Caddyfile" } else { "traefik.yml" };
-        let into = match (block_in, proxies_named) {
-            (true, true) => "to turn its access log on in and to name its trusted proxies in",
-            (true, false) => "to turn its access log on in",
-            (false, _) => "to name its trusted proxies in",
-        };
+        let into = [
+            block_in.then_some("to turn its access log on in"),
+            trusted.as_ref().map(|proxies| {
+                if proxies.trusted.is_empty() {
+                    "to take its trusted proxies out of"
+                } else {
+                    "to name its trusted proxies in"
+                }
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" and ");
         let proxy = crate::proxy_routes::proxy_of(proxy_type);
         crate::proxy_routes::write_initial_config(ctx, proxy.as_ref(), data_dir)
             .await
@@ -880,8 +1023,9 @@ pub async fn follow_switch(
                 ))
             })?;
     }
-    if proxies_named {
-        set_trusted_proxies(ctx, proxy_type, data_dir, &trusted, &[]).await?;
+    if let Some(trusted) = &trusted {
+        set_trusted_proxies(ctx, proxy_type, data_dir, &trusted.trusted, &trusted.written).await?;
+        switched.trusted_proxies = Some(trusted.written_into(proxy_type));
     }
     if block_in {
         switched.change = set_access_log(db, ctx, proxy_type, data_dir, true, false).await?;
@@ -894,17 +1038,23 @@ pub async fn follow_switch(
 }
 
 /// Keep what a switch of proxy came to for the access log of a server
-/// (OBS-029, OBS-033).
+/// (OBS-029, OBS-033), and for the trusted proxies in the configuration of
+/// the new proxy (OBS-039).
 ///
 /// That is where the log of its new proxy is counted from, where anything is
-/// counted from the switch on, and whether the switch put the `accessLog`
-/// block into `traefik.yml`, or took out the one Oxploy wrote.
+/// counted from the switch on, whether the switch put the `accessLog` block
+/// into `traefik.yml` or took out the one Oxploy wrote, and which trusted
+/// proxies the configuration of the new proxy names as Oxploy wrote them last.
 ///
 /// To be written in the transaction that stores the proxy the server routes
 /// through now, as `POST /servers/{id}/proxy` does: the collector reads the
 /// two apart, and where they disagree it reads one log from where the other
 /// ended. It comes after [`keep_left_log`], which keeps where the log of the
 /// proxy the server leaves was left before this moves the offset.
+///
+/// The trusted proxies are kept for the new proxy alone: what the row keeps
+/// is read again under a lock, so a list written for another proxy since the
+/// switch read it stays.
 ///
 /// # Errors
 ///
@@ -931,6 +1081,21 @@ pub async fn keep_switch<C: ConnectionTrait>(
             update = update.col_expr(server_traffic::Column::AccessLogAdded, false.into());
         }
         AccessLogChange::Unchanged => {}
+    }
+    if let Some(written) = &switched.trusted_proxies {
+        let saved = server_traffic::Entity::find_by_id(setting_key(server_id).to_owned())
+            .lock_exclusive()
+            .one(db)
+            .await?;
+        // Where the settings are gone, the update below says so.
+        if let Some(saved) = saved {
+            let mut kept = WrittenProxies::kept(&saved);
+            kept.note(written);
+            update = update.col_expr(
+                server_traffic::Column::TrustedProxiesWritten,
+                Expr::value(kept.column()),
+            );
+        }
     }
     let kept =
         update.filter(server_traffic::Column::ServerId.eq(setting_key(server_id))).exec(db).await?;

@@ -13,7 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::NotificationType;
-use sea_orm::{EntityTrait, Set};
+use sea_orm::{ColumnTrait, EntityTrait, NotSet, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -915,6 +915,106 @@ pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiE
     Ok(Json(serde_json::json!({ "events": events })))
 }
 
+/// Non-secret summary of an email-capable notification provider (SMTP or Resend, NTF-023).
+#[derive(Debug, Serialize)]
+pub struct EmailProviderResponse {
+    pub id: String,
+    pub name: String,
+    pub notification_type: String,
+    pub has_email: bool,
+    pub has_resend: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smtp_server: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smtp_port: Option<i32>,
+}
+
+/// List configured email-capable notification providers (SMTP and Resend, NTF-023).
+///
+/// Maps to: `dokploy/apps/dokploy/server/api/routers/notification.ts` -> `getEmailProviders`
+///
+/// Returns every notification linked to an SMTP (`email`) or `resend` provider,
+/// with non-secret display metadata (`from_address`, SMTP host/port) and never
+/// exposing passwords, SMTP usernames, or Resend API keys.
+#[instrument(skip_all)]
+pub async fn get_email_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<EmailProviderResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Notification)?;
+
+    let mut notifications: Vec<_> =
+        oxploy_infra::db::services::infra::find_all_notifications(&state.db)
+            .await?
+            .into_iter()
+            .filter(|n| n.email_id.is_some() || n.resend_id.is_some())
+            .collect();
+    notifications.sort_by(|a, b| {
+        a.name.cmp(&b.name).then_with(|| a.notification_id.cmp(&b.notification_id))
+    });
+
+    let email_ids: Vec<String> = notifications.iter().filter_map(|n| n.email_id.clone()).collect();
+    let resend_ids: Vec<String> =
+        notifications.iter().filter_map(|n| n.resend_id.clone()).collect();
+
+    let emails_by_id: std::collections::HashMap<
+        String,
+        oxploy_infra::db::entities::email_notification::Model,
+    > = if email_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        oxploy_infra::db::entities::email_notification::Entity::find()
+            .filter(
+                oxploy_infra::db::entities::email_notification::Column::EmailId.is_in(email_ids),
+            )
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .map(|row| (row.email_id.clone(), row))
+            .collect()
+    };
+
+    let resends_by_id: std::collections::HashMap<
+        String,
+        oxploy_infra::db::entities::resend::Model,
+    > = if resend_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        oxploy_infra::db::entities::resend::Entity::find()
+            .filter(oxploy_infra::db::entities::resend::Column::ResendId.is_in(resend_ids))
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .map(|row| (row.resend_id.clone(), row))
+            .collect()
+    };
+
+    let providers = notifications
+        .into_iter()
+        .map(|n| {
+            let email = n.email_id.as_deref().and_then(|id| emails_by_id.get(id));
+            let resend = n.resend_id.as_deref().and_then(|id| resends_by_id.get(id));
+            let from_address = email
+                .map(|row| row.from_address.clone())
+                .or_else(|| resend.map(|row| row.from_address.clone()));
+            EmailProviderResponse {
+                id: n.notification_id,
+                name: n.name,
+                notification_type: format!("{:?}", n.notification_type).to_lowercase(),
+                has_email: n.email_id.is_some(),
+                has_resend: n.resend_id.is_some(),
+                from_address,
+                smtp_server: email.map(|row| row.smtp_server.clone()),
+                smtp_port: email.map(|row| row.smtp_port),
+            }
+        })
+        .collect();
+
+    Ok(Json(providers))
+}
+
 // ===========================================================================
 // Per-channel CRUD + test request structs
 // ===========================================================================
@@ -980,6 +1080,53 @@ pub struct TelegramChannelRequest {
     pub chat_id: String,
     #[garde(skip)]
     pub message_thread_id: Option<String>,
+    /// Optional per-event Telegram forum topic thread IDs keyed by catalog event
+    /// name (`NotificationEvent::as_str`, NTF-026).
+    #[garde(skip)]
+    #[serde(default)]
+    pub event_thread_ids: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// Non-secret Telegram channel configuration (never exposes `bot_token`, NTF-026).
+#[derive(Debug, Serialize)]
+pub struct TelegramConfigResponse {
+    pub notification_id: String,
+    pub channel_id: String,
+    pub name: String,
+    pub chat_id: String,
+    pub message_thread_id: Option<String>,
+    pub event_thread_ids: std::collections::BTreeMap<String, String>,
+}
+
+/// Trim an optional Telegram thread ID and convert blank strings to `None`.
+fn normalize_telegram_thread_id(raw: Option<String>) -> Option<String> {
+    raw.and_then(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+    })
+}
+
+/// Validate and normalize per-event Telegram thread IDs (NTF-026).
+///
+/// Every key must match a known catalog event (`NotificationEvent::parse`);
+/// blank values are dropped so callers can clear a single event override by
+/// sending `""`.
+fn validate_telegram_event_thread_ids(
+    raw: &std::collections::BTreeMap<String, String>,
+) -> Result<Option<serde_json::Value>, ApiError> {
+    let mut normalized = serde_json::Map::new();
+    for (event_name, thread_id) in raw {
+        if oxploy_notifications::NotificationEvent::parse(event_name).is_none() {
+            return Err(ApiError::BadRequest(format!(
+                "unknown notification event '{event_name}' in event_thread_ids"
+            )));
+        }
+        let trimmed = thread_id.trim();
+        if !trimmed.is_empty() {
+            normalized.insert(event_name.clone(), serde_json::Value::String(trimmed.to_owned()));
+        }
+    }
+    if normalized.is_empty() { Ok(None) } else { Ok(Some(serde_json::Value::Object(normalized))) }
 }
 
 // ---- Email (SMTP) ----
@@ -1252,6 +1399,21 @@ pub async fn create_telegram(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let event_thread_ids = body
+        .event_thread_ids
+        .as_ref()
+        .map(validate_telegram_event_thread_ids)
+        .transpose()?
+        .flatten();
+    let bot_token = body.bot_token.trim().to_owned();
+    let chat_id = body.chat_id.trim().to_owned();
+    if bot_token.is_empty() {
+        return Err(ApiError::BadRequest("bot_token must not be empty".into()));
+    }
+    if chat_id.is_empty() {
+        return Err(ApiError::BadRequest("chat_id must not be empty".into()));
+    }
+    let message_thread_id = normalize_telegram_thread_id(body.message_thread_id);
     let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
@@ -1263,9 +1425,10 @@ pub async fn create_telegram(
     .await?;
     let telegram = oxploy_infra::db::services::infra::create_telegram(
         &state.db,
-        body.bot_token,
-        body.chat_id,
-        body.message_thread_id,
+        bot_token,
+        chat_id,
+        message_thread_id,
+        event_thread_ids,
     )
     .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
@@ -1279,6 +1442,40 @@ pub async fn create_telegram(
     Ok(Json(ChannelCreateResponse {
         notification_id: updated.notification_id,
         channel_id: telegram.telegram_id,
+    }))
+}
+
+/// Read the non-secret Telegram channel configuration by notification ID (NTF-026).
+#[instrument(skip_all)]
+pub async fn get_telegram(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<TelegramConfigResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Notification)?;
+    let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
+    let fk = notification.telegram_id.ok_or_else(|| {
+        ApiError::NotFound("Telegram channel not linked to this notification".into())
+    })?;
+    let telegram = oxploy_infra::db::entities::telegram::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("telegram config {fk} not found")))?;
+    let event_thread_ids = oxploy_notifications::TelegramSender::parse_event_thread_ids(
+        telegram.event_thread_ids.as_ref(),
+    )
+    .into_iter()
+    .map(|(event, thread_id)| (event.as_str().to_owned(), thread_id))
+    .collect();
+    Ok(Json(TelegramConfigResponse {
+        notification_id: notification.notification_id,
+        channel_id: telegram.telegram_id,
+        name: notification.name,
+        chat_id: telegram.chat_id,
+        message_thread_id: telegram.message_thread_id,
+        event_thread_ids,
     }))
 }
 
@@ -1701,6 +1898,19 @@ pub async fn update_telegram(
 ) -> Result<Json<NotificationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Notification)?;
     body.validate()?;
+    let event_thread_ids = match body.event_thread_ids.as_ref() {
+        Some(raw) => Set(validate_telegram_event_thread_ids(raw)?),
+        None => NotSet,
+    };
+    let bot_token = body.bot_token.trim().to_owned();
+    let chat_id = body.chat_id.trim().to_owned();
+    if bot_token.is_empty() {
+        return Err(ApiError::BadRequest("bot_token must not be empty".into()));
+    }
+    if chat_id.is_empty() {
+        return Err(ApiError::BadRequest("chat_id must not be empty".into()));
+    }
+    let message_thread_id = normalize_telegram_thread_id(body.message_thread_id);
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -1710,9 +1920,10 @@ pub async fn update_telegram(
     oxploy_infra::db::services::infra::update_telegram(
         &state.db,
         fk,
-        body.bot_token,
-        body.chat_id,
-        body.message_thread_id,
+        bot_token,
+        chat_id,
+        message_thread_id,
+        event_thread_ids,
     )
     .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
@@ -2092,12 +2303,16 @@ pub async fn test_telegram(
     use oxploy_notifications::dispatcher::NotificationDispatcher;
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
+    let event_threads = oxploy_notifications::TelegramSender::parse_event_thread_ids(
+        telegram.event_thread_ids.as_ref(),
+    );
     dispatcher
-        .register_telegram(
+        .register_telegram_with_event_threads(
             &notification.name,
             &telegram.bot_token,
             &telegram.chat_id,
             telegram.message_thread_id.as_deref(),
+            event_threads,
         )
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
@@ -2315,7 +2530,12 @@ pub async fn test_mattermost(
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
     dispatcher
-        .register_mattermost(&notification.name, &mattermost.webhook_url)
+        .register_mattermost_with_identity(
+            &notification.name,
+            &mattermost.webhook_url,
+            mattermost.channel.as_deref(),
+            mattermost.username.as_deref(),
+        )
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
         title: "Test Notification".into(),

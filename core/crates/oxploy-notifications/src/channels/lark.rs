@@ -1,15 +1,16 @@
-//! Lark/Feishu webhook sender with the native interactive-card payload
-//! (notifications-git task 7).
+//! Lark/Feishu custom-bot webhook sender using Card JSON 2.0 (NTF-024).
 //!
-//! Maps to: dokploy/packages/server/src/utils/notifications/lark.ts
-//!
-//! Lark webhooks require `{"msg_type": "interactive", "card": {...}}`;
-//! a plain text body is silently dropped by the bot.
+//! Per the Lark/Feishu Card JSON 2.0 specification
+//! (`https://open.larksuite.com/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-structure`),
+//! interactive cards carry `"schema": "2.0"`, `"config": {"update_multi": true}`,
+//! a colored `"header"`, and `"body": {"direction": "vertical", "elements": [...]}`
+//! with `markdown` content components and `button` link components using
+//! `behaviors: [{"type": "open_url", "default_url": ...}]`.
 
 use crate::error::NotificationError;
-use crate::types::NotificationMessage;
+use crate::types::{NotificationMessage, Severity};
 
-/// Sends notifications to Lark/Feishu via a bot webhook.
+/// Sends notifications to Lark/Feishu via a custom bot webhook.
 #[derive(Debug)]
 pub struct LarkSender {
     client: reqwest::Client,
@@ -26,12 +27,102 @@ impl LarkSender {
         client: reqwest::Client,
         webhook_url: impl Into<String>,
     ) -> Result<Self, NotificationError> {
-        let webhook_url = webhook_url.into();
+        let webhook_url = webhook_url.into().trim().to_owned();
         if webhook_url.is_empty() {
             return Err(NotificationError::config("lark", "webhook URL is required"));
         }
         Ok(Self { client, webhook_url })
     }
+
+    /// Build the Lark/Feishu Card JSON 2.0 custom-bot webhook payload for `message`.
+    #[must_use]
+    pub fn build_payload(message: &NotificationMessage) -> serde_json::Value {
+        let url = message.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+        let mut elements: Vec<serde_json::Value> = Vec::new();
+
+        if !message.body.is_empty() || (message.fields.is_empty() && url.is_none()) {
+            elements.push(serde_json::json!({
+                "tag": "markdown",
+                "content": message.body,
+            }));
+        }
+
+        if !message.fields.is_empty() {
+            let lines: Vec<String> =
+                message.fields.iter().map(|(k, v)| format!("**{k}:** {v}")).collect();
+            elements.push(serde_json::json!({
+                "tag": "markdown",
+                "content": lines.join("\n"),
+            }));
+        }
+
+        if let Some(link) = url {
+            elements.push(serde_json::json!({
+                "tag": "button",
+                "text": { "tag": "plain_text", "content": "View Details" },
+                "type": "primary",
+                "behaviors": [{
+                    "type": "open_url",
+                    "default_url": link,
+                }],
+            }));
+        }
+
+        let template = match message.severity {
+            Severity::Info => "blue",
+            Severity::Warn => "orange",
+            Severity::Error => "red",
+        };
+
+        serde_json::json!({
+            "msg_type": "interactive",
+            "card": {
+                "schema": "2.0",
+                "config": {
+                    "update_multi": true,
+                },
+                "header": {
+                    "title": {
+                        "tag": "plain_text",
+                        "content": format!("{} {}", message.severity.emoji(), message.title),
+                    },
+                    "template": template,
+                },
+                "body": {
+                    "direction": "vertical",
+                    "elements": elements,
+                },
+            },
+        })
+    }
+}
+
+/// Inspect a 2xx Lark webhook response body for logical rejection codes
+/// (`code != 0` or legacy `StatusCode != 0`).
+fn check_lark_response_body(body: &str) -> Result<(), NotificationError> {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Ok(());
+    };
+    let Some(obj) = json.as_object() else {
+        return Ok(());
+    };
+    if let Some(code) = obj.get("code").and_then(serde_json::Value::as_i64)
+        && code != 0
+    {
+        let msg = obj.get("msg").and_then(serde_json::Value::as_str).unwrap_or("unknown error");
+        return Err(NotificationError::send("lark", format!("webhook error code {code}: {msg}")));
+    }
+    if let Some(code) = obj.get("StatusCode").and_then(serde_json::Value::as_i64)
+        && code != 0
+    {
+        let msg = obj
+            .get("StatusMessage")
+            .or_else(|| obj.get("StatusMsg"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown error");
+        return Err(NotificationError::send("lark", format!("webhook status code {code}: {msg}")));
+    }
+    Ok(())
 }
 
 #[async_trait::async_trait]
@@ -41,37 +132,7 @@ impl super::NotificationSender for LarkSender {
     }
 
     async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
-        let mut fields: Vec<serde_json::Value> = Vec::with_capacity(message.fields.len());
-        for (k, v) in &message.fields {
-            fields.push(serde_json::json!({
-                "is_short": true,
-                "text": { "tag": "lark_md", "content": format!("**{k}**: {v}") },
-            }));
-        }
-        if let Some(url) = &message.url {
-            fields.push(serde_json::json!({
-                "is_short": false,
-                "text": { "tag": "lark_md", "content": format!("[Open]({url})") },
-            }));
-        }
-
-        let payload = serde_json::json!({
-            "msg_type": "interactive",
-            "card": {
-                "header": {
-                    "title": { "tag": "plain_text", "content": message.title },
-                    "template": match message.severity {
-                        crate::types::Severity::Info => "blue",
-                        crate::types::Severity::Warn => "orange",
-                        crate::types::Severity::Error => "red",
-                    },
-                },
-                "elements": [
-                    { "tag": "div", "text": { "tag": "lark_md", "content": message.body } },
-                    { "tag": "div", "fields": fields },
-                ],
-            },
-        });
+        let payload = Self::build_payload(message);
 
         let resp = self
             .client
@@ -82,11 +143,11 @@ impl super::NotificationSender for LarkSender {
             .map_err(|e| NotificationError::send("lark", e.to_string()))?;
 
         let status = resp.status().as_u16();
-        if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
+        let body = resp.text().await.unwrap_or_default();
+        if !(200..300).contains(&status) {
             return Err(NotificationError::http("lark", status, body));
         }
-        Ok(())
+        check_lark_response_body(&body)
     }
 }
 

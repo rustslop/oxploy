@@ -2682,12 +2682,14 @@ pub async fn create_telegram(
     bot_token: String,
     chat_id: String,
     message_thread_id: Option<String>,
+    event_thread_ids: Option<serde_json::Value>,
 ) -> Result<telegram::Model, DbErr> {
     let model = telegram::ActiveModel {
         telegram_id: Set(generate_id()),
         bot_token: Set(bot_token),
         chat_id: Set(chat_id),
         message_thread_id: Set(message_thread_id),
+        event_thread_ids: Set(event_thread_ids),
     };
     model.insert(db).await
 }
@@ -2699,6 +2701,7 @@ pub async fn update_telegram(
     bot_token: String,
     chat_id: String,
     message_thread_id: Option<String>,
+    event_thread_ids: sea_orm::ActiveValue<Option<serde_json::Value>>,
 ) -> Result<telegram::Model, DbErr> {
     let existing = telegram::Entity::find_by_id(&id)
         .one(db)
@@ -2708,6 +2711,7 @@ pub async fn update_telegram(
     active.bot_token = Set(bot_token);
     active.chat_id = Set(chat_id);
     active.message_thread_id = Set(message_thread_id);
+    active.event_thread_ids = event_thread_ids;
     active.update(db).await
 }
 

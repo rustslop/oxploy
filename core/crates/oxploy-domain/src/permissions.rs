@@ -402,6 +402,15 @@ impl PermissionSet {
         self.permissions.extend(other.permissions.iter().copied());
     }
 
+    /// Return the intersection of two permission sets.
+    ///
+    /// Used when scoping an API token to ensure its effective permissions
+    /// never exceed its owner's rights (IAM-012).
+    #[must_use]
+    pub fn intersect(&self, other: &Self) -> Self {
+        Self { permissions: self.permissions.intersection(&other.permissions).copied().collect() }
+    }
+
     /// Create a permission set that grants all actions on all resources.
     /// Useful for super-admin / owner roles.
     #[must_use]
@@ -697,6 +706,420 @@ impl ResourceAccess {
         self.accessed_git_providers
             .as_ref()
             .is_none_or(|ids| ids.iter().any(|id| id == provider_id))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// API Token Scopes (IAM-012)
+// ---------------------------------------------------------------------------
+
+/// Capability scope attached to an API token (IAM-012, P14.S04).
+///
+/// Effective token permissions are always intersected with the owning user's
+/// live RBAC permissions so a token can never exceed its owner's rights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum TokenScope {
+    /// Read non-sensitive resources, metadata, and status. Secrets are masked.
+    #[serde(rename = "read")]
+    Read,
+    /// Read resources including unmasked environment variables and secrets.
+    #[serde(rename = "read:sensitive")]
+    ReadSensitive,
+    /// Create, update, delete, and execute operational resources.
+    #[serde(rename = "write")]
+    Write,
+    /// Trigger deployments and lifecycle operations (start/stop/restart/rollback)
+    /// without reading environment secrets or modifying resource definitions.
+    #[serde(rename = "deploy")]
+    Deploy,
+    /// Full access up to the owning user's role and permissions.
+    #[serde(rename = "root")]
+    Root,
+}
+
+impl TokenScope {
+    /// Every valid token scope in canonical order.
+    pub const ALL: [Self; 5] =
+        [Self::Read, Self::ReadSensitive, Self::Write, Self::Deploy, Self::Root];
+
+    /// Canonical wire spelling of this scope.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::ReadSensitive => "read:sensitive",
+            Self::Write => "write",
+            Self::Deploy => "deploy",
+            Self::Root => "root",
+        }
+    }
+
+    /// Maximum permission set that this single scope grants before intersection
+    /// with the owning user's live permissions.
+    #[must_use]
+    pub fn permission_set(self) -> PermissionSet {
+        match self {
+            Self::Read | Self::ReadSensitive => PermissionSet::read_only(),
+            Self::Deploy => {
+                let mut set = PermissionSet::new();
+                for resource in [
+                    ResourceType::Application,
+                    ResourceType::Compose,
+                    ResourceType::Database,
+                    ResourceType::Redis,
+                    ResourceType::Deployment,
+                    ResourceType::PreviewDeployment,
+                ] {
+                    set.insert(Permission::new(Action::Read, resource));
+                    set.insert(Permission::new(Action::Execute, resource));
+                }
+                for resource in
+                    [ResourceType::Project, ResourceType::Environment, ResourceType::Server]
+                {
+                    set.insert(Permission::new(Action::Read, resource));
+                }
+                set
+            }
+            Self::Write => {
+                let mut set = PermissionSet::read_only();
+                for &resource in ResourceType::all() {
+                    let admin_managed = matches!(
+                        resource,
+                        ResourceType::User
+                            | ResourceType::Organization
+                            | ResourceType::Member
+                            | ResourceType::ApiKey
+                            | ResourceType::CustomRole
+                            | ResourceType::AuditLog
+                    );
+                    if !admin_managed {
+                        for action in
+                            [Action::Create, Action::Update, Action::Delete, Action::Execute]
+                        {
+                            set.insert(Permission::new(action, resource));
+                        }
+                    }
+                }
+                set
+            }
+            Self::Root => PermissionSet::super_admin(),
+        }
+    }
+}
+
+impl fmt::Display for TokenScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for TokenScope {
+    type Err = DomainError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim() {
+            "read" => Ok(Self::Read),
+            "read:sensitive" => Ok(Self::ReadSensitive),
+            "write" => Ok(Self::Write),
+            "deploy" => Ok(Self::Deploy),
+            "root" => Ok(Self::Root),
+            other => Err(DomainError::PermissionDenied {
+                action: format!("unknown token scope: {other}"),
+                resource_type: "api_key".to_owned(),
+            }),
+        }
+    }
+}
+
+/// Canonical, non-empty set of [`TokenScope`] values assigned to an API key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenScopes(Vec<TokenScope>);
+
+impl TokenScopes {
+    /// Construct a canonicalized, deduplicated scope set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::PermissionDenied`] if `scopes` is empty.
+    pub fn new(scopes: impl IntoIterator<Item = TokenScope>) -> Result<Self, DomainError> {
+        let mut unique: Vec<TokenScope> = scopes.into_iter().collect();
+        unique.sort();
+        unique.dedup();
+        if unique.is_empty() {
+            return Err(DomainError::PermissionDenied {
+                action: "token must specify at least one scope".to_owned(),
+                resource_type: "api_key".to_owned(),
+            });
+        }
+        Ok(Self(unique))
+    }
+
+    /// Full-access `root` token scope (used for legacy pre-scope tokens).
+    #[must_use]
+    pub fn root() -> Self {
+        Self(vec![TokenScope::Root])
+    }
+
+    /// Least-privilege `read` token scope (default for newly created tokens
+    /// when no explicit scope list is provided).
+    #[must_use]
+    pub fn read_only() -> Self {
+        Self(vec![TokenScope::Read])
+    }
+
+    /// Parse a stored JSON array of scope strings into [`TokenScopes`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::PermissionDenied`] if the value is not a
+    /// non-empty array of valid scope names.
+    pub fn parse_json(value: &serde_json::Value) -> Result<Self, DomainError> {
+        let arr = value.as_array().ok_or_else(|| DomainError::PermissionDenied {
+            action: "invalid token scopes: expected JSON array".to_owned(),
+            resource_type: "api_key".to_owned(),
+        })?;
+        let mut scopes = Vec::with_capacity(arr.len());
+        for entry in arr {
+            let raw = entry.as_str().ok_or_else(|| DomainError::PermissionDenied {
+                action: "invalid token scope entry: expected string".to_owned(),
+                resource_type: "api_key".to_owned(),
+            })?;
+            scopes.push(TokenScope::from_str(raw)?);
+        }
+        Self::new(scopes)
+    }
+
+    /// Borrow the canonical slice of scopes.
+    #[must_use]
+    pub fn as_slice(&self) -> &[TokenScope] {
+        &self.0
+    }
+
+    /// Consume into the underlying `Vec<TokenScope>`.
+    #[must_use]
+    pub fn into_vec(self) -> Vec<TokenScope> {
+        self.0
+    }
+
+    /// Whether this set contains `scope`.
+    #[must_use]
+    pub fn contains(&self, scope: TokenScope) -> bool {
+        self.0.contains(&scope)
+    }
+
+    /// Whether this token carries the `root` scope.
+    #[must_use]
+    pub fn has_root(&self) -> bool {
+        self.contains(TokenScope::Root)
+    }
+
+    /// Whether responses may include unmasked secrets and environment values.
+    #[must_use]
+    pub fn can_read_sensitive(&self) -> bool {
+        self.has_root() || self.contains(TokenScope::ReadSensitive)
+    }
+
+    /// Whether this token permits general read operations.
+    #[must_use]
+    pub fn allows_read(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    /// Whether this token may call environment-variable read endpoints at all
+    /// (masked without `read:sensitive`, unmasked with `read:sensitive` or
+    /// `root`). A `deploy`-only token cannot read environment endpoints.
+    #[must_use]
+    pub fn allows_env_read(&self) -> bool {
+        self.has_root()
+            || self.contains(TokenScope::ReadSensitive)
+            || self.contains(TokenScope::Read)
+            || self.contains(TokenScope::Write)
+    }
+
+    /// Whether this token permits resource write operations (create/update/delete).
+    #[must_use]
+    pub fn allows_write(&self) -> bool {
+        self.has_root() || self.contains(TokenScope::Write)
+    }
+
+    /// Whether this token permits deployment and container lifecycle execution.
+    #[must_use]
+    pub fn allows_deploy(&self) -> bool {
+        self.has_root() || self.contains(TokenScope::Write) || self.contains(TokenScope::Deploy)
+    }
+
+    /// Union of permissions permitted by all scopes in this set.
+    #[must_use]
+    pub fn permission_set(&self) -> PermissionSet {
+        let mut combined = PermissionSet::new();
+        for &scope in &self.0 {
+            combined.merge(&scope.permission_set());
+        }
+        combined
+    }
+
+    /// Intersect an owner's permission set with this token's scopes so the
+    /// token never exceeds its owner's rights.
+    #[must_use]
+    pub fn intersect_permissions(&self, owner: &PermissionSet) -> PermissionSet {
+        owner.intersect(&self.permission_set())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Secret masking helpers (IAM-012)
+// ---------------------------------------------------------------------------
+
+/// Placeholder replacing secret values when a token lacks `read:sensitive`.
+pub const SECRET_MASK: &str = "********";
+
+/// ASCII URL-safe placeholder replacing secret credentials in connection URLs
+/// when a token lacks `read:sensitive`.
+pub const URL_SECRET_MASK: &str = "REDACTED";
+
+/// Mask the value side of a single `KEY=VALUE` environment line.
+///
+/// Blank lines, `#` comments, and lines without `=` are returned unchanged.
+/// Empty values (`KEY=`) stay empty; non-empty values become `KEY=********`.
+#[must_use]
+pub fn mask_env_line(line: &str) -> String {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return line.to_owned();
+    }
+    match line.split_once('=') {
+        Some((key, val)) if !val.is_empty() => format!("{key}={SECRET_MASK}"),
+        _ => line.to_owned(),
+    }
+}
+
+/// Mask every `KEY=VALUE` line in a newline-delimited `.env` text block.
+#[must_use]
+pub fn mask_env_text(env: &str) -> String {
+    if env.is_empty() {
+        return String::new();
+    }
+    let had_trailing_newline = env.ends_with('\n');
+    let mut masked = env.lines().map(mask_env_line).collect::<Vec<_>>().join("\n");
+    if had_trailing_newline {
+        masked.push('\n');
+    }
+    masked
+}
+
+/// Mask every `KEY=VALUE` entry in a slice of environment lines.
+#[must_use]
+pub fn mask_env_lines(lines: &[String]) -> Vec<String> {
+    lines.iter().map(|line| mask_env_line(line)).collect()
+}
+
+// ---------------------------------------------------------------------------
+// API IP allow-list validation & matching (IAM-029)
+// ---------------------------------------------------------------------------
+
+/// Maximum number of IP/CIDR entries allowed in the API IP allow-list.
+pub const MAX_API_ALLOWED_IPS: usize = 256;
+
+/// Returns `true` when `entry` is a valid IPv4/IPv6 address or CIDR network
+/// (`address/prefix`).
+#[must_use]
+pub fn is_valid_ip_or_cidr(entry: &str) -> bool {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    match trimmed.split_once('/') {
+        None => trimmed.parse::<std::net::IpAddr>().is_ok(),
+        Some((addr_str, prefix_str)) => {
+            let Ok(addr) = addr_str.parse::<std::net::IpAddr>() else {
+                return false;
+            };
+            let max_bits: u8 = match addr {
+                std::net::IpAddr::V4(_) => 32,
+                std::net::IpAddr::V6(_) => 128,
+            };
+            !prefix_str.is_empty()
+                && prefix_str.chars().all(|c| c.is_ascii_digit())
+                && prefix_str.parse::<u8>().is_ok_and(|bits| bits <= max_bits)
+        }
+    }
+}
+
+/// Validate and normalize a list of IP/CIDR allow-list entries.
+///
+/// Trims whitespace, deduplicates preserving order, enforces
+/// [`MAX_API_ALLOWED_IPS`], and rejects empty or malformed entries.
+///
+/// # Errors
+///
+/// Returns an error message naming the offending entry if validation fails.
+pub fn validate_ip_allowlist(entries: &[String]) -> Result<Vec<String>, String> {
+    if entries.len() > MAX_API_ALLOWED_IPS {
+        return Err(format!("allow-list may contain at most {MAX_API_ALLOWED_IPS} entries"));
+    }
+    let mut normalized = Vec::with_capacity(entries.len());
+    for raw in entries {
+        let trimmed = raw.trim();
+        if !is_valid_ip_or_cidr(trimmed) {
+            return Err(format!(
+                "invalid IP address or CIDR range: {raw:?} (expected IPv4, IPv6, or address/prefix)"
+            ));
+        }
+        let owned = trimmed.to_owned();
+        if !normalized.contains(&owned) {
+            normalized.push(owned);
+        }
+    }
+    Ok(normalized)
+}
+
+/// Returns `true` when `ip` is permitted by `allow_list`.
+///
+/// - An empty `allow_list` permits every address.
+/// - `"0.0.0.0"` acts as a wildcard permitting every address (Coolify
+///   convention).
+/// - Single IP entries match exact canonical addresses (IPv4-mapped IPv6
+///   addresses like `::ffff:127.0.0.1` are canonicalized to `127.0.0.1`).
+/// - CIDR entries (`address/prefix`) match any address sharing the first
+///   `prefix` bits.
+/// - Malformed entries never match (fail-closed).
+#[must_use]
+pub fn is_ip_in_allowlist(allow_list: &[String], ip: std::net::IpAddr) -> bool {
+    if allow_list.is_empty() {
+        return true;
+    }
+    let ip = ip.to_canonical();
+    allow_list.iter().any(|entry| {
+        let trimmed = entry.trim();
+        if trimmed == "0.0.0.0" {
+            return true;
+        }
+        match trimmed.split_once('/') {
+            Some((addr_str, prefix_str)) => {
+                let (Ok(network), Ok(prefix)) =
+                    (addr_str.parse::<std::net::IpAddr>(), prefix_str.parse::<u32>())
+                else {
+                    return false;
+                };
+                ip_in_cidr(ip, network.to_canonical(), prefix)
+            }
+            None => trimmed
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|allowed| ip == allowed.to_canonical()),
+        }
+    })
+}
+
+fn ip_in_cidr(ip: std::net::IpAddr, network: std::net::IpAddr, prefix: u32) -> bool {
+    match (ip, network) {
+        (std::net::IpAddr::V4(ip), std::net::IpAddr::V4(network)) if prefix <= 32 => {
+            prefix == 0 || (u32::from(ip) >> (32 - prefix)) == (u32::from(network) >> (32 - prefix))
+        }
+        (std::net::IpAddr::V6(ip), std::net::IpAddr::V6(network)) if prefix <= 128 => {
+            prefix == 0
+                || (u128::from(ip) >> (128 - prefix)) == (u128::from(network) >> (128 - prefix))
+        }
+        _ => false,
     }
 }
 

@@ -3734,20 +3734,39 @@ pub async fn save_environment(
 
 /// Read a compose service's stored environment variables, as `KEY=VALUE` lines.
 ///
-/// Values can be secrets, so this needs update permission, not just read. A
-/// value that is stored encrypted comes back in the clear for that reader.
+/// Requires the owning user to have update permission on compose services. API
+/// tokens with `read:sensitive` or `root` receive decrypted plaintext values;
+/// `read` / `write` tokens without `read:sensitive` receive masked values;
+/// `deploy` tokens are refused with `403` (IAM-012).
 #[instrument(skip_all)]
 pub async fn get_environment(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Update, ResourceType::Compose)?;
+    let unmasked = auth.require_env_read_access(ResourceType::Compose)?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
-    let env = reveal_env(&state, existing.env.as_deref())?;
-    Ok(Json(serde_json::json!({"env": env.unwrap_or_default()})))
+    let env_action = if unmasked { Action::Update } else { Action::Read };
+    auth.require_env_and_service_access(
+        &state.db,
+        &existing.environment_id,
+        &existing.compose_id,
+        env_action,
+        &format!("compose {id}"),
+    )
+    .await?;
+    if unmasked {
+        let env = reveal_env(&state, existing.env.as_deref())?;
+        Ok(Json(serde_json::json!({"env": env.unwrap_or_default()})))
+    } else {
+        let raw = existing.env.unwrap_or_default();
+        Ok(Json(serde_json::json!({
+            "env": oxploy_domain::permissions::mask_env_text(&raw),
+            "masked": true,
+        })))
+    }
 }
 
 // ---------------------------------------------------------------------------

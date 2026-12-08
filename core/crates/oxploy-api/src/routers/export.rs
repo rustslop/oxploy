@@ -853,6 +853,7 @@ pub async fn export_resource(
     Json(body): Json<ExportRequest>,
 ) -> Result<Response, ApiError> {
     auth.require_permission(Action::Read, kind.resource_type())?;
+    auth.require_sensitive_access()?;
     body.validate()?;
     let plan = load_plan(&state.db, state.encryption_key.as_deref(), kind, &id).await?;
     let docker = state.resolve_server(None).await?.docker().clone();

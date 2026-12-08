@@ -9,12 +9,16 @@
 
 #![allow(clippy::use_self)]
 
-use axum::extract::FromRequestParts;
+use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::http::Method;
 use axum::http::header::{AUTHORIZATION, COOKIE, SEC_WEBSOCKET_PROTOCOL};
 use axum::http::request::Parts;
-use oxploy_auth::{AuthContext, MemberRole, extract_session_token, hash_session_token};
-use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_auth::{
+    AuthContext, MemberRole, TokenScopes, extract_session_token, hash_session_token,
+};
+use oxploy_domain::permissions::{Action, ResourceType, is_ip_in_allowlist};
 use oxploy_infra::db::services::auth as auth_service;
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
 use crate::error::ApiError;
@@ -65,17 +69,42 @@ impl AuthUser {
             .map_err(|e| ApiError::Forbidden(e.to_string()))
     }
 
-    /// Require that the user has admin-level access.
+    /// Require that the user has admin-level access (and `root` scope when
+    /// authenticated via an API token, IAM-012).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Forbidden`] if the user is not an admin or the API
+    /// token lacks `root` scope.
+    pub fn require_admin(&self) -> Result<(), ApiError> {
+        if !self.ctx.is_admin() {
+            return Err(ApiError::Forbidden("admin access required".to_owned()));
+        }
+        if !self.ctx.token_allows_root() {
+            return Err(ApiError::Forbidden(
+                "API token requires 'root' scope for admin actions".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Require that the user has admin-level access for read-only admin routes
+    /// (allows an admin's read-capable API token while still enforcing owner
+    /// admin role).
     ///
     /// # Errors
     ///
     /// Returns [`ApiError::Forbidden`] if the user is not an admin.
-    pub fn require_admin(&self) -> Result<(), ApiError> {
-        if self.ctx.is_admin() {
-            Ok(())
-        } else {
-            Err(ApiError::Forbidden("admin access required".to_owned()))
+    pub fn require_admin_read(&self) -> Result<(), ApiError> {
+        if !self.ctx.is_admin() {
+            return Err(ApiError::Forbidden("admin access required".to_owned()));
         }
+        if !self.ctx.token_allows_read() {
+            return Err(ApiError::Forbidden(
+                "API token scope does not permit reading admin settings".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Resolve the user's organization ID.
@@ -89,17 +118,104 @@ impl AuthUser {
         oxploy_infra::db::services::auth::resolve_default_organization_id(db, &self.user_id()).await
     }
 
-    /// Require that the user is the organization owner.
+    /// Require that the user is the organization owner (and `root` scope when
+    /// authenticated via an API token).
     ///
     /// # Errors
     ///
-    /// Returns [`ApiError::Forbidden`] if the user is not the owner.
+    /// Returns [`ApiError::Forbidden`] if the user is not the owner or the API
+    /// token lacks `root` scope.
     pub fn require_owner(&self) -> Result<(), ApiError> {
-        if self.ctx.is_owner() {
+        if !self.ctx.is_owner() {
+            return Err(ApiError::Forbidden("owner access required".to_owned()));
+        }
+        if !self.ctx.token_allows_root() {
+            return Err(ApiError::Forbidden(
+                "API token requires 'root' scope for owner actions".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// When authenticated with an API key, require the `root` scope.
+    ///
+    /// Session-authenticated callers pass through untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Forbidden`] for non-`root` API keys.
+    pub fn require_root_if_api_key(&self) -> Result<(), ApiError> {
+        if self.ctx.token_allows_root() {
             Ok(())
         } else {
-            Err(ApiError::Forbidden("owner access required".to_owned()))
+            Err(ApiError::Forbidden(
+                "API token requires 'root' scope for this operation".to_owned(),
+            ))
         }
+    }
+
+    /// Whether responses may include unmasked secrets and environment values.
+    ///
+    /// Always `true` for session cookies; requires `read:sensitive` or `root`
+    /// scope for API keys (IAM-012).
+    pub fn can_read_sensitive(&self) -> bool {
+        self.ctx.can_read_sensitive()
+    }
+
+    /// Require permission to read unmasked secrets (always satisfied by
+    /// session cookies; requires `read:sensitive` or `root` for API keys).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Forbidden`] when an API key lacks `read:sensitive`
+    /// and `root`.
+    pub fn require_sensitive_access(&self) -> Result<(), ApiError> {
+        if self.can_read_sensitive() {
+            Ok(())
+        } else {
+            Err(ApiError::Forbidden(
+                "API token requires 'read:sensitive' or 'root' scope to access secrets".to_owned(),
+            ))
+        }
+    }
+
+    /// Check access to read a resource's environment variables.
+    ///
+    /// Always checks the owning user's `Action::Update` permission on
+    /// `resource_type` first so a token can never exceed its owner's rights.
+    /// Returns `Ok(true)` when values should be returned unmasked (session
+    /// auth, `read:sensitive`, or `root`), `Ok(false)` when values must be
+    /// masked (`read` or `write` tokens without `read:sensitive`), and
+    /// `Err(ApiError::Forbidden)` when the token scope forbids reading env
+    /// endpoints altogether (e.g. `deploy`-only tokens).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Forbidden`] when the owner lacks permission or the
+    /// token scope does not allow reading environment variables.
+    pub fn require_env_read_access(&self, resource_type: ResourceType) -> Result<bool, ApiError> {
+        if !self.ctx.owner_has_permission(Action::Update, resource_type) {
+            return Err(ApiError::Forbidden(format!(
+                "permission denied: update on {resource_type}"
+            )));
+        }
+        let Some(ref scopes) = self.ctx.token_scopes else {
+            return Ok(true);
+        };
+        if scopes.can_read_sensitive() {
+            return Ok(true);
+        }
+        if scopes.allows_env_read() {
+            return Ok(false);
+        }
+        Err(ApiError::Forbidden(
+            "API token scope does not allow reading environment variables".to_owned(),
+        ))
+    }
+
+    /// The API token scopes for this request, or `None` for session auth.
+    pub fn token_scopes(&self) -> Option<&TokenScopes> {
+        self.ctx.token_scopes.as_ref()
     }
 
     /// The caller's active organization ID, if resolved from membership.
@@ -604,6 +720,8 @@ async fn resolve_auth_context_from_db(
         permissions,
         is_api_key,
         resource_access,
+        token_scopes: None,
+        owner_permissions: None,
     }
 }
 
@@ -648,6 +766,166 @@ fn is_force_password_reset_exempt(parts: &Parts) -> bool {
     matches!(path, "/users/change-password" | "/auth/force-password-reset" | "/auth/logout")
 }
 
+/// Request metadata needed to enforce API token IP allow-lists and
+/// scope-level HTTP method guards.
+struct ApiKeyRequestContext {
+    method: Method,
+    path: String,
+    client_ip: Option<IpAddr>,
+    allow_force_reset_exempt: bool,
+}
+
+impl ApiKeyRequestContext {
+    fn from_parts(parts: &Parts) -> Self {
+        Self {
+            method: parts.method.clone(),
+            path: parts.uri.path().to_owned(),
+            client_ip: extract_client_ip(parts),
+            allow_force_reset_exempt: is_force_password_reset_exempt(parts),
+        }
+    }
+}
+
+/// Whether a direct TCP peer IP is a loopback or private/local address that
+/// may act as a reverse proxy (Traefik/Caddy) forwarding client IP headers.
+fn is_trusted_proxy_peer(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Extract the client IP address for API IP allow-list enforcement (IAM-029).
+///
+/// Direct public TCP connections use `ConnectInfo` directly so clients cannot
+/// spoof `X-Forwarded-For`. When the peer is a local/private reverse proxy (or
+/// absent in in-process tests), `X-Forwarded-For` / `X-Real-Ip` are read
+/// before falling back to the peer IP.
+fn extract_client_ip(parts: &Parts) -> Option<IpAddr> {
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(a)| a.ip().to_canonical());
+
+    if peer.is_none_or(is_trusted_proxy_peer) {
+        let forwarded = parts
+            .headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .and_then(|s| s.parse::<IpAddr>().ok())
+            .or_else(|| {
+                parts
+                    .headers
+                    .get("x-real-ip")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .and_then(|s| s.parse::<IpAddr>().ok())
+            })
+            .map(|ip| ip.to_canonical());
+        if forwarded.is_some() {
+            return forwarded;
+        }
+    }
+
+    peer
+}
+
+/// Enforce the instance-wide API IP allow-list for API token requests (IAM-029).
+async fn enforce_api_ip_allowlist(
+    db: &sea_orm::DatabaseConnection,
+    client_ip: Option<IpAddr>,
+) -> Result<(), ApiError> {
+    let allow_list =
+        oxploy_infra::db::services::core::load_api_allowed_ips(db).await.map_err(|e| {
+            tracing::error!(error = %e, "failed to load API IP allow-list; failing closed");
+            ApiError::Forbidden(
+                "API IP allow-list could not be verified; clear it with `oxploy clear-api-ip-allowlist`"
+                    .into(),
+            )
+        })?;
+    if allow_list.is_empty() {
+        return Ok(());
+    }
+    match client_ip {
+        Some(ip) if is_ip_in_allowlist(&allow_list, ip) => Ok(()),
+        Some(ip) => Err(ApiError::Forbidden(format!(
+            "client IP {ip} is not permitted by the API IP allow-list"
+        ))),
+        None => Err(ApiError::Forbidden(
+            "API IP allow-list is enabled and client IP could not be determined".into(),
+        )),
+    }
+}
+
+/// Whether `path` (with `/api/v1` stripped) is a deploy / container lifecycle
+/// action path reachable by a `deploy`-scoped token.
+fn is_deploy_action_path(path: &str) -> bool {
+    let trimmed = path.trim_end_matches('/');
+    trimmed.ends_with("/deploy")
+        || trimmed.ends_with("/redeploy")
+        || trimmed.ends_with("/start")
+        || trimmed.ends_with("/stop")
+        || trimmed.ends_with("/restart")
+        || trimmed.ends_with("/pause")
+        || trimmed.ends_with("/unpause")
+        || trimmed.ends_with("/reload")
+        || trimmed.ends_with("/rollback")
+        || trimmed.ends_with("/cancel-deployment")
+        || trimmed.ends_with("/cancel")
+        || trimmed.ends_with("/trigger")
+}
+
+/// Defense-in-depth HTTP method guard for API tokens (IAM-012).
+///
+/// Guarantees that a `read` or `read:sensitive` token gets `403` on every
+/// mutating route across the router, and that a `deploy`-only token cannot
+/// call non-deploy mutating routes even if a handler lacks an explicit
+/// `Action::Update`/`Action::Create` check.
+fn enforce_token_method_guard(
+    method: &Method,
+    raw_path: &str,
+    scopes: &TokenScopes,
+) -> Result<(), ApiError> {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return Ok(());
+    }
+    if scopes.has_root() || scopes.allows_write() {
+        return Ok(());
+    }
+    let path = raw_path.strip_prefix("/api/v1").unwrap_or(raw_path);
+    if path.starts_with("/export/") && scopes.can_read_sensitive() {
+        return Ok(());
+    }
+    if scopes.allows_deploy() && is_deploy_action_path(path) {
+        return Ok(());
+    }
+    Err(ApiError::Forbidden("API token scope does not permit this write operation".into()))
+}
+
+/// Resolve [`TokenScopes`] from an `apikey` DB row, returning
+/// `(scopes, is_legacy_root)` where `is_legacy_root` triggers a compatibility
+/// warning (IAM-012).
+pub(crate) fn resolve_api_key_scopes(
+    model: &oxploy_infra::db::entities::api_key::Model,
+) -> Result<(TokenScopes, bool), ApiError> {
+    match model.scopes.as_ref() {
+        Some(json) => {
+            let scopes = TokenScopes::parse_json(json).map_err(|e| {
+                tracing::warn!(api_key_id = %model.id, error = %e, "API key has invalid scopes");
+                ApiError::Forbidden("API token has invalid scopes".into())
+            })?;
+            Ok((scopes, model.legacy_root_warning))
+        }
+        None => Ok((TokenScopes::root(), true)),
+    }
+}
+
 /// Try to extract an API key from the `Sec-WebSocket-Protocol: bearer.{key}` header.
 async fn try_api_key_from_ws_protocol(
     parts: &Parts,
@@ -661,7 +939,8 @@ async fn try_api_key_from_ws_protocol(
 
     let Some(key) = key else { return Ok(None) };
 
-    authenticate_api_key_inner(db, key, false).await
+    let req_ctx = ApiKeyRequestContext::from_parts(parts);
+    authenticate_api_key_inner(db, key, Some(req_ctx)).await
 }
 
 /// Try to extract an API key from the `Authorization: Bearer {key}` header.
@@ -677,24 +956,25 @@ async fn try_api_key_from_auth_header(
 
     let Some(key) = key else { return Ok(None) };
 
-    authenticate_api_key_inner(db, key, is_force_password_reset_exempt(parts)).await
+    let req_ctx = ApiKeyRequestContext::from_parts(parts);
+    authenticate_api_key_inner(db, key, Some(req_ctx)).await
 }
 
 /// Look up an API key in the database and return the associated user.
 ///
 /// Crate-visible: the WebSocket re-validation loop re-runs the same checks
-/// on live sockets (revocation via `enabled`, hash verification).
+/// on live sockets (revocation via `enabled`, expiry, hash verification).
 pub(crate) async fn authenticate_api_key(
     db: &sea_orm::DatabaseConnection,
     raw_key: &str,
 ) -> Result<Option<AuthUser>, ApiError> {
-    authenticate_api_key_inner(db, raw_key, false).await
+    authenticate_api_key_inner(db, raw_key, None).await
 }
 
 async fn authenticate_api_key_inner(
     db: &sea_orm::DatabaseConnection,
     raw_key: &str,
-    allow_force_reset_exempt: bool,
+    request_ctx: Option<ApiKeyRequestContext>,
 ) -> Result<Option<AuthUser>, ApiError> {
     // Extract prefix (first 8 chars of the key body after "oxploy_") —
     // saturating slice: short or non-ASCII keys must not panic here.
@@ -710,22 +990,56 @@ async fn authenticate_api_key_inner(
         return Ok(None);
     }
 
-    // Check if key is enabled
+    // Check if key is enabled.
     if api_key_model.enabled == Some(false) {
         return Ok(None);
     }
 
-    // Look up the user and resolve permissions.
+    // Check if key has expired.
+    if api_key_model.expires_at.is_some_and(|exp| exp <= chrono::Utc::now().naive_utc()) {
+        return Ok(None);
+    }
+
+    // Enforce instance-wide API IP allow-list for API tokens (IAM-029).
+    if let Some(ref req) = request_ctx {
+        enforce_api_ip_allowlist(db, req.client_ip).await?;
+    }
+
+    // Resolve token scopes (legacy pre-scope keys get `root` + warning, IAM-012).
+    let (scopes, legacy_root_warning) = resolve_api_key_scopes(&api_key_model)?;
+    if legacy_root_warning {
+        tracing::warn!(
+            api_key_id = %api_key_model.id,
+            prefix = ?api_key_model.prefix,
+            "legacy API key granted 'root' scope for backwards compatibility; narrow its scopes or replace it"
+        );
+    }
+
+    // Look up the user and enforce live account status.
     let user_id = api_key_model.reference_id;
     let user = auth_service::find_user_by_id(db, &user_id).await?.ok_or(ApiError::Unauthorized)?;
 
+    if user.banned == Some(true)
+        && user.ban_expires.is_none_or(|exp| exp > chrono::Utc::now().naive_utc())
+    {
+        return Ok(None);
+    }
+
+    let allow_force_reset_exempt =
+        request_ctx.as_ref().is_some_and(|req| req.allow_force_reset_exempt);
     if user.force_password_reset && !allow_force_reset_exempt {
         return Err(ApiError::Forbidden(
             "password reset required before performing other actions".into(),
         ));
     }
 
-    let ctx = resolve_auth_context_from_db(db, &user_id, &user.role, None, true).await;
+    if let Some(ref req) = request_ctx {
+        enforce_token_method_guard(&req.method, &req.path, &scopes)?;
+    }
+
+    let ctx = resolve_auth_context_from_db(db, &user_id, &user.role, None, true)
+        .await
+        .with_token_scopes(scopes);
 
     Ok(Some(AuthUser { ctx }))
 }

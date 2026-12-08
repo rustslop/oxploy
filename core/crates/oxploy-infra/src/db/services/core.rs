@@ -1742,6 +1742,52 @@ pub async fn update_web_server_settings(
     active.update(db).await
 }
 
+/// Load the configured API IP allow-list from `web_server_settings` (`"default"`).
+///
+/// Returns an empty `Vec` when no allow-list is configured. Returns an error
+/// if a stored value cannot be parsed as a JSON array of strings so callers
+/// fail closed instead of silently bypassing the allow-list (IAM-029).
+///
+/// # Errors
+///
+/// Returns [`DbErr`] on database failure or malformed stored JSON.
+#[instrument(skip(db))]
+pub async fn load_api_allowed_ips(db: &DatabaseConnection) -> Result<Vec<String>, DbErr> {
+    let Some(settings) = find_web_server_settings(db, "default").await? else {
+        return Ok(Vec::new());
+    };
+    let Some(saved) = settings.api_allowed_ips else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_value::<Vec<String>>(saved)
+        .map_err(|e| DbErr::Custom(format!("malformed api_allowed_ips setting: {e}")))
+}
+
+/// Clear the API IP allow-list on `web_server_settings` (`"default"`).
+///
+/// Recovery path used by the CLI (`oxploy clear-api-ip-allowlist`) when a
+/// misconfigured allow-list locks out API token clients (IAM-029, P14.S04).
+/// Returns the number of entries that were cleared (0 when already empty).
+///
+/// # Errors
+///
+/// Returns [`DbErr`] if the database query or update fails.
+#[instrument(skip(db))]
+pub async fn clear_api_ip_allowlist(db: &DatabaseConnection) -> Result<usize, DbErr> {
+    let Some(settings) = find_web_server_settings(db, "default").await? else {
+        return Ok(0);
+    };
+    if settings.api_allowed_ips.is_none() {
+        return Ok(0);
+    }
+    let cleared = settings.api_allowed_ips.as_ref().and_then(|v| v.as_array()).map_or(1, Vec::len);
+    let mut active: web_server_settings::ActiveModel = settings.into();
+    active.api_allowed_ips = Set(None);
+    active.updated_at = Set(chrono::Utc::now().naive_utc());
+    active.update(db).await?;
+    Ok(cleared)
+}
+
 // ---------------------------------------------------------------------------
 // ===========================================================================
 // Custom Role

@@ -66,6 +66,17 @@ pub struct Model {
     pub permissions: Option<String>,
     /// Metadata associated with this key.
     pub metadata: Option<String>,
+    /// Capability scopes assigned to this key (`read`, `read:sensitive`,
+    /// `write`, `deploy`, `root`) (IAM-012, P14.S04). `None` represents a
+    /// pre-scope token treated as `["root"]` with a warning.
+    pub scopes: Option<Json>,
+    /// Set on legacy tokens backfilled with `root` scope during migration so
+    /// API responses and logs warn operators to narrow or rotate them.
+    #[sea_orm(column_name = "legacy_root_warning")]
+    pub legacy_root_warning: bool,
+    /// When the 7-day expiry warning notification was sent (IAM-013, P14.S04).
+    #[sea_orm(column_name = "expiration_warning_sent_at")]
+    pub expiration_warning_sent_at: Option<DateTime>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

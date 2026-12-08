@@ -102,6 +102,18 @@ of the server's address), Copyright Coolify Contributors, licensed under the
 Apache License, Version 2.0. No code was taken; the behaviour was read and
 rebuilt.
 
+The address of a visitor behind a CDN or a reverse proxy
+(core/crates/oxploy-monitoring/src/traffic.rs `client_of`,
+core/crates/oxploy-jobs/src/traffic.rs and
+core/crates/oxploy-api/src/routers/traffic.rs) follows the behaviour of
+Coolify (https://github.com/coollabsio/coolify, bootstrap/helpers/proxy.php
+`traefikAccessLogCommands` and app/Enums/TrafficIpMode.php: the access log of
+Traefik keeps `X-Forwarded-For` so that the real client is read behind a
+proxy), Copyright Coolify Contributors, licensed under the Apache License,
+Version 2.0. No code was taken; the behaviour was read and rebuilt, and where
+Coolify's reads the first entry of the header, Oxploy's reads it from its end
+against the proxies the admin names.
+
 The discovery of the routes an existing Traefik holds
 (core/crates/oxploy-traefik/src/rules.rs,
 core/crates/oxploy-jobs/src/proxy_ops.rs and

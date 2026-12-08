@@ -14,9 +14,11 @@
 //!
 //! A visitor is kept as the panel is told to by [`IpMode`], a keyed hash of
 //! the address unless the admin asks for another mode, so no address is
-//! stored by default. The country of an address comes from
-//! [`GeoIp`], a MaxMind database the user downloads, since its license does
-//! not let Oxploy ship it.
+//! stored by default. Which address a visitor is known by is [`client_of`]
+//! (OBS-027): the peer of the request, or behind one of the server's
+//! [`TrustedProxy`], the address it forwarded. The country of an address
+//! comes from [`GeoIp`], a MaxMind database the user downloads, since its
+//! license does not let Oxploy ship it.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -139,6 +141,108 @@ pub fn visitor_key(ip: IpAddr, mode: IpMode, pepper: Option<&[u8]>) -> Option<St
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// How many addresses are read from the end of an `X-Forwarded-For`: a chain
+/// of proxies is a few long, and the header is as long as the sender likes.
+const MAX_FORWARDED_ENTRIES: usize = 16;
+
+/// A proxy whose `X-Forwarded-For` is believed (OBS-027): one address, or a
+/// network in the form `address/prefix`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrustedProxy {
+    network: IpAddr,
+    prefix: u32,
+}
+
+impl TrustedProxy {
+    /// The proxy `text` names: `10.0.0.1`, `10.0.0.0/8` or `2001:db8::/32`.
+    /// `None` for anything else, a prefix longer than its address has bits
+    /// included.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (address, prefix) = match text.split_once('/') {
+            None => (text, None),
+            Some((address, prefix)) => (address, Some(prefix)),
+        };
+        let network = address.parse::<IpAddr>().ok()?;
+        let longest = if network.is_ipv6() { 128 } else { 32 };
+        let prefix = match prefix {
+            None => longest,
+            Some(prefix) => prefix.parse::<u32>().ok().filter(|bits| *bits <= longest)?,
+        };
+        Some(Self { network, prefix })
+    }
+
+    /// Whether `ip` is this proxy: the address itself, or an address of its
+    /// network. An address of the other family is never in it.
+    #[must_use]
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self.network, ip.to_canonical()) {
+            (IpAddr::V4(network), IpAddr::V4(ip)) => {
+                let mask = leading_mask(self.prefix);
+                u128::from(u32::from(network)) & mask == u128::from(u32::from(ip)) & mask
+            }
+            (IpAddr::V6(network), IpAddr::V6(ip)) => {
+                let mask = leading_mask(self.prefix);
+                u128::from(network) & mask == u128::from(ip) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Display for TrustedProxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let bare = self.prefix == if self.network.is_ipv6() { 128 } else { 32 };
+        write!(f, "{}", self.network)?;
+        if !bare {
+            write!(f, "/{}", self.prefix)?;
+        }
+        Ok(())
+    }
+}
+
+/// The `prefix` most significant bits of an address of 128, as a mask.
+fn leading_mask(prefix: u32) -> u128 {
+    if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) }
+}
+
+/// The address a request came from, as the access log of Traefik tells of it
+/// (OBS-027): the peer, or where the peer is one of `trusted`, the address
+/// their `X-Forwarded-For` names.
+///
+/// The header is read from its end. A proxy adds the address it saw to the
+/// end of what it was given, so the first address from there that is not a
+/// trusted proxy is the visitor, and the first address of the header, which
+/// is whatever the client wrote, is not read on its own. Where every address
+/// is trusted, the first of them is taken; where the header names none, or
+/// the peer is not trusted, the peer is the visitor.
+#[must_use]
+pub fn client_of(
+    peer: Option<IpAddr>,
+    forwarded_for: Option<&str>,
+    trusted: &[TrustedProxy],
+) -> Option<IpAddr> {
+    let peer = peer?;
+    let is_trusted = |ip: IpAddr| trusted.iter().any(|proxy| proxy.contains(ip));
+    if !is_trusted(peer) {
+        return Some(peer);
+    }
+    let chain: Vec<IpAddr> = forwarded_for?
+        .rsplit(',')
+        .take(MAX_FORWARDED_ENTRIES)
+        .filter_map(|entry| entry.trim().parse::<IpAddr>().ok())
+        .collect();
+    Some(
+        chain
+            .iter()
+            .copied()
+            .find(|ip| !is_trusted(*ip))
+            .or_else(|| chain.last().copied())
+            .unwrap_or(peer),
+    )
+}
+
 /// The path of a request as rows keep it: without its query and fragment,
 /// which carry identifiers, and no longer than [`MAX_PATH_BYTES`]. Two paths
 /// that share their first bytes are one row past that.
@@ -260,8 +364,12 @@ impl TrafficEvent {
     /// `None` for a line that is not one, or that tells of no time: a row is
     /// put in its hour by the time of the request, so a line without one
     /// counts nowhere.
+    ///
+    /// The visitor is [`client_of`]: the peer, or where the peer is one of
+    /// `trusted_proxies`, an address of the `X-Forwarded-For` the access log
+    /// keeps as `Request_X-Forwarded-For`.
     #[must_use]
-    pub fn from_traefik_line(line: &str) -> Option<Self> {
+    pub fn from_traefik_line(line: &str, trusted_proxies: &[TrustedProxy]) -> Option<Self> {
         let raw: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
         if !raw.is_object() {
             return None;
@@ -277,9 +385,13 @@ impl TrafficEvent {
             .or_else(|| text("StartLocal"))
             .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
             .map(|time| time.with_timezone(&Utc))?;
-        let client_ip = text("ClientHost")
+        let peer = text("ClientHost")
             .and_then(|host| host.trim().parse::<IpAddr>().ok())
             .or_else(|| text("ClientAddr").and_then(client_ip_of));
+        let forwarded_for = ["Request_X-Forwarded-For", "request_X-Forwarded-For"]
+            .into_iter()
+            .find_map(|name| text(name));
+        let client_ip = client_of(peer, forwarded_for, trusted_proxies);
         Some(Self {
             at,
             host: {

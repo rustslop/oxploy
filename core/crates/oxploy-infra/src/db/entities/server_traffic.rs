@@ -34,6 +34,12 @@ pub struct Model {
     /// panel runs on has: turning analytics off then leaves the log in.
     #[sea_orm(column_name = "request_log_on")]
     pub request_log_on: bool,
+    /// A JSON array of the proxies whose `X-Forwarded-For` is believed
+    /// (OBS-027): addresses and networks in the form `address/prefix`. Where
+    /// the peer of a request is one of them the visitor is the address that
+    /// was forwarded; from any other peer the header is ignored.
+    #[sea_orm(column_name = "trusted_proxies")]
+    pub trusted_proxies: Json,
     /// When rows of this server were last written.
     #[sea_orm(column_name = "collected_at")]
     pub collected_at: Option<TimeDateTimeWithTimeZone>,

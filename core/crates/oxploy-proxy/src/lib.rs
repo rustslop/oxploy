@@ -673,6 +673,11 @@ pub struct ProxyAppRoutes {
     /// runs one (P09.S04). A route with forward auth and no service is
     /// refused when the routes are rendered.
     pub forward_auth: Option<ProxyForwardAuth>,
+    /// Whether the server counts the access log of its proxy (OBS-025). Traefik
+    /// writes one log for all it serves from its static configuration, so it
+    /// does not read this; Caddy logs site by site, so it writes a `log`
+    /// directive in each site.
+    pub access_log: bool,
 }
 
 impl ProxyAppRoutes {

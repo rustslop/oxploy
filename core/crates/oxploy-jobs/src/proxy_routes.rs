@@ -14,7 +14,7 @@ use oxploy_domain::constants::DEFAULT_WILDCARD_DOMAIN;
 use oxploy_infra::db::entities::enums::CertificateType;
 use oxploy_infra::db::entities::{
     application, domain, forward_auth_settings, network, redirect, security, server,
-    web_server_settings,
+    server_traffic, web_server_settings,
 };
 use oxploy_infra::db::services::core::find_application_by_id;
 use oxploy_infra::db::services::core::find_web_server_settings;
@@ -217,6 +217,7 @@ pub fn routes_from_rows(
             .collect(),
         options: options.clone(),
         forward_auth: None,
+        access_log: false,
     }
 }
 
@@ -253,14 +254,30 @@ pub async fn forward_auth_service(
     }))
 }
 
+/// Whether the server counts the access log of its proxy (OBS-025): its row
+/// of `server_traffic` says analytics are on. A server with no row counts
+/// nothing.
+pub async fn access_log_on(db: &DatabaseConnection, server_id: Option<&str>) -> bool {
+    server_traffic::Entity::find_by_id(server_id.map_or(crate::traffic::LOCAL_SERVER, |id| id))
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|saved| saved.enabled)
+}
+
 /// The routes of the auth service of a server (P09.S04): its auth domain
 /// answers at the service, over the scheme and with the certificate of its
 /// settings.
 ///
 /// The uploaded certificate the settings name is written into the route
-/// (PRX-027). Nothing on the auth domain is protected by forward auth.
-#[must_use]
-pub fn forward_auth_routes(settings: &forward_auth_settings::Model) -> ProxyAppRoutes {
+/// (PRX-027). Nothing on the auth domain is protected by forward auth. The
+/// site logs its requests where the server counts its access log (OBS-025).
+pub async fn forward_auth_routes(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    settings: &forward_auth_settings::Model,
+) -> ProxyAppRoutes {
     ProxyAppRoutes {
         app_name: FORWARD_AUTH_CONTAINER.to_owned(),
         upstream: FORWARD_AUTH_CONTAINER.to_owned(),
@@ -294,6 +311,7 @@ pub fn forward_auth_routes(settings: &forward_auth_settings::Model) -> ProxyAppR
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),
         forward_auth: None,
+        access_log: access_log_on(db, server_id).await,
     }
 }
 
@@ -463,6 +481,7 @@ pub async fn application_routes(
         &options,
     );
     routes.forward_auth = forward_auth_service(db, server_id).await?;
+    routes.access_log = access_log_on(db, server_id).await;
     Ok(routes)
 }
 
@@ -534,6 +553,7 @@ pub fn preview_routes(
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),
         forward_auth: None,
+        access_log: false,
     }
 }
 
@@ -571,6 +591,7 @@ pub async fn preview_routes_of(
         internal_port,
         wildcard,
     );
+    routes.access_log = access_log_on(db, app.server_id.as_deref()).await;
     let Some(pr_number) = pr_number else {
         return routes;
     };
@@ -719,6 +740,7 @@ pub fn panel_routes(serving: &PanelServing) -> ProxyAppRoutes {
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),
         forward_auth: None,
+        access_log: false,
     }
 }
 
@@ -787,16 +809,21 @@ async fn remove_panel_route_files(
 /// The answer is whether files were written: none are when the proxy is
 /// `none`, or the panel has no address.
 ///
+/// `access_log` is what the panel's site is written with where that is not
+/// left to what the server has saved (OBS-025): on, or off, whatever is
+/// saved.
+///
 /// # Errors
 ///
 /// [`ProxyRouteError::Proxy`] when the settings cannot be read or the proxy
 /// cannot serve the panel as they ask, and [`ProxyRouteError::Write`] for a
 /// file it cannot write or remove.
-async fn write_panel_route_files_as(
+pub(crate) async fn write_panel_route_files_as(
     db: &DatabaseConnection,
     ctx: &ServerContext,
     proxy_type: ProxyType,
     data_dir: &str,
+    access_log: Option<bool>,
 ) -> Result<bool, ProxyRouteError> {
     if proxy_type == ProxyType::None {
         return Ok(false);
@@ -807,7 +834,11 @@ async fn write_panel_route_files_as(
         remove_panel_route_files(ctx, proxy.as_ref(), data_dir).await?;
         return Ok(false);
     }
-    let routes = panel_routes(&serving);
+    let mut routes = panel_routes(&serving);
+    routes.access_log = match access_log {
+        Some(access_log) => access_log,
+        None => access_log_on(db, ctx.server_id()).await,
+    };
     write_route_files(ctx, proxy.as_ref(), &routes, data_dir).await?;
     Ok(true)
 }
@@ -829,7 +860,7 @@ pub async fn write_panel_route_files_for(
     proxy_type: ProxyType,
     data_dir: &str,
 ) -> Result<(), ProxyRouteError> {
-    write_panel_route_files_as(db, ctx, proxy_type, data_dir).await.map(|_| ())
+    write_panel_route_files_as(db, ctx, proxy_type, data_dir, None).await.map(|_| ())
 }
 
 /// Write the files of the panel's routes through the proxy of the local host
@@ -852,7 +883,7 @@ pub async fn write_panel_route_files(
     data_dir: &str,
 ) -> Result<Option<ProxyType>, ProxyRouteError> {
     let proxy_type = proxy_type_for_server(db, ctx.server_id()).await;
-    let written = write_panel_route_files_as(db, ctx, proxy_type, data_dir).await?;
+    let written = write_panel_route_files_as(db, ctx, proxy_type, data_dir, None).await?;
     Ok(written.then_some(proxy_type))
 }
 
@@ -872,7 +903,7 @@ pub async fn write_panel_routes(
     data_dir: &str,
 ) -> Result<ProxyType, ProxyRouteError> {
     let proxy_type = proxy_type_for_server(db, ctx.server_id()).await;
-    if write_panel_route_files_as(db, ctx, proxy_type, data_dir).await? {
+    if write_panel_route_files_as(db, ctx, proxy_type, data_dir, None).await? {
         let proxy = proxy_of(proxy_type);
         if let Some(command) = proxy.reload_command() {
             reload(ctx, proxy.container_name(), &command).await?;

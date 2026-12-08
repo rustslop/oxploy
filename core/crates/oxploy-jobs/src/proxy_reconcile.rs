@@ -19,14 +19,14 @@ use oxploy_infra::db::entities::{forward_auth_settings, preview_deployment};
 use oxploy_infra::db::services::core::find_all_servers;
 use oxploy_infra::docker::swarm_service_name;
 use oxploy_infra::server::{ServerContext, is_local_server_id};
-use oxploy_proxy::ProxyType;
+use oxploy_proxy::{ProxyAppRoutes, ProxyType};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument, warn};
 
 use crate::proxy_routes::{
     application_routes, default_wildcard_for_server, forward_auth_routes, panel_serving,
-    preview_routes_of, proxy_of, proxy_type_for_server, reload, write_panel_routes,
+    preview_routes_of, proxy_of, proxy_type_for_server, reload, write_panel_route_files_as,
     write_route_files,
 };
 use crate::queue::{Actor, NewJob, QueueError};
@@ -206,13 +206,34 @@ async fn preview_port(db: &DatabaseConnection, app: &application::Model) -> i32 
     }
 }
 
-async fn reconcile(
+/// With what a site logs its requests where the saved setting is not to
+/// decide (OBS-025).
+fn with_access_log(routes: &mut ProxyAppRoutes, access_log: Option<bool>) {
+    if let Some(access_log) = access_log {
+        routes.access_log = access_log;
+    }
+}
+
+/// Write the files of every route of the server again from the database, and
+/// nothing else: the proxy is not asked to read them again.
+///
+/// `access_log` is what every site is written with where that is not left to
+/// what the server has saved (OBS-025): `Some` writes them with the `log`
+/// directive, or without it, whatever is saved, as turning the analytics of a
+/// Caddy server on or off does before the setting is; `None` as saved.
+///
+/// # Errors
+///
+/// When the rows cannot be read. What was written by then stands; a file
+/// that could not be written is in the result, not an error.
+pub async fn write_all(
     db: &DatabaseConnection,
     ctx: &ServerContext,
-    job: &ProxyReconcileJob,
+    proxy_type: ProxyType,
+    data_dir: &str,
+    access_log: Option<bool>,
 ) -> JobResult<ProxyReconcileResult> {
     let server_id = ctx.server_id();
-    let proxy_type = proxy_type_for_server(db, server_id).await;
     let proxy = proxy_of(proxy_type);
     let mut result = ProxyReconcileResult {
         proxy_type: proxy_type.to_string(),
@@ -252,9 +273,12 @@ async fn reconcile(
         )
         .await;
         let outcome = match routes {
-            Ok(routes) => write_route_files(ctx, proxy.as_ref(), &routes, &job.data_dir)
-                .await
-                .map_err(|e| e.to_string()),
+            Ok(mut routes) => {
+                with_access_log(&mut routes, access_log);
+                write_route_files(ctx, proxy.as_ref(), &routes, data_dir)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
             Err(e) => Err(e.to_string()),
         };
         record(&mut result, target, outcome);
@@ -272,7 +296,7 @@ async fn reconcile(
             Some(own) => own.to_owned(),
             None => default_wildcard_for_server(db, server_id).await,
         };
-        let routes = preview_routes_of(
+        let mut routes = preview_routes_of(
             db,
             app,
             &preview.app_name,
@@ -281,7 +305,8 @@ async fn reconcile(
             &wildcard,
         )
         .await;
-        let outcome = write_route_files(ctx, proxy.as_ref(), &routes, &job.data_dir)
+        with_access_log(&mut routes, access_log);
+        let outcome = write_route_files(ctx, proxy.as_ref(), &routes, data_dir)
             .await
             .map_err(|e| e.to_string());
         record(&mut result, format!("preview:{}", preview.app_name), outcome);
@@ -295,15 +320,17 @@ async fn reconcile(
             query.filter(forward_auth_settings::Column::ServerId.eq(server_id.unwrap_or_default()));
     }
     if let Some(settings) = query.one(db).await? {
-        let routes = forward_auth_routes(&settings);
-        let outcome = write_route_files(ctx, proxy.as_ref(), &routes, &job.data_dir)
+        let mut routes = forward_auth_routes(db, server_id, &settings).await;
+        with_access_log(&mut routes, access_log);
+        let outcome = write_route_files(ctx, proxy.as_ref(), &routes, data_dir)
             .await
             .map_err(|e| e.to_string());
         record(&mut result, "forward-auth".to_owned(), outcome);
     }
 
     // The panel itself is routed through the proxy of the local host
-    // (DOM-015): a fresh one at its nip.io name.
+    // (DOM-015): a fresh one at its nip.io name. The proxy reads every file
+    // again once, after all of them are written.
     if is_local_server_id(server_id) {
         match panel_serving(db).await {
             Ok(serving) if serving.addresses.is_empty() => skip(
@@ -312,7 +339,7 @@ async fn reconcile(
                 "the panel has no domain and the server no IPv4 address to make its nip.io name of",
             ),
             Ok(_) => {
-                let outcome = write_panel_routes(db, ctx, &job.data_dir)
+                let outcome = write_panel_route_files_as(db, ctx, proxy_type, data_dir, access_log)
                     .await
                     .map(|_| ())
                     .map_err(|e| e.to_string());
@@ -321,7 +348,17 @@ async fn reconcile(
             Err(e) => record(&mut result, "panel".to_owned(), Err(e.to_string())),
         }
     }
+    Ok(result)
+}
 
+async fn reconcile(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    job: &ProxyReconcileJob,
+) -> JobResult<ProxyReconcileResult> {
+    let proxy_type = proxy_type_for_server(db, ctx.server_id()).await;
+    let mut result = write_all(db, ctx, proxy_type, &job.data_dir, None).await?;
+    let proxy = proxy_of(proxy_type);
     if result.written > 0
         && let Some(command) = proxy.reload_command()
     {

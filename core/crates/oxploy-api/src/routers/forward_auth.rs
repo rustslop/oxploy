@@ -527,9 +527,8 @@ async fn write_service_routes(
     let ctx = ServerContext::resolve(&state.db, server_id).await?;
     let proxy_type = proxy_type_for_server(&state.db, server_id).await;
     let proxy = proxy_of(proxy_type);
-    let result =
-        write_routes(&ctx, proxy.as_ref(), &forward_auth_routes(settings), &state.config.data_dir)
-            .await;
+    let routes = forward_auth_routes(&state.db, server_id, settings).await;
+    let result = write_routes(&ctx, proxy.as_ref(), &routes, &state.config.data_dir).await;
     ctx.close().await;
     result.map_err(|e| ApiError::Internal(format!("the auth domain could not be routed: {e}")))
 }

@@ -1579,12 +1579,29 @@ async fn record_result(
     if row.kind == JobKind::Backup {
         let file = output.get("s3_key").and_then(serde_json::Value::as_str);
         let size = output.get("size_bytes").and_then(serde_json::Value::as_i64);
+        let replica_destination_id = output
+            .get("replica_destination_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let replica_uploaded = output.get("replica_uploaded").and_then(serde_json::Value::as_bool);
+        let replica_warning = output
+            .get("replica_warning")
+            .and_then(serde_json::Value::as_str)
+            .filter(|msg| !msg.is_empty())
+            .map(str::to_owned);
         backup_execution::Entity::update_many()
             .col_expr(
                 backup_execution::Column::FileKey,
                 Expr::value(file.filter(|key| !key.is_empty()).map(str::to_owned)),
             )
             .col_expr(backup_execution::Column::SizeBytes, Expr::value(size))
+            .col_expr(
+                backup_execution::Column::ReplicaDestinationId,
+                Expr::value(replica_destination_id),
+            )
+            .col_expr(backup_execution::Column::ReplicaUploaded, Expr::value(replica_uploaded))
+            .col_expr(backup_execution::Column::ReplicaWarning, Expr::value(replica_warning))
             .filter(backup_execution::Column::JobId.eq(row.id.as_str()))
             .exec(db)
             .await?;

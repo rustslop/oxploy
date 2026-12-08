@@ -739,6 +739,24 @@ pub fn backup_missing_message(
     .field("event", NotificationEvent::BackupFailed.as_str().to_owned())
 }
 
+/// S3 destination unusable message (BAK-015, NTF-011).
+///
+/// The destination `name` failed a backup upload or connectivity test and has
+/// been marked unusable; it will be re-tested hourly until it recovers.
+#[must_use]
+pub fn destination_unusable_message(name: &str, error: &str) -> NotificationMessage {
+    NotificationMessage::new(
+        "S3 Destination Unusable",
+        format!(
+            "S3 destination \"{name}\" could not be reached and was marked unusable: {error}. It will be re-tested hourly until it recovers."
+        ),
+    )
+    .severity(Severity::Error)
+    .field("destination", name.to_owned())
+    .field("error", error.to_owned())
+    .field("event", NotificationEvent::BackupFailed.as_str().to_owned())
+}
+
 /// Server unreachable message (NTF-012).
 ///
 /// The server `server` did not answer its check: `reason` says what the

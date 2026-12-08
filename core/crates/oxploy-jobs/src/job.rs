@@ -357,6 +357,11 @@ pub struct BackupJob {
     /// which reads as `false`.
     #[serde(default)]
     pub wal_archiving: bool,
+    /// Optional second S3 destination ID that receives a copy after the
+    /// primary upload succeeds (P08.S04, BAK-013). A job saved before this
+    /// field existed has it missing, which reads as `None`.
+    #[serde(default)]
+    pub replica_destination_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -649,6 +654,15 @@ pub struct BackupResult {
     pub s3_key: String,
     /// Size of the backup in bytes.
     pub size_bytes: u64,
+    /// Replica destination targeted after the primary upload, when configured (BAK-013).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replica_destination_id: Option<String>,
+    /// Whether the replica copy succeeded (`Some(true)`), failed (`Some(false)`), or none was configured (`None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replica_uploaded: Option<bool>,
+    /// Warning detail when the replica upload failed; the backup itself still succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replica_warning: Option<String>,
 }
 
 /// Result returned by a successful cleanup job.
@@ -848,6 +862,7 @@ mod tests {
             log_path: Some("/tmp/backup.log".to_string()),
             turn_off: false,
             wal_archiving: false,
+            replica_destination_id: None,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: BackupJob = serde_json::from_str(&json).unwrap();
@@ -943,6 +958,9 @@ mod tests {
             backup_id: "bak_1".to_string(),
             s3_key: "backups/app/pg.dump".to_string(),
             size_bytes: 1024,
+            replica_destination_id: None,
+            replica_uploaded: None,
+            replica_warning: None,
         };
         assert_eq!(result.size_bytes, 1024);
     }

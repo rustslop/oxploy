@@ -247,6 +247,16 @@ impl JobScheduler {
             warn!(error = %e, "failed to register cloud server status cron");
         }
 
+        // Backup safety net (P08.S04, BAK-014 & BAK-015): hourly check for
+        // missed scheduled backups (> 1.5x interval) and hourly revalidation
+        // of S3 destinations marked unusable.
+        if let Err(e) = self.register_missing_backup_cron().await {
+            warn!(error = %e, "failed to register missed backup detection cron");
+        }
+        if let Err(e) = self.register_destination_revalidation_cron().await {
+            warn!(error = %e, "failed to register unusable S3 destination revalidation cron");
+        }
+
         Ok(count)
     }
 
@@ -349,6 +359,69 @@ impl JobScheduler {
             .await
             .map_err(|e| JobError::Other(format!("failed to add cloud server status cron: {e}")))?;
         info!("registered cloud server status cron ({})", crate::cloud_provision::STATUS_CRON);
+        Ok(())
+    }
+
+    /// Register the hourly missed-backup check on
+    /// [`crate::backup_safety::MISSING_BACKUP_CHECK_CRON`] (P08.S04, BAK-014).
+    ///
+    /// Alerts once when an enabled scheduled backup or volume backup has no
+    /// successful run within 1.5 times its cron interval. Not tracked in
+    /// `job_ids`, so no sweep or remove path touches it.
+    #[instrument(skip(self))]
+    pub async fn register_missing_backup_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+
+        let job =
+            Job::new_async(crate::backup_safety::MISSING_BACKUP_CHECK_CRON, move |_uuid, _l| {
+                let db = db.clone();
+                Box::pin(async move {
+                    let _ = crate::backup_safety::check_missing_backups(&db).await;
+                })
+            })
+            .map_err(|e| {
+                JobError::Other(format!("failed to build missed backup check cron: {e}"))
+            })?;
+
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add missed backup check cron: {e}")))?;
+        info!(
+            "registered missed backup check cron ({})",
+            crate::backup_safety::MISSING_BACKUP_CHECK_CRON
+        );
+        Ok(())
+    }
+
+    /// Register the hourly revalidation of unusable S3 destinations on
+    /// [`crate::backup_safety::DESTINATION_REVALIDATE_CRON`] (P08.S04, BAK-015).
+    ///
+    /// Re-tests destinations marked unusable and clears their unusable/alert
+    /// state once they answer again. Not tracked in `job_ids`, so no sweep or
+    /// remove path touches it.
+    #[instrument(skip(self))]
+    pub async fn register_destination_revalidation_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+
+        let job =
+            Job::new_async(crate::backup_safety::DESTINATION_REVALIDATE_CRON, move |_uuid, _l| {
+                let db = db.clone();
+                Box::pin(async move {
+                    let _ = crate::backup_safety::revalidate_unusable_destinations(&db).await;
+                })
+            })
+            .map_err(|e| {
+                JobError::Other(format!("failed to build S3 destination revalidation cron: {e}"))
+            })?;
+
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add S3 destination revalidation cron: {e}"))
+        })?;
+        info!(
+            "registered S3 destination revalidation cron ({})",
+            crate::backup_safety::DESTINATION_REVALIDATE_CRON
+        );
         Ok(())
     }
 

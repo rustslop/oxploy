@@ -45,10 +45,17 @@ pub struct BackupResponse {
     /// Whether the backup keeps a continuous archive of WAL in its destination,
     /// so its PostgreSQL database can be restored to a moment (P08.S05).
     pub wal_archiving: bool,
+    /// Optional second S3 destination that receives a copy after the primary upload (BAK-013).
+    pub replica_destination_id: Option<String>,
+    /// When this backup last completed successfully, as RFC 3339 (BAK-014).
+    pub last_success_at: Option<String>,
 }
 
 impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
     fn from(m: oxploy_infra::db::entities::backup::Model) -> Self {
+        let last_success_at = m.last_success_at.map(|at| {
+            at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+        });
         Self {
             id: m.backup_id,
             app_name: m.app_name,
@@ -61,6 +68,8 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
             keep_latest_count: m.keep_latest_count,
             database_type: database_type_to_str(m.database_type).to_owned(),
             wal_archiving: m.wal_archiving,
+            replica_destination_id: m.replica_destination_id,
+            last_success_at,
         }
     }
 }
@@ -229,6 +238,10 @@ pub struct CreateBackupRequest {
     /// destination, so the database can be restored to a moment (P08.S05).
     #[garde(skip)]
     pub wal_archiving: Option<bool>,
+    /// Optional second S3 destination that receives a copy after the primary
+    /// upload (P08.S04, BAK-013).
+    #[garde(skip)]
+    pub replica_destination_id: Option<String>,
 }
 
 /// Create a new backup.
@@ -315,6 +328,11 @@ pub async fn create_backup(
                 additional_flags: sea_orm::Set(None),
                 organization_id: sea_orm::Set(auth.resolve_organization_id(&state.db).await),
                 created_at: sea_orm::Set(chrono::Utc::now().naive_utc()),
+                is_usable: sea_orm::Set(true),
+                unusable_since: sea_orm::Set(None),
+                last_error: sea_orm::Set(None),
+                last_checked_at: sea_orm::Set(None),
+                alert_sent_at: sea_orm::Set(None),
             },
             &txn,
         )
@@ -331,6 +349,24 @@ pub async fn create_backup(
                 .to_owned(),
         ));
     };
+
+    let replica_destination_id =
+        match body.replica_destination_id.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(replica_id) => {
+                if replica_id == destination_id {
+                    return Err(ApiError::BadRequest(
+                        "replica_destination_id must differ from destination_id".to_owned(),
+                    ));
+                }
+                oxploy_infra::db::services::infra::find_destination_by_id(&state.db, replica_id)
+                    .await?
+                    .ok_or_else(|| {
+                        ApiError::NotFound(format!("replica destination {replica_id} not found"))
+                    })?;
+                Some(replica_id.to_owned())
+            }
+            None => None,
+        };
 
     // Resolve the linked engine entity: real app_name, service container
     // name, default database, and the engine FK column (task 2 — previously
@@ -504,6 +540,10 @@ pub async fn create_backup(
             metadata: sea_orm::Set(metadata),
             include_encryption_key: sea_orm::Set(true),
             wal_archiving: sea_orm::Set(body.wal_archiving.unwrap_or(false)),
+            replica_destination_id: sea_orm::Set(replica_destination_id),
+            created_at: sea_orm::NotSet,
+            last_success_at: sea_orm::Set(None),
+            missing_alert_sent_at: sea_orm::Set(None),
         },
         &txn,
     )
@@ -533,6 +573,9 @@ pub struct UpdateBackupRequest {
     /// It is turned on by the next run of the backup, which restarts the
     /// database once for it.
     pub wal_archiving: Option<bool>,
+    /// Optional second S3 destination that receives a copy after the primary
+    /// upload (P08.S04, BAK-013). Pass an empty string to remove the replica.
+    pub replica_destination_id: Option<String>,
 }
 
 /// Update a backup configuration (schedule/enabled/retention/destination)
@@ -549,11 +592,42 @@ pub async fn update_backup(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {id} not found")))?;
 
+    let effective_primary = body
+        .destination_id
+        .as_deref()
+        .filter(|d| !d.is_empty())
+        .unwrap_or(existing.destination_id.as_str())
+        .to_owned();
     if let Some(dest_id) = body.destination_id.as_deref().filter(|d| !d.is_empty()) {
         oxploy_infra::db::services::infra::find_destination_by_id(&state.db, dest_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("destination {dest_id} not found")))?;
     }
+    let updated_replica = if let Some(raw) = body.replica_destination_id.as_deref() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Some(None)
+        } else {
+            if trimmed == effective_primary {
+                return Err(ApiError::BadRequest(
+                    "replica_destination_id must differ from destination_id".to_owned(),
+                ));
+            }
+            oxploy_infra::db::services::infra::find_destination_by_id(&state.db, trimmed)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::NotFound(format!("replica destination {trimmed} not found"))
+                })?;
+            Some(Some(trimmed.to_owned()))
+        }
+    } else {
+        if existing.replica_destination_id.as_deref() == Some(effective_primary.as_str()) {
+            return Err(ApiError::BadRequest(
+                "destination_id cannot match the configured replica_destination_id".to_owned(),
+            ));
+        }
+        None
+    };
 
     // WAL archiving is of a PostgreSQL database's own server (P08.S05). Turning it off
     // stops the shipping: the server goes on archiving into its spool until it is turned on
@@ -572,6 +646,7 @@ pub async fn update_backup(
         return Err(ApiError::BadRequest(msg));
     }
 
+    let reset_missing_alert = body.schedule.is_some() || body.enabled.is_some();
     let mut active: oxploy_infra::db::entities::backup::ActiveModel = existing.into();
     if let Some(schedule) = body.schedule {
         active.schedule = sea_orm::Set(schedule);
@@ -579,11 +654,17 @@ pub async fn update_backup(
     if let Some(enabled) = body.enabled {
         active.enabled = sea_orm::Set(Some(enabled));
     }
+    if reset_missing_alert {
+        active.missing_alert_sent_at = sea_orm::Set(None);
+    }
     if let Some(keep) = body.keep_latest_count {
         active.keep_latest_count = sea_orm::Set(Some(keep));
     }
     if let Some(dest_id) = body.destination_id.filter(|d| !d.is_empty()) {
         active.destination_id = sea_orm::Set(dest_id);
+    }
+    if let Some(replica_opt) = updated_replica {
+        active.replica_destination_id = sea_orm::Set(replica_opt);
     }
     if let Some(prefix) = body.prefix {
         active.prefix = sea_orm::Set(prefix);
@@ -2159,6 +2240,12 @@ pub struct BackupExecutionResponse {
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    /// The replica destination targeted by this run, when configured (BAK-013).
+    pub replica_destination_id: Option<String>,
+    /// Whether the replica upload succeeded (`Some(true)`), failed (`Some(false)`), or none was configured.
+    pub replica_uploaded: Option<bool>,
+    /// Warning text when the replica upload failed (the backup itself still succeeded).
+    pub replica_warning: Option<String>,
 }
 
 impl From<oxploy_infra::db::entities::backup_execution::Model> for BackupExecutionResponse {
@@ -2180,6 +2267,9 @@ impl From<oxploy_infra::db::entities::backup_execution::Model> for BackupExecuti
             created_at: stamp(Some(m.created_at)).unwrap_or_default(),
             started_at: stamp(m.started_at),
             finished_at: stamp(m.finished_at),
+            replica_destination_id: m.replica_destination_id,
+            replica_uploaded: m.replica_uploaded,
+            replica_warning: m.replica_warning,
         }
     }
 }
@@ -2338,6 +2428,10 @@ mod tests {
                 metadata: None,
                 include_encryption_key: false,
                 wal_archiving: false,
+                replica_destination_id: None,
+                created_at: time::OffsetDateTime::UNIX_EPOCH,
+                last_success_at: None,
+                missing_alert_sent_at: None,
             };
             let json = serde_json::to_value(BackupResponse::from(m)).unwrap();
             let s = json["database_type"].as_str().expect("plain string");
@@ -2398,6 +2492,8 @@ mod tests {
             keep_latest_count: Some(7),
             database_type: "postgres".to_string(),
             wal_archiving: false,
+            replica_destination_id: None,
+            last_success_at: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["id"], "bk_abc123");
@@ -2426,6 +2522,8 @@ mod tests {
             keep_latest_count: None,
             database_type: "mysql".to_string(),
             wal_archiving: false,
+            replica_destination_id: None,
+            last_success_at: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["keep_latest_count"], serde_json::Value::Null);
@@ -2445,6 +2543,8 @@ mod tests {
             keep_latest_count: None,
             database_type: String::new(),
             wal_archiving: false,
+            replica_destination_id: None,
+            last_success_at: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["id"], "");
@@ -2465,6 +2565,8 @@ mod tests {
             keep_latest_count: Some(3),
             database_type: "mongo".to_string(),
             wal_archiving: false,
+            replica_destination_id: None,
+            last_success_at: None,
         };
         let serialized = serde_json::to_string(&resp).unwrap();
         let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
@@ -2591,6 +2693,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -2612,6 +2715,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2633,6 +2737,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            replica_destination_id: None,
         };
         // databases-backups task 2: empty service_id is now VALID — upstream
         // sends "" for compose/web-server backups (no linked engine entity).
@@ -2656,6 +2761,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2677,6 +2783,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -2698,6 +2805,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -2719,6 +2827,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2740,6 +2849,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2761,6 +2871,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2783,6 +2894,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -3162,6 +3274,8 @@ mod tests {
             keep_latest_count: Some(5),
             database_type: "dt".into(),
             wal_archiving: false,
+            replica_destination_id: None,
+            last_success_at: None,
         })
         .unwrap();
         assert!(backup.is_object());

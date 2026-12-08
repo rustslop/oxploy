@@ -4,6 +4,7 @@
 
 pub mod app_health;
 pub mod backup;
+pub mod backup_safety;
 pub mod build;
 pub mod build_resource;
 pub mod cancel;

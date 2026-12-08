@@ -33,11 +33,18 @@ pub struct VolumeBackupResponse {
     pub enabled: Option<bool>,
     pub application_id: Option<String>,
     pub destination_id: String,
+    /// Optional second S3 destination that receives a copy after the primary upload (BAK-013).
+    pub replica_destination_id: Option<String>,
+    /// When this volume backup last completed successfully, as RFC 3339 (BAK-014).
+    pub last_success_at: Option<String>,
     pub created_at: String,
 }
 
 impl From<oxploy_infra::db::entities::volume_backup::Model> for VolumeBackupResponse {
     fn from(m: oxploy_infra::db::entities::volume_backup::Model) -> Self {
+        let last_success_at = m.last_success_at.map(|at| {
+            at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+        });
         Self {
             id: m.volume_backup_id,
             name: m.name,
@@ -50,6 +57,8 @@ impl From<oxploy_infra::db::entities::volume_backup::Model> for VolumeBackupResp
             enabled: m.enabled,
             application_id: m.application_id,
             destination_id: m.destination_id,
+            replica_destination_id: m.replica_destination_id,
+            last_success_at,
             created_at: m.created_at,
         }
     }
@@ -138,6 +147,9 @@ pub struct CreateVolumeBackupRequest {
     pub destination_id: String,
     #[garde(skip)]
     pub application_id: Option<String>,
+    /// Optional second S3 destination that receives a copy after the primary upload (BAK-013).
+    #[garde(skip)]
+    pub replica_destination_id: Option<String>,
 }
 
 /// The service type a request names, as the row keeps it. A name that is no
@@ -173,8 +185,25 @@ pub async fn create_volume_backup(
     if let Err(msg) = oxploy_jobs::scheduler::validate_cron_expression(&body.cron_expression) {
         return Err(ApiError::BadRequest(msg));
     }
+    let replica_destination_id =
+        match body.replica_destination_id.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(replica_id) => {
+                if replica_id == body.destination_id {
+                    return Err(ApiError::BadRequest(
+                        "replica_destination_id must differ from destination_id".to_owned(),
+                    ));
+                }
+                oxploy_infra::db::services::infra::find_destination_by_id(&state.db, replica_id)
+                    .await?
+                    .ok_or_else(|| {
+                        ApiError::NotFound(format!("replica destination {replica_id} not found"))
+                    })?;
+                Some(replica_id.to_owned())
+            }
+            None => None,
+        };
 
-    let item = oxploy_infra::db::services::infra::create_volume_backup(
+    let created = oxploy_infra::db::services::infra::create_volume_backup(
         &state.db,
         body.name,
         body.volume_name,
@@ -187,6 +216,14 @@ pub async fn create_volume_backup(
         body.application_id,
     )
     .await?;
+    let item = match replica_destination_id {
+        Some(replica_id) => {
+            let mut active: volume_backup::ActiveModel = created.into();
+            active.replica_destination_id = Set(Some(replica_id));
+            active.update(&state.db).await?
+        }
+        None => created,
+    };
     notify_scheduler_of_upsert(&state, &item).await;
     Ok(Json(VolumeBackupResponse::from(item)))
 }
@@ -230,6 +267,10 @@ pub struct UpdateVolumeBackupRequest {
     pub enabled: Option<bool>,
     #[garde(length(min = 1, max = 255))]
     pub destination_id: Option<String>,
+    /// Optional second S3 destination that receives a copy after the primary
+    /// upload (BAK-013). Pass an empty string to remove the replica.
+    #[garde(skip)]
+    pub replica_destination_id: Option<String>,
     /// How many archives of the volume to keep; 0 keeps them all.
     #[garde(range(min = 0))]
     pub keep_latest_count: Option<i32>,
@@ -256,17 +297,49 @@ pub async fn update_volume_backup(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("volume_backup {id} not found")))?;
 
+    let effective_primary = body
+        .destination_id
+        .as_deref()
+        .filter(|d| !d.is_empty())
+        .unwrap_or(existing.destination_id.as_str())
+        .to_owned();
     if let Some(dest_id) = body.destination_id.as_deref().filter(|d| !d.is_empty()) {
         oxploy_infra::db::services::infra::find_destination_by_id(&state.db, dest_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("destination {dest_id} not found")))?;
     }
+    let updated_replica = if let Some(raw) = body.replica_destination_id.as_deref() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Some(None)
+        } else {
+            if trimmed == effective_primary {
+                return Err(ApiError::BadRequest(
+                    "replica_destination_id must differ from destination_id".to_owned(),
+                ));
+            }
+            oxploy_infra::db::services::infra::find_destination_by_id(&state.db, trimmed)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::NotFound(format!("replica destination {trimmed} not found"))
+                })?;
+            Some(Some(trimmed.to_owned()))
+        }
+    } else {
+        if existing.replica_destination_id.as_deref() == Some(effective_primary.as_str()) {
+            return Err(ApiError::BadRequest(
+                "destination_id cannot match the configured replica_destination_id".to_owned(),
+            ));
+        }
+        None
+    };
     if let Some(cron) = body.cron_expression.as_deref().filter(|c| !c.trim().is_empty())
         && let Err(msg) = oxploy_jobs::scheduler::validate_cron_expression(cron)
     {
         return Err(ApiError::BadRequest(msg));
     }
 
+    let reset_missing_alert = body.cron_expression.is_some() || body.enabled.is_some();
     let mut active: oxploy_infra::db::entities::volume_backup::ActiveModel = existing.into();
     if let Some(name) = body.name {
         active.name = Set(name);
@@ -293,8 +366,14 @@ pub async fn update_volume_backup(
     if let Some(enabled) = body.enabled {
         active.enabled = Set(Some(enabled));
     }
+    if reset_missing_alert {
+        active.missing_alert_sent_at = Set(None);
+    }
     if let Some(destination_id) = body.destination_id.filter(|d| !d.is_empty()) {
         active.destination_id = Set(destination_id);
+    }
+    if let Some(replica_opt) = updated_replica {
+        active.replica_destination_id = Set(replica_opt);
     }
     if let Some(keep) = body.keep_latest_count {
         active.keep_latest_count = Set(Some(keep));
@@ -617,6 +696,8 @@ mod tests {
             enabled: Some(true),
             application_id: Some("01JZZ0000000000000000001".into()),
             destination_id: "dest-abc".into(),
+            replica_destination_id: None,
+            last_success_at: None,
             created_at: "2025-06-15T10:00:00Z".into(),
         };
         let json = serde_json::to_value(&resp).expect("serialize VolumeBackupResponse");
@@ -648,6 +729,8 @@ mod tests {
             enabled: None,
             application_id: None,
             destination_id: "dest-xyz".into(),
+            replica_destination_id: None,
+            last_success_at: None,
             created_at: "2025-01-01T00:00:00Z".into(),
         };
         let json = serde_json::to_value(&resp).expect("serialize");
@@ -670,6 +753,8 @@ mod tests {
             enabled: Some(false),
             application_id: None,
             destination_id: "d".into(),
+            replica_destination_id: None,
+            last_success_at: None,
             created_at: "2025-02-01T00:00:00Z".into(),
         };
         let json = serde_json::to_value(&resp).expect("serialize");
@@ -756,6 +841,7 @@ mod tests {
             turn_off: None,
             destination_id: "d".into(),
             application_id: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -772,6 +858,7 @@ mod tests {
             turn_off: None,
             destination_id: "d".into(),
             application_id: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -788,6 +875,7 @@ mod tests {
             turn_off: None,
             destination_id: "d".into(),
             application_id: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -804,6 +892,7 @@ mod tests {
             turn_off: None,
             destination_id: "d".into(),
             application_id: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -820,6 +909,7 @@ mod tests {
             turn_off: None,
             destination_id: "d".into(),
             application_id: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -836,6 +926,7 @@ mod tests {
             turn_off: None,
             destination_id: "d".into(),
             application_id: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -852,6 +943,7 @@ mod tests {
             turn_off: None,
             destination_id: "d".into(),
             application_id: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -868,6 +960,7 @@ mod tests {
             turn_off: None,
             destination_id: String::new(),
             application_id: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -884,6 +977,7 @@ mod tests {
             turn_off: None,
             destination_id: "d".into(),
             application_id: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -900,6 +994,7 @@ mod tests {
             turn_off: Some(true),
             destination_id: "g".repeat(255),
             application_id: Some("h".repeat(255)),
+            replica_destination_id: None,
         };
         assert!(req.validate().is_ok());
     }

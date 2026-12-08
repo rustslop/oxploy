@@ -572,13 +572,15 @@ pub struct SwitchProxyRequest {
 /// Switch the proxy a server routes through (D-08).
 ///
 /// Needs `confirm`. Stores the choice, then rewrites the routing config of
-/// every application on the server through the new proxy, and on the local
+/// every application on the server through the new proxy, of every running
+/// preview and of its auth service of forward auth (PRX-034), and on the local
 /// host that of the panel itself (DOM-019), and replaces the old proxy
 /// container by the new one: on the local host with its saved ports and env,
 /// on a remote server with the first config of the new proxy written and its
 /// image pulled through that server's `ServerContext` (PRX-025). When the
 /// container cannot be replaced, or the panel's routes cannot be written, the
-/// response says why.
+/// response says why, as it lists each application, preview and the auth
+/// service whose routes the new proxy could not write.
 ///
 /// Where the traffic analytics of the server are on, its access log follows
 /// the proxy (OBS-029): the `accessLog` block is put into `traefik.yml` where
@@ -614,7 +616,9 @@ pub async fn switch_server_proxy(
             proxy_type,
             changed: false,
             applications: Vec::new(),
+            previews: Vec::new(),
             panel: None,
+            forward_auth: None,
             proxy_container_replaced: None,
             note: None,
         }));
@@ -669,9 +673,12 @@ pub async fn switch_server_proxy(
     {
         notes.push(format!("the panel's routes were not written for the new proxy: {error}"));
     }
-    if switched.applications.iter().any(|a| a.error.is_some()) {
+    let unrouted = switched.applications.iter().any(|a| a.error.is_some())
+        || switched.previews.iter().any(|p| p.error.is_some())
+        || switched.forward_auth.as_ref().is_some_and(|auth| auth.error.is_some());
+    if unrouted {
         notes.push(
-            "an application listed with an error asks an option the new proxy cannot honour: remove it, or switch back"
+            "an application, a preview or the auth service listed with an error asks an option the new proxy cannot honour: remove it, or switch back"
                 .to_owned(),
         );
     }

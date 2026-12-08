@@ -10,6 +10,11 @@
 //! It runs when the daemon starts, for every server, and on demand through
 //! `POST /servers/{id}/proxy/reconcile`. An application on the Standalone
 //! runtime is routed by the same files as one on Swarm (PRX-024).
+//!
+//! The routes of the running previews and of the auth service are read here
+//! by a switch of the server's proxy as well ([`running_preview_routes`],
+//! [`forward_auth_routes_of`]), which writes them as it writes the
+//! applications' (PRX-034).
 
 use std::time::Duration;
 
@@ -214,6 +219,76 @@ fn with_access_log(routes: &mut ProxyAppRoutes, access_log: Option<bool>) {
     }
 }
 
+/// The routes of every running preview of the applications `apps`, each with
+/// the preview it belongs to, as the reconcile and a switch of the server's
+/// proxy write them (PRV-008, PRX-034).
+///
+/// A preview answers under the wildcard domain of its application, else that
+/// of the server.
+///
+/// # Errors
+///
+/// When the previews cannot be read.
+#[instrument(skip_all, fields(server_id = ?server_id))]
+pub async fn running_preview_routes(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    apps: &[application::Model],
+) -> Result<Vec<(preview_deployment::Model, ProxyAppRoutes)>, sea_orm::DbErr> {
+    let previews = preview_deployment::Entity::find()
+        .filter(preview_deployment::Column::PreviewStatus.eq(ApplicationStatus::Running))
+        .all(db)
+        .await?;
+    let mut routes = Vec::new();
+    for preview in previews {
+        let Some(app) = apps.iter().find(|app| app.application_id == preview.application_id) else {
+            continue;
+        };
+        // The application's own wildcard, else the server's, else
+        // `traefik.me` (DOM-013).
+        let wildcard = match app.preview_wildcard.as_deref().filter(|w| !w.is_empty()) {
+            Some(own) => own.to_owned(),
+            None => default_wildcard_for_server(db, server_id).await,
+        };
+        let preview_routes = preview_routes_of(
+            db,
+            app,
+            &preview.app_name,
+            preview.pull_request_number.parse().ok(),
+            Some(preview_port(db, app).await),
+            &wildcard,
+        )
+        .await;
+        routes.push((preview, preview_routes));
+    }
+    Ok(routes)
+}
+
+/// The settings of the auth service of a server (P09.S04) with the routes of
+/// its auth domain, or `None` where the server deploys none.
+///
+/// # Errors
+///
+/// When the settings cannot be read.
+#[instrument(skip_all, fields(server_id = ?server_id))]
+pub async fn forward_auth_routes_of(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+) -> Result<Option<(forward_auth_settings::Model, ProxyAppRoutes)>, sea_orm::DbErr> {
+    let mut query = forward_auth_settings::Entity::find();
+    if is_local_server_id(server_id) {
+        query = query.filter(forward_auth_settings::Column::ServerId.is_null());
+    } else {
+        query =
+            query.filter(forward_auth_settings::Column::ServerId.eq(server_id.unwrap_or_default()));
+    }
+    let Some(settings) = query.one(db).await? else {
+        return Ok(None);
+    };
+    let routes = forward_auth_routes(db, server_id, &settings).await;
+    Ok(Some((settings, routes)))
+}
+
 /// Write the files of every route of the server again from the database, and
 /// nothing else: the proxy is not asked to read them again.
 ///
@@ -284,27 +359,7 @@ pub async fn write_all(
         record(&mut result, target, outcome);
     }
 
-    let previews = preview_deployment::Entity::find()
-        .filter(preview_deployment::Column::PreviewStatus.eq(ApplicationStatus::Running))
-        .all(db)
-        .await?;
-    for preview in &previews {
-        let Some(app) = apps.iter().find(|app| app.application_id == preview.application_id) else {
-            continue;
-        };
-        let wildcard = match app.preview_wildcard.as_deref().filter(|w| !w.is_empty()) {
-            Some(own) => own.to_owned(),
-            None => default_wildcard_for_server(db, server_id).await,
-        };
-        let mut routes = preview_routes_of(
-            db,
-            app,
-            &preview.app_name,
-            preview.pull_request_number.parse().ok(),
-            Some(preview_port(db, app).await),
-            &wildcard,
-        )
-        .await;
+    for (preview, mut routes) in running_preview_routes(db, server_id, &apps).await? {
         with_access_log(&mut routes, access_log);
         let outcome = write_route_files(ctx, proxy.as_ref(), &routes, data_dir)
             .await
@@ -312,15 +367,7 @@ pub async fn write_all(
         record(&mut result, format!("preview:{}", preview.app_name), outcome);
     }
 
-    let mut query = forward_auth_settings::Entity::find();
-    if is_local_server_id(server_id) {
-        query = query.filter(forward_auth_settings::Column::ServerId.is_null());
-    } else {
-        query =
-            query.filter(forward_auth_settings::Column::ServerId.eq(server_id.unwrap_or_default()));
-    }
-    if let Some(settings) = query.one(db).await? {
-        let mut routes = forward_auth_routes(db, server_id, &settings).await;
+    if let Some((_, mut routes)) = forward_auth_routes_of(db, server_id).await? {
         with_access_log(&mut routes, access_log);
         let outcome = write_route_files(ctx, proxy.as_ref(), &routes, data_dir)
             .await

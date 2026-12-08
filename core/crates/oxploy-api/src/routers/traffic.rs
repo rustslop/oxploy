@@ -360,6 +360,10 @@ pub async fn server_status(
 /// the last, the one after the proxies were written. A failed start of Traefik
 /// is a `warning`, which stands only where no later start succeeds, since a
 /// successful one has Traefik read all that was written by then (OBS-036).
+/// After an emptied list was taken out of `traefik.yml`, that `warning` says
+/// that Traefik keeps taking `X-Forwarded-For` from those named before until
+/// it starts again; after a list that is not empty, that it takes them from it
+/// when it next starts (OBS-041).
 #[instrument(skip_all, fields(server_id = %id))]
 pub async fn update_server(
     auth: AuthUser,
@@ -603,12 +607,16 @@ pub async fn update_server(
                             if let Some(before) = failed_start.take() {
                                 warn(&mut warning, before);
                             }
-                            warn(
-                                &mut warning,
-                                format!(
-                                    "the trusted proxies are saved, but Traefik could not be started again, so it takes X-Forwarded-For from them when it next starts: {e}"
-                                ),
-                            );
+                            // An emptied list was taken out of `traefik.yml`,
+                            // which the Traefik that runs has not read: it
+                            // keeps taking the header from those named before
+                            // until it starts again (OBS-041).
+                            let said = if trusted_proxies.is_empty() {
+                                "no proxy is trusted now, but Traefik could not be started again, so it keeps taking X-Forwarded-For from those named before until it starts again"
+                            } else {
+                                "the trusted proxies are saved, but Traefik could not be started again, so it takes X-Forwarded-For from them when it next starts"
+                            };
+                            warn(&mut warning, format!("{said}: {e}"));
                             false
                         }
                     });

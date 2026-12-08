@@ -337,7 +337,7 @@ pub async fn list_invitations(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<InvitationResponse>>, ApiError> {
-    require_org_owner_or_admin(&auth, &state, &id).await?;
+    require_org_owner_or_admin_read(&auth, &state, &id).await?;
     use oxploy_infra::db::entities::invitation;
     let invitations = invitation::Entity::find()
         .filter(invitation::Column::OrganizationId.eq(&id))
@@ -627,8 +627,20 @@ async fn revoke_user_sessions(
         .map_err(ApiError::from)
 }
 
-/// Ensure the caller is the organization owner or a platform admin.
+/// Ensure the caller is the organization owner or a platform admin (and
+/// holds `root` scope when authenticated via an API token).
 async fn require_org_owner_or_admin(
+    auth: &AuthUser,
+    state: &AppState,
+    org_id: &str,
+) -> Result<(), ApiError> {
+    auth.require_root_if_api_key()?;
+    require_org_owner_or_admin_read(auth, state, org_id).await
+}
+
+/// Ensure the caller is the organization owner or a platform admin for
+/// read-only organization administration endpoints.
+async fn require_org_owner_or_admin_read(
     auth: &AuthUser,
     state: &AppState,
     org_id: &str,
@@ -1977,7 +1989,7 @@ pub async fn preview_organization_deletion(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<OrganizationDeletionPreview>, ApiError> {
-    require_org_owner_or_admin(&auth, &state, &id).await?;
+    require_org_owner_or_admin_read(&auth, &state, &id).await?;
 
     use oxploy_infra::db::entities::organization as org_entity;
     let org = org_entity::Entity::find_by_id(&id)

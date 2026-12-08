@@ -557,6 +557,15 @@ pub async fn get_init_script(
 ) -> Result<Json<ScriptResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     let row = script_by_id(&state, &id).await?;
+    if !auth.can_read_sensitive() {
+        return Ok(Json(ScriptResponse {
+            id: row.cloud_init_script_id,
+            name: row.name,
+            organization_id: row.organization_id,
+            script: oxploy_domain::permissions::SECRET_MASK.to_owned(),
+            created_at: row.created_at,
+        }));
+    }
     Ok(Json(script_of(&row, &state)?))
 }
 

@@ -55,6 +55,9 @@ pub struct SettingsResponse {
     /// Whether public self-registration is enabled (IAM-026). When false, the
     /// first admin can still register and invitations still succeed.
     pub is_registration_enabled: bool,
+    /// Optional list of IP addresses or CIDR ranges allowed to authenticate
+    /// with API tokens (IAM-029). Empty means all addresses are allowed.
+    pub api_allowed_ips: Vec<String>,
     /// Why the proxy does not route the panel as these settings have it, when
     /// its routes could not be written again. Left out when they were.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -117,6 +120,15 @@ pub struct UpdateSettingsRequest {
     /// Toggle public self-registration (IAM-026).
     #[garde(skip)]
     pub is_registration_enabled: Option<bool>,
+    /// Replace the API token IP allow-list (IAM-029). Each entry must be an
+    /// IPv4/IPv6 address or CIDR range; an empty list clears the restriction.
+    #[garde(skip)]
+    pub api_allowed_ips: Option<Vec<String>>,
+}
+
+/// Extract stored `api_allowed_ips` JSON column as `Vec<String>`.
+fn parse_stored_api_allowed_ips(saved: Option<&serde_json::Value>) -> Vec<String> {
+    saved.and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok()).unwrap_or_default()
 }
 
 /// Get platform settings.
@@ -125,7 +137,7 @@ pub async fn get_settings(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<SettingsResponse>, ApiError> {
-    auth.require_admin()?;
+    auth.require_admin_read()?;
 
     let model = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await
@@ -146,6 +158,7 @@ pub async fn get_settings(
             rollback_retention_count: m.rollback_retention_count,
             remote_servers_only: m.remote_servers_only,
             is_registration_enabled: m.is_registration_enabled,
+            api_allowed_ips: parse_stored_api_allowed_ips(m.api_allowed_ips.as_ref()),
             error: None,
             managed_dns: None,
         })),
@@ -163,6 +176,7 @@ pub async fn get_settings(
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             remote_servers_only: false,
             is_registration_enabled: true,
+            api_allowed_ips: Vec::new(),
             error: None,
             managed_dns: None,
         })),
@@ -249,6 +263,18 @@ pub async fn update_settings(
         });
     }
 
+    let validated_api_allowed_ips = body
+        .api_allowed_ips
+        .as_deref()
+        .map(|entries| {
+            oxploy_domain::permissions::validate_ip_allowlist(entries).map_err(|reason| {
+                ApiError::Validation {
+                    fields: std::iter::once(("api_allowed_ips".to_owned(), vec![reason])).collect(),
+                }
+            })
+        })
+        .transpose()?;
+
     let panel_host = match body.host.as_deref() {
         Some(raw) => Some(super::panel_domain::checked_host(raw)?),
         None => None,
@@ -325,6 +351,10 @@ pub async fn update_settings(
     if let Some(is_registration_enabled) = body.is_registration_enabled {
         active.is_registration_enabled = Set(is_registration_enabled);
     }
+    if let Some(allowed_ips) = validated_api_allowed_ips {
+        active.api_allowed_ips =
+            Set(if allowed_ips.is_empty() { None } else { Some(serde_json::json!(allowed_ips)) });
+    }
 
     let updated = if creating {
         use sea_orm::ActiveModelTrait;
@@ -383,9 +413,99 @@ pub async fn update_settings(
         rollback_retention_count: updated.rollback_retention_count,
         remote_servers_only: updated.remote_servers_only,
         is_registration_enabled: updated.is_registration_enabled,
+        api_allowed_ips: parse_stored_api_allowed_ips(updated.api_allowed_ips.as_ref()),
         error,
         managed_dns,
     }))
+}
+
+/// Request body for configuring the API token IP allow-list (IAM-029).
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ApiIpAllowlistRequest {
+    /// IPv4/IPv6 addresses or CIDR ranges allowed to authenticate with API
+    /// tokens. An empty list disables the IP restriction.
+    #[garde(skip)]
+    pub allowed_ips: Vec<String>,
+}
+
+/// Get the configured API token IP allow-list (admin read, IAM-029).
+#[instrument(skip_all)]
+pub async fn get_api_ip_allowlist(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin_read()?;
+    let allowed = oxploy_infra::db::services::core::load_api_allowed_ips(&state.db).await?;
+    Ok(Json(serde_json::json!({
+        "allowed_ips": allowed,
+        "api_allowed_ips": allowed,
+    })))
+}
+
+/// Replace the API token IP allow-list (admin-only, IAM-029).
+///
+/// Validates every IP/CIDR entry before saving. An empty list clears the
+/// restriction. If an operator locks out API clients with a bad list, the CLI
+/// recovery command `oxploy clear-api-ip-allowlist` clears it directly in
+/// Postgres.
+#[instrument(skip_all)]
+pub async fn set_api_ip_allowlist(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<ApiIpAllowlistRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    let validated =
+        oxploy_domain::permissions::validate_ip_allowlist(&body.allowed_ips).map_err(|reason| {
+            ApiError::Validation {
+                fields: std::iter::once(("allowed_ips".to_owned(), vec![reason])).collect(),
+            }
+        })?;
+
+    use oxploy_infra::db::entities::web_server_settings;
+    use sea_orm::ActiveModelTrait;
+
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let mut active: web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => {
+            web_server_settings::ActiveModel { id: Set("default".to_owned()), ..Default::default() }
+        }
+    };
+    active.api_allowed_ips =
+        Set(if validated.is_empty() { None } else { Some(serde_json::json!(validated)) });
+    active.updated_at = Set(chrono::Utc::now().naive_utc());
+    if creating {
+        active.insert(&state.db).await?;
+    } else {
+        active.update(&state.db).await?;
+    }
+
+    let detail = validated.join(",");
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "settings.api_ip_allowlist",
+        "settings",
+        Some("default"),
+        None,
+        Some(&detail),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "allowed_ips": validated,
+        "api_allowed_ips": validated,
+    })))
 }
 
 /// Request body for toggling public registration (IAM-026).
@@ -412,7 +532,7 @@ pub async fn get_registration_settings(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    auth.require_admin_read()?;
     let enabled = is_registration_enabled(&state.db).await?;
     Ok(Json(serde_json::json!({
         "enabled": enabled,
@@ -787,20 +907,33 @@ pub async fn read_traefik_env(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
-
-    let env_file = traefik_env_file_path(&state.config.data_dir);
-    if env_file.exists() {
-        let lines = crate::routers::proxy_sync::read_env_file_lines(&env_file);
-        return Ok(Json(serde_json::json!({ "env": lines })));
+    auth.require_admin_read()?;
+    if auth.token_scopes().is_some_and(|s| !s.allows_env_read()) {
+        return Err(ApiError::Forbidden(
+            "API token scope does not allow reading environment variables".into(),
+        ));
     }
 
-    let ctx = state.resolve_server(None).await?;
-    let inspect_res = ctx.docker().inspect_container(managed_proxy_container_name()).await;
-    ctx.close().await;
-    let inspect = inspect_res.map_err(traefik_required_error)?;
-    let env_vars = inspect.config.and_then(|c| c.env).unwrap_or_default();
-    Ok(Json(serde_json::json!({ "env": env_vars })))
+    let sensitive = auth.can_read_sensitive();
+    let env_file = traefik_env_file_path(&state.config.data_dir);
+    let env_vars = if env_file.exists() {
+        crate::routers::proxy_sync::read_env_file_lines(&env_file)
+    } else {
+        let ctx = state.resolve_server(None).await?;
+        let inspect_res = ctx.docker().inspect_container(managed_proxy_container_name()).await;
+        ctx.close().await;
+        let inspect = inspect_res.map_err(traefik_required_error)?;
+        inspect.config.and_then(|c| c.env).unwrap_or_default()
+    };
+
+    if sensitive {
+        Ok(Json(serde_json::json!({ "env": env_vars })))
+    } else {
+        Ok(Json(serde_json::json!({
+            "env": oxploy_domain::permissions::mask_env_lines(&env_vars),
+            "masked": true,
+        })))
+    }
 }
 
 /// Request body for writing Traefik environment variables.
@@ -2613,6 +2746,7 @@ mod tests {
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             remote_servers_only: false,
             is_registration_enabled: true,
+            api_allowed_ips: Vec::new(),
             error: None,
             managed_dns: None,
         };
@@ -2641,6 +2775,7 @@ mod tests {
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             remote_servers_only: false,
             is_registration_enabled: true,
+            api_allowed_ips: Vec::new(),
             error: None,
             managed_dns: None,
         };

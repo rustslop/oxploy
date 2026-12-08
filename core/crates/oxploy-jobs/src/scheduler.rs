@@ -268,6 +268,12 @@ impl JobScheduler {
             warn!(error = %e, "failed to register certificate expiry alert cron");
         }
 
+        // API token expiry warnings (P14.S04, IAM-013, NTF-017): hourly check
+        // alerting 7 days before any enabled API key expires.
+        if let Err(e) = self.register_api_token_expiry_cron().await {
+            warn!(error = %e, "failed to register API token expiry warning cron");
+        }
+
         // Server health jobs (P11.S05, SRV-013, SRV-014, SRV-018): periodic
         // reachability and disk checks per server with jitter, state-change
         // alerts, and threshold-triggered Docker cleanup.
@@ -477,6 +483,38 @@ impl JobScheduler {
             JobError::Other(format!("failed to add certificate expiry check cron: {e}"))
         })?;
         info!("registered certificate expiry check cron ({})", crate::acme::CERT_EXPIRY_CHECK_CRON);
+        Ok(())
+    }
+
+    /// Register the hourly API token expiry warning sweep on
+    /// [`crate::token_expiry::TOKEN_EXPIRY_CHECK_CRON`] (P14.S04, IAM-013, NTF-017).
+    ///
+    /// Inspects enabled API keys expiring within 7 days and emits one
+    /// [`oxploy_notifications::NotificationEvent::ApiTokenExpiring`] warning
+    /// per key. Not tracked in `job_ids`, so no sweep or remove path touches it.
+    #[instrument(skip(self))]
+    pub async fn register_api_token_expiry_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+
+        let job = Job::new_async(crate::token_expiry::TOKEN_EXPIRY_CHECK_CRON, move |_uuid, _l| {
+            let db = db.clone();
+            Box::pin(async move {
+                if let Err(e) = crate::token_expiry::check_api_token_expiry(&db).await {
+                    warn!(error = %e, "API token expiry warning check failed");
+                }
+            })
+        })
+        .map_err(|e| {
+            JobError::Other(format!("failed to build API token expiry check cron: {e}"))
+        })?;
+
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add API token expiry check cron: {e}"))
+        })?;
+        info!(
+            "registered API token expiry check cron ({})",
+            crate::token_expiry::TOKEN_EXPIRY_CHECK_CRON
+        );
         Ok(())
     }
 

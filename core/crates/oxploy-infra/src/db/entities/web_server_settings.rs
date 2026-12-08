@@ -71,6 +71,10 @@ pub struct Model {
     pub panel_domains: Option<Json>,
     /// Whether public self-registration is enabled (IAM-026, P14.S03).
     pub is_registration_enabled: bool,
+    /// Optional JSONB array of IPv4/IPv6 addresses or CIDR ranges allowed to
+    /// authenticate with API tokens (IAM-029, P14.S04). `None` or empty allows
+    /// all addresses.
+    pub api_allowed_ips: Option<Json>,
 }
 
 /// This table relates to no other entity.

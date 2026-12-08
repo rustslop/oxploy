@@ -978,6 +978,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         // API Keys
         .route("/api-keys", get(api_key::list_api_keys).post(api_key::create_api_key))
+        .route("/api-keys/check-expiry", post(api_key::check_api_key_expiry))
         .route(
             "/api-keys/{id}",
             get(api_key::get_api_key)
@@ -1209,6 +1210,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route(
             "/settings/registration",
             get(settings::get_registration_settings).put(settings::set_registration_settings),
+        )
+        .route(
+            "/settings/api-ip-allowlist",
+            get(settings::get_api_ip_allowlist).put(settings::set_api_ip_allowlist),
         )
         // Monitoring
         .route("/monitoring/host", get(monitoring::host_stats))

@@ -86,8 +86,22 @@ pub async fn inspect_container(
     let container =
         result.map_err(|e| ApiError::Upstream(format!("Failed to inspect container {id}: {e}")))?;
 
-    let json = serde_json::to_value(&container)
+    let mut json = serde_json::to_value(&container)
         .map_err(|e| ApiError::Internal(format!("Failed to serialize container: {e}")))?;
+
+    // Mask container environment values for API tokens lacking `read:sensitive` (IAM-012).
+    if !auth.can_read_sensitive()
+        && let Some(env_arr) = json
+            .get_mut("Config")
+            .and_then(|c| c.get_mut("Env"))
+            .and_then(serde_json::Value::as_array_mut)
+    {
+        for entry in env_arr.iter_mut() {
+            if let Some(line) = entry.as_str() {
+                *entry = serde_json::Value::String(oxploy_domain::permissions::mask_env_line(line));
+            }
+        }
+    }
 
     Ok(Json(json))
 }

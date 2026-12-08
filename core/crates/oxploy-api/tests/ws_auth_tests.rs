@@ -207,6 +207,9 @@ async fn insert_api_key(db: &sea_orm::DatabaseConnection) -> String {
         updated_at: Set(now),
         permissions: Set(None),
         metadata: Set(None),
+        scopes: Set(Some(serde_json::json!(["root"]))),
+        legacy_root_warning: Set(false),
+        expiration_warning_sent_at: Set(None),
     };
     api_key.insert(db).await.unwrap();
 

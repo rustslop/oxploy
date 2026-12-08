@@ -364,4 +364,16 @@ app/Livewire/ForcePasswordReset.php), Copyright Coolify Contributors, licensed
 under the Apache License, Version 2.0. No code was taken; the behaviour was
 read and rebuilt.
 
+API token scopes, secret masking without `read:sensitive`, 7-day token expiry
+warnings (with 24-hour lead time for short-lived tokens), and API IP allow-list
+enforcement (core/crates/oxploy-domain/src/permissions.rs,
+core/crates/oxploy-auth/src/rbac.rs, core/crates/oxploy-jobs/src/token_expiry.rs,
+core/crates/oxploy-api/src/extractors.rs, routers/api_key.rs, routers/settings.rs
+and core/crates/oxploy-cli/src/main.rs) follow the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Enums/AccessLevel.php,
+app/Jobs/ApiTokenExpirationWarningJob.php, app/Models/PersonalAccessToken.php
+and app/Http/Middleware/ApiIpAllowed.php), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0. No code was taken; the behaviour
+was read and rebuilt.
+
 

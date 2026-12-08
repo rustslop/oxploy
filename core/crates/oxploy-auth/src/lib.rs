@@ -38,6 +38,7 @@ pub use encryption::{decrypt, encrypt, generate_key, parse_key};
 pub use error::AuthError;
 pub use impersonation::{is_impersonated, require_not_impersonated};
 pub use lockout::AccountLockout;
+pub use oxploy_domain::permissions::{TokenScope, TokenScopes};
 pub use password::{hash_password, verify_password};
 pub use rbac::{
     AuthContext, MemberRole, ScopedResource, require_admin, require_all_permissions,

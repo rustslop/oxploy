@@ -2231,11 +2231,15 @@ pub async fn connection<S: EngineStore>(
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
     let engine = S::ENGINE;
     let item = load::<S>(&state.db, &id).await?;
-    let password =
+    let sensitive = auth.can_read_sensitive();
+    let password = if sensitive {
         crate::crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)
             .map_err(|e| {
                 ApiError::Internal(format!("failed to decrypt the database password: {e}"))
-            })?;
+            })?
+    } else {
+        oxploy_domain::permissions::URL_SECRET_MASK.to_owned()
+    };
     let mode = SslMode::parse(item.ssl_mode.trim()).unwrap_or(SslMode::VerifyFull);
     let tls = (item.enable_ssl && engine.tls().is_some()).then_some(mode);
     let slug = engine.slug();
@@ -2302,6 +2306,7 @@ pub async fn connection<S: EngineStore>(
         "ssl_mode": mode.as_str(),
         "internal_url": internal,
         "external_url": external,
+        "masked": !sensitive,
         "ca": ca,
         "certificate": certificate,
     })))

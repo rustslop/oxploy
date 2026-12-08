@@ -150,6 +150,7 @@ pub async fn start_transfer(
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    auth.require_sensitive_access()?;
     if is_local_server_id(Some(id.as_str())) {
         return Err(validation(
             "id",

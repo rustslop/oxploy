@@ -10,10 +10,12 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
-use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+use oxploy_domain::permissions::{Action, ResourceType, TokenScope, TokenScopes};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
+
+const LEGACY_ROOT_WARNING_MSG: &str = "This API key was created before token scopes were introduced and was granted 'root' scope for compatibility. Narrow its scopes or replace it with a least-privilege key.";
 
 #[derive(Debug, Serialize)]
 pub struct ApiKeyResponse {
@@ -22,20 +24,36 @@ pub struct ApiKeyResponse {
     pub prefix: Option<String>,
     pub enabled: Option<bool>,
     pub rate_limit_enabled: Option<bool>,
+    pub scopes: Vec<TokenScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub expires_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expiration_warning_sent_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
 
 impl From<oxploy_infra::db::entities::api_key::Model> for ApiKeyResponse {
     fn from(m: oxploy_infra::db::entities::api_key::Model) -> Self {
+        let (scopes, is_legacy) = match m.scopes.as_ref() {
+            Some(json) => match TokenScopes::parse_json(json) {
+                Ok(parsed) => (parsed.into_vec(), m.legacy_root_warning),
+                Err(_) => (Vec::new(), m.legacy_root_warning),
+            },
+            None => (vec![TokenScope::Root], true),
+        };
+        let warning = is_legacy.then(|| LEGACY_ROOT_WARNING_MSG.to_owned());
         Self {
             id: m.id,
             name: m.name,
             prefix: m.prefix,
             enabled: m.enabled,
             rate_limit_enabled: m.rate_limit_enabled,
+            scopes,
+            warning,
             expires_at: m.expires_at.map(|dt| dt.to_string()),
+            expiration_warning_sent_at: m.expiration_warning_sent_at.map(|dt| dt.to_string()),
             created_at: m.created_at.to_string(),
             updated_at: m.updated_at.to_string(),
         }
@@ -49,6 +67,8 @@ pub struct CreateApiKeyResponse {
     pub name: Option<String>,
     pub prefix: String,
     pub key: String,
+    pub scopes: Vec<TokenScope>,
+    pub expires_at: Option<String>,
     pub created_at: String,
 }
 
@@ -59,6 +79,9 @@ pub struct CreateApiKeyRequest {
     pub rate_limit_max: Option<i32>,
     pub rate_limit_time_window: Option<i32>,
     pub expires_in_days: Option<i32>,
+    /// Token capability scopes (`read`, `read:sensitive`, `write`, `deploy`, `root`).
+    /// Defaults to `["read"]` when omitted (IAM-012).
+    pub scopes: Option<Vec<TokenScope>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,33 +92,99 @@ pub struct UpdateApiKeyRequest {
     pub rate_limit_enabled: Option<bool>,
     pub rate_limit_max: Option<i32>,
     pub rate_limit_time_window: Option<i32>,
+    /// Replace the token's capability scopes (clears any legacy root warning).
+    pub scopes: Option<Vec<TokenScope>>,
+    /// Update expiration to `now + expires_in_days` (resets expiry warning flag).
+    pub expires_in_days: Option<i32>,
 }
 
-/// List all API keys.
+fn require_api_key_permission(auth: &AuthUser, action: Action) -> Result<(), ApiError> {
+    if auth.require_permission(action, ResourceType::Settings).is_ok()
+        || auth.require_permission(action, ResourceType::ApiKey).is_ok()
+    {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden(format!("permission denied: {action} on api_key")))
+    }
+}
+
+fn parse_requested_scopes(raw: Option<Vec<TokenScope>>) -> Result<TokenScopes, ApiError> {
+    match raw {
+        None => Ok(TokenScopes::read_only()),
+        Some(list) => TokenScopes::new(list).map_err(|e| ApiError::Validation {
+            fields: std::iter::once(("scopes".to_owned(), vec![e.to_string()])).collect(),
+        }),
+    }
+}
+
+fn compute_expires_at(
+    now: chrono::NaiveDateTime,
+    expires_in_days: Option<i32>,
+) -> Result<Option<chrono::NaiveDateTime>, ApiError> {
+    let Some(days) = expires_in_days else {
+        return Ok(None);
+    };
+    if days <= 0 {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "expires_in_days".to_owned(),
+                vec!["must be at least 1 day".to_owned()],
+            ))
+            .collect(),
+        });
+    }
+    let duration =
+        chrono::Duration::try_days(i64::from(days)).ok_or_else(|| ApiError::Validation {
+            fields: std::iter::once((
+                "expires_in_days".to_owned(),
+                vec!["expiration duration out of range".to_owned()],
+            ))
+            .collect(),
+        })?;
+    Ok(Some(now + duration))
+}
+
+/// List API keys (admins see all keys; non-admins see their own).
 #[instrument(skip_all)]
 pub async fn list_api_keys(
     auth: AuthUser,
     State(state): State<AppState>,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ApiKeyResponse>>, ApiError> {
-    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    require_api_key_permission(&auth, Action::Read)?;
 
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::api_key::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<ApiKeyResponse> = result.data.into_iter().map(ApiKeyResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    if auth.is_admin() {
+        let result = oxploy_infra::db::services::infra::paginate::<
+            oxploy_infra::db::entities::api_key::Entity,
+        >(&state.db, params.page as u64, params.limit())
+        .await?;
+        let items: Vec<ApiKeyResponse> =
+            result.data.into_iter().map(ApiKeyResponse::from).collect();
+        return Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)));
+    }
+
+    let keys = oxploy_infra::db::entities::api_key::Entity::find()
+        .filter(oxploy_infra::db::entities::api_key::Column::ReferenceId.eq(auth.user_id()))
+        .all(&state.db)
+        .await?;
+    let total = keys.len();
+    let items: Vec<ApiKeyResponse> = keys.into_iter().map(ApiKeyResponse::from).collect();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
-/// Create a new API key.
+/// Create a new scoped API key.
 #[instrument(skip_all)]
 pub async fn create_api_key(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateApiKeyRequest>,
 ) -> Result<Json<CreateApiKeyResponse>, ApiError> {
-    auth.require_permission(Action::Create, ResourceType::Settings)?;
+    auth.require_root_if_api_key()?;
+    require_api_key_permission(&auth, Action::Create)?;
+
+    let scopes = parse_requested_scopes(body.scopes)?;
+    let now = chrono::Utc::now().naive_utc();
+    let expires_at = compute_expires_at(now, body.expires_in_days)?;
 
     // Key format `oxploy_{random}` — the auth extractor (extractors.rs)
     // strips `oxploy_` and looks the key up by the first 8 chars of the
@@ -108,11 +197,8 @@ pub async fn create_api_key(
     let start = raw_key.get(..16).unwrap_or(&raw_key).to_string();
 
     let user_id = auth.user_id();
-    let now = chrono::Utc::now().naive_utc();
-
-    let expires_at = body
-        .expires_in_days
-        .and_then(|days| chrono::Duration::try_days(i64::from(days)).map(|d| now + d));
+    let scopes_json = serde_json::to_value(scopes.as_slice())
+        .map_err(|e| ApiError::Internal(format!("failed to serialize scopes: {e}")))?;
 
     let active = oxploy_infra::db::entities::api_key::ActiveModel {
         id: Set(oxploy_domain::id::ApiKeyId::new().to_string()),
@@ -137,6 +223,9 @@ pub async fn create_api_key(
         updated_at: Set(now),
         permissions: Set(None),
         metadata: Set(None),
+        scopes: Set(Some(scopes_json)),
+        legacy_root_warning: Set(false),
+        expiration_warning_sent_at: Set(None),
     };
 
     let result = active
@@ -149,6 +238,8 @@ pub async fn create_api_key(
         name: result.name,
         prefix,
         key: raw_key,
+        scopes: scopes.into_vec(),
+        expires_at: result.expires_at.map(|dt| dt.to_string()),
         created_at: result.created_at.to_string(),
     }))
 }
@@ -160,7 +251,7 @@ pub async fn get_api_key(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ApiKeyResponse>, ApiError> {
-    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    require_api_key_permission(&auth, Action::Read)?;
 
     let key = oxploy_infra::db::entities::api_key::Entity::find_by_id(&id)
         .one(&state.db)
@@ -168,10 +259,14 @@ pub async fn get_api_key(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound(format!("API key {id} not found")))?;
 
+    if !auth.is_admin() && key.reference_id != auth.user_id() {
+        return Err(ApiError::NotFound(format!("API key {id} not found")));
+    }
+
     Ok(Json(ApiKeyResponse::from(key)))
 }
 
-/// Update an API key.
+/// Update an API key (including scopes or expiration).
 #[instrument(skip_all)]
 pub async fn update_api_key(
     auth: AuthUser,
@@ -179,13 +274,34 @@ pub async fn update_api_key(
     Path(id): Path<String>,
     Json(body): Json<UpdateApiKeyRequest>,
 ) -> Result<Json<ApiKeyResponse>, ApiError> {
-    auth.require_permission(Action::Update, ResourceType::Settings)?;
+    auth.require_root_if_api_key()?;
+    if auth.require_permission(Action::Update, ResourceType::Settings).is_err()
+        && auth.require_permission(Action::Create, ResourceType::ApiKey).is_err()
+    {
+        return Err(ApiError::Forbidden("permission denied: update on api_key".into()));
+    }
 
     let existing = oxploy_infra::db::entities::api_key::Entity::find_by_id(&id)
         .one(&state.db)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound(format!("API key {id} not found")))?;
+
+    if !auth.is_admin() && existing.reference_id != auth.user_id() {
+        return Err(ApiError::NotFound(format!("API key {id} not found")));
+    }
+
+    let new_scopes = body
+        .scopes
+        .map(|list| {
+            TokenScopes::new(list).map_err(|e| ApiError::Validation {
+                fields: std::iter::once(("scopes".to_owned(), vec![e.to_string()])).collect(),
+            })
+        })
+        .transpose()?;
+
+    let now = chrono::Utc::now().naive_utc();
+    let new_expires_at = compute_expires_at(now, body.expires_in_days)?;
 
     let mut active: oxploy_infra::db::entities::api_key::ActiveModel = existing.into();
     if let Some(name) = body.name {
@@ -203,7 +319,17 @@ pub async fn update_api_key(
     if let Some(rate_limit_time_window) = body.rate_limit_time_window {
         active.rate_limit_time_window = Set(Some(rate_limit_time_window));
     }
-    active.updated_at = Set(chrono::Utc::now().naive_utc());
+    if let Some(scopes) = new_scopes {
+        let scopes_json = serde_json::to_value(scopes.as_slice())
+            .map_err(|e| ApiError::Internal(format!("failed to serialize scopes: {e}")))?;
+        active.scopes = Set(Some(scopes_json));
+        active.legacy_root_warning = Set(false);
+    }
+    if let Some(expires_at) = new_expires_at {
+        active.expires_at = Set(Some(expires_at));
+        active.expiration_warning_sent_at = Set(None);
+    }
+    active.updated_at = Set(now);
 
     let updated = active
         .update(&state.db)
@@ -220,13 +346,18 @@ pub async fn revoke_api_key(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Delete, ResourceType::Settings)?;
+    auth.require_root_if_api_key()?;
+    require_api_key_permission(&auth, Action::Delete)?;
 
     let existing = oxploy_infra::db::entities::api_key::Entity::find_by_id(&id)
         .one(&state.db)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound(format!("API key {id} not found")))?;
+
+    if !auth.is_admin() && existing.reference_id != auth.user_id() {
+        return Err(ApiError::NotFound(format!("API key {id} not found")));
+    }
 
     let mut active: oxploy_infra::db::entities::api_key::ActiveModel = existing.into();
     active.enabled = Set(Some(false));
@@ -246,17 +377,38 @@ pub async fn delete_api_key(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Delete, ResourceType::Settings)?;
+    auth.require_root_if_api_key()?;
+    require_api_key_permission(&auth, Action::Delete)?;
 
-    let res = oxploy_infra::db::entities::api_key::Entity::delete_by_id(id.as_str())
-        .exec(&state.db)
+    let existing = oxploy_infra::db::entities::api_key::Entity::find_by_id(&id)
+        .one(&state.db)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if res.rows_affected == 0 {
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .ok_or_else(|| ApiError::NotFound(format!("api key {id} not found")))?;
+
+    if !auth.is_admin() && existing.reference_id != auth.user_id() {
         return Err(ApiError::NotFound(format!("api key {id} not found")));
     }
 
+    oxploy_infra::db::entities::api_key::Entity::delete_by_id(id.as_str())
+        .exec(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Run the API token expiration warning check immediately (admin-only, IAM-013).
+#[instrument(skip_all)]
+pub async fn check_api_key_expiry(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<oxploy_jobs::token_expiry::TokenExpiryReport>, ApiError> {
+    auth.require_admin()?;
+    let report = oxploy_jobs::token_expiry::check_api_token_expiry(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to check API token expiry: {e}")))?;
+    Ok(Json(report))
 }
 
 #[cfg(test)]
@@ -271,7 +423,10 @@ mod tests {
             prefix: Some("oxp".to_string()),
             enabled: Some(true),
             rate_limit_enabled: Some(true),
+            scopes: vec![TokenScope::Read],
+            warning: None,
             expires_at: Some("2025-12-31T23:59:59Z".to_string()),
+            expiration_warning_sent_at: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
             updated_at: "2025-01-01T00:00:00Z".to_string(),
         };
@@ -330,6 +485,8 @@ mod tests {
             name: Some("CI Key".to_string()),
             prefix: "oxp".to_string(),
             key: "oxp_abc123def456".to_string(),
+            scopes: vec![TokenScope::Read],
+            expires_at: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
         };
         let json = serde_json::to_value(&resp).unwrap();

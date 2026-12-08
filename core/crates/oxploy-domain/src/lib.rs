@@ -109,7 +109,9 @@ pub use permission_resolver::{
     resolve_permissions, resolve_permissions_with_mode,
 };
 pub use permissions::{
-    AccessTier, Action, Permission, PermissionSet, ResourceAccess, ResourceType,
+    AccessTier, Action, MAX_API_ALLOWED_IPS, Permission, PermissionSet, ResourceAccess,
+    ResourceType, SECRET_MASK, TokenScope, TokenScopes, URL_SECRET_MASK, is_ip_in_allowlist,
+    is_valid_ip_or_cidr, mask_env_line, mask_env_lines, mask_env_text, validate_ip_allowlist,
 };
 pub use preview::{
     PreviewDeploymentConfig, PreviewLifecycle, generate_preview_subdomain, should_destroy_preview,

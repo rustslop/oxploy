@@ -122,6 +122,17 @@ enum Commands {
         )]
         database_url: String,
     },
+    /// Clear the API token IP allow-list (lockout recovery path, IAM-029).
+    #[command(visible_alias = "reset-api-ip-allowlist")]
+    ClearApiIpAllowlist {
+        /// Database URL.
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
+        database_url: String,
+    },
     /// Wait for the database to become reachable (useful in Docker Compose startup).
     WaitForDb {
         /// Database URL.
@@ -234,6 +245,9 @@ async fn main() -> anyhow::Result<()> {
             cmd_reset_password(email.as_deref(), &database_url).await
         }
         Commands::Reset2Fa { email, database_url } => cmd_reset_2fa(&email, &database_url).await,
+        Commands::ClearApiIpAllowlist { database_url } => {
+            cmd_clear_api_ip_allowlist(&database_url).await
+        }
         Commands::MigrateSecret { old, new, database_url } => {
             migrate_secret::run(old.as_deref(), new.as_deref(), &database_url).await
         }
@@ -314,6 +328,47 @@ async fn find_instance_owner(
         .one(db)
         .await
         .map_err(|e| anyhow::anyhow!("failed to look up instance owner: {e}"))
+}
+
+// ---------------------------------------------------------------------------
+// clear-api-ip-allowlist
+// ---------------------------------------------------------------------------
+
+/// Clear the API token IP allow-list in `web_server_settings` so locked-out
+/// API token clients can authenticate again (IAM-029, P14.S04).
+async fn cmd_clear_api_ip_allowlist(database_url: &str) -> anyhow::Result<()> {
+    use oxploy_infra::db::entities::audit_log;
+    use sea_orm::{ActiveModelTrait, Database, Set};
+
+    tracing::info!("Clearing API token IP allow-list");
+    let db = Database::connect(database_url).await?;
+    let cleared = oxploy_infra::db::services::core::clear_api_ip_allowlist(&db).await?;
+
+    if cleared == 0 {
+        println!("API IP allow-list is already empty (no restriction active).");
+    } else {
+        println!("Cleared {cleared} entry(s) from the API IP allow-list.");
+        println!("API tokens are now accepted from all IP addresses.");
+    }
+
+    let entry = audit_log::ActiveModel {
+        id: Set(ulid::Ulid::new().to_string()),
+        organization_id: Set(None),
+        user_id: Set(None),
+        user_email: Set("cli".to_owned()),
+        user_role: Set("system".to_owned()),
+        action: Set("cli.clear_api_ip_allowlist".to_owned()),
+        resource_type: Set("settings".to_owned()),
+        resource_id: Set(Some("default".to_owned())),
+        resource_name: Set(None),
+        metadata: Set(Some(format!("cleared={cleared}"))),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+    };
+    if let Err(e) = entry.insert(&db).await {
+        tracing::warn!(error = %e, "could not record audit entry for clear-api-ip-allowlist");
+    }
+
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

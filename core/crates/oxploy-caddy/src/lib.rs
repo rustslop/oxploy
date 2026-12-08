@@ -34,8 +34,16 @@ const SITES_DIRECTORY: &str = "caddy/sites";
 /// Where Caddy keeps the certificates it manages, under the data dir.
 const DATA_DIRECTORY: &str = "caddy/data";
 
-/// The main Caddyfile, under the data dir.
-const MAIN_CADDYFILE: &str = "caddy/Caddyfile";
+/// The main Caddyfile, under the data dir of a server.
+pub const MAIN_CADDYFILE: &str = "caddy/Caddyfile";
+
+/// The option of the global options that says what the listeners of Caddy
+/// do, in a block.
+const SERVERS_DIRECTIVE: &str = "servers";
+
+/// The directive of a `servers` block that names the proxies Caddy takes
+/// `X-Forwarded-For` from.
+const TRUSTED_PROXIES_DIRECTIVE: &str = "trusted_proxies";
 
 impl Default for CaddyProxy {
     fn default() -> Self {
@@ -244,6 +252,229 @@ pub fn with_on_demand(existing: &str, ask_url: &str) -> String {
         return out;
     }
     format!("{{\n{block}}}\n\n{existing}")
+}
+
+/// The line as Caddy reads it: without the comment that ends it, or that is
+/// the whole of it.
+fn code(line: &str) -> &str {
+    let body = line.trim();
+    let end = if body.starts_with('#') { 0 } else { body.find(" #").unwrap_or(body.len()) };
+    body[..end].trim_end()
+}
+
+/// The whitespace a line starts with.
+fn indent_of(line: &str) -> &str {
+    &line[..line.len() - line.trim_start().len()]
+}
+
+/// The arguments of the directive of a line, where its first word is
+/// `directive`; `None` for any other line, and for one that opens a block.
+fn args_of<'a>(line: &'a str, directive: &str) -> Option<Vec<&'a str>> {
+    let text = code(line);
+    if text.ends_with('{') {
+        return None;
+    }
+    let mut words = text.split_whitespace();
+    words.next().filter(|first| *first == directive)?;
+    Some(words.collect())
+}
+
+/// Whether a line opens the `servers` block that names no listener, which is
+/// the one that holds for every listener that has no block of its own.
+fn opens_all_listeners(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    words.next() == Some(SERVERS_DIRECTIVE) && words.next() == Some("{") && words.next().is_none()
+}
+
+/// The directive that names `trusted`, the proxies Caddy takes
+/// `X-Forwarded-For` from (OBS-031).
+fn trusted_proxies_directive(trusted: &[String]) -> String {
+    format!("{TRUSTED_PROXIES_DIRECTIVE} static {}", trusted.join(" "))
+}
+
+/// A `servers` block that names no listener with nothing but the directive
+/// that names `trusted`, indented by `indent`.
+fn servers_block(indent: &str, trusted: &[String]) -> String {
+    format!(
+        "{indent}{SERVERS_DIRECTIVE} {{\n{indent}    {}\n{indent}}}",
+        trusted_proxies_directive(trusted)
+    )
+}
+
+/// Where the trusted proxies of a Caddyfile are (OBS-031).
+#[derive(Debug, PartialEq, Eq)]
+struct TrustedProxiesPlace {
+    /// The line that closes the global options block.
+    close: usize,
+    /// The whitespace the options of the block start with.
+    indent: String,
+    /// The line that opens the `servers` block which names no listener, and
+    /// the one that closes it.
+    servers: Option<(usize, usize)>,
+    /// The directive in that block that names the proxies, with its
+    /// arguments.
+    directive: Option<(usize, Vec<String>)>,
+}
+
+/// Find where the trusted proxies of a Caddyfile are in the global options
+/// block that opens at `open`; `None` where the block does not close.
+fn trusted_proxies_in(lines: &[&str], open: usize) -> Option<TrustedProxiesPlace> {
+    let mut indent = String::new();
+    let mut servers = None;
+    let mut servers_close = None;
+    let mut directive = None;
+    let mut depth = 1usize;
+    for (n, line) in lines.iter().enumerate().skip(open + 1) {
+        let text = code(line);
+        if text.is_empty() {
+            continue;
+        }
+        if text == "}" {
+            depth -= 1;
+            match depth {
+                0 => {
+                    return Some(TrustedProxiesPlace {
+                        close: n,
+                        indent,
+                        servers: servers.zip(servers_close),
+                        directive,
+                    });
+                }
+                1 if servers.is_some() && servers_close.is_none() => servers_close = Some(n),
+                _ => {}
+            }
+            continue;
+        }
+        let opens = text.ends_with('{');
+        if depth == 1 && indent.is_empty() {
+            indent_of(line).clone_into(&mut indent);
+        }
+        match depth {
+            1 if opens && opens_all_listeners(text) && servers.is_none() => servers = Some(n),
+            2 if servers.is_some() && servers_close.is_none() && directive.is_none() => {
+                directive = args_of(line, TRUSTED_PROXIES_DIRECTIVE)
+                    .map(|args| (n, args.into_iter().map(str::to_owned).collect()));
+            }
+            _ => {}
+        }
+        if opens {
+            depth += 1;
+        }
+    }
+    None
+}
+
+/// Whether the `servers` block from `open` to `close` holds nothing but the
+/// line `directive`.
+fn holds_only(lines: &[&str], open: usize, directive: usize, close: usize) -> bool {
+    (open + 1..close).filter(|&n| n != directive).all(|n| code(lines[n]).is_empty())
+}
+
+/// The change that writes the proxies of a Caddyfile: what to put in place
+/// of its lines `start..=end`, which `with` empty takes out, and which gains
+/// `with` before `start` where `start` is past `end`.
+type Edit = (usize, usize, Vec<String>);
+
+/// The change that makes `trusted` the proxies a Caddyfile names in place of
+/// `previous`; `None` where nothing changes.
+fn edit_for(
+    lines: &[&str],
+    place: &TrustedProxiesPlace,
+    trusted: &[String],
+    previous: &[String],
+) -> Option<Edit> {
+    let named = |names: &[String]| -> Vec<String> {
+        std::iter::once("static".to_owned()).chain(names.iter().cloned()).collect()
+    };
+    if let Some((at, args)) = &place.directive {
+        if trusted.is_empty() {
+            if previous.is_empty() || *args != named(previous) {
+                return None;
+            }
+            // The block goes with the directive where it held nothing else.
+            return Some(match place.servers {
+                Some((open, close)) if holds_only(lines, open, *at, close) => {
+                    (open, close, Vec::new())
+                }
+                _ => (*at, *at, Vec::new()),
+            });
+        }
+        if *args == named(trusted) {
+            return None;
+        }
+        let line = format!("{}{}", indent_of(lines[*at]), trusted_proxies_directive(trusted));
+        return Some((*at, *at, vec![line]));
+    }
+    if trusted.is_empty() {
+        return None;
+    }
+    let directive = trusted_proxies_directive(trusted);
+    if let Some((open, _)) = place.servers {
+        let line = format!("{}    {directive}", indent_of(lines[open]));
+        return Some((open + 1, open, vec![line]));
+    }
+    let block = servers_block(&place.indent, trusted);
+    Some((place.close, place.close - 1, block.lines().map(str::to_owned).collect()))
+}
+
+/// The main Caddyfile with the proxies Caddy takes `X-Forwarded-For` from
+/// (OBS-031).
+///
+/// They are written as `trusted_proxies static ...` into the `servers` block
+/// of the global options, the one that names no listener, which holds for
+/// every listener that has no block of its own; there Caddy takes the
+/// client's address from the header behind one of them. A block that is not
+/// there is made, and so is the global options block of a file that has
+/// none. What is answered is the text to write, `None` where nothing
+/// changes.
+///
+/// A list that is not empty takes the place of what the directive named. An
+/// empty list takes the directive out only where it names `previous`, what
+/// Oxploy wrote last, and the block with it where it held nothing else: one
+/// the admin wrote by hand is left as it is. Nothing else of the file is
+/// touched, an admin's edits included.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] where the global options block does not
+/// close.
+pub fn with_trusted_proxies(
+    existing: &str,
+    trusted: &[String],
+    previous: &[String],
+) -> Result<Option<String>, ProxyError> {
+    let lines: Vec<&str> = existing.lines().collect();
+    let open = lines
+        .iter()
+        .position(|line| !code(line).is_empty())
+        .filter(|&open| code(lines[open]) == "{");
+    let Some(open) = open else {
+        return Ok((!trusted.is_empty())
+            .then(|| format!("{{\n{}}}\n\n{existing}", servers_block("    ", trusted))));
+    };
+    let place = trusted_proxies_in(&lines, open).ok_or_else(|| {
+        ProxyError::InvalidConfig(
+            "the global options block of the Caddyfile does not close".to_owned(),
+        )
+    })?;
+    let Some((start, end, with)) = edit_for(&lines, &place, trusted, previous) else {
+        return Ok(None);
+    };
+    let mut out = String::with_capacity(existing.len() + 64);
+    for (n, line) in lines.iter().enumerate() {
+        if n == start {
+            for new in &with {
+                out.push_str(new);
+                out.push('\n');
+            }
+        }
+        if (start..=end).contains(&n) {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    Ok(Some(out))
 }
 
 /// Atomic write — temp file + rename, same pattern as traefik crate.

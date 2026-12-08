@@ -17,7 +17,9 @@
 //! How an address is kept is the server's [`IpMode`]: a keyed hash unless the
 //! admin asks for another mode. Which address a visitor is, is the server's
 //! trusted proxies (OBS-027), which [`set_trusted_proxies`] names in every
-//! entry point of `traefik.yml`: where the peer of a request is one of them,
+//! entry point of `traefik.yml`, or, on a server that routes through Caddy,
+//! in the `servers` block of its Caddyfile, where Caddy itself resolves the
+//! client's address (OBS-031): where the peer of a request is one of them,
 //! the visitor is the address its `X-Forwarded-For` names, which the
 //! `accessLog` block keeps; from any other peer the header is ignored. The
 //! country of an address is looked up in the MaxMind database the user put
@@ -205,6 +207,12 @@ pub fn traefik_config_path(data_dir: &str) -> PathBuf {
     Path::new(data_dir).join("traefik").join("traefik.yml")
 }
 
+/// Where the main Caddyfile of a server is, under its data dir.
+#[must_use]
+pub fn caddy_config_path(data_dir: &str) -> PathBuf {
+    Path::new(data_dir).join(oxploy_caddy::MAIN_CADDYFILE)
+}
+
 /// Where the GeoIP database is looked for, under the data dir of the panel.
 #[must_use]
 pub fn geoip_dir(data_dir: &str) -> PathBuf {
@@ -328,24 +336,70 @@ pub fn with_trusted_ips(
     Ok(Some(text.into_bytes()))
 }
 
-/// Name on a server the proxies Traefik takes `X-Forwarded-For` from
-/// (OBS-027), through [`with_trusted_ips`]; `true` where that changed its
-/// `traefik.yml`.
+/// What became of telling the proxy of a server its trusted proxies (OBS-027,
+/// OBS-031).
+#[derive(Debug, PartialEq, Eq)]
+pub enum TrustedProxiesChange {
+    /// The configuration named them already.
+    Unchanged,
+    /// The `traefik.yml` of Traefik was written, which it reads when it
+    /// starts.
+    Traefik,
+    /// The main Caddyfile of Caddy was written. It held these bytes, which
+    /// [`restore_caddyfile`] writes back where Caddy does not take it again.
+    Caddy(Vec<u8>),
+}
+
+/// Name on a server the proxies its proxy takes `X-Forwarded-For` from
+/// (OBS-027, OBS-031).
+///
+/// Traefik takes them from `forwardedHeaders.trustedIPs` of every entry point
+/// of `traefik.yml`, through [`with_trusted_ips`]. Caddy takes them from
+/// `trusted_proxies static ...` in the `servers` block of the global options
+/// of its Caddyfile, through [`oxploy_caddy::with_trusted_proxies`], and
+/// names the visitor in `client_ip` of its access log where the peer of a
+/// request is one of them. Under either, a list that is not empty takes the
+/// place of what the configuration named, and an emptied one takes out only
+/// what Oxploy wrote last (`previous`), leaving one the admin wrote.
 ///
 /// Traefik reads its static configuration when it starts, so its container is
-/// to be started again after a change; [`reload_proxy`] does.
+/// to be started again after a change; Caddy reads its Caddyfile again from a
+/// reload, and where it does not take it, the file is to go back as it was.
+/// [`reload_proxy`] does either. A server with the `none` proxy has no
+/// configuration of Oxploy's, and nothing is written there.
 ///
 /// # Errors
 ///
 /// [`InfraError`] when the configuration cannot be read, does not parse,
 /// names no entry point where a list is to be written, or cannot be written.
-#[instrument(skip_all, fields(local = ctx.is_local(), trusted = trusted.len()))]
+#[instrument(skip_all, fields(local = ctx.is_local(), proxy = %proxy_type, trusted = trusted.len()))]
 pub async fn set_trusted_proxies(
+    ctx: &ServerContext,
+    proxy_type: ProxyType,
+    data_dir: &str,
+    trusted: &[TrustedProxy],
+    previous: &[TrustedProxy],
+) -> Result<TrustedProxiesChange, InfraError> {
+    match proxy_type {
+        ProxyType::Traefik => set_traefik_trusted_proxies(ctx, data_dir, trusted, previous).await,
+        ProxyType::Caddy => set_caddy_trusted_proxies(ctx, data_dir, trusted, previous).await,
+        ProxyType::None => Ok(TrustedProxiesChange::Unchanged),
+    }
+}
+
+/// Name the trusted proxies in the `traefik.yml` of a server, through
+/// [`with_trusted_ips`].
+///
+/// # Errors
+///
+/// [`InfraError`] when the configuration cannot be read, does not parse,
+/// names no entry point where a list is to be written, or cannot be written.
+async fn set_traefik_trusted_proxies(
     ctx: &ServerContext,
     data_dir: &str,
     trusted: &[TrustedProxy],
     previous: &[TrustedProxy],
-) -> Result<bool, InfraError> {
+) -> Result<TrustedProxiesChange, InfraError> {
     let path = traefik_config_path(data_dir);
     let bytes = ctx.files().read(&path).await.map_err(|e| {
         InfraError::OperationFailed(format!(
@@ -354,10 +408,62 @@ pub async fn set_trusted_proxies(
         ))
     })?;
     let Some(text) = with_trusted_ips(&path, &bytes, trusted, previous)? else {
-        return Ok(false);
+        return Ok(TrustedProxiesChange::Unchanged);
     };
     ctx.write_file_atomic(&path, &text).await?;
-    Ok(true)
+    Ok(TrustedProxiesChange::Traefik)
+}
+
+/// Name the trusted proxies in the main Caddyfile of a server that routes
+/// through Caddy, through [`oxploy_caddy::with_trusted_proxies`].
+///
+/// # Errors
+///
+/// [`InfraError`] when the Caddyfile cannot be read, is not text, its global
+/// options block does not close, or it cannot be written.
+async fn set_caddy_trusted_proxies(
+    ctx: &ServerContext,
+    data_dir: &str,
+    trusted: &[TrustedProxy],
+    previous: &[TrustedProxy],
+) -> Result<TrustedProxiesChange, InfraError> {
+    let path = caddy_config_path(data_dir);
+    let before = ctx.files().read(&path).await.map_err(|e| {
+        InfraError::OperationFailed(format!(
+            "the Caddyfile of Caddy could not be read ({}): {e}",
+            path.display()
+        ))
+    })?;
+    let existing = String::from_utf8(before.clone())
+        .map_err(|e| InfraError::OperationFailed(format!("{} is not text: {e}", path.display())))?;
+    let named =
+        |proxies: &[TrustedProxy]| proxies.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let written = oxploy_caddy::with_trusted_proxies(&existing, &named(trusted), &named(previous))
+        .map_err(|e| {
+            InfraError::OperationFailed(format!("{} could not be written: {e}", path.display()))
+        })?;
+    let Some(written) = written else {
+        return Ok(TrustedProxiesChange::Unchanged);
+    };
+    ctx.write_file_atomic(&path, written.as_bytes()).await?;
+    Ok(TrustedProxiesChange::Caddy(before))
+}
+
+/// Write the main Caddyfile of a Caddy server back as it was (OBS-031).
+///
+/// For where Caddy did not take what was written into it: it keeps serving
+/// what it last read, and is to read the same when it next starts.
+///
+/// # Errors
+///
+/// [`InfraError`] when the Caddyfile cannot be written.
+#[instrument(skip_all, fields(local = ctx.is_local()))]
+pub async fn restore_caddyfile(
+    ctx: &ServerContext,
+    data_dir: &str,
+    before: &[u8],
+) -> Result<(), InfraError> {
+    ctx.write_file_atomic(&caddy_config_path(data_dir), before).await
 }
 
 /// Turn the access log of Caddy on or off on a server (OBS-025).

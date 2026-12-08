@@ -74,19 +74,30 @@ pub async fn list_projects(
 ) -> Result<Json<PaginatedResponse<ProjectResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Project)?;
     let params = query.pagination();
-    let projects =
-        if let Some(org_id) = query.organization_id {
-            oxploy_infra::db::entities::project::Entity::find()
-                .filter(oxploy_infra::db::entities::project::Column::OrganizationId.eq(org_id))
-                .all(&state.db)
-                .await?
-        } else {
-            oxploy_infra::db::services::infra::paginate::<
-            oxploy_infra::db::entities::project::Entity,
-        >(&state.db, params.page as u64, params.limit())
+    let effective_org = match (auth.organization_id(), query.organization_id) {
+        (Some(caller_org), Some(req_org)) if caller_org != req_org => {
+            return Ok(Json(PaginatedResponse::from_slice(Vec::new(), &params, 0)));
+        }
+        (Some(caller_org), _) => Some(caller_org),
+        (None, req_org) => req_org,
+    };
+    let projects: Vec<_> = if let Some(org_id) = effective_org {
+        oxploy_infra::db::entities::project::Entity::find()
+            .filter(oxploy_infra::db::entities::project::Column::OrganizationId.eq(org_id))
+            .all(&state.db)
+            .await?
+    } else {
+        oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::project::Entity>(
+            &state.db,
+            params.page as u64,
+            params.limit(),
+        )
         .await?
         .data
-        };
+    }
+    .into_iter()
+    .filter(|p| auth.can_access_project(&p.project_id))
+    .collect();
     let total = projects.len();
     let items: Vec<ProjectResponse> = projects.into_iter().map(ProjectResponse::from).collect();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -158,6 +169,10 @@ pub async fn get_project(
     let project = oxploy_infra::db::services::core::find_project_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("project {id} not found")))?;
+    auth.require_org_match(&project.organization_id, &format!("project {id}"))?;
+    if !auth.can_access_project(&project.project_id) {
+        return Err(ApiError::NotFound(format!("project {id} not found")));
+    }
     Ok(Json(ProjectResponse::from(project)))
 }
 
@@ -181,6 +196,13 @@ pub async fn update_project(
 ) -> Result<Json<ProjectResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Project)?;
     body.validate()?;
+    let existing = oxploy_infra::db::services::core::find_project_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("project {id} not found")))?;
+    auth.require_org_match(&existing.organization_id, &format!("project {id}"))?;
+    if !auth.can_access_project(&existing.project_id) {
+        return Err(ApiError::NotFound(format!("project {id} not found")));
+    }
     let project = oxploy_infra::db::services::core::update_project(
         &state.db,
         &id,
@@ -199,6 +221,13 @@ pub async fn delete_project(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Project)?;
+    let existing = oxploy_infra::db::services::core::find_project_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("project {id} not found")))?;
+    auth.require_org_match(&existing.organization_id, &format!("project {id}"))?;
+    if !auth.can_access_project(&existing.project_id) {
+        return Err(ApiError::NotFound(format!("project {id} not found")));
+    }
     let res = oxploy_infra::db::services::core::delete_project(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("project {id} not found")));

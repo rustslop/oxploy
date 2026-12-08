@@ -549,6 +549,14 @@ pub async fn list_applications(
         .await?
         .data
     };
+    let allowed_envs = auth.allowed_environment_ids(&state.db).await?;
+    let apps: Vec<_> = apps
+        .into_iter()
+        .filter(|a| {
+            allowed_envs.as_ref().is_none_or(|set| set.contains(&a.environment_id))
+                && auth.can_access_service(&a.application_id)
+        })
+        .collect();
     let total = apps.len();
     let items = with_application_servers(&state.db, apps).await?;
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -2157,6 +2165,14 @@ pub async fn get_application(
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    auth.require_env_and_service_access(
+        &state.db,
+        &app.environment_id,
+        &app.application_id,
+        Action::Read,
+        &format!("application {id}"),
+    )
+    .await?;
     Ok(Json(application_with_servers(&state.db, app).await?))
 }
 

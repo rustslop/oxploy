@@ -108,7 +108,9 @@ pub use permission_resolver::{
     CustomPermission, CustomPermissionMode, PermissionResolver, ResolvedPermissionMap,
     resolve_permissions, resolve_permissions_with_mode,
 };
-pub use permissions::{Action, Permission, PermissionSet, ResourceAccess, ResourceType};
+pub use permissions::{
+    AccessTier, Action, Permission, PermissionSet, ResourceAccess, ResourceType,
+};
 pub use preview::{
     PreviewDeploymentConfig, PreviewLifecycle, generate_preview_subdomain, should_destroy_preview,
 };

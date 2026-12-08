@@ -636,6 +636,18 @@ pub(crate) fn session_checks_pass(
     true
 }
 
+/// Routes a user with `force_password_reset = true` may still call (IAM-027).
+///
+/// Everything else is rejected with `403 Forbidden` until the user changes
+/// their password.
+fn is_force_password_reset_exempt(parts: &Parts) -> bool {
+    if parts.method != axum::http::Method::POST {
+        return false;
+    }
+    let path = parts.uri.path().strip_prefix("/api/v1").unwrap_or_else(|| parts.uri.path());
+    matches!(path, "/users/change-password" | "/auth/force-password-reset" | "/auth/logout")
+}
+
 /// Try to extract an API key from the `Sec-WebSocket-Protocol: bearer.{key}` header.
 async fn try_api_key_from_ws_protocol(
     parts: &Parts,
@@ -649,7 +661,7 @@ async fn try_api_key_from_ws_protocol(
 
     let Some(key) = key else { return Ok(None) };
 
-    authenticate_api_key(db, key).await
+    authenticate_api_key_inner(db, key, false).await
 }
 
 /// Try to extract an API key from the `Authorization: Bearer {key}` header.
@@ -665,7 +677,7 @@ async fn try_api_key_from_auth_header(
 
     let Some(key) = key else { return Ok(None) };
 
-    authenticate_api_key(db, key).await
+    authenticate_api_key_inner(db, key, is_force_password_reset_exempt(parts)).await
 }
 
 /// Look up an API key in the database and return the associated user.
@@ -675,6 +687,14 @@ async fn try_api_key_from_auth_header(
 pub(crate) async fn authenticate_api_key(
     db: &sea_orm::DatabaseConnection,
     raw_key: &str,
+) -> Result<Option<AuthUser>, ApiError> {
+    authenticate_api_key_inner(db, raw_key, false).await
+}
+
+async fn authenticate_api_key_inner(
+    db: &sea_orm::DatabaseConnection,
+    raw_key: &str,
+    allow_force_reset_exempt: bool,
 ) -> Result<Option<AuthUser>, ApiError> {
     // Extract prefix (first 8 chars of the key body after "oxploy_") —
     // saturating slice: short or non-ASCII keys must not panic here.
@@ -698,6 +718,13 @@ pub(crate) async fn authenticate_api_key(
     // Look up the user and resolve permissions.
     let user_id = api_key_model.reference_id;
     let user = auth_service::find_user_by_id(db, &user_id).await?.ok_or(ApiError::Unauthorized)?;
+
+    if user.force_password_reset && !allow_force_reset_exempt {
+        return Err(ApiError::Forbidden(
+            "password reset required before performing other actions".into(),
+        ));
+    }
+
     let ctx = resolve_auth_context_from_db(db, &user_id, &user.role, None, true).await;
 
     Ok(Some(AuthUser { ctx }))
@@ -747,6 +774,14 @@ async fn try_session_cookie(
         && user.ban_expires.is_none_or(|exp| exp > chrono::Utc::now().naive_utc())
     {
         return Ok(None);
+    }
+
+    // Enforce forced password reset (IAM-027): block every endpoint except
+    // password change and logout until the user updates their password.
+    if user.force_password_reset && !is_force_password_reset_exempt(parts) {
+        return Err(ApiError::Forbidden(
+            "password reset required before performing other actions".into(),
+        ));
     }
 
     let ctx = resolve_auth_context_from_db(

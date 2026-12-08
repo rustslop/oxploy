@@ -69,6 +69,8 @@ pub struct Model {
     /// NULL where none was saved.
     #[sea_orm(column_name = "panel_domains")]
     pub panel_domains: Option<Json>,
+    /// Whether public self-registration is enabled (IAM-026, P14.S03).
+    pub is_registration_enabled: bool,
 }
 
 /// This table relates to no other entity.

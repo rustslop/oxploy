@@ -139,6 +139,7 @@ async fn insert_test_user(db: &sea_orm::DatabaseConnection) {
         trusted_origins: Set(None),
         bookmarked_templates: Set(None),
         onboarding_completed_at: Set(None),
+        force_password_reset: Set(false),
     };
     user.insert(db).await.unwrap();
 }

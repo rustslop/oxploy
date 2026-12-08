@@ -1492,6 +1492,7 @@ pub async fn create_web_server_settings(
         proxy_type: Set(oxploy_domain::constants::DEFAULT_PROXY_TYPE.to_owned()),
         wildcard_domain: Set(None),
         panel_domains: Set(None),
+        is_registration_enabled: Set(true),
     };
     model.insert(db).await
 }

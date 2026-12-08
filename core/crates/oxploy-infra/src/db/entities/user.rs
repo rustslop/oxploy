@@ -89,6 +89,8 @@ pub struct Model {
     /// When the onboarding wizard was completed (NULL keeps it visible).
     #[sea_orm(column_name = "onboardingCompletedAt")]
     pub onboarding_completed_at: Option<DateTime>,
+    /// When true, the user must change their password before accessing other endpoints (IAM-027).
+    pub force_password_reset: bool,
 }
 
 /// This table relates to no other entity.

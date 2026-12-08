@@ -97,9 +97,13 @@ pub struct ServerTrafficResponse {
     pub proxy_type: ProxyType,
     /// Where the access log is on the server.
     pub access_log: String,
-    /// Whether the `accessLog` block of Traefik, or the `log` directive of
-    /// each site of Caddy, is one Oxploy wrote, which turning analytics off
-    /// takes out again.
+    /// Whether the `accessLog` block in the `traefik.yml` of the server is
+    /// one Oxploy wrote, which turning analytics off takes out again.
+    ///
+    /// A switch away from Traefik takes it out too where the switch of the
+    /// request log is off. The `log` directive of each site of Caddy is
+    /// Oxploy's, and this says nothing of it: on a server that routes through
+    /// Caddy it keeps what was saved for its `traefik.yml` (OBS-033).
     pub access_log_added_by_oxploy: bool,
     /// How many bytes of the access log the panel has read and kept.
     pub log_offset: i64,
@@ -319,6 +323,8 @@ pub async fn server_status(
 /// it is then. Turning them off takes the log out of the configuration where
 /// Oxploy put it in, and has that read again; where the server cannot be
 /// reached for that, analytics are off all the same and `warning` says so.
+/// On a server that routes through Caddy only its sites are written again:
+/// `access_log_added` keeps saying what is in its `traefik.yml` (OBS-033).
 /// Either forgets the logs a switch of proxy left behind (OBS-032), since
 /// nothing of before is counted from then on.
 ///
@@ -454,10 +460,16 @@ pub async fn update_server(
                         false
                     }
                 });
-                match written {
-                    AccessLogChange::Added => added_by_oxploy = true,
-                    AccessLogChange::Removed => added_by_oxploy = false,
-                    AccessLogChange::Unchanged => {}
+                // Under Caddy the sites were written again, and
+                // `traefik.yml` was not touched: `access_log_added` keeps
+                // saying whether the block Oxploy wrote is in that file,
+                // which a switch or the toggle takes out (OBS-033).
+                if proxy_type != ProxyType::Caddy {
+                    match written {
+                        AccessLogChange::Added => added_by_oxploy = true,
+                        AccessLogChange::Removed => added_by_oxploy = false,
+                        AccessLogChange::Unchanged => {}
+                    }
                 }
                 if enabled {
                     log_offset = i64::try_from(size.unwrap_or(0)).unwrap_or(i64::MAX);

@@ -516,9 +516,12 @@ async fn server_id_or_404(state: &AppState, id: &str) -> Result<Option<String>, 
     Ok(Some(id.to_owned()))
 }
 
-/// Make the access log of a server follow the proxy it is switched to, where
-/// its traffic analytics are on (OBS-029), through the `ServerContext` of
-/// the server; `None` where they are off.
+/// Make the access log of a server follow the proxy it switches to (OBS-029),
+/// and take the block Oxploy wrote out of its `traefik.yml` as it leaves
+/// Traefik (OBS-033).
+///
+/// Both go through the `ServerContext` of the server; `None` where there is
+/// neither to do.
 ///
 /// # Errors
 ///
@@ -528,15 +531,19 @@ async fn server_id_or_404(state: &AppState, id: &str) -> Result<Option<String>, 
 async fn follow_access_log(
     state: &AppState,
     server_id: Option<&str>,
+    previous: oxploy_proxy::ProxyType,
     proxy_type: oxploy_proxy::ProxyType,
 ) -> Result<Option<oxploy_jobs::traffic::SwitchedLog>, ApiError> {
     // `none` has no access log of Oxploy's, and where neither the analytics
-    // nor the switch of the request log is on there is nothing to follow: the
-    // server is not reached for either. Where only the switch is on,
-    // `follow_switch` answers `None` (OBS-034).
-    if proxy_type == oxploy_proxy::ProxyType::None
-        || !oxploy_jobs::proxy_routes::access_log_on(&state.db, server_id).await
-    {
+    // nor the switch of the request log is on there is nothing to follow.
+    // Where only the switch is on, `follow_switch` answers `None` (OBS-034).
+    // A block of Oxploy's in the `traefik.yml` the server leaves is taken out
+    // all the same, with the analytics off (OBS-033).
+    let followed = proxy_type != oxploy_proxy::ProxyType::None
+        && oxploy_jobs::proxy_routes::access_log_on(&state.db, server_id).await;
+    let taken_out =
+        oxploy_jobs::traffic::takes_out_access_log(&state.db, server_id, previous).await;
+    if !followed && !taken_out {
         return Ok(None);
     }
     let ctx = state.resolve_server(server_id).await.map_err(|e| {
@@ -548,6 +555,7 @@ async fn follow_access_log(
         &state.db,
         &ctx,
         server_id,
+        previous,
         proxy_type,
         &state.config.data_dir,
     )
@@ -555,7 +563,7 @@ async fn follow_access_log(
     ctx.close().await;
     followed.map_err(|e| {
         ApiError::Upstream(format!(
-            "the traffic analytics of this server could not be made to follow {proxy_type}, so its proxy was not switched: {e}"
+            "the access log of this server could not be made to follow the switch to {proxy_type}, so its proxy was not switched: {e}"
         ))
     })
 }
@@ -592,6 +600,13 @@ pub struct SwitchProxyRequest {
 /// the log of the old proxy was left is kept in the same transaction, and
 /// the collector reads that log once more when the hour of the switch has
 /// closed (OBS-032).
+///
+/// Where the server leaves Traefik and the switch of the request log is off,
+/// the `accessLog` block Oxploy wrote into its `traefik.yml` is taken out
+/// before the Traefik container goes, with the analytics on or off (OBS-033),
+/// and that is stored with the choice too: nothing counts that log from then
+/// on, and a Traefik the server comes back to writes none where nothing asks
+/// for it. Where the block cannot be taken out the proxy is not switched.
 ///
 /// A switch of the local host to Caddy is refused with `422` before anything
 /// is stored while the settings ask for HTTPS with certificate type `custom`
@@ -630,8 +645,10 @@ pub async fn switch_server_proxy(
     }
     proxy_sync::require_panel_routable(&state.db, server_id.as_deref(), proxy_type).await?;
     // The access log of the new proxy is put into its configuration, and
-    // where its log ends is read, before its container starts (OBS-029).
-    let followed = follow_access_log(&state, server_id.as_deref(), proxy_type).await?;
+    // where its log ends is read, before its container starts (OBS-029); the
+    // block Oxploy wrote into the `traefik.yml` the server leaves is taken
+    // out before that container goes (OBS-033).
+    let followed = follow_access_log(&state, server_id.as_deref(), previous, proxy_type).await?;
     let tx = state.db.begin().await?;
     proxy_sync::store_server_proxy_type(&tx, server_id.as_deref(), proxy_type).await?;
     // Where the analytics of the server are on, the log of the proxy it

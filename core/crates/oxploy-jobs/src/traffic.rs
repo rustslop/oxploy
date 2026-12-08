@@ -55,8 +55,11 @@
 //! from then on, so no Traefik is to write it. [`follow_switch`] does it
 //! before the container of the old proxy goes, and [`keep_switch`] keeps that
 //! the block is gone. `access_log_added` says of that file alone: on a server
-//! that routes through Caddy nothing is written into `traefik.yml`, so the
-//! flag stays as it was saved.
+//! that routes through Caddy [`set_site_logs`] writes the sites and not
+//! `traefik.yml`, so turning analytics on or off there leaves the flag as it
+//! was saved, and the switch of the request log turned off there takes the
+//! block of Oxploy's out of that file, as it does under Traefik, since
+//! nothing keeps the log in from then on (OBS-037).
 //!
 //! The trusted proxies of a server follow the switch too (OBS-035): where it
 //! names some, [`follow_switch`] writes them into the configuration of the new

@@ -1507,7 +1507,9 @@ pub struct AccessLogSwitchResponse {
     /// Whether this switch is on, which turning the traffic analytics of the
     /// host off leaves the log in for.
     pub request_log_on: bool,
-    /// What became of the `accessLog` block; `GET` leaves it out.
+    /// What became of the access log in the configuration of the proxy of the
+    /// host: the `accessLog` block of `traefik.yml` under Traefik, the `log`
+    /// directive of the sites under Caddy; `GET` leaves it out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change: Option<AccessLogChange>,
     /// Whether Traefik was started again to read its configuration; `GET`
@@ -1603,6 +1605,13 @@ pub struct ToggleRequestsRequest {
 /// Turning the log off takes out a block Oxploy wrote, never one the admin
 /// configured, and is refused with `409` while the traffic analytics of this
 /// host count it; turning them off leaves the log in where this switch is on.
+///
+/// On a host that routes through Caddy the sites alone are written, which say
+/// nothing of `traefik.yml` (OBS-037): `access_log_added` keeps what was
+/// saved, and where the switch is turned off and a block of Oxploy's is in
+/// that file, it is taken out as it is under Traefik, since nothing keeps the
+/// log in from then on; no Traefik runs there to be started again. Where it
+/// cannot be taken out, the switch is off all the same and `warning` says so.
 #[instrument(skip_all, fields(enabled = body.enabled))]
 pub async fn toggle_requests(
     auth: AuthUser,
@@ -1677,19 +1686,56 @@ pub async fn toggle_requests(
             ),
         }));
     }
+    // On a host that routes through Caddy only the sites were written, which
+    // say nothing of `traefik.yml`: the flag keeps what was saved. Where the
+    // switch is turned off and a block of Oxploy's is in that file, it is
+    // taken out as the toggle does under Traefik, since nothing keeps the log
+    // in from then on (OBS-037); no Traefik runs there to be started again.
+    let mut added_by_oxploy = was_added;
+    let mut block_warning = None;
+    if proxy_type == ProxyType::Caddy && !body.enabled && was_added {
+        let still_in = |e: oxploy_infra::error::InfraError| {
+            format!(
+                "the switch is off, but the `accessLog` block Oxploy wrote could not be taken out of traefik.yml, so a Traefik started on the host of the panel writes a log nothing counts: {e}"
+            )
+        };
+        match access_log_on(&ctx, &state.config.data_dir).await {
+            // No `traefik.yml` on the host, or one without a block.
+            Ok(false) => added_by_oxploy = false,
+            Ok(true) => {
+                match set_access_log(
+                    &state.db,
+                    &ctx,
+                    ProxyType::Traefik,
+                    &state.config.data_dir,
+                    false,
+                    true,
+                )
+                .await
+                {
+                    Ok(_) => added_by_oxploy = false,
+                    Err(e) => block_warning = Some(still_in(e)),
+                }
+            }
+            Err(e) => block_warning = Some(still_in(e)),
+        }
+    }
     ctx.close().await;
     let change = written.map_err(said)?;
+    if proxy_type != ProxyType::Caddy {
+        added_by_oxploy = match change {
+            AccessLogChange::Added => true,
+            AccessLogChange::Removed => false,
+            AccessLogChange::Unchanged => was_added,
+        };
+    }
 
     server_traffic::Entity::insert(server_traffic::ActiveModel {
         server_id: Set(LOCAL_SERVER.to_owned()),
         enabled: Set(false),
         ip_mode: Set(IpMode::default().as_str().to_owned()),
         log_offset: Set(0),
-        access_log_added: Set(match change {
-            AccessLogChange::Added => true,
-            AccessLogChange::Removed => false,
-            AccessLogChange::Unchanged => was_added,
-        }),
+        access_log_added: Set(added_by_oxploy),
         request_log_on: Set(body.enabled),
         collected_at: Set(None),
         ..Default::default()
@@ -1711,7 +1757,7 @@ pub async fn toggle_requests(
         AccessLogChange::Unchanged => body.enabled || was_on,
     };
     let (proxy_restarted, warning) = match restart {
-        Ok(restarted) => (restarted, None),
+        Ok(restarted) => (restarted, block_warning),
         Err(e) => (
             false,
             Some(format!(

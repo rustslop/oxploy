@@ -376,4 +376,16 @@ and app/Http/Middleware/ApiIpAllowed.php), Copyright Coolify Contributors,
 licensed under the Apache License, Version 2.0. No code was taken; the behaviour
 was read and rebuilt.
 
+Table-driven social OAuth providers, encrypted per-provider settings, issuer
+scoping for self-hostable providers and single-tenant Azure, and per-provider
+email verification checks before linking to existing accounts
+(core/crates/oxploy-domain/src/oauth.rs,
+core/crates/oxploy-api/src/routers/oauth_settings.rs, and
+core/crates/oxploy-api/src/routers/auth.rs) follow the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Models/OauthSetting.php,
+bootstrap/helpers/socialite.php, app/Services/Auth/OauthIdentityIssuer.php, and
+app/Services/Auth/OauthLoginService.php), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0. No code was taken; the behaviour
+was read and rebuilt.
+
 

@@ -127,7 +127,7 @@ pub struct TableSummary {
 /// # Errors
 ///
 /// Propagates database and crypto errors; the transaction is rolled back.
-#[tracing::instrument(skip(db, old_key, new_key), fields(tables = 13))]
+#[tracing::instrument(skip(db, old_key, new_key), fields(tables = 14))]
 pub async fn rotate_all(
     db: &DatabaseConnection,
     old_key: &[u8],
@@ -141,6 +141,10 @@ pub async fn rotate_all(
     summary.insert("destination", rotate_destinations(&txn, old_key, new_key).await?);
     summary.insert("ssh_key", rotate_ssh_keys(&txn, old_key, new_key).await?);
     summary.insert("sso_provider", rotate_sso_providers(&txn, old_key, new_key).await?);
+    summary.insert(
+        "oauth_provider_setting",
+        rotate_oauth_provider_settings(&txn, old_key, new_key).await?,
+    );
     summary.insert("dns_provider", rotate_dns_providers(&txn, old_key, new_key).await?);
     summary.insert("vault_provider", rotate_vault_providers(&txn, old_key, new_key).await?);
     summary.insert("backup", rotate_backups(&txn, old_key, new_key).await?);
@@ -259,6 +263,27 @@ async fn rotate_sso_providers(
         active.oidc_config = Set(Some(serde_json::to_string(&parsed)?));
         active.update(txn).await?;
         out.rotated += 1;
+    }
+    Ok(out)
+}
+
+// -- oauth_provider_setting: config_encrypted ---------------------------------
+
+async fn rotate_oauth_provider_settings(
+    txn: &sea_orm::DatabaseTransaction,
+    old_key: &[u8],
+    new_key: &[u8],
+) -> Result<TableSummary> {
+    use oxploy_infra::db::entities::oauth_provider_setting;
+    let rows = oauth_provider_setting::Entity::find().all(txn).await?;
+    let mut out = TableSummary { scanned: rows.len(), rotated: 0 };
+    for row in rows {
+        if let Some(fresh) = reencrypt_value(old_key, new_key, &row.config_encrypted)? {
+            let mut active = row.clone().into_active_model();
+            active.config_encrypted = Set(fresh);
+            active.update(txn).await?;
+            out.rotated += 1;
+        }
     }
     Ok(out)
 }

@@ -327,6 +327,9 @@ pub async fn server_status(
 /// reached for that, analytics are off all the same and `warning` says so.
 /// On a server that routes through Caddy only its sites are written again:
 /// `access_log_added` keeps saying what is in its `traefik.yml` (OBS-033).
+/// One that routes through `none` has no configuration of Oxploy's: turning
+/// analytics off there reaches it for nothing, writes nothing and starts no
+/// proxy again, and the rest of the request is saved as asked (OBS-038).
 /// Either forgets the logs a switch of proxy left behind (OBS-032), since
 /// nothing of before is counted from then on.
 ///
@@ -406,7 +409,16 @@ pub async fn update_server(
     // written by then (OBS-036).
     let mut failed_start = None;
     let mut message = None;
-    if enabled != was_enabled {
+    // Only turning off comes here: turning on is refused above. A server
+    // routing through none has no configuration of Oxploy's, so it is not
+    // reached for a `traefik.yml` it may never have had, nothing is written
+    // and no proxy is started again (OBS-038).
+    if enabled != was_enabled && proxy_type == ProxyType::None {
+        message = Some(
+            "Traffic analytics are off: this server routes through none, which has no configuration of Oxploy's, so no proxy was asked for its configuration and no access log is counted"
+                .to_owned(),
+        );
+    } else if enabled != was_enabled {
         let reached = state.resolve_server(server_id.as_deref()).await;
         match reached {
             Ok(ctx) => {

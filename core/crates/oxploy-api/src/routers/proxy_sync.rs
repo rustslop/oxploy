@@ -380,15 +380,22 @@ pub struct ProxySwitch {
 
 /// Store the proxy a server routes through: the local host in its settings
 /// row, a remote server in its own row.
-pub async fn store_server_proxy_type(
-    db: &DatabaseConnection,
+///
+/// Written where the caller's transaction holds, as that which keeps what
+/// became of the access log does (`oxploy_jobs::traffic::keep_switch`), so
+/// the two are stored together or not at all.
+pub async fn store_server_proxy_type<C: sea_orm::ConnectionTrait>(
+    db: &C,
     server_id: Option<&str>,
     proxy_type: ProxyType,
 ) -> Result<(), ApiError> {
-    use sea_orm::{ActiveModelTrait, Set};
+    use sea_orm::{ActiveModelTrait, EntityTrait, Set};
     if oxploy_infra::server::is_local_server_id(server_id) {
-        let existing =
-            oxploy_infra::db::services::core::find_web_server_settings(db, "default").await?;
+        let existing = oxploy_infra::db::entities::web_server_settings::Entity::find_by_id(
+            "default".to_owned(),
+        )
+        .one(db)
+        .await?;
         let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel =
             match existing {
                 Some(model) => model.into(),
@@ -405,12 +412,14 @@ pub async fn store_server_proxy_type(
         return Ok(());
     }
     let id = server_id.unwrap_or_default();
-    let existing = oxploy_infra::db::services::core::find_server_by_id(db, id)
+    let existing = oxploy_infra::db::entities::server::Entity::find_by_id(id.to_owned())
+        .one(db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
     let mut active: oxploy_infra::db::entities::server::ActiveModel = existing.into();
     active.proxy_type = Set(proxy_type.to_string());
-    oxploy_infra::db::services::core::update_server(db, active)
+    active
+        .update(db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to store the proxy: {e}")))?;
     Ok(())

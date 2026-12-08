@@ -30,6 +30,14 @@
 //! with it or without it; the file is rolled by Caddy itself, and a log found
 //! shorter than the offset was, is read from its start. A server with the
 //! `none` proxy has no access log of Oxploy's, and nothing is read there.
+//!
+//! A switch of proxy makes the access log follow (OBS-029): where the
+//! analytics of a server are on, [`follow_switch`] puts the log into the
+//! configuration of the new proxy before its container starts and reads where
+//! the log of that proxy ends, and [`keep_switch`] keeps that where the proxy
+//! of the server is stored, in one transaction. The offset into a log is
+//! moved only from where a pass read it ([`TrafficCollector`]), so a pass that
+//! read one log while the server changed to another keeps nothing of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -51,8 +59,8 @@ use oxploy_proxy::ProxyType;
 use oxploy_traefik::TRAEFIK_CONTAINER_CONFIG_DIR;
 use sea_orm::sea_query::{Expr, OnConflict, Query};
 use sea_orm::{
-    ColumnTrait, Condition, DatabaseConnection, EntityTrait, IdenStatic, QueryFilter, Set,
-    TransactionTrait,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait, IdenStatic,
+    QueryFilter, Set, TransactionTrait,
 };
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -513,6 +521,136 @@ pub fn has_access_log(path: &Path, config: &[u8]) -> Result<bool, InfraError> {
     Ok(matches!(root, serde_yaml::Value::Mapping(ref map) if map.contains_key(&key)))
 }
 
+/// How a server is named in `server_traffic`: by its id, or `local` for the
+/// host the panel runs on.
+fn setting_key(server_id: Option<&str>) -> &str {
+    server_id.unwrap_or(LOCAL_SERVER)
+}
+
+/// The settings saved for a server; `None` where it has none.
+async fn setting_of(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+) -> JobResult<Option<server_traffic::Model>> {
+    Ok(server_traffic::Entity::find_by_id(setting_key(server_id).to_owned()).one(db).await?)
+}
+
+/// What a switch of proxy comes to for the access log of a server whose
+/// analytics are on (OBS-029).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitchedLog {
+    /// How long the log of the new proxy is while none of it runs: where it
+    /// is counted from.
+    pub log_offset: u64,
+    /// Whether the switch put the `accessLog` block into `traefik.yml`; where
+    /// it was there already, or the proxy is Caddy, it is `Unchanged`.
+    pub change: AccessLogChange,
+}
+
+/// Make the access log of a server follow a switch of its proxy, before the
+/// container of the new one starts (OBS-029).
+///
+/// `None` where the analytics of the server are off, where it has no
+/// settings, or where it switches to `none`, which has no access log of
+/// Oxploy's.
+///
+/// Traefik writes one log for all it serves and reads of its static
+/// configuration only when it starts, so the `accessLog` block is put in
+/// first, as [`set_access_log`] does when analytics are turned on, after the
+/// first config of Traefik where the server never had one; the switch then
+/// starts the container, which reads it. Caddy is written nothing here: the
+/// sites the switch writes carry their `log` directive from the saved setting
+/// ([`crate::proxy_routes::access_log_on`]), as they do when analytics are
+/// turned on.
+///
+/// The log of the new proxy is counted from its end, so nothing the other
+/// proxy logged, nor the new one before, is counted: how long it is while
+/// none of it runs is read first, since nothing appends to it until its
+/// container starts, and the block is written last, so where anything fails
+/// no access log was written into the configuration of the new proxy. What
+/// comes of it is kept by [`keep_switch`], where the proxy of the server is
+/// stored.
+///
+/// # Errors
+///
+/// [`InfraError`] when the settings cannot be read, the server cannot be
+/// asked, the first config of Traefik cannot be written, or its static
+/// configuration does not parse or cannot be written.
+#[instrument(skip_all, fields(local = ctx.is_local(), proxy = %proxy_type))]
+pub async fn follow_switch(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    server_id: Option<&str>,
+    proxy_type: ProxyType,
+    data_dir: &str,
+) -> Result<Option<SwitchedLog>, InfraError> {
+    let setting = setting_of(db, server_id).await.map_err(|e| {
+        InfraError::OperationFailed(format!(
+            "the traffic settings of the server could not be read: {e}"
+        ))
+    })?;
+    if !setting.is_some_and(|setting| setting.enabled) {
+        return Ok(None);
+    }
+    let log_offset = log_size(ctx, &access_log_path_of(proxy_type, data_dir)).await?;
+    let change = match proxy_type {
+        ProxyType::Traefik => {
+            let proxy = crate::proxy_routes::proxy_of(proxy_type);
+            crate::proxy_routes::write_initial_config(ctx, proxy.as_ref(), data_dir)
+                .await
+                .map_err(|e| {
+                    InfraError::OperationFailed(format!(
+                        "the first config of Traefik could not be written, so there is no traefik.yml to turn its access log on in: {e}"
+                    ))
+                })?;
+            set_access_log(db, ctx, proxy_type, data_dir, true, false).await?
+        }
+        // The sites the switch writes carry their `log` directive from the
+        // saved setting.
+        ProxyType::Caddy => AccessLogChange::Unchanged,
+        ProxyType::None => return Ok(None),
+    };
+    Ok(Some(SwitchedLog { log_offset, change }))
+}
+
+/// Keep what a switch of proxy came to for the access log of a server
+/// (OBS-029): where the log of its new proxy is counted from, and that Oxploy
+/// put the access log of that proxy in where it did.
+///
+/// To be written in the transaction that stores the proxy the server routes
+/// through now, as `POST /servers/{id}/proxy` does: the collector reads the
+/// two apart, and where they disagree it reads one log from where the other
+/// ended.
+///
+/// # Errors
+///
+/// [`DbErr`] when the row cannot be written, or the server has no settings
+/// any more.
+pub async fn keep_switch<C: ConnectionTrait>(
+    db: &C,
+    server_id: Option<&str>,
+    switched: SwitchedLog,
+) -> Result<(), DbErr> {
+    let mut update = server_traffic::Entity::update_many()
+        .col_expr(
+            server_traffic::Column::LogOffset,
+            Expr::value(i64::try_from(switched.log_offset).unwrap_or(i64::MAX)),
+        )
+        .col_expr(server_traffic::Column::UpdatedAt, Expr::current_timestamp().into());
+    if switched.change == AccessLogChange::Added {
+        update = update.col_expr(server_traffic::Column::AccessLogAdded, true.into());
+    }
+    let kept =
+        update.filter(server_traffic::Column::ServerId.eq(setting_key(server_id))).exec(db).await?;
+    if kept.rows_affected == 0 {
+        return Err(DbErr::RecordNotFound(format!(
+            "the server has no settings of traffic analytics any more ({})",
+            setting_key(server_id)
+        )));
+    }
+    Ok(())
+}
+
 /// Make the running proxy of a server read its configuration again.
 ///
 /// Traefik reads its static configuration when it starts, so its container
@@ -869,16 +1007,25 @@ fn add_up() -> OnConflict {
 /// Write what was read of a server: its rows, added to those that are
 /// there, and the offset to read on from, in one transaction.
 ///
+/// The offset moves only from where the pass read it, `setting.log_offset`:
+/// one moved meanwhile is that of another log, as after a switch of proxy
+/// ([`follow_switch`]), and what was read of the old one is not kept.
+///
 /// # Errors
 ///
 /// [`JobError::Database`] when nothing could be written; the transaction is
 /// then dropped, and the offset stays where it was, so the same lines are
-/// read again.
-#[instrument(skip_all, fields(server = server_key, rows = read.rows.len(), offset = read.offset))]
-async fn keep(db: &DatabaseConnection, server_key: &str, read: &Collected) -> JobResult<()> {
+/// read again. The same when the offset was moved meanwhile, or the settings
+/// of the server are gone: nothing is written then.
+#[instrument(skip_all, fields(server = setting.server_id, rows = read.rows.len(), offset = read.offset))]
+async fn keep(
+    db: &DatabaseConnection,
+    setting: &server_traffic::Model,
+    read: &Collected,
+) -> JobResult<()> {
     let tx = db.begin().await?;
     let models: Vec<traffic_rollup::ActiveModel> =
-        read.rows.iter().map(|(target, row)| model_of(server_key, target, row)).collect();
+        read.rows.iter().map(|(target, row)| model_of(&setting.server_id, target, row)).collect();
     for chunk in models.chunks(INSERT_CHUNK) {
         traffic_rollup::Entity::insert_many(chunk.iter().cloned())
             .on_conflict(add_up())
@@ -886,13 +1033,20 @@ async fn keep(db: &DatabaseConnection, server_key: &str, read: &Collected) -> Jo
             .await?;
     }
     let offset = i64::try_from(read.offset).unwrap_or(i64::MAX);
-    server_traffic::Entity::update_many()
+    let moved = server_traffic::Entity::update_many()
         .col_expr(server_traffic::Column::LogOffset, Expr::value(offset))
         .col_expr(server_traffic::Column::CollectedAt, Expr::current_timestamp().into())
         .col_expr(server_traffic::Column::UpdatedAt, Expr::current_timestamp().into())
-        .filter(server_traffic::Column::ServerId.eq(server_key))
+        .filter(server_traffic::Column::ServerId.eq(setting.server_id.as_str()))
+        .filter(server_traffic::Column::LogOffset.eq(setting.log_offset))
         .exec(&tx)
         .await?;
+    if moved.rows_affected != 1 {
+        return Err(JobError::Other(
+            "the access log is counted from another place since this pass read it, as after a switch of proxy, or the settings of the server are gone; what was read is not kept"
+                .to_owned(),
+        ));
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -1225,7 +1379,7 @@ impl TrafficCollector {
                     }
                 };
                 if let Some(read) = read
-                    && let Err(e) = keep(db, &key, &read).await
+                    && let Err(e) = keep(db, &setting, &read).await
                 {
                     warn!(server = %key, error = %e, "traffic analytics: what was read could not be kept; it is read again next pass");
                 }

@@ -516,6 +516,48 @@ async fn server_id_or_404(state: &AppState, id: &str) -> Result<Option<String>, 
     Ok(Some(id.to_owned()))
 }
 
+/// Make the access log of a server follow the proxy it is switched to, where
+/// its traffic analytics are on (OBS-029), through the `ServerContext` of
+/// the server; `None` where they are off.
+///
+/// # Errors
+///
+/// [`ApiError::Upstream`] where the server cannot be reached, or its
+/// configuration or log cannot be dealt with. The proxy is not switched
+/// then.
+async fn follow_access_log(
+    state: &AppState,
+    server_id: Option<&str>,
+    proxy_type: oxploy_proxy::ProxyType,
+) -> Result<Option<oxploy_jobs::traffic::SwitchedLog>, ApiError> {
+    // `none` has no access log of Oxploy's, and where the analytics are off
+    // there is nothing to follow: the server is not reached for either.
+    if proxy_type == oxploy_proxy::ProxyType::None
+        || !oxploy_jobs::proxy_routes::access_log_on(&state.db, server_id).await
+    {
+        return Ok(None);
+    }
+    let ctx = state.resolve_server(server_id).await.map_err(|e| {
+        ApiError::Upstream(format!(
+            "the server could not be reached, so its proxy was not switched: {e}"
+        ))
+    })?;
+    let followed = oxploy_jobs::traffic::follow_switch(
+        &state.db,
+        &ctx,
+        server_id,
+        proxy_type,
+        &state.config.data_dir,
+    )
+    .await;
+    ctx.close().await;
+    followed.map_err(|e| {
+        ApiError::Upstream(format!(
+            "the traffic analytics of this server could not be made to follow {proxy_type}, so its proxy was not switched: {e}"
+        ))
+    })
+}
+
 /// Request body for switching the proxy of a server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -538,6 +580,12 @@ pub struct SwitchProxyRequest {
 /// container cannot be replaced, or the panel's routes cannot be written, the
 /// response says why.
 ///
+/// Where the traffic analytics of the server are on, its access log follows
+/// the proxy (OBS-029): the `accessLog` block is put into `traefik.yml` where
+/// the new proxy is Traefik, the log of the new proxy is counted from its
+/// end, and that is stored with the choice, in one transaction. Where that
+/// cannot be done the proxy is not switched, and the error says why.
+///
 /// A switch of the local host to Caddy is refused with `422` before anything
 /// is stored while the settings ask for HTTPS with certificate type `custom`
 /// and name no certificate, since Caddy could not route the panel (PRX-031).
@@ -548,6 +596,8 @@ pub async fn switch_server_proxy(
     Path(id): Path<String>,
     Json(body): Json<SwitchProxyRequest>,
 ) -> Result<Json<proxy_sync::ProxySwitch>, ApiError> {
+    use sea_orm::TransactionTrait;
+
     auth.require_permission(Action::Update, ResourceType::Server)?;
     if !body.confirm {
         return Err(ApiError::BadRequest(
@@ -570,7 +620,15 @@ pub async fn switch_server_proxy(
         }));
     }
     proxy_sync::require_panel_routable(&state.db, server_id.as_deref(), proxy_type).await?;
-    proxy_sync::store_server_proxy_type(&state.db, server_id.as_deref(), proxy_type).await?;
+    // The access log of the new proxy is put into its configuration, and
+    // where its log ends is read, before its container starts (OBS-029).
+    let followed = follow_access_log(&state, server_id.as_deref(), proxy_type).await?;
+    let tx = state.db.begin().await?;
+    proxy_sync::store_server_proxy_type(&tx, server_id.as_deref(), proxy_type).await?;
+    if let Some(followed) = followed {
+        oxploy_jobs::traffic::keep_switch(&tx, server_id.as_deref(), followed).await?;
+    }
+    tx.commit().await?;
     let mut switched = proxy_sync::regenerate_server_routes(
         &state.db,
         &state.config.data_dir,

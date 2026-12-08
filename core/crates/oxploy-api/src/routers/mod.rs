@@ -2,6 +2,7 @@
 
 #![allow(clippy::needless_pass_by_value)]
 
+pub mod acme;
 pub mod admin;
 pub mod adopt;
 pub mod agent;
@@ -454,6 +455,22 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/proxy/reconcile", post(proxy_ops::reconcile_server_proxy))
         .route("/servers/{id}/proxy/discovery", get(proxy_discovery::discover_routers))
         .route("/servers/{id}/proxy/discovery/import", post(proxy_discovery::import_routers))
+        // Traefik ACME certificate and snapshot management (DOM-010, DOM-011, P09.S07).
+        .route("/servers/{id}/proxy/acme/certificates", get(acme::list_acme_certificates))
+        .route("/servers/{id}/proxy/acme/certificates/delete", post(acme::delete_acme_certificates))
+        .route(
+            "/servers/{id}/proxy/acme/certificates/{cert_id}",
+            delete(acme::delete_acme_certificate),
+        )
+        .route(
+            "/servers/{id}/proxy/acme/snapshots",
+            get(acme::list_acme_snapshots).post(acme::create_acme_snapshot),
+        )
+        .route(
+            "/servers/{id}/proxy/acme/snapshots/{name}/restore",
+            post(acme::restore_acme_snapshot),
+        )
+        .route("/servers/{id}/proxy/acme/snapshots/{name}", delete(acme::delete_acme_snapshot))
         // Forward auth (P09.S04): the providers that can sign users in, and
         // the auth service of a server: its status, deploy and removal.
         .route("/forward-auth/providers", get(sso::list_providers))
@@ -1107,6 +1124,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/settings/version", get(settings::get_oxploy_version))
         .route("/settings/proxy-version/check", post(proxy_ops::check_proxy_versions))
+        .route("/settings/certificates/check-expiry", post(acme::check_certificate_expiry))
         .route("/settings/update-data", post(settings::get_update_data))
         .route("/settings/update-server", post(settings::update_server))
         // J-37 probe exemption (reasoned): GET-only, performs a single DB

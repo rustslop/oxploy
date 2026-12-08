@@ -291,3 +291,16 @@ bounded time budget), Copyright Coolify Contributors, licensed under the
 Apache License, Version 2.0. No code was taken; the behaviour was read and
 rebuilt.
 
+Traefik ACME certificate management and snapshots
+(core/crates/oxploy-traefik/src/acme.rs, core/crates/oxploy-jobs/src/acme.rs
+and core/crates/oxploy-api/src/routers/acme.rs) follow the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Services/TraefikAcmeService.php and
+app/Actions/Proxy/GetTraefikCertificates.php, DeleteTraefikCertificate.php,
+SaveTraefikAcmeFile.php, ListTraefikAcmeBackups.php,
+RestoreTraefikAcmeBackup.php and DeleteTraefikAcmeBackup.php: parsing
+`acme.json` with a 10 MiB cap, matching wildcard and SAN hostnames for in-use
+status, deleting certificates with a pre-change 0600 backup and 10-snapshot
+retention, and restoring snapshots with pre-restore backup before pruning),
+Copyright Coolify Contributors, licensed under the Apache License, Version 2.0.
+No code was taken; the behaviour was read and rebuilt.
+

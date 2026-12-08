@@ -2,6 +2,7 @@
 #![warn(missing_docs)]
 #![deny(unsafe_code)]
 
+pub mod acme;
 pub mod app_health;
 pub mod backup;
 pub mod backup_safety;

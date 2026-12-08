@@ -125,6 +125,26 @@ pub struct AdminSetupRequest {
     pub password: String,
     #[garde(length(max = 100))]
     pub name: Option<String>,
+    /// The setup token the panel printed once when it first started (IAM-037).
+    /// Only its holder can create the first administrator.
+    #[serde(default)]
+    #[garde(length(min = 1, max = 128))]
+    pub setup_token: Option<String>,
+}
+
+/// What a first administrator is told who sent no setup token.
+pub(crate) const SETUP_TOKEN_REQUIRED: &str = "a setup token is required to create the first \
+     administrator: it was printed once when the panel first started, and `oxploy setup-token` \
+     prints a new one";
+
+/// An error of the setup module as the API answers it.
+pub(crate) fn setup_error(error: oxploy_infra::setup::SetupError) -> ApiError {
+    use oxploy_infra::setup::SetupError;
+    match error {
+        SetupError::Precondition(reason) => ApiError::Conflict(reason),
+        SetupError::InvalidSetupToken => ApiError::Forbidden(error.to_string()),
+        SetupError::Db(_) | SetupError::Token(_) => ApiError::Internal(error.to_string()),
+    }
 }
 
 /// Response for admin setup.
@@ -135,50 +155,53 @@ pub struct AdminSetupResponse {
     pub is_admin: bool,
 }
 
-/// Perform initial admin setup (create first admin user if none exist).
-#[instrument(skip_all)]
+/// Perform the initial admin setup: create the first admin user.
+///
+/// The panel is on its first run until it has an administrator, and only
+/// whoever holds the setup token it printed once can make the first one
+/// (IAM-037). The token is spent with the administrator.#[instrument(skip_all)]
 pub async fn admin_setup(
     State(state): State<AppState>,
     Json(body): Json<AdminSetupRequest>,
 ) -> Result<Json<AdminSetupResponse>, ApiError> {
     body.validate()?;
-    // Check if any admin already exists
-    let existing_admins = auth_service::find_all_users(&state.db).await?;
-    let has_admin = existing_admins.iter().any(|u| u.role == "admin");
-
-    if has_admin {
+    if !oxploy_infra::setup::is_first_run(&state.db).await.map_err(setup_error)? {
         return Err(ApiError::Conflict(
             "An admin user already exists. Setup can only be performed once.".to_string(),
         ));
     }
+    let Some(token) = body.setup_token.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
+        return Err(ApiError::Forbidden(SETUP_TOKEN_REQUIRED.to_owned()));
+    };
 
-    // Hash the password
     let hash = hash_password(&body.password)?;
-
-    // Create the admin user
-    let user = auth_service::create_user(&state.db, body.email.clone(), true).await?;
-
-    // Create credentials account
-    auth_service::create_account(
+    let created = oxploy_infra::setup::create_admin_user(
         &state.db,
-        user.id.clone(),
-        "credentials".to_owned(),
-        ulid::Ulid::new().to_string(),
-        Some(hash),
+        body.email,
+        hash,
+        oxploy_infra::setup::DEFAULT_ORGANIZATION_NAME,
+        Some(token),
     )
-    .await?;
+    .await
+    .map_err(setup_error)?;
 
-    // Create default organization with the first admin as owner member (IAM-039).
-    oxploy_infra::db::services::core::create_organization(
+    tracing::info!(user_id = %created.user_id, email = %created.email, "Admin user created via setup endpoint");
+
+    record_auth_audit(
         &state.db,
-        "Default Organization".to_owned(),
-        user.id.clone(),
+        Some(&created.organization_id),
+        Some(&created.user_id),
+        &created.email,
+        "admin",
+        "admin.setup",
+        "user",
+        Some(&created.user_id),
+        None,
+        None,
     )
-    .await?;
+    .await;
 
-    tracing::info!(user_id = %user.id, email = %body.email, "Admin user created via setup endpoint");
-
-    Ok(Json(AdminSetupResponse { user_id: user.id, email: body.email, is_admin: true }))
+    Ok(Json(AdminSetupResponse { user_id: created.user_id, email: created.email, is_admin: true }))
 }
 
 // ---------------------------------------------------------------------------
@@ -508,6 +531,7 @@ mod tests {
             email: "admin@example.com".into(),
             password: "longpassword123".into(),
             name: Some("Admin".into()),
+            setup_token: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -518,6 +542,7 @@ mod tests {
             email: "not-an-email".into(),
             password: "longpassword123".into(),
             name: None,
+            setup_token: None,
         };
         assert!(req.validate().is_err());
     }
@@ -528,6 +553,7 @@ mod tests {
             email: "admin@example.com".into(),
             password: "short".into(),
             name: None,
+            setup_token: None,
         };
         assert!(req.validate().is_err());
     }
@@ -538,6 +564,7 @@ mod tests {
             email: String::new(),
             password: "longpassword123".into(),
             name: None,
+            setup_token: None,
         };
         assert!(req.validate().is_err());
     }

@@ -29,6 +29,8 @@
 			.string()
 			.min(1, "Password is required")
 			.refine((p) => p.length >= 8, "Password must be at least 8 characters"),
+		// Printed once when the panel first started; only the first administrator needs it (IAM-037).
+		setupToken: z.string(),
 	});
 
 	const registerSchema = registerBaseSchema.refine(
@@ -55,6 +57,7 @@
 		email: "",
 		password: "",
 		confirmPassword: "",
+		setupToken: "",
 	});
 	let formErrors = $state<Partial<Record<keyof RegisterValues, string>>>({});
 	let formTouched = $state<Partial<Record<keyof RegisterValues, boolean>>>({});
@@ -103,12 +106,14 @@
 
 		error = null;
 		isRegisterLoading = true;
+		const setupToken = formValues.setupToken.trim();
 		try {
 			await authApi.register({
 				email: formValues.email,
 				password: formValues.password,
 				first_name: formValues.name,
 				last_name: formValues.lastName,
+				...(setupToken ? { setup_token: setupToken } : {}),
 			});
 			success = true;
 			setTimeout(() => push("/"), 1500);
@@ -251,6 +256,19 @@
 							{#if formTouched.confirmPassword && formErrors.confirmPassword}
 								<p class="text-sm text-destructive">{formErrors.confirmPassword}</p>
 							{/if}
+						</div>
+
+						<!-- Setup token: printed once when the panel first started -->
+						<div class="space-y-2">
+							<Label for="reg-setupToken">Setup token</Label>
+							<Input
+								id="reg-setupToken"
+								placeholder="ABCDEF-GHIJKL-..."
+								bind:value={formValues.setupToken}
+							/>
+							<p class="text-sm text-muted-foreground">
+								Shown once in the panel log when it first started. Only the first administrator needs it.
+							</p>
 						</div>
 
 						<Button class="w-full" type="submit" disabled={isRegisterLoading}>

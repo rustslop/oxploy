@@ -77,6 +77,9 @@ pub struct Model {
     /// authenticate with API tokens (IAM-029, P14.S04). `None` or empty allows
     /// all addresses.
     pub api_allowed_ips: Option<Json>,
+    /// Whether a session must confirm with its password or a 2FA code again
+    /// before a destructive request (IAM-035, P14.S11).
+    pub is_step_up_required: bool,
 }
 
 /// This table relates to no other entity.

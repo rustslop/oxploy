@@ -116,6 +116,7 @@ mod m20261208_000015_create_oauth_provider_settings;
 mod m20261208_000016_create_saml_state_tables;
 mod m20261208_000017_add_passkey_settings_and_challenges;
 mod m20261208_000018_create_user_groups_and_service_users;
+mod m20261208_000019_add_setup_token_step_up_and_cli_login;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -233,6 +234,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261208_000016_create_saml_state_tables::Migration),
             Box::new(m20261208_000017_add_passkey_settings_and_challenges::Migration),
             Box::new(m20261208_000018_create_user_groups_and_service_users::Migration),
+            Box::new(m20261208_000019_add_setup_token_step_up_and_cli_login::Migration),
         ]
     }
 }

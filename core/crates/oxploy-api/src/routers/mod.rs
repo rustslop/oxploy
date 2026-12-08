@@ -20,6 +20,7 @@ pub mod build;
 pub mod builder;
 pub mod certificate;
 pub mod ci_token;
+pub mod cli_login;
 pub mod cloud;
 pub mod cloudflare_tunnel;
 pub mod cluster;
@@ -87,6 +88,7 @@ pub mod server_transfer;
 pub mod service_user;
 pub mod settings;
 pub mod ssh_key;
+pub mod step_up;
 pub mod swarm;
 pub mod swarm_resources;
 pub mod tag;
@@ -284,7 +286,17 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/sso/{provider_id}/login", get(sso::sso_login))
         .route("/sso/{provider_id}/callback", get(sso::sso_callback))
         .route("/sso/{provider_id}/metadata", get(sso::saml_metadata))
-        .route("/sso/{provider_id}/acs", post(sso::saml_acs));
+        .route("/sso/{provider_id}/acs", post(sso::saml_acs))
+        // A session proves again before it destroys something (IAM-035). It
+        // checks a password or a code, so it sits with the credential routes.
+        .route("/auth/step-up", post(step_up::step_up))
+        // Sign-in of the CLI approved in a browser (IAM-036). `start` and
+        // `poll` carry credentials and no session; the other three take one.
+        .route("/auth/cli/start", post(cli_login::start))
+        .route("/auth/cli/poll", post(cli_login::poll))
+        .route("/auth/cli/request", get(cli_login::request))
+        .route("/auth/cli/approve", post(cli_login::approve))
+        .route("/auth/cli/deny", post(cli_login::deny));
 
     let auth_routes = if rate_limit {
         // Rate-limit auth endpoints: 5 requests per second burst, replenish 1 per 2 s.
@@ -1281,6 +1293,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route(
             "/settings/passkeys",
             get(settings::get_passkey_settings).put(settings::set_passkey_settings),
+        )
+        .route(
+            "/settings/step-up",
+            get(step_up::get_step_up_settings).put(step_up::set_step_up_settings),
         )
         .route(
             "/settings/api-ip-allowlist",

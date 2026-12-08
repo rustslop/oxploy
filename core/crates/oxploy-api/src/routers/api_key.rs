@@ -98,7 +98,7 @@ pub struct UpdateApiKeyRequest {
     pub expires_in_days: Option<i32>,
 }
 
-fn require_api_key_permission(auth: &AuthUser, action: Action) -> Result<(), ApiError> {
+pub(crate) fn require_api_key_permission(auth: &AuthUser, action: Action) -> Result<(), ApiError> {
     if auth.require_permission(action, ResourceType::Settings).is_ok()
         || auth.require_permission(action, ResourceType::ApiKey).is_ok()
     {
@@ -108,7 +108,9 @@ fn require_api_key_permission(auth: &AuthUser, action: Action) -> Result<(), Api
     }
 }
 
-fn parse_requested_scopes(raw: Option<Vec<TokenScope>>) -> Result<TokenScopes, ApiError> {
+pub(crate) fn parse_requested_scopes(
+    raw: Option<Vec<TokenScope>>,
+) -> Result<TokenScopes, ApiError> {
     match raw {
         None => Ok(TokenScopes::read_only()),
         Some(list) => TokenScopes::new(list).map_err(|e| ApiError::Validation {
@@ -190,7 +192,7 @@ pub async fn create_api_key(
 /// itself, which is shown this once. Shared by `POST /api-keys`, which
 /// issues a key to its caller, and by the keys of a service user (IAM-034).
 pub(crate) async fn issue_api_key(
-    db: &sea_orm::DatabaseConnection,
+    db: &impl sea_orm::ConnectionTrait,
     owner_user_id: &str,
     body: &CreateApiKeyRequest,
 ) -> Result<CreateApiKeyResponse, ApiError> {

@@ -683,6 +683,8 @@ impl ApiClient {
 
     /// `POST /admin/setup`: the first admin, on a server that has none.
     ///
+    /// `setup_token` is the one the fresh panel printed once (IAM-037).
+    ///
     /// # Errors
     ///
     /// When the server cannot be reached in time.
@@ -691,11 +693,12 @@ impl ApiClient {
         email: &str,
         password: &str,
         name: &str,
+        setup_token: &str,
     ) -> Result<Response, E2eError> {
         self.change(
             Method::POST,
             "admin/setup",
-            json!({ "email": email, "password": password, "name": name }),
+            json!({ "email": email, "password": password, "name": name, "setup_token": setup_token }),
         )
         .await
     }
@@ -1650,8 +1653,10 @@ mod tests {
         let organization: Organization = made.decode().unwrap();
         assert_eq!(organization.id, "o2");
 
-        let setup =
-            client.admin_setup("admin@example.com", "Sm0ke-Test-Passw0rd!", "admin").await.unwrap();
+        let setup = client
+            .admin_setup("admin@example.com", "Sm0ke-Test-Passw0rd!", "admin", "setup-token")
+            .await
+            .unwrap();
         let setup: AdminSetup = setup.decode().unwrap();
         assert_eq!(setup.user_id, "u1");
 

@@ -47,9 +47,22 @@ pub async fn create_organization(
     name: String,
     owner_id: String,
 ) -> Result<organization::Model, DbErr> {
+    let txn = db.begin().await?;
+    let org = create_organization_in_txn(&txn, name, owner_id).await?;
+    txn.commit().await?;
+    Ok(org)
+}
+
+/// Create an organization, its owner membership and its `everyone` group
+/// inside a transaction the caller began and commits.
+#[instrument(skip(db), fields(org_name = %name))]
+pub async fn create_organization_in_txn(
+    db: &impl ConnectionTrait,
+    name: String,
+    owner_id: String,
+) -> Result<organization::Model, DbErr> {
     let now = chrono::Utc::now().naive_utc();
     let org_id = generate_id();
-    let txn = db.begin().await?;
 
     let org = organization::ActiveModel {
         id: Set(org_id.clone()),
@@ -61,7 +74,7 @@ pub async fn create_organization(
         owner_id: Set(owner_id.clone()),
         default_role: Set(None),
     }
-    .insert(&txn)
+    .insert(db)
     .await?;
 
     member::ActiveModel {
@@ -90,12 +103,10 @@ pub async fn create_organization(
         accessed_servers: Set(None),
         environment_access_tiers: Set(None),
     }
-    .insert(&txn)
+    .insert(db)
     .await?;
 
-    super::groups::create_everyone_group(&txn, &org_id).await?;
-
-    txn.commit().await?;
+    super::groups::create_everyone_group(db, &org_id).await?;
     Ok(org)
 }
 

@@ -208,6 +208,11 @@ pub struct RegisterRequest {
     #[serde(default)]
     #[garde(length(min = 1, max = 128))]
     pub invitation_token: Option<String>,
+    /// The setup token the panel printed once when it first started (IAM-037).
+    /// Only its holder can register the first administrator.
+    #[serde(default)]
+    #[garde(length(min = 1, max = 128))]
+    pub setup_token: Option<String>,
 }
 
 /// Register a new user and create a session.
@@ -220,13 +225,17 @@ pub async fn register(
     body.validate()?;
     reject_enforced_sso(&state).await?;
 
-    // First registered user is automatically admin and is always allowed even
-    // when public registration is disabled (IAM-026).
-    let user_count = auth_service::count_users(&state.db).await?;
-    let is_admin = user_count == 0;
+    // On a fresh panel the first registration makes the administrator, and
+    // only the holder of the setup token can make it (IAM-037).
+    if oxploy_infra::setup::is_first_run(&state.db)
+        .await
+        .map_err(crate::routers::admin::setup_error)?
+    {
+        return register_first_admin(&state, &headers, body).await;
+    }
 
     // Validate any provided invitation token, and enforce the registration
-    // toggle for non-initial signups.
+    // toggle (IAM-026).
     use oxploy_infra::db::entities::invitation;
     let valid_invitation = if let Some(ref raw_token) = body.invitation_token {
         let found = invitation::Entity::find_by_id(oxploy_auth::hash_token(raw_token.trim()))
@@ -242,15 +251,12 @@ pub async fn register(
         None
     };
 
-    if !is_admin {
-        let registration_enabled =
-            crate::routers::settings::is_registration_enabled(&state.db).await?;
-        if !registration_enabled && valid_invitation.is_none() {
-            return Err(ApiError::Forbidden("public registration is disabled".into()));
-        }
-        if body.invitation_token.is_some() && valid_invitation.is_none() {
-            return Err(ApiError::BadRequest("invalid or expired invitation".into()));
-        }
+    let registration_enabled = crate::routers::settings::is_registration_enabled(&state.db).await?;
+    if !registration_enabled && valid_invitation.is_none() {
+        return Err(ApiError::Forbidden("public registration is disabled".into()));
+    }
+    if body.invitation_token.is_some() && valid_invitation.is_none() {
+        return Err(ApiError::BadRequest("invalid or expired invitation".into()));
     }
 
     // Check if user already exists
@@ -264,7 +270,7 @@ pub async fn register(
     use sea_orm::{ActiveModelTrait, TransactionTrait};
     let txn = state.db.begin().await?;
 
-    let mut created = auth_service::create_user(&txn, body.email.clone(), is_admin).await?;
+    let mut created = auth_service::create_user(&txn, body.email.clone(), false).await?;
     if body.first_name.is_some() || body.last_name.is_some() {
         let mut active: user::ActiveModel = created.into();
         if let Some(first_name) = body.first_name {
@@ -315,6 +321,76 @@ pub async fn register(
     .await;
 
     create_session_and_cookie(&state, &headers, created.id, false).await
+}
+
+/// Register the first administrator of a fresh panel (IAM-037).
+///
+/// The setup token is required and is spent with the administrator, who owns
+/// the default organization, all in one transaction.
+#[instrument(skip_all)]
+async fn register_first_admin(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: RegisterRequest,
+) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    use crate::routers::admin::{SETUP_TOKEN_REQUIRED, setup_error};
+    use sea_orm::ActiveModelTrait;
+
+    if auth_service::find_user_by_email(&state.db, &body.email).await?.is_some() {
+        return Err(ApiError::Conflict("Email already registered".into()));
+    }
+    let RegisterRequest {
+        email,
+        password,
+        first_name,
+        last_name,
+        invitation_token: _,
+        setup_token,
+    } = body;
+    let Some(token) = setup_token.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
+        return Err(ApiError::Forbidden(SETUP_TOKEN_REQUIRED.to_owned()));
+    };
+
+    let password_hash = hash_password(&password).map_err(|e| ApiError::Internal(e.to_string()))?;
+    let created = oxploy_infra::setup::create_admin_user(
+        &state.db,
+        email,
+        password_hash,
+        oxploy_infra::setup::DEFAULT_ORGANIZATION_NAME,
+        Some(token),
+    )
+    .await
+    .map_err(setup_error)?;
+
+    if first_name.is_some() || last_name.is_some() {
+        let stored = auth_service::find_user_by_id(&state.db, &created.user_id)
+            .await?
+            .ok_or(ApiError::Unauthorized)?;
+        let mut active: user::ActiveModel = stored.into();
+        if let Some(first_name) = first_name {
+            active.first_name = Set(first_name);
+        }
+        if let Some(last_name) = last_name {
+            active.last_name = Set(last_name);
+        }
+        active.update(&state.db).await?;
+    }
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        Some(&created.organization_id),
+        Some(&created.user_id),
+        &created.email,
+        "admin",
+        "auth.register",
+        "user",
+        Some(&created.user_id),
+        None,
+        None,
+    )
+    .await;
+
+    create_session_and_cookie(state, headers, created.user_id, false).await
 }
 
 /// Logout handler: revoke the session carried by the cookie, then clear it.

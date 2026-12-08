@@ -213,10 +213,18 @@ async fn register_new_user() {
         return;
     }
     let state = AppState::new_test(create_test_db_core().await);
+    // The first registration makes the administrator, and needs the setup
+    // token a fresh panel prints once (IAM-037).
+    let token = oxploy_infra::setup::issue_setup_token(&state.db)
+        .await
+        .unwrap()
+        .expect("a fresh panel makes a setup token");
     let (status, body) = post_no_auth(
 		state,
 		"/auth/register",
-		r#"{"email":"newuser@example.com","password":"securepassword123","first_name":"New","last_name":"User"}"#,
+		&format!(
+			r#"{{"email":"newuser@example.com","password":"securepassword123","first_name":"New","last_name":"User","setup_token":"{token}"}}"#
+		),
 	)
 	.await;
     assert_eq!(status, StatusCode::OK);

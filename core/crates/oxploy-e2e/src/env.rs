@@ -1558,11 +1558,31 @@ impl Env {
         self.wait_healthy("the server comes back after it was killed").await
     }
 
+    /// The setup token of this fresh panel, which `oxploy setup-token` prints
+    /// once: the first administrator cannot be made without it (IAM-037).
+    async fn setup_token(&self) -> Result<String, Failure> {
+        let output =
+            self.oxploy(&["setup-token"]).await.map_err(|error| Failure::new(error.to_string()))?;
+        if !output.status.success() {
+            return Err(Failure::new(format!(
+                "setup-token: {}",
+                self.redacted(&stderr_tail(&output.stderr))
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
     async fn create_admin(&mut self) -> Result<(), Failure> {
         self.checks.section("Auth");
+        let token = self.setup_token().await?;
+        self.checks.is(
+            "setup token is printed once by `oxploy setup-token`",
+            !token.is_empty(),
+            || "no token on stdout".to_owned(),
+        );
         let anonymous = self.anonymous()?;
         let response =
-            anonymous.admin_setup(&self.admin_email, &self.admin_password, "admin").await?;
+            anonymous.admin_setup(&self.admin_email, &self.admin_password, "admin", &token).await?;
         let code = response.code();
         self.checks.eq("admin setup", &code, &200);
         self.admin_id = response

@@ -20,5 +20,6 @@ pub mod gpu;
 pub mod process;
 pub mod s3;
 pub mod server;
+pub mod setup;
 pub mod ssh;
 pub mod upload;

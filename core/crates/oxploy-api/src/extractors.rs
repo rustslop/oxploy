@@ -18,6 +18,8 @@ use oxploy_auth::{
 };
 use oxploy_domain::groups::{Capability, CapabilityResource, CapabilitySet};
 use oxploy_domain::permissions::{Action, ResourceType, is_ip_in_allowlist};
+use oxploy_domain::step_up::{STEP_UP_HEADER, is_destructive_request};
+use oxploy_infra::db::entities::step_up_grant;
 use oxploy_infra::db::services::{auth as auth_service, groups as groups_service};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
@@ -1154,6 +1156,11 @@ async fn try_session_cookie(
         ));
     }
 
+    // A destructive request of a session proves again when the instance asks
+    // for it (IAM-035). An API key is not a session and cannot, so it is
+    // held to its scopes alone.
+    enforce_step_up(db, parts, &session.user_id).await?;
+
     let ctx = resolve_auth_context_from_db(
         db,
         &session.user_id,
@@ -1164,6 +1171,62 @@ async fn try_session_cookie(
     .await;
 
     Ok(Some(AuthUser { ctx }))
+}
+
+/// Hold a request made with a session to the step-up confirmation.
+///
+/// When the instance asks for it (IAM-035), a request that destroys something
+/// carries a grant of the same user that has not run out, from
+/// `POST /auth/step-up`. A setting that cannot be read refuses the request:
+/// it fails closed.
+async fn enforce_step_up(
+    db: &sea_orm::DatabaseConnection,
+    parts: &Parts,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    if !is_destructive_request(parts.method.as_str(), parts.uri.path()) {
+        return Ok(());
+    }
+    let fail_closed = |error: sea_orm::DbErr| {
+        tracing::error!(error = %error, "the step-up confirmation could not be verified; failing closed");
+        ApiError::Forbidden("step-up confirmation could not be verified".to_owned())
+    };
+    let required = crate::routers::step_up::is_step_up_required(db).await.map_err(|error| {
+        tracing::error!(error = ?error, "the step-up setting could not be read; failing closed");
+        ApiError::Forbidden("step-up confirmation could not be verified".to_owned())
+    })?;
+    if !required {
+        return Ok(());
+    }
+    let Some(grant) = parts
+        .headers
+        .get(STEP_UP_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|grant| !grant.is_empty())
+    else {
+        return Err(ApiError::Forbidden(
+            "step-up confirmation required: this action destroys something. Confirm again with \
+             POST /auth/step-up and send the grant it answers in the x-oxploy-step-up header"
+                .to_owned(),
+        ));
+    };
+    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+    let live = step_up_grant::Entity::find()
+        .filter(step_up_grant::Column::TokenHash.eq(oxploy_auth::step_up::hash_grant(grant)))
+        .filter(step_up_grant::Column::UserId.eq(user_id))
+        .filter(step_up_grant::Column::ExpiresAt.gt(chrono::Utc::now().naive_utc()))
+        .count(db)
+        .await
+        .map_err(fail_closed)?;
+    if live == 0 {
+        return Err(ApiError::Forbidden(
+            "step-up confirmation required: the grant has run out or belongs to another user. \
+             Confirm again with POST /auth/step-up"
+                .to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

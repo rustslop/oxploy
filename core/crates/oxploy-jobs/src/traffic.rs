@@ -570,7 +570,9 @@ pub enum AccessLogChange {
 ///
 /// Traefik reads its static configuration when it starts, so the container
 /// is to be started again after a change; [`reload_proxy`] does. A server
-/// routing through none has no configuration of Oxploy's.
+/// routing through none has no configuration of Oxploy's, so this is not
+/// asked of it: `PUT /servers/{id}/traffic` turns its analytics off without
+/// it (OBS-038), and [`set_trusted_proxies`] writes nothing there either.
 ///
 /// # Errors
 ///

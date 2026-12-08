@@ -106,6 +106,7 @@ mod m20261208_000005_add_server_traffic_trusted_proxies_written;
 mod m20261208_000006_add_event_catalog_flags;
 mod m20261208_000007_add_backup_safety_net;
 mod m20261208_000008_add_server_health_jobs;
+mod m20261208_000009_create_notification_throttle;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -213,6 +214,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261208_000006_add_event_catalog_flags::Migration),
             Box::new(m20261208_000007_add_backup_safety_net::Migration),
             Box::new(m20261208_000008_add_server_health_jobs::Migration),
+            Box::new(m20261208_000009_create_notification_throttle::Migration),
         ]
     }
 }

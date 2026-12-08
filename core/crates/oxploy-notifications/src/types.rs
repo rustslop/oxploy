@@ -219,6 +219,21 @@ impl NotificationEvent {
             Self::ScheduledTask => "scheduled_task",
         }
     }
+
+    /// Returns `true` when this event is a deployment or backup result and must
+    /// never be throttled (NTF-019).
+    #[must_use]
+    pub fn is_throttle_exempt(&self) -> bool {
+        matches!(
+            self,
+            Self::AppDeploy
+                | Self::AppBuildError
+                | Self::DatabaseBackup
+                | Self::VolumeBackup
+                | Self::ServerBackup
+                | Self::BackupFailed
+        )
+    }
 }
 
 impl std::fmt::Display for NotificationEvent {

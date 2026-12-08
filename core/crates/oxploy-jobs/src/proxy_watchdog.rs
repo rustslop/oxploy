@@ -11,15 +11,17 @@
 //!
 //! After [`FAILURES_BEFORE_RESTART`] probes in a row that fail, the container
 //! is restarted, and again every [`FAILURES_BETWEEN_RESTARTS`] while it stays
-//! down. The `proxy_down` event is raised once per outage: the probe that
-//! answers again arms it for the next. Docker's own count of the container's
-//! restarts is read too, so a proxy that was killed and started again by its
-//! restart policy between two probes is told of as well, and not only one
-//! that stayed down.
+//! down. The `proxy_down` alert and its recovery are tracked in Postgres via
+//! [`oxploy_notifications::throttle`], so a restart of the daemon during an
+//! outage does not re-send the alert, persisting outages re-alert on the
+//! throttle interval, and recovery sends one recovery message. Docker's own
+//! count of the container's restarts is read too, so a proxy that was killed
+//! and started again by its restart policy between two probes is told of as
+//! well, and not only one that stayed down.
 //!
-//! What is remembered lives in memory: after a restart of the daemon the
-//! count starts again, since the outage it may have been in can no longer be
-//! told from one that is over.
+//! Only the per-server consecutive failure counter and last observed Docker
+//! restart count live in memory; alert throttle and recovery state survive
+//! restarts in Postgres.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,14 +34,14 @@ use oxploy_infra::db::services::core::find_all_servers;
 use oxploy_infra::docker::recreate::{is_running, status_of};
 use oxploy_infra::error::InfraError;
 use oxploy_infra::server::ServerContext;
-use oxploy_notifications::NotificationEvent;
+use oxploy_notifications::{AlertKey, NotificationEvent, ThrottlePolicy};
 use oxploy_proxy::{ProxyType, ReverseProxy};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
-use crate::notify_event;
 use crate::proxy_routes::{proxy_of, proxy_type_for_server};
+use crate::{notify_event, notify_firing, notify_recovery};
 
 /// The schedule the watchdog runs on: every 30 seconds.
 pub const PROBE_CRON: &str = "*/30 * * * * *";
@@ -270,6 +272,7 @@ impl ProxyWatchdog {
     ) {
         let mut state = self.state_of(key).await;
         let proxy_name = proxy.proxy_type().to_string();
+        let alert_key = AlertKey::server(NotificationEvent::ProxyDown, key);
         match found {
             Probe::Answered { restart_count } => {
                 // Docker restarted the container by its restart policy since
@@ -281,7 +284,14 @@ impl ProxyWatchdog {
                 }
                 state = Remembered { restart_count: Some(restart_count), ..Remembered::default() };
                 self.remember(key, state).await;
-                if rose && !was_alerted {
+                let recovered = notify_recovery(
+                    db,
+                    &alert_key,
+                    oxploy_notifications::fanout::proxy_recovered_message(name, &proxy_name),
+                )
+                .await
+                .is_some_and(|outcome| outcome.was_sent());
+                if rose && !was_alerted && !recovered {
                     info!(server = %key, proxy = %proxy_name, restart_count, "Docker restarted the proxy on its own since the last probe; telling the channels");
                     notify_event(
                         db,
@@ -316,21 +326,20 @@ impl ProxyWatchdog {
                         Some(e.to_string())
                     }
                 };
-                if !state.alerted {
-                    notify_event(
-                        db,
-                        NotificationEvent::ProxyDown,
-                        oxploy_notifications::fanout::proxy_down_message(
-                            name,
-                            &proxy_name,
-                            state.failures,
-                            &reason,
-                            restart_error.as_deref(),
-                        ),
-                    )
-                    .await;
-                    state.alerted = true;
-                }
+                notify_firing(
+                    db,
+                    &alert_key,
+                    oxploy_notifications::fanout::proxy_down_message(
+                        name,
+                        &proxy_name,
+                        state.failures,
+                        &reason,
+                        restart_error.as_deref(),
+                    ),
+                    ThrottlePolicy::default(),
+                )
+                .await;
+                state.alerted = true;
                 self.remember(key, state).await;
             }
         }

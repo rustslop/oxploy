@@ -501,6 +501,84 @@ pub fn proxy_restarted_message(server: &str, proxy: &str, count: i64) -> Notific
     .field("restart_count", count.to_string())
 }
 
+/// Proxy recovered message (NTF-020): the proxy of `server` answers probes
+/// again after being down.
+#[must_use]
+pub fn proxy_recovered_message(server: &str, proxy: &str) -> NotificationMessage {
+    let place = if server.is_empty() { "this server" } else { server };
+    NotificationMessage::new(
+        "Proxy Recovered",
+        format!("The proxy on {place} ({proxy}) answers again."),
+    )
+    .severity(Severity::Info)
+    .field("server", server.to_owned())
+    .field("event", NotificationEvent::ProxyDown.as_str().to_owned())
+    .field("proxy", proxy.to_owned())
+    .field("recovered", "true".to_owned())
+}
+
+/// Server threshold exceeded message (NTF-008, NTF-019): `metric` on `server`
+/// crossed `threshold`.
+#[must_use]
+pub fn server_threshold_message(
+    server: &str,
+    metric: &str,
+    value: f64,
+    threshold: f64,
+) -> NotificationMessage {
+    NotificationMessage::new(
+        format!("Server Alert: {server}"),
+        format!("{server}: {metric} is at {value:.1}% (threshold {threshold:.1}%)"),
+    )
+    .severity(if value >= threshold { Severity::Error } else { Severity::Warn })
+    .field("server", server.to_owned())
+    .field("metric", metric.to_owned())
+    .field("value", format!("{value:.1}"))
+    .field("threshold", format!("{threshold:.1}"))
+    .field("event", NotificationEvent::ServerThreshold.as_str().to_owned())
+}
+
+/// Server threshold recovered message (NTF-020): `metric` on `server` dropped
+/// back within `threshold`.
+#[must_use]
+pub fn server_threshold_recovered_message(
+    server: &str,
+    metric: &str,
+    value: f64,
+    threshold: f64,
+) -> NotificationMessage {
+    NotificationMessage::new(
+        format!("Server Alert Recovered: {server}"),
+        format!("{server}: {metric} recovered to {value:.1}% (threshold {threshold:.1}%)"),
+    )
+    .severity(Severity::Info)
+    .field("server", server.to_owned())
+    .field("metric", metric.to_owned())
+    .field("value", format!("{value:.1}"))
+    .field("threshold", format!("{threshold:.1}"))
+    .field("recovered", "true".to_owned())
+    .field("event", NotificationEvent::ServerThreshold.as_str().to_owned())
+}
+
+/// Generic recovery message for any alert event whose condition returned to
+/// normal (NTF-020).
+#[must_use]
+pub fn recovery_message(
+    event: NotificationEvent,
+    resource: &str,
+    detail: Option<&str>,
+) -> NotificationMessage {
+    let suffix = detail.map_or_else(String::new, |d| format!(": {d}"));
+    NotificationMessage::new(
+        format!("{} Recovered", event.label()),
+        format!("\"{resource}\" recovered from {}{suffix}.", event.label()),
+    )
+    .severity(Severity::Info)
+    .field("resource", resource.to_owned())
+    .field("recovered", "true".to_owned())
+    .field("event", event.as_str().to_owned())
+}
+
 /// Server updates pending message (SRV-010).
 ///
 /// The daily check found `total` updates waiting on `server`, `security` of

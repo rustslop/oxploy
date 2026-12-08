@@ -205,6 +205,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         mysql::Entity,
         network::Entity,
         notification::Entity,
+        notification_throttle::Entity,
         ntfy::Entity,
         organization::Entity,
         organization_role::Entity,

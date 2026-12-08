@@ -238,7 +238,7 @@ async fn rotate_ssh_keys(
     Ok(out)
 }
 
-// -- sso_provider: oidc_config (JSON with enc: client_secret) ----------------
+// -- sso_provider: oidc_config / saml_config (JSON with enc: secrets) --------
 
 async fn rotate_sso_providers(
     txn: &sea_orm::DatabaseTransaction,
@@ -249,18 +249,30 @@ async fn rotate_sso_providers(
     let rows = sso_provider::Entity::find().all(txn).await?;
     let mut out = TableSummary { scanned: rows.len(), rotated: 0 };
     for row in rows {
-        let Some(raw) = row.oidc_config.clone() else { continue };
-        let mut parsed: serde_json::Value = match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            // Unparseable (legacy plaintext) rows are passed through
-            // unchanged — the API's parse_oidc treats them as legacy too.
-            Err(_) => continue,
+        let mut active = row.clone().into_active_model();
+        let oidc_changed = if let Some(raw) = row.oidc_config.clone()
+            && let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&raw)
+            && reencrypt_json(old_key, new_key, &mut parsed)?
+        {
+            active.oidc_config = Set(Some(serde_json::to_string(&parsed)?));
+            true
+        } else {
+            false
         };
-        if !reencrypt_json(old_key, new_key, &mut parsed)? {
+
+        let saml_changed = if let Some(raw) = row.saml_config.clone()
+            && let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&raw)
+            && reencrypt_json(old_key, new_key, &mut parsed)?
+        {
+            active.saml_config = Set(Some(serde_json::to_string(&parsed)?));
+            true
+        } else {
+            false
+        };
+
+        if !oidc_changed && !saml_changed {
             continue;
         }
-        let mut active = row.clone().into_active_model();
-        active.oidc_config = Set(Some(serde_json::to_string(&parsed)?));
         active.update(txn).await?;
         out.rotated += 1;
     }

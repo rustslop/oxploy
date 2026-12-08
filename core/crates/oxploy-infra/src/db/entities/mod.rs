@@ -82,6 +82,8 @@ pub mod resend;
 pub mod resource_status;
 pub mod resource_transfer;
 pub mod rollback;
+pub mod saml_pending_request;
+pub mod saml_replay_entry;
 pub mod schedule;
 pub mod schedule_execution;
 pub mod scim_provider;

@@ -113,6 +113,7 @@ mod m20261208_000012_add_member_environment_access_tiers;
 mod m20261208_000013_add_account_lifecycle_columns;
 mod m20261208_000014_add_api_token_scopes_and_ip_allowlist;
 mod m20261208_000015_create_oauth_provider_settings;
+mod m20261208_000016_create_saml_state_tables;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -227,6 +228,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261208_000013_add_account_lifecycle_columns::Migration),
             Box::new(m20261208_000014_add_api_token_scopes_and_ip_allowlist::Migration),
             Box::new(m20261208_000015_create_oauth_provider_settings::Migration),
+            Box::new(m20261208_000016_create_saml_state_tables::Migration),
         ]
     }
 }

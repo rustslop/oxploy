@@ -15,6 +15,7 @@ pub mod password;
 pub mod rbac;
 pub mod recovery;
 pub mod reset;
+pub mod saml;
 pub mod session;
 pub mod signing;
 pub mod sso_state;

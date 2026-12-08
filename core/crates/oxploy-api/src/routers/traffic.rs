@@ -359,7 +359,8 @@ pub async fn server_status(
 /// its configuration again after each, and `proxy_restarted` says what came of
 /// the last, the one after the proxies were written. A failed start of Traefik
 /// is a `warning`, which stands only where no later start succeeds, since a
-/// successful one has Traefik read all that was written by then (OBS-036).
+/// successful one has Traefik read all that was written by then (OBS-036,
+/// OBS-042).
 /// After an emptied list was taken out of `traefik.yml`, that `warning` says
 /// that Traefik keeps taking `X-Forwarded-For` from those named before until
 /// it starts again; after a list that is not empty, that it takes them from it
@@ -602,7 +603,17 @@ pub async fn update_server(
                 // read the access log's change too (OBS-036).
                 if written != TrustedProxiesChange::Unchanged {
                     restarted = Some(match restart {
-                        Ok(restarted) => restarted,
+                        // Where this start restarted the proxy, it read the
+                        // change of the access log too, so the warning of the
+                        // start that failed before it is not given (OBS-042).
+                        // Where no container is there, nothing was started
+                        // again, and that warning stands.
+                        Ok(restarted) => {
+                            if restarted {
+                                failed_start = None;
+                            }
+                            restarted
+                        }
                         Err(e) => {
                             if let Some(before) = failed_start.take() {
                                 warn(&mut warning, before);

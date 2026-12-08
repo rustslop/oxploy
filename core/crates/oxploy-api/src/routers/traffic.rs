@@ -338,6 +338,12 @@ pub async fn server_status(
 /// (OBS-031). Where the server cannot be reached, a list that is not empty is
 /// not saved, as the log is not turned on; an emptied one is, and the header
 /// is ignored from then on.
+///
+/// Where the access log and the trusted proxies both change, the proxy reads
+/// its configuration again after each, and `proxy_restarted` says what came of
+/// the last, the one after the proxies were written. A failed start of Traefik
+/// is a `warning`, which stands only where no later start succeeds, since a
+/// successful one has Traefik read all that was written by then (OBS-036).
 #[instrument(skip_all, fields(server_id = %id))]
 pub async fn update_server(
     auth: AuthUser,
@@ -395,6 +401,10 @@ pub async fn update_server(
     let mut log_offset = saved.as_ref().map_or(0, |saved| saved.log_offset);
     let mut restarted = None;
     let mut warning = None;
+    // The warning of a start that failed. It stands only where the proxy is
+    // not started again after it: a later start has it read all that was
+    // written by then (OBS-036).
+    let mut failed_start = None;
     let mut message = None;
     if enabled != was_enabled {
         let reached = state.resolve_server(server_id.as_deref()).await;
@@ -453,12 +463,9 @@ pub async fn update_server(
                 restarted = Some(match restart {
                     Ok(restarted) => restarted,
                     Err(e) => {
-                        warn(
-                            &mut warning,
-                            format!(
-                                "the configuration is saved, but the proxy could not be started again, so it reads it when it next starts: {e}"
-                            ),
-                        );
+                        failed_start = Some(format!(
+                            "the configuration is saved, but the proxy could not be started again, so it reads it when it next starts: {e}"
+                        ));
                         false
                     }
                 });
@@ -540,10 +547,18 @@ pub async fn update_server(
                         "the proxies to take X-Forwarded-For from could not be written into the configuration of {proxy_type} on this server: {e}"
                     ))
                 })?;
-                if written != TrustedProxiesChange::Unchanged && restarted.is_none() {
+                // This start came after the proxies were written, so what came
+                // of it is answered over what came of the one for the access
+                // log: a failed one leaves Traefik taking `X-Forwarded-For`
+                // from the proxies named before, and a successful one had it
+                // read the access log's change too (OBS-036).
+                if written != TrustedProxiesChange::Unchanged {
                     restarted = Some(match restart {
                         Ok(restarted) => restarted,
                         Err(e) => {
+                            if let Some(before) = failed_start.take() {
+                                warn(&mut warning, before);
+                            }
                             warn(
                                 &mut warning,
                                 format!(
@@ -569,6 +584,10 @@ pub async fn update_server(
                 )));
             }
         }
+    }
+
+    if let Some(text) = failed_start {
+        warn(&mut warning, text);
     }
 
     server_traffic::ActiveModel {

@@ -254,16 +254,19 @@ pub async fn forward_auth_service(
     }))
 }
 
-/// Whether the server counts the access log of its proxy (OBS-025): its row
-/// of `server_traffic` says analytics are on. A server with no row counts
-/// nothing.
+/// Whether the sites of a server are written with their `log` directive where
+/// it routes through Caddy.
+///
+/// Its row of `server_traffic` says analytics are on (OBS-025), or the switch
+/// of the request log keeps the log in (OBS-026, OBS-030). A server with no
+/// row does not.
 pub async fn access_log_on(db: &DatabaseConnection, server_id: Option<&str>) -> bool {
     server_traffic::Entity::find_by_id(server_id.map_or(crate::traffic::LOCAL_SERVER, |id| id))
         .one(db)
         .await
         .ok()
         .flatten()
-        .is_some_and(|saved| saved.enabled)
+        .is_some_and(|saved| saved.enabled || saved.request_log_on)
 }
 
 /// The routes of the auth service of a server (P09.S04): its auth domain

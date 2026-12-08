@@ -14,10 +14,10 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::managed_dns::ManagedDns;
 use oxploy_infra::db::entities::server_traffic;
-use oxploy_jobs::proxy_routes::proxy_type_for_server;
+use oxploy_jobs::proxy_routes::{access_log_on as site_logs_on, proxy_type_for_server};
 use oxploy_jobs::traffic::{
     AccessLogChange, LOCAL_SERVER, access_log_on, has_access_log, reload_proxy, set_access_log,
-    traefik_config_path,
+    set_site_logs, traefik_config_path,
 };
 use oxploy_monitoring::traffic::IpMode;
 use oxploy_proxy::ProxyType;
@@ -1489,17 +1489,20 @@ pub async fn update_deployment_queue_limit(
     })))
 }
 
-/// What the switch of the access log of Traefik answers:
-/// `GET /settings/requests/active` and `POST /settings/requests/toggle`
-/// (OBS-026).
+/// What the switch of the access log of the proxy on the host of the panel
+/// answers: `GET /settings/requests/active` and `POST /settings/requests/toggle`
+/// (OBS-026, OBS-030).
 #[derive(Debug, Serialize)]
 pub struct AccessLogSwitchResponse {
-    /// Whether the configuration of Traefik on the host of the panel has an
-    /// `accessLog` block, so that it writes the log `GET /monitoring/access-logs`
-    /// reads: by this switch, by the traffic analytics of the host, or by the
-    /// admin.
+    /// Whether the proxy on the host of the panel writes the log
+    /// `GET /monitoring/access-logs` reads: Traefik where its configuration
+    /// has an `accessLog` block, by this switch, by the traffic analytics of
+    /// the host, or by the admin; Caddy where its sites are written with
+    /// their `log` directive, by this switch or by the traffic analytics of
+    /// the host.
     pub enabled: bool,
-    /// The proxy the host routes through; the switch is Traefik's alone.
+    /// The proxy the host routes through; the switch is for Traefik and
+    /// Caddy, and `none` has no configuration of Oxploy's.
     pub proxy_type: ProxyType,
     /// Whether this switch is on, which turning the traffic analytics of the
     /// host off leaves the log in for.
@@ -1525,27 +1528,27 @@ async fn local_traffic(state: &AppState) -> Result<Option<server_traffic::Model>
     Ok(server_traffic::Entity::find_by_id(LOCAL_SERVER.to_owned()).one(&state.db).await?)
 }
 
-/// The `422` for a host the switch cannot configure (D-08).
-fn refuse_switch(proxy_type: ProxyType) -> ApiError {
-    let detail = match proxy_type {
-        ProxyType::Caddy => {
-            "the Requests and Access Logs pages read the access log of Traefik, and the log of Caddy is turned on with the traffic analytics of this host"
-        }
-        ProxyType::None | ProxyType::Traefik => {
-            "Oxploy writes no configuration of Traefik here, so there is no access log of its to turn on or off"
-        }
-    };
+/// The `422` for a host the switch cannot configure (D-08): one that routes
+/// through none.
+fn refuse_no_proxy() -> ApiError {
     ApiError::Validation {
         fields: HashMap::from([(
             "enabled".to_owned(),
-            vec![format!("this host routes through {proxy_type}: {detail}")],
+            vec![
+                "this host routes through none: Oxploy writes no configuration of a proxy here, so there is no access log of its to turn on or off"
+                    .to_owned(),
+            ],
         )]),
     }
 }
 
-/// `GET /settings/requests/active`: whether Traefik writes an access log on
-/// the host of the panel, which is whether its configuration has an
-/// `accessLog` block, whoever put it there.
+/// `GET /settings/requests/active`: whether the proxy on the host of the
+/// panel writes an access log.
+///
+/// Traefik does where its configuration has an `accessLog` block, whoever put
+/// it there. Caddy does where its sites are written with their `log`
+/// directive, which is what is saved for the host, as every site is written
+/// from it.
 #[instrument(skip_all)]
 pub async fn have_activate_requests(
     auth: AuthUser,
@@ -1561,10 +1564,12 @@ pub async fn have_activate_requests(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => return Err(oxploy_infra::error::InfraError::Io(e).into()),
         },
-        ProxyType::Caddy | ProxyType::None => false,
+        ProxyType::Caddy => site_logs_on(&state.db, None).await,
+        ProxyType::None => false,
     };
-    let message = (proxy_type != ProxyType::Traefik).then(|| {
-        format!("this host routes through {proxy_type}: Traefik writes no access log here")
+    let message = (proxy_type == ProxyType::None).then(|| {
+        "this host routes through none: Oxploy writes no configuration of a proxy here, so there is no access log"
+            .to_owned()
     });
     Ok(Json(AccessLogSwitchResponse {
         enabled,
@@ -1584,15 +1589,20 @@ pub struct ToggleRequestsRequest {
     pub enabled: bool,
 }
 
-/// `POST /settings/requests/toggle`: turn the access log of Traefik on the
+/// `POST /settings/requests/toggle`: turn the access log of the proxy on the
 /// host of the panel on or off.
 ///
-/// The `accessLog` block goes into `traefik.yml` as `PUT /servers/{id}/traffic`
-/// puts it ([`oxploy_jobs::traffic::set_access_log`]), and Traefik is started
-/// again to read it. Turning the log off takes out a block Oxploy wrote,
-/// never one the admin configured, and is refused with `409` while the
-/// traffic analytics of this host count it; turning them off leaves the log
-/// in where this switch is on.
+/// Traefik gets the `accessLog` block into `traefik.yml` as
+/// `PUT /servers/{id}/traffic` puts it ([`oxploy_jobs::traffic::set_access_log`]),
+/// and is started again to read it. Caddy logs site by site (OBS-030), so
+/// every site file is written again with its `log` directive or without it
+/// ([`set_site_logs`]), and Caddy is asked to read them again; where it
+/// refuses them, they are written back as they were and the switch is not
+/// changed.
+///
+/// Turning the log off takes out a block Oxploy wrote, never one the admin
+/// configured, and is refused with `409` while the traffic analytics of this
+/// host count it; turning them off leaves the log in where this switch is on.
 #[instrument(skip_all, fields(enabled = body.enabled))]
 pub async fn toggle_requests(
     auth: AuthUser,
@@ -1603,8 +1613,8 @@ pub async fn toggle_requests(
 
     auth.require_admin()?;
     let proxy_type = proxy_type_for_server(&state.db, None).await;
-    if proxy_type != ProxyType::Traefik {
-        return Err(refuse_switch(proxy_type));
+    if proxy_type == ProxyType::None {
+        return Err(refuse_no_proxy());
     }
     let saved = local_traffic(&state).await?;
     let was_added = saved.as_ref().is_some_and(|saved| saved.access_log_added);
@@ -1621,24 +1631,52 @@ pub async fn toggle_requests(
     })?;
     let said = |e: oxploy_infra::error::InfraError| {
         ApiError::Upstream(format!(
-            "the access log of Traefik could not be turned {} on the host of the panel: {e}",
+            "the access log of {proxy_type} could not be turned {} on the host of the panel: {e}",
             if body.enabled { "on" } else { "off" }
         ))
     };
-    let was_on = access_log_on(&ctx, &state.config.data_dir).await.map_err(said)?;
-    let written = set_access_log(
-        &state.db,
-        &ctx,
-        ProxyType::Traefik,
-        &state.config.data_dir,
-        body.enabled,
-        was_added,
-    )
-    .await;
+    // What the log is: for Caddy what the saved settings say, as every site
+    // is written from them; for Traefik what its configuration says.
+    let was_on = if proxy_type == ProxyType::Caddy {
+        site_logs_on(&state.db, None).await
+    } else {
+        access_log_on(&ctx, &state.config.data_dir).await.map_err(said)?
+    };
+    let written = if proxy_type == ProxyType::Caddy {
+        // Every site file is written again as a whole, so where the log is
+        // as asked already nothing is written, and Caddy is not asked to read
+        // again.
+        if was_on == body.enabled {
+            Ok(AccessLogChange::Unchanged)
+        } else {
+            set_site_logs(&state.db, &ctx, &state.config.data_dir, body.enabled).await
+        }
+    } else {
+        set_access_log(&state.db, &ctx, proxy_type, &state.config.data_dir, body.enabled, was_added)
+            .await
+    };
     let restart = match &written {
         Ok(AccessLogChange::Unchanged) => Ok(false),
-        _ => reload_proxy(&ctx, ProxyType::Traefik).await,
+        _ => reload_proxy(&ctx, proxy_type).await,
     };
+    // Caddy keeps serving what it read when it refuses a file, but would
+    // read the refused one when it next starts: the sites are written back
+    // as they were, and the switch is not changed.
+    if let (Ok(_), Err(e)) = (&written, &restart)
+        && proxy_type == ProxyType::Caddy
+    {
+        let restored = set_site_logs(&state.db, &ctx, &state.config.data_dir, was_on).await;
+        ctx.close().await;
+        return Err(ApiError::Upstream(match restored {
+            Ok(_) => format!(
+                "Caddy did not take its site files again, so they were written back as they were and the access log was not turned {}: {e}",
+                if body.enabled { "on" } else { "off" }
+            ),
+            Err(restored) => format!(
+                "Caddy did not take its site files again ({e}), and they could not be written back as they were either: {restored}"
+            ),
+        }));
+    }
     ctx.close().await;
     let change = written.map_err(said)?;
 
@@ -1681,24 +1719,28 @@ pub async fn toggle_requests(
             )),
         ),
     };
+    let name = if proxy_type == ProxyType::Caddy { "Caddy" } else { "Traefik" };
+    let (turned_on, on_in_config) = if proxy_type == ProxyType::Caddy {
+        (
+            "The access log of Caddy is on: its site files were written again with the log directive and Caddy read them again, so a request to an application shows in GET /monitoring/access-logs",
+            "The access log of Caddy is on in its site files, which Caddy reads when it next starts",
+        )
+    } else {
+        (
+            "The access log of Traefik is on: Traefik was started again and writes it, so a request to an application shows in GET /monitoring/access-logs",
+            "The access log of Traefik is on in traefik.yml, which Traefik writes from its next start",
+        )
+    };
     let message = Some(match (body.enabled, change, proxy_restarted) {
-        (true, AccessLogChange::Added, true) => {
-            "The access log of Traefik is on: Traefik was started again and writes it, so a request to an application shows in GET /monitoring/access-logs"
-                .to_owned()
-        }
-        (true, AccessLogChange::Added, false) => {
-            "The access log of Traefik is on in traefik.yml, which Traefik writes from its next start"
-                .to_owned()
-        }
-        (true, _, _) => "The access log of Traefik was on already".to_owned(),
-        (false, AccessLogChange::Removed, _) => {
-            "The access log of Traefik is off".to_owned()
-        }
+        (true, AccessLogChange::Added, true) => turned_on.to_owned(),
+        (true, AccessLogChange::Added, false) => on_in_config.to_owned(),
+        (true, _, _) => format!("The access log of {name} was on already"),
+        (false, AccessLogChange::Removed, _) => format!("The access log of {name} is off"),
         (false, _, _) if was_on => {
             "The access log is still on: the accessLog block of traefik.yml is one the admin configured, which Oxploy leaves as it is"
                 .to_owned()
         }
-        (false, _, _) => "The access log of Traefik was off already".to_owned(),
+        (false, _, _) => format!("The access log of {name} was off already"),
     });
     Ok(Json(AccessLogSwitchResponse {
         enabled,
@@ -1733,14 +1775,7 @@ pub async fn read_stats_logs(
     let page = query.page.unwrap_or(1);
     let per_page = query.per_page.unwrap_or(50);
 
-    let access_log_path = std::path::Path::new(&state.config.data_dir)
-        .join("traefik")
-        .join("dynamic")
-        .join("access.log");
-
-    let content: String = tokio::fs::read_to_string(&access_log_path).await.unwrap_or_default();
-
-    let entries = oxploy_monitoring::access_log::parse_access_logs(&content);
+    let entries = super::monitoring::access_log_entries(&state).await?;
     let total = entries.len();
     let offset = ((page - 1) * per_page) as usize;
     let page_entries: Vec<_> = entries.into_iter().skip(offset).take(per_page as usize).collect();

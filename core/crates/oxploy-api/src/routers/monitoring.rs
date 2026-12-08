@@ -7,8 +7,10 @@ use crate::extractors::AuthUser;
 use crate::state::AppState;
 use axum::{Json, extract::State};
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_monitoring::access_log::AccessLogEntry;
 use oxploy_monitoring::alert::{Alert, AlertEvaluator, AlertThreshold, dispatch_alerts};
 use oxploy_notifications::NotificationDispatcher;
+use oxploy_proxy::ProxyType;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -234,11 +236,11 @@ pub struct AccessLogsSummaryResponse {
     pub summary: oxploy_monitoring::access_log::AccessLogSummary,
 }
 
-/// Read and parse Traefik access logs.
+/// Read and parse the access log of the proxy the host of the panel routes
+/// through.
 ///
-/// Reads the access log file from the Traefik dynamic config directory,
-/// parses each line as JSON, and returns the matching entries with
-/// optional filtering, searching, and pagination.
+/// Reads the access log file (OBS-030), parses each line as JSON, and returns
+/// the matching entries with optional filtering, searching, and pagination.
 #[instrument(skip_all)]
 pub async fn get_access_logs(
     auth: AuthUser,
@@ -247,8 +249,7 @@ pub async fn get_access_logs(
 ) -> Result<Json<AccessLogsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
 
-    let content = read_access_log_file(&state.config.data_dir).await?;
-    let mut entries = oxploy_monitoring::access_log::parse_access_logs(&content);
+    let mut entries = access_log_entries(&state).await?;
 
     // Apply date range filter
     if query.start.is_some() || query.end.is_some() {
@@ -299,8 +300,7 @@ pub async fn get_access_logs_summary(
 ) -> Result<Json<AccessLogsSummaryResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
 
-    let content = read_access_log_file(&state.config.data_dir).await?;
-    let mut entries = oxploy_monitoring::access_log::parse_access_logs(&content);
+    let mut entries = access_log_entries(&state).await?;
 
     // Apply date range filter
     if query.start.is_some() || query.end.is_some() {
@@ -331,13 +331,31 @@ pub async fn get_access_logs_summary(
     Ok(Json(AccessLogsSummaryResponse { summary }))
 }
 
-/// Read the Traefik access log file.
+/// The entries of the access log of the proxy the host of the panel routes
+/// through, for the Requests and Access Logs pages (OBS-030).
 ///
-/// The access log file is located at `{traefik_dynamic_path}/access.log`.
+/// Where the host routes through Caddy it is `{data_dir}/caddy/access.log`,
+/// which its sites write where they carry their `log` directive, read as the
+/// traffic analytics read it; else it is where Traefik writes its. No entries
+/// where the file does not exist.
+pub(crate) async fn access_log_entries(state: &AppState) -> Result<Vec<AccessLogEntry>, ApiError> {
+    let proxy_type = oxploy_jobs::proxy_routes::proxy_type_for_server(&state.db, None).await;
+    let content = read_access_log_file(proxy_type, &state.config.data_dir).await?;
+    Ok(match proxy_type {
+        ProxyType::Caddy => oxploy_monitoring::access_log::parse_caddy_access_logs(&content),
+        ProxyType::Traefik | ProxyType::None => {
+            oxploy_monitoring::access_log::parse_access_logs(&content)
+        }
+    })
+}
+
+/// Read the access log file of a proxy on the host of the panel.
+///
+/// The access log file is located at `{data_dir}/traefik/dynamic/access.log`
+/// for Traefik and at `{data_dir}/caddy/access.log` for Caddy.
 /// Returns an empty string if the file does not exist.
-async fn read_access_log_file(data_dir: &str) -> Result<String, ApiError> {
-    let access_log_path =
-        std::path::Path::new(data_dir).join("traefik").join("dynamic").join("access.log");
+async fn read_access_log_file(proxy_type: ProxyType, data_dir: &str) -> Result<String, ApiError> {
+    let access_log_path = oxploy_jobs::traffic::access_log_path_of(proxy_type, data_dir);
 
     match tokio::fs::read_to_string(&access_log_path).await {
         Ok(contents) => Ok(contents),

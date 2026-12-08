@@ -31,6 +31,11 @@
 //! shorter than the offset was, is read from its start. A server with the
 //! `none` proxy has no access log of Oxploy's, and nothing is read there.
 //!
+//! The switch of the request log (`POST /settings/requests/toggle`, OBS-026)
+//! keeps the log of the host the panel runs on in for its own sake, under
+//! either proxy: turning the analytics off leaves it where it is on, and the
+//! sites of Caddy are written with their directive where it is (OBS-030).
+//!
 //! A switch of proxy makes the access log follow (OBS-029): where the
 //! analytics of a server are on, [`follow_switch`] puts the log into the
 //! configuration of the new proxy before its container starts and reads where
@@ -359,10 +364,11 @@ pub async fn set_trusted_proxies(
 ///
 /// Every site file is written again from the rows with a `log` directive in
 /// each site, or without it, as the reconcile of a server writes them
-/// ([`crate::proxy_reconcile::write_all`]). A site file that belongs to no
-/// row is left as it is, as the reconcile leaves it, and logs as it did.
-/// Every other is Oxploy's, so the directive in it is too, and turning the
-/// log off takes it out of each.
+/// ([`crate::proxy_reconcile::write_all`]), and the switch of the request log
+/// of the host the panel runs on goes through it too (OBS-030). A site file
+/// that belongs to no row is left as it is, as the reconcile leaves it, and
+/// logs as it did. Every other is Oxploy's, so the directive in it is too,
+/// and turning the log off takes it out of each.
 ///
 /// # Errors
 ///
@@ -421,7 +427,11 @@ pub enum AccessLogChange {
 /// Turning it on leaves an `accessLog` block that is there already, which
 /// the admin configured, as it is. Turning it off takes the block out only
 /// where Oxploy put it in (`added_by_oxploy`), never one of the admin's.
-/// Caddy is [`set_site_logs`], which needs no `added_by_oxploy`.
+/// Caddy is [`set_site_logs`], which needs no `added_by_oxploy`: the
+/// directive in its sites is Oxploy's.
+///
+/// Where the switch of the request log keeps the log of the server in
+/// (OBS-026), turning it off takes nothing out under either proxy.
 ///
 /// Traefik reads its static configuration when it starts, so the container
 /// is to be started again after a change; [`reload_proxy`] does. A server
@@ -429,9 +439,10 @@ pub enum AccessLogChange {
 ///
 /// # Errors
 ///
-/// [`InfraError`] when the configuration cannot be read, does not parse or
-/// cannot be written. A server with no `traefik.yml` has no proxy of
-/// Oxploy's, and nothing can be turned on there.
+/// [`InfraError`] when the settings cannot be read, the configuration cannot
+/// be read, does not parse or cannot be written. A server with no
+/// `traefik.yml` has no proxy of Oxploy's, and nothing can be turned on
+/// there.
 #[instrument(skip_all, fields(local = ctx.is_local(), enable))]
 pub async fn set_access_log(
     db: &DatabaseConnection,
@@ -442,6 +453,10 @@ pub async fn set_access_log(
     added_by_oxploy: bool,
 ) -> Result<AccessLogChange, InfraError> {
     if proxy_type == ProxyType::Caddy {
+        // Where the switch keeps the log in, the sites are as it wants them.
+        if !enable && kept_by_switch(db, ctx.server_id()).await? {
+            return Ok(AccessLogChange::Unchanged);
+        }
         return set_site_logs(db, ctx, data_dir, enable).await;
     }
     let path = traefik_config_path(data_dir);
@@ -533,6 +548,26 @@ async fn setting_of(
     server_id: Option<&str>,
 ) -> JobResult<Option<server_traffic::Model>> {
     Ok(server_traffic::Entity::find_by_id(setting_key(server_id).to_owned()).one(db).await?)
+}
+
+/// Whether the switch of the request log keeps the access log of a server in
+/// (OBS-026), which only the host the panel runs on has.
+///
+/// # Errors
+///
+/// [`InfraError`] when the settings of the server cannot be read.
+async fn kept_by_switch(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+) -> Result<bool, InfraError> {
+    setting_of(db, server_id)
+        .await
+        .map(|saved| saved.is_some_and(|saved| saved.request_log_on))
+        .map_err(|e| {
+            InfraError::OperationFailed(format!(
+                "the traffic settings of the server could not be read: {e}"
+            ))
+        })
 }
 
 /// What a switch of proxy comes to for the access log of a server whose

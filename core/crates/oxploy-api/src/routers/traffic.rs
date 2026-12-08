@@ -10,8 +10,11 @@
 //!
 //! How a client address is kept is the server's `ip_mode`: `hashed`, a hash
 //! keyed with the data key of the panel, unless the admin asks for `full` or
-//! `off`. The country of an address needs the MaxMind database the user puts
-//! under `{data_dir}/geoip`; the status says whether there is one.
+//! `off`. Which address a visitor is, is the server's `trusted_proxies`
+//! (OBS-027): where the peer of a request is one of them, the visitor is the
+//! address its `X-Forwarded-For` names, and from any other peer that header
+//! is ignored. The country of an address needs the MaxMind database the user
+//! puts under `{data_dir}/geoip`; the status says whether there is one.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -21,14 +24,14 @@ use oxploy_infra::db::entities::server_traffic;
 use oxploy_infra::db::services::core::{find_application_by_id, find_compose_by_id};
 use oxploy_jobs::traffic::{
     AccessLogChange, LOCAL_SERVER, Target, access_log_path_of, geoip_dir, log_size, reload_proxy,
-    set_access_log, set_site_logs,
+    set_access_log, set_site_logs, set_trusted_proxies, trusted_proxies_of,
 };
 use oxploy_monitoring::traffic::{
     Counters, DAILY_RETENTION_DAYS, Dimension, Grain, HOURLY_RETENTION_DAYS, IpMode, RollupRow,
-    Summary, database_in, summarize,
+    Summary, TrustedProxy, database_in, summarize,
 };
 use oxploy_proxy::ProxyType;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, NotSet, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -50,6 +53,9 @@ const MAX_LIMIT: usize = 100;
 const DEFAULT_HOURLY_RANGE: TimeDelta = TimeDelta::hours(24);
 /// How far back a daily range goes, where none is asked.
 const DEFAULT_DAILY_RANGE: TimeDelta = TimeDelta::days(30);
+
+/// The most trusted proxies a server names.
+const MAX_TRUSTED_PROXIES: usize = 512;
 
 /// How long rows are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -81,6 +87,11 @@ pub struct ServerTrafficResponse {
     pub enabled: bool,
     /// How a client address is kept.
     pub ip_mode: IpMode,
+    /// The proxies whose `X-Forwarded-For` is believed: where the peer of a
+    /// request is one of them, the visitor is the address that was
+    /// forwarded. Each is an address or a network in the form
+    /// `address/prefix`; empty where the peer always is the visitor.
+    pub trusted_proxies: Vec<String>,
     /// The proxy the server routes through, which writes the access log.
     pub proxy_type: ProxyType,
     /// Where the access log is on the server.
@@ -115,6 +126,12 @@ pub struct UpdateTrafficRequest {
     pub enabled: Option<bool>,
     /// How to keep a client address: `hashed`, `full` or `off`.
     pub ip_mode: Option<String>,
+    /// The proxies whose `X-Forwarded-For` is believed (OBS-027): each an
+    /// address, or a network in the form `address/prefix`, as `10.0.0.1` or
+    /// `10.0.0.0/8`. An empty list trusts none, so the peer is the visitor.
+    /// Written into Traefik's `forwardedHeaders.trustedIPs`, which starts
+    /// again to read it.
+    pub trusted_proxies: Option<Vec<String>>,
 }
 
 /// The query of a resource's traffic.
@@ -224,6 +241,11 @@ fn response_for(
         ip_mode: saved.map_or_else(IpMode::default, |saved| {
             IpMode::parse(&saved.ip_mode).unwrap_or_default()
         }),
+        trusted_proxies: saved
+            .map_or_default(trusted_proxies_of)
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         proxy_type,
         access_log: access_log_path_of(proxy_type, &state.config.data_dir).display().to_string(),
         access_log_added_by_oxploy: saved.is_some_and(|saved| saved.access_log_added),
@@ -248,6 +270,28 @@ fn warn(warning: &mut Option<String>, text: String) {
     });
 }
 
+/// The proxies the request names, as they are matched; each has to be an
+/// address, or a network in the form `address/prefix`.
+fn named_proxies(names: &[String]) -> Result<Vec<TrustedProxy>, ApiError> {
+    if names.len() > MAX_TRUSTED_PROXIES {
+        return Err(field_validation_error(
+            "trusted_proxies",
+            format!("at most {MAX_TRUSTED_PROXIES} proxies, {} named", names.len()),
+        ));
+    }
+    names
+        .iter()
+        .map(|name| {
+            TrustedProxy::parse(name).ok_or_else(|| {
+                field_validation_error(
+                    "trusted_proxies",
+                    format!("'{name}' is not an address or a network in the form address/prefix, as 10.0.0.1 or 10.0.0.0/8"),
+                )
+            })
+        })
+        .collect()
+}
+
 /// `GET /servers/{id}/traffic`: whether the access log of the proxy is
 /// counted, how an address is kept, how far the log was read, and whether
 /// countries are looked up.
@@ -264,14 +308,21 @@ pub async fn server_status(
     Ok(Json(response_for(&state, server_id.as_deref(), proxy_type, saved.as_ref())))
 }
 
-/// `PUT /servers/{id}/traffic`: turn analytics on or off, and say how to
-/// keep a client address.
+/// `PUT /servers/{id}/traffic`: turn analytics on or off, say how to keep a
+/// client address, and name the proxies whose `X-Forwarded-For` is believed
+/// (OBS-027).
 ///
 /// Turning analytics on makes the proxy write an access log, and makes it
 /// read its configuration again to start so; the log is counted from where
 /// it is then. Turning them off takes the log out of the configuration where
 /// Oxploy put it in, and has that read again; where the server cannot be
 /// reached for that, analytics are off all the same and `warning` says so.
+///
+/// `trusted_proxies` is written into `forwardedHeaders.trustedIPs` of every
+/// entry point of Traefik's `traefik.yml`, and Traefik is started again to
+/// read it. Where the server cannot be reached, a list that is not empty is
+/// not saved, as the log is not turned on; an emptied one is, and the header
+/// is ignored from then on.
 #[instrument(skip_all, fields(server_id = %id))]
 pub async fn update_server(
     auth: AuthUser,
@@ -297,6 +348,34 @@ pub async fn update_server(
             "enabled",
             "this server routes through none: Oxploy writes no proxy configuration here, so there is no access log to count".to_owned(),
         ));
+    }
+    // The proxies named replace those saved; where the body names none, what
+    // is saved is kept.
+    let saved_trusted = saved.as_ref().map_or_default(trusted_proxies_of);
+    let trusted_proxies = match &body.trusted_proxies {
+        Some(names) => named_proxies(names)?,
+        None => saved_trusted.clone(),
+    };
+    if body.trusted_proxies.is_some()
+        && trusted_proxies != saved_trusted
+        && !trusted_proxies.is_empty()
+    {
+        match proxy_type {
+            ProxyType::Caddy => {
+                return Err(field_validation_error(
+                    "trusted_proxies",
+                    "Caddy is not told the trusted proxies of a server, so on this server the peer is the visitor".to_owned(),
+                ));
+            }
+            ProxyType::None => {
+                return Err(field_validation_error(
+                    "trusted_proxies",
+                    "this server routes through none: Oxploy writes no proxy configuration here"
+                        .to_owned(),
+                ));
+            }
+            ProxyType::Traefik => {}
+        }
     }
 
     let was_enabled = saved.as_ref().is_some_and(|saved| saved.enabled);
@@ -400,11 +479,74 @@ pub async fn update_server(
             }
         }
     }
+    // Caddy is not told any (`named_proxies` is refused for it above), so a
+    // list emptied on a Caddy server is saved alone.
+    if body.trusted_proxies.is_some()
+        && trusted_proxies != saved_trusted
+        && proxy_type == ProxyType::Traefik
+    {
+        match state.resolve_server(server_id.as_deref()).await {
+            Ok(ctx) => {
+                let written = set_trusted_proxies(
+                    &ctx,
+                    &state.config.data_dir,
+                    &trusted_proxies,
+                    &saved_trusted,
+                )
+                .await;
+                let restart = match &written {
+                    Ok(false) => Ok(false),
+                    _ => reload_proxy(&ctx, ProxyType::Traefik).await,
+                };
+                ctx.close().await;
+                if written.map_err(|e| {
+                    ApiError::Upstream(format!(
+                        "the proxies to take X-Forwarded-For from could not be written into the static configuration of Traefik on this server: {e}"
+                    ))
+                })? && restarted.is_none()
+                {
+                    restarted = Some(match restart {
+                        Ok(restarted) => restarted,
+                        Err(e) => {
+                            warn(
+                                &mut warning,
+                                format!(
+                                    "the trusted proxies are saved, but Traefik could not be started again, so it takes X-Forwarded-For from them when it next starts: {e}"
+                                ),
+                            );
+                            false
+                        }
+                    });
+                }
+            }
+            // Nothing is believed from the header while the list is empty, so
+            // Traefik keeping the proxies it was told is harmless.
+            Err(e) if trusted_proxies.is_empty() => warn(
+                &mut warning,
+                format!(
+                    "no proxy is trusted now, but Traefik still takes X-Forwarded-For from those named before, since the server could not be reached: {e}"
+                ),
+            ),
+            Err(e) => {
+                return Err(ApiError::Upstream(format!(
+                    "the server could not be reached, so its proxy was not told the trusted proxies: {e}"
+                )));
+            }
+        }
+    }
 
     server_traffic::ActiveModel {
         server_id: Set(server_id.as_deref().map_or_else(|| LOCAL_SERVER.to_owned(), str::to_owned)),
         enabled: Set(enabled),
         ip_mode: Set(ip_mode.as_str().to_owned()),
+        trusted_proxies: body.trusted_proxies.as_ref().map_or(NotSet, |_| {
+            Set(serde_json::Value::Array(
+                trusted_proxies
+                    .iter()
+                    .map(|proxy| serde_json::Value::String(proxy.to_string()))
+                    .collect(),
+            ))
+        }),
         log_offset: Set(log_offset),
         access_log_added: Set(added_by_oxploy),
         ..Default::default()

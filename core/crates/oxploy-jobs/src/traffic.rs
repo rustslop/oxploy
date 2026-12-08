@@ -15,9 +15,13 @@
 //! added up into the daily rows of its day yet is folded on each pass.
 //!
 //! How an address is kept is the server's [`IpMode`]: a keyed hash unless the
-//! admin asks for another mode. The country of an address is looked up in
-//! the MaxMind database the user put under `{data_dir}/geoip`, where there
-//! is one.
+//! admin asks for another mode. Which address a visitor is, is the server's
+//! trusted proxies (OBS-027), which [`set_trusted_proxies`] names in every
+//! entry point of `traefik.yml`: where the peer of a request is one of them,
+//! the visitor is the address its `X-Forwarded-For` names, which the
+//! `accessLog` block keeps; from any other peer the header is ignored. The
+//! country of an address is looked up in the MaxMind database the user put
+//! under `{data_dir}/geoip`, where there is one.
 //!
 //! Traefik writes one log for all it serves, which [`set_access_log`] turns
 //! on in its static configuration. Caddy logs site by site (OBS-025): its
@@ -40,8 +44,8 @@ use oxploy_infra::error::InfraError;
 use oxploy_infra::process::ProcessExecutor;
 use oxploy_infra::server::{FileApi, ServerContext};
 use oxploy_monitoring::traffic::{
-    Counters, Dimension, GeoIp, Grain, IpMode, Rollup, RollupRow, TrafficEvent, database_in,
-    to_daily,
+    Counters, Dimension, GeoIp, Grain, IpMode, Rollup, RollupRow, TrafficEvent, TrustedProxy,
+    database_in, to_daily,
 };
 use oxploy_proxy::ProxyType;
 use oxploy_traefik::TRAEFIK_CONTAINER_CONFIG_DIR;
@@ -196,14 +200,151 @@ pub fn geoip_dir(data_dir: &str) -> PathBuf {
 
 /// The `accessLog` block Oxploy writes into `traefik.yml` when analytics are
 /// turned on: JSON, one file under the directory the container already
-/// mounts, and no header of the request, which carries cookies and tokens.
+/// mounts, and no header of the request, which carries cookies and tokens,
+/// but `X-Forwarded-For`, which tells the visitor behind a trusted proxy
+/// ([`TrustedProxy`]; OBS-027) and is written into a line as
+/// `Request_X-Forwarded-For`.
 fn access_log_block() -> serde_yaml::Value {
     serde_yaml::to_value(serde_json::json!({
         "filePath": format!("{TRAEFIK_CONTAINER_CONFIG_DIR}/dynamic/access.log"),
         "format": "json",
-        "fields": { "headers": { "defaultMode": "drop" } },
+        "fields": { "headers": { "defaultMode": "drop", "names": { "X-Forwarded-For": "keep" } } },
     }))
     .unwrap_or(serde_yaml::Value::Null)
+}
+
+/// The proxies whose `X-Forwarded-For` is believed on a server (OBS-027), as
+/// its settings name them; a name that is not an address or a network is
+/// left out.
+#[must_use]
+pub fn trusted_proxies_of(setting: &server_traffic::Model) -> Vec<TrustedProxy> {
+    setting.trusted_proxies.as_array().map_or_else(Vec::new, |names| {
+        names.iter().filter_map(|name| name.as_str().and_then(TrustedProxy::parse)).collect()
+    })
+}
+
+/// The `trustedIPs` an entry point of the static configuration names, where
+/// every one of them is a proxy; `None` where it names none, or anything
+/// else.
+fn proxies_listed(value: &serde_yaml::Value) -> Option<Vec<TrustedProxy>> {
+    let names = value.as_sequence()?;
+    names.iter().map(|name| name.as_str().and_then(TrustedProxy::parse)).collect()
+}
+
+/// The text of the static configuration of Traefik with the proxies it takes
+/// `X-Forwarded-For` from (OBS-027).
+///
+/// The configuration, as it was read from `path`, is given `trustedIPs` under
+/// `forwardedHeaders` of every entry point. What is answered is the text to
+/// write, `None` where nothing changes.
+///
+/// A list that is not empty is what every entry point names, in place of
+/// what it named. An empty list takes `trustedIPs` out of an entry point only
+/// where that is `previous`, what Oxploy wrote last: one the admin wrote by
+/// hand is left as it is. Nothing else of an entry point is touched.
+///
+/// # Errors
+///
+/// [`InfraError`] when it does not parse, or names no entry point where a
+/// list is to be written.
+pub fn with_trusted_ips(
+    path: &Path,
+    config: &[u8],
+    trusted: &[TrustedProxy],
+    previous: &[TrustedProxy],
+) -> Result<Option<Vec<u8>>, InfraError> {
+    let mut root: serde_yaml::Value = serde_yaml::from_slice(config).map_err(|e| {
+        InfraError::OperationFailed(format!("{} does not parse: {e}", path.display()))
+    })?;
+    let serde_yaml::Value::Mapping(map) = &mut root else {
+        return Err(InfraError::OperationFailed(format!("{} is not a mapping", path.display())));
+    };
+    let key = serde_yaml::Value::String("entryPoints".to_owned());
+    let Some(serde_yaml::Value::Mapping(points)) = map.get_mut(&key) else {
+        return if trusted.is_empty() {
+            Ok(None)
+        } else {
+            Err(InfraError::OperationFailed(format!(
+                "{} names no entryPoints, so the proxies to take X-Forwarded-For from cannot be written there",
+                path.display()
+            )))
+        };
+    };
+    let mut changed = false;
+    let mut written = serde_yaml::Value::Null;
+    for point in points.values_mut() {
+        let serde_yaml::Value::Mapping(point) = point else {
+            continue;
+        };
+        let headers_key = serde_yaml::Value::String("forwardedHeaders".to_owned());
+        let trusted_key = serde_yaml::Value::String("trustedIPs".to_owned());
+        let listed = point
+            .get(&headers_key)
+            .and_then(|headers| headers.get(&trusted_key))
+            .and_then(proxies_listed);
+        if trusted.is_empty() {
+            if !previous.is_empty()
+                && listed.as_deref() == Some(previous)
+                && let Some(serde_yaml::Value::Mapping(headers)) = point.get_mut(&headers_key)
+            {
+                headers.remove(&trusted_key);
+                changed = true;
+            }
+            continue;
+        }
+        if listed.as_deref() == Some(trusted) {
+            continue;
+        }
+        if written.is_null() {
+            written = serde_yaml::Value::Sequence(
+                trusted.iter().map(|proxy| serde_yaml::Value::String(proxy.to_string())).collect(),
+            );
+        }
+        let headers = point.entry(headers_key).or_insert_with(serde_yaml::Value::default);
+        if let serde_yaml::Value::Mapping(headers) = headers {
+            headers.insert(trusted_key, written.clone());
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let text = serde_yaml::to_string(&root).map_err(|e| {
+        InfraError::OperationFailed(format!("{} could not be written: {e}", path.display()))
+    })?;
+    Ok(Some(text.into_bytes()))
+}
+
+/// Name on a server the proxies Traefik takes `X-Forwarded-For` from
+/// (OBS-027), through [`with_trusted_ips`]; `true` where that changed its
+/// `traefik.yml`.
+///
+/// Traefik reads its static configuration when it starts, so its container is
+/// to be started again after a change; [`reload_proxy`] does.
+///
+/// # Errors
+///
+/// [`InfraError`] when the configuration cannot be read, does not parse,
+/// names no entry point where a list is to be written, or cannot be written.
+#[instrument(skip_all, fields(local = ctx.is_local(), trusted = trusted.len()))]
+pub async fn set_trusted_proxies(
+    ctx: &ServerContext,
+    data_dir: &str,
+    trusted: &[TrustedProxy],
+    previous: &[TrustedProxy],
+) -> Result<bool, InfraError> {
+    let path = traefik_config_path(data_dir);
+    let bytes = ctx.files().read(&path).await.map_err(|e| {
+        InfraError::OperationFailed(format!(
+            "the static configuration of Traefik could not be read ({}): {e}",
+            path.display()
+        ))
+    })?;
+    let Some(text) = with_trusted_ips(&path, &bytes, trusted, previous)? else {
+        return Ok(false);
+    };
+    ctx.write_file_atomic(&path, &text).await?;
+    Ok(true)
 }
 
 /// Turn the access log of Caddy on or off on a server (OBS-025).
@@ -464,10 +605,12 @@ impl LogFormat {
         }
     }
 
-    /// The request one line tells of, in this format.
-    fn parse(self, line: &str) -> Option<TrafficEvent> {
+    /// The request one line tells of, in this format. Traefik's takes the
+    /// visitor from `X-Forwarded-For` behind one of `trusted`; Caddy's
+    /// already names it in `client_ip`.
+    fn parse(self, line: &str, trusted: &[TrustedProxy]) -> Option<TrafficEvent> {
         match self {
-            Self::Traefik => TrafficEvent::from_traefik_line(line),
+            Self::Traefik => TrafficEvent::from_traefik_line(line, trusted),
             Self::Caddy => TrafficEvent::from_caddy_line(line),
         }
     }
@@ -491,6 +634,9 @@ pub struct LineReader<'a> {
     pub pepper: Option<&'a [u8]>,
     /// The country database, where the user put one.
     pub geoip: Option<&'a GeoIp>,
+    /// The proxies whose `X-Forwarded-For` the log is believed from
+    /// (OBS-027).
+    pub trusted_proxies: &'a [TrustedProxy],
 }
 
 impl LineReader<'_> {
@@ -510,7 +656,7 @@ impl LineReader<'_> {
         while let Some(newline) = chunk[at..].iter().position(|byte| *byte == b'\n') {
             let end = at + newline + 1;
             let line = std::str::from_utf8(&chunk[at..at + newline]).unwrap_or_default();
-            let Some(event) = self.format.parse(line) else {
+            let Some(event) = self.format.parse(line, self.trusted_proxies) else {
                 at = end;
                 taken = end;
                 continue;
@@ -778,6 +924,7 @@ async fn collect_on(
     let path = access_log_path_of(proxy_type, pass.data_dir);
     let since = u64::try_from(setting.log_offset).unwrap_or(0);
     let ip_mode = IpMode::parse(&setting.ip_mode).unwrap_or_default();
+    let trusted_proxies = trusted_proxies_of(setting);
     let reader = LineReader {
         format: LogFormat::of(proxy_type),
         open_hour: pass.open_hour,
@@ -786,6 +933,7 @@ async fn collect_on(
         ip_mode,
         pepper: pass.pepper,
         geoip,
+        trusted_proxies: &trusted_proxies,
     };
     let mut collected = Collected { rows: Vec::new(), offset: since };
     for _ in 0..READS_PER_PASS {

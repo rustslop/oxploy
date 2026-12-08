@@ -106,9 +106,62 @@ pub enum NotificationEvent {
     /// stopped restarting it at the limit of its policy (OBS-023, emitted by
     /// the health monitor).
     AppUnhealthy,
+    /// A backup failed, or a schedule made none in time (NTF-011, emitted by
+    /// the backup safety net, P08.S04).
+    BackupFailed,
+    /// A server stopped answering its check, and the message that says it
+    /// answers again (NTF-012, emitted by the health jobs, P11.S05).
+    ServerUnreachable,
+    /// The disk of a server is fuller than its threshold (NTF-013, emitted by
+    /// the health jobs, P11.S05).
+    HighDiskUsage,
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016,
+    /// emitted by the certificate check, P09.S07).
+    CertificateExpiring,
+    /// An API token runs out in less than 7 days (NTF-017, emitted by the
+    /// token check, P14.S04).
+    ApiTokenExpiring,
+    /// A scheduled task finished, well or badly (NTF-018). Its success and its
+    /// failure are two messages of one event.
+    ScheduledTask,
 }
 
 impl NotificationEvent {
+    /// Every event of the catalog, in the order a channel's settings list
+    /// them.
+    pub const ALL: [Self; 22] = [
+        Self::AppDeploy,
+        Self::AppBuildError,
+        Self::DatabaseBackup,
+        Self::VolumeBackup,
+        Self::ServerBackup,
+        Self::ServerRestart,
+        Self::DockerCleanup,
+        Self::ServerThreshold,
+        Self::ContainerStatusChanged,
+        Self::RestartLimitReached,
+        Self::ImageUpdateAvailable,
+        Self::ProxyOutdated,
+        Self::ProxyDown,
+        Self::ServerUpdatesPending,
+        Self::CloudProvisionFailed,
+        Self::AppUnhealthy,
+        Self::BackupFailed,
+        Self::ServerUnreachable,
+        Self::HighDiskUsage,
+        Self::CertificateExpiring,
+        Self::ApiTokenExpiring,
+        Self::ScheduledTask,
+    ];
+
+    /// The event that `name` names, as [`as_str`](Self::as_str) spells it.
+    /// `None` when the catalog has no such event, so a name read from a
+    /// stored alert or a routing table never has to fail the one holding it.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|event| event.as_str() == name)
+    }
+
     /// Returns a human-readable label for the event.
     #[must_use]
     pub fn label(&self) -> &'static str {
@@ -129,6 +182,12 @@ impl NotificationEvent {
             Self::ServerUpdatesPending => "Server Updates",
             Self::CloudProvisionFailed => "Cloud Provision Failed",
             Self::AppUnhealthy => "App Unhealthy",
+            Self::BackupFailed => "Backup Failed",
+            Self::ServerUnreachable => "Server Unreachable",
+            Self::HighDiskUsage => "High Disk Usage",
+            Self::CertificateExpiring => "Certificate Expiring",
+            Self::ApiTokenExpiring => "API Token Expiring",
+            Self::ScheduledTask => "Scheduled Task",
         }
     }
 
@@ -152,6 +211,12 @@ impl NotificationEvent {
             Self::ServerUpdatesPending => "server_updates_pending",
             Self::CloudProvisionFailed => "cloud_provision_failed",
             Self::AppUnhealthy => "app_unhealthy",
+            Self::BackupFailed => "backup_failed",
+            Self::ServerUnreachable => "server_unreachable",
+            Self::HighDiskUsage => "high_disk_usage",
+            Self::CertificateExpiring => "certificate_expiring",
+            Self::ApiTokenExpiring => "api_token_expiring",
+            Self::ScheduledTask => "scheduled_task",
         }
     }
 }

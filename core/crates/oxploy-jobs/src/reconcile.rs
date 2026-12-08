@@ -58,7 +58,8 @@ use oxploy_infra::db::services::core::find_application_servers;
 use oxploy_infra::docker::{DockerClient, swarm_service_name};
 use oxploy_infra::error::InfraError;
 use oxploy_infra::server::ServerContext;
-use oxploy_notifications::{NotificationEvent, NotificationMessage, Severity};
+use oxploy_notifications::fanout::StatusChange;
+use oxploy_notifications::{NotificationEvent, Severity};
 use sea_orm::entity::prelude::TimeDateTimeWithTimeZone;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -1143,16 +1144,16 @@ async fn notify_status_change(
         LiveStatus::Degraded | LiveStatus::Paused => Severity::Warn,
         LiveStatus::Exited | LiveStatus::Restarting => Severity::Error,
     };
-    let message = NotificationMessage::new(
-        format!("{} {} is {}", resource.kind.label(), resource.name, now),
-        format!("{} {} is {} (it was {}): {why}.", resource.kind.label(), resource.name, now, was),
-    )
-    .severity(severity)
-    .field("resource_type", resource.kind.as_str())
-    .field("resource_id", resource.id.as_str())
-    .field("status", now)
-    .field("previous_status", was)
-    .field("event", NotificationEvent::ContainerStatusChanged.as_str());
+    let message = oxploy_notifications::fanout::container_status_changed_message(StatusChange {
+        resource_type: resource.kind.as_str(),
+        kind: resource.kind.label(),
+        resource_id: resource.id.as_str(),
+        name: &resource.name,
+        previous_status: was,
+        status: now,
+        reason: why,
+        severity,
+    });
     notify_event(db, NotificationEvent::ContainerStatusChanged, message).await;
 }
 
@@ -1163,21 +1164,13 @@ async fn notify_limit_reached(
     tracking: &Tracking,
     max_restart: i32,
 ) {
-    let message = NotificationMessage::new(
-        format!("{} {} stopped: restart limit reached", resource.kind.label(), resource.name),
-        format!(
-            "{} {} restarted {} times on its own, which is the limit of {max_restart}. Its \
-             automatic restarts are off; deploy or start it to run it again.",
-            resource.kind.label(),
-            resource.name,
-            tracking.restart_count,
-        ),
-    )
-    .severity(Severity::Error)
-    .field("resource_type", resource.kind.as_str())
-    .field("resource_id", resource.id.as_str())
-    .field("restart_count", tracking.restart_count.to_string())
-    .field("max_restart_count", max_restart.to_string())
-    .field("event", NotificationEvent::RestartLimitReached.as_str());
+    let message = oxploy_notifications::fanout::restart_limit_reached_message(
+        resource.kind.as_str(),
+        resource.kind.label(),
+        resource.id.as_str(),
+        &resource.name,
+        tracking.restart_count,
+        max_restart,
+    );
     notify_event(db, NotificationEvent::RestartLimitReached, message).await;
 }

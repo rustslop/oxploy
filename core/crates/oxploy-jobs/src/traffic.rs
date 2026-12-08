@@ -46,6 +46,15 @@
 //! moved only from where a pass read it ([`TrafficCollector`]), so a pass that
 //! read one log while the server changed to another keeps nothing of it.
 //!
+//! The same switch takes the `accessLog` block Oxploy wrote out of the
+//! `traefik.yml` of a server that leaves Traefik, where the switch of the
+//! request log does not keep the log in (OBS-033): nothing counts that log
+//! from then on, so no Traefik is to write it. [`follow_switch`] does it
+//! before the container of the old proxy goes, and [`keep_switch`] keeps that
+//! the block is gone. `access_log_added` says of that file alone: on a server
+//! that routes through Caddy nothing is written into `traefik.yml`, so the
+//! flag stays as it was saved.
+//!
 //! The lines the proxy a server leaves wrote to the hour of a switch are
 //! counted for it too (OBS-032): [`keep_left_log`] keeps, in the transaction
 //! that stores the choice, where that log was left and the hour of the switch
@@ -684,25 +693,62 @@ async fn kept_by_switch(
         })
 }
 
-/// What a switch of proxy comes to for the access log of a server whose
-/// analytics are on (OBS-029).
+/// Whether a switch of proxy takes the `accessLog` block Oxploy wrote out of
+/// the `traefik.yml` of a server (OBS-033).
+///
+/// So where the server leaves Traefik, a block of Oxploy's is kept to be
+/// there, and the switch of the request log does not keep the log in under
+/// either proxy (OBS-026): nothing counts that log from the switch on, so a
+/// Traefik the server comes back to is not to write it, and one the admin
+/// configured is not Oxploy's to take out.
+fn takes_out(setting: &server_traffic::Model, left: ProxyType) -> bool {
+    left == ProxyType::Traefik && setting.access_log_added && !setting.request_log_on
+}
+
+/// Whether a switch of proxy has a block of Oxploy's to take out of the
+/// `traefik.yml` of a server as it leaves Traefik (OBS-033), from what is
+/// saved for it.
+///
+/// For where the server is to be reached for that alone, as its analytics are
+/// off: then nothing else brings the switch to its files.
+pub async fn takes_out_access_log(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    left: ProxyType,
+) -> bool {
+    left == ProxyType::Traefik
+        && setting_of(db, server_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|saved| takes_out(&saved, left))
+}
+
+/// What a switch of proxy comes to for the access log of a server (OBS-029,
+/// OBS-033).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwitchedLog {
     /// How long the log of the new proxy is while none of it runs: where it
-    /// is counted from.
-    pub log_offset: u64,
-    /// Whether the switch put the `accessLog` block into `traefik.yml`; where
-    /// it was there already, or the proxy is Caddy, it is `Unchanged`.
+    /// is counted from; `None` where nothing is counted from the switch on,
+    /// the analytics of the server being off.
+    pub log_offset: Option<u64>,
+    /// What the switch did to the `accessLog` block of `traefik.yml`: `Added`
+    /// where the block was put in for a server that switches to Traefik,
+    /// `Removed` where the block Oxploy wrote was taken out as the server
+    /// left Traefik, and `Unchanged` where it did neither.
     pub change: AccessLogChange,
 }
 
 /// Make the access log of a server follow a switch of its proxy, before the
-/// container of the new one starts (OBS-029).
+/// container of the old one goes and that of the new one starts (OBS-029,
+/// OBS-033).
 ///
-/// `None` where the analytics of the server are off, where it has no
-/// settings, or where it switches to `none`, which has no access log of
-/// Oxploy's.
+/// `None` where the server has no settings, and where neither its analytics
+/// are on nor it leaves Traefik with a block of Oxploy's to take out
+/// ([`takes_out_access_log`]).
 ///
+/// Where the analytics of the server are on, the log of the new proxy is
+/// counted, unless that is `none`, which has no access log of Oxploy's.
 /// Traefik writes one log for all it serves and reads of its static
 /// configuration only when it starts, so the `accessLog` block is put in
 /// first, as [`set_access_log`] does when analytics are turned on, after the
@@ -716,20 +762,30 @@ pub struct SwitchedLog {
 /// proxy logged, nor the new one before, is counted: how long it is while
 /// none of it runs is read first, since nothing appends to it until its
 /// container starts, and the block is written last, so where anything fails
-/// no access log was written into the configuration of the new proxy. What
-/// comes of it is kept by [`keep_switch`], where the proxy of the server is
-/// stored.
+/// no access log was written into the configuration of the new proxy.
+///
+/// Where the server leaves Traefik and nothing keeps its log in
+/// ([`takes_out`]), the `accessLog` block Oxploy wrote is taken out of
+/// `traefik.yml` as [`set_access_log`] does when analytics are turned off:
+/// nothing counts that log from the switch on, so no Traefik is to write it.
+/// The Traefik that runs is not started again to learn it, since it goes; one
+/// the server comes back to reads the file when it starts, and gets the block
+/// again where the analytics are on.
+///
+/// What comes of either is kept by [`keep_switch`], where the proxy of the
+/// server is stored.
 ///
 /// # Errors
 ///
 /// [`InfraError`] when the settings cannot be read, the server cannot be
 /// asked, the first config of Traefik cannot be written, or its static
 /// configuration does not parse or cannot be written.
-#[instrument(skip_all, fields(local = ctx.is_local(), proxy = %proxy_type))]
+#[instrument(skip_all, fields(local = ctx.is_local(), left = %left, proxy = %proxy_type))]
 pub async fn follow_switch(
     db: &DatabaseConnection,
     ctx: &ServerContext,
     server_id: Option<&str>,
+    left: ProxyType,
     proxy_type: ProxyType,
     data_dir: &str,
 ) -> Result<Option<SwitchedLog>, InfraError> {
@@ -738,12 +794,18 @@ pub async fn follow_switch(
             "the traffic settings of the server could not be read: {e}"
         ))
     })?;
-    if !setting.is_some_and(|setting| setting.enabled) {
+    let Some(setting) = setting else {
+        return Ok(None);
+    };
+    let counted = setting.enabled && proxy_type != ProxyType::None;
+    let taken_out = takes_out(&setting, left);
+    if !counted && !taken_out {
         return Ok(None);
     }
-    let log_offset = log_size(ctx, &access_log_path_of(proxy_type, data_dir)).await?;
-    let change = match proxy_type {
-        ProxyType::Traefik => {
+    let mut switched = SwitchedLog { log_offset: None, change: AccessLogChange::Unchanged };
+    if counted {
+        switched.log_offset = Some(log_size(ctx, &access_log_path_of(proxy_type, data_dir)).await?);
+        if proxy_type == ProxyType::Traefik {
             let proxy = crate::proxy_routes::proxy_of(proxy_type);
             crate::proxy_routes::write_initial_config(ctx, proxy.as_ref(), data_dir)
                 .await
@@ -752,19 +814,22 @@ pub async fn follow_switch(
                         "the first config of Traefik could not be written, so there is no traefik.yml to turn its access log on in: {e}"
                     ))
                 })?;
-            set_access_log(db, ctx, proxy_type, data_dir, true, false).await?
+            switched.change = set_access_log(db, ctx, proxy_type, data_dir, true, false).await?;
         }
-        // The sites the switch writes carry their `log` directive from the
-        // saved setting.
-        ProxyType::Caddy => AccessLogChange::Unchanged,
-        ProxyType::None => return Ok(None),
-    };
-    Ok(Some(SwitchedLog { log_offset, change }))
+    }
+    if taken_out {
+        switched.change =
+            set_access_log(db, ctx, ProxyType::Traefik, data_dir, false, true).await?;
+    }
+    Ok(Some(switched))
 }
 
 /// Keep what a switch of proxy came to for the access log of a server
-/// (OBS-029): where the log of its new proxy is counted from, and that Oxploy
-/// put the access log of that proxy in where it did.
+/// (OBS-029, OBS-033).
+///
+/// That is where the log of its new proxy is counted from, where anything is
+/// counted from the switch on, and whether the switch put the `accessLog`
+/// block into `traefik.yml`, or took out the one Oxploy wrote.
 ///
 /// To be written in the transaction that stores the proxy the server routes
 /// through now, as `POST /servers/{id}/proxy` does: the collector reads the
@@ -782,13 +847,21 @@ pub async fn keep_switch<C: ConnectionTrait>(
     switched: SwitchedLog,
 ) -> Result<(), DbErr> {
     let mut update = server_traffic::Entity::update_many()
-        .col_expr(
-            server_traffic::Column::LogOffset,
-            Expr::value(i64::try_from(switched.log_offset).unwrap_or(i64::MAX)),
-        )
         .col_expr(server_traffic::Column::UpdatedAt, Expr::current_timestamp().into());
-    if switched.change == AccessLogChange::Added {
-        update = update.col_expr(server_traffic::Column::AccessLogAdded, true.into());
+    if let Some(log_offset) = switched.log_offset {
+        update = update.col_expr(
+            server_traffic::Column::LogOffset,
+            Expr::value(i64::try_from(log_offset).unwrap_or(i64::MAX)),
+        );
+    }
+    match switched.change {
+        AccessLogChange::Added => {
+            update = update.col_expr(server_traffic::Column::AccessLogAdded, true.into());
+        }
+        AccessLogChange::Removed => {
+            update = update.col_expr(server_traffic::Column::AccessLogAdded, false.into());
+        }
+        AccessLogChange::Unchanged => {}
     }
     let kept =
         update.filter(server_traffic::Column::ServerId.eq(setting_key(server_id))).exec(db).await?;

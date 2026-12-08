@@ -58,6 +58,12 @@
 //! that routes through Caddy nothing is written into `traefik.yml`, so the
 //! flag stays as it was saved.
 //!
+//! The trusted proxies of a server follow the switch too (OBS-035): where it
+//! names some, [`follow_switch`] writes them into the configuration of the new
+//! proxy through [`set_trusted_proxies`] before its container starts, which
+//! reads them there. Nothing is kept of that, since the setting names them
+//! still.
+//!
 //! The lines the proxy a server leaves wrote to the hour of a switch are
 //! counted for it too (OBS-032): [`keep_left_log`] keeps, in the transaction
 //! that stores the choice, where that log was left and the hour of the switch
@@ -727,6 +733,25 @@ pub async fn takes_out_access_log(
             .is_some_and(|saved| takes_out(&saved, left))
 }
 
+/// Whether a switch of proxy has trusted proxies to write into the
+/// configuration of the new one (OBS-035), from what is saved for a server.
+///
+/// For where the server is to be reached for that alone, as its analytics are
+/// off and there is no block of Oxploy's to take out of a `traefik.yml` it
+/// leaves. A switch to `none` has no configuration to write them into.
+pub async fn names_trusted_proxies(
+    db: &DatabaseConnection,
+    server_id: Option<&str>,
+    proxy_type: ProxyType,
+) -> bool {
+    proxy_type != ProxyType::None
+        && setting_of(db, server_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|saved| !trusted_proxies_of(&saved).is_empty())
+}
+
 /// What a switch of proxy comes to for the access log of a server (OBS-029,
 /// OBS-033).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -742,14 +767,15 @@ pub struct SwitchedLog {
     pub change: AccessLogChange,
 }
 
-/// Make the access log of a server follow a switch of its proxy, before the
-/// container of the old one goes and that of the new one starts (OBS-029,
-/// OBS-033).
+/// Make the access log and the trusted proxies of a server follow a switch of
+/// its proxy, before the container of the old one goes and that of the new
+/// one starts (OBS-029, OBS-033, OBS-035).
 ///
 /// `None` where the server has no settings, and where neither its analytics
 /// are on, nor the switch of the request log keeps the log in with Traefik as
 /// the new proxy, nor it leaves Traefik with a block of Oxploy's to take out
-/// ([`takes_out_access_log`]).
+/// ([`takes_out_access_log`]), nor it names trusted proxies
+/// ([`names_trusted_proxies`]).
 ///
 /// Where the analytics of the server are on, the log of the new proxy is
 /// counted, unless that is `none`, which has no access log of Oxploy's.
@@ -779,14 +805,28 @@ pub struct SwitchedLog {
 /// the server comes back to reads the file when it starts, and gets the block
 /// again where the analytics are on.
 ///
-/// What comes of either is kept by [`keep_switch`], where the proxy of the
-/// server is stored.
+/// Where the server names trusted proxies, they are written into the
+/// configuration of the new proxy through [`set_trusted_proxies`]: the
+/// `servers` block of its Caddyfile or the `forwardedHeaders.trustedIPs` of
+/// its `traefik.yml` (OBS-035). The first config of the new proxy is written
+/// first where the server never had one, so the file is there; the container
+/// the switch then starts reads it, so nothing is asked to read the file
+/// again. A list that is not empty takes the place of what the configuration
+/// named, so none is needed of what Oxploy wrote there before. They are
+/// written before the `accessLog` block: where that cannot be written, the
+/// proxies are in the file of a proxy the server was not switched to, and say
+/// what the setting says. Nothing is kept of them, since the setting names
+/// them still.
+///
+/// What comes of the access log is kept by [`keep_switch`], where the proxy
+/// of the server is stored.
 ///
 /// # Errors
 ///
 /// [`InfraError`] when the settings cannot be read, the server cannot be
-/// asked, the first config of Traefik cannot be written, or its static
-/// configuration does not parse or cannot be written.
+/// asked, the first config of the new proxy cannot be written, the trusted
+/// proxies cannot be written into its configuration, or the static
+/// configuration of Traefik does not parse or cannot be written.
 #[instrument(skip_all, fields(local = ctx.is_local(), left = %left, proxy = %proxy_type))]
 pub async fn follow_switch(
     db: &DatabaseConnection,
@@ -810,22 +850,35 @@ pub async fn follow_switch(
     // of the panel (OBS-034).
     let block_in = proxy_type == ProxyType::Traefik && (counted || setting.request_log_on);
     let taken_out = takes_out(&setting, left);
-    if !counted && !block_in && !taken_out {
+    let trusted = trusted_proxies_of(&setting);
+    let proxies_named = proxy_type != ProxyType::None && !trusted.is_empty();
+    if !counted && !block_in && !taken_out && !proxies_named {
         return Ok(None);
     }
     let mut switched = SwitchedLog { log_offset: None, change: AccessLogChange::Unchanged };
     if counted {
         switched.log_offset = Some(log_size(ctx, &access_log_path_of(proxy_type, data_dir)).await?);
     }
-    if block_in {
+    if block_in || proxies_named {
+        let file = if proxy_type == ProxyType::Caddy { "Caddyfile" } else { "traefik.yml" };
+        let into = match (block_in, proxies_named) {
+            (true, true) => "to turn its access log on in and to name its trusted proxies in",
+            (true, false) => "to turn its access log on in",
+            (false, _) => "to name its trusted proxies in",
+        };
         let proxy = crate::proxy_routes::proxy_of(proxy_type);
         crate::proxy_routes::write_initial_config(ctx, proxy.as_ref(), data_dir)
             .await
             .map_err(|e| {
                 InfraError::OperationFailed(format!(
-                    "the first config of Traefik could not be written, so there is no traefik.yml to turn its access log on in: {e}"
+                    "the first config of {proxy_type} could not be written, so there is no {file} {into}: {e}"
                 ))
             })?;
+    }
+    if proxies_named {
+        set_trusted_proxies(ctx, proxy_type, data_dir, &trusted, &[]).await?;
+    }
+    if block_in {
         switched.change = set_access_log(db, ctx, proxy_type, data_dir, true, false).await?;
     }
     if taken_out {

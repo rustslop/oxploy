@@ -517,11 +517,12 @@ async fn server_id_or_404(state: &AppState, id: &str) -> Result<Option<String>, 
 }
 
 /// Make the access log of a server follow the proxy it switches to (OBS-029),
-/// and take the block Oxploy wrote out of its `traefik.yml` as it leaves
-/// Traefik (OBS-033).
+/// take the block Oxploy wrote out of its `traefik.yml` as it leaves Traefik
+/// (OBS-033), and write the trusted proxies it names into the configuration
+/// of the new proxy (OBS-035).
 ///
-/// Both go through the `ServerContext` of the server; `None` where there is
-/// neither to do.
+/// All go through the `ServerContext` of the server; `None` where there is
+/// none of them to do.
 ///
 /// # Errors
 ///
@@ -544,7 +545,11 @@ async fn follow_access_log(
         && oxploy_jobs::proxy_routes::access_log_on(&state.db, server_id).await;
     let taken_out =
         oxploy_jobs::traffic::takes_out_access_log(&state.db, server_id, previous).await;
-    if !followed && !taken_out {
+    // Where the server names trusted proxies, `follow_switch` writes them into
+    // the configuration of the new proxy before its container starts (OBS-035).
+    let proxies_named =
+        oxploy_jobs::traffic::names_trusted_proxies(&state.db, server_id, proxy_type).await;
+    if !followed && !taken_out && !proxies_named {
         return Ok(None);
     }
     let ctx = state.resolve_server(server_id).await.map_err(|e| {
@@ -564,7 +569,7 @@ async fn follow_access_log(
     ctx.close().await;
     followed.map_err(|e| {
         ApiError::Upstream(format!(
-            "the access log of this server could not be made to follow the switch to {proxy_type}, so its proxy was not switched: {e}"
+            "the access log or the trusted proxies of this server could not be made to follow the switch to {proxy_type}, so its proxy was not switched: {e}"
         ))
     })
 }
@@ -614,6 +619,14 @@ pub struct SwitchProxyRequest {
 /// on, and a Traefik the server comes back to writes none where nothing asks
 /// for it. Where the block cannot be taken out the proxy is not switched.
 ///
+/// Where the server names trusted proxies, they are written into the
+/// configuration of the new proxy before its container starts, as a `PUT` on
+/// the traffic of the server does (OBS-035): the `servers` block of its
+/// Caddyfile or the `forwardedHeaders.trustedIPs` of its `traefik.yml`, so
+/// that behind a trusted proxy the visitor is the client's address under
+/// either. `GET /servers/{id}/traffic` names the same proxies before and
+/// after. Where they cannot be written the proxy is not switched.
+///
 /// A switch of the local host to Caddy is refused with `422` before anything
 /// is stored while the settings ask for HTTPS with certificate type `custom`
 /// and name no certificate, since Caddy could not route the panel (PRX-031).
@@ -653,7 +666,9 @@ pub async fn switch_server_proxy(
     // The access log of the new proxy is put into its configuration, and
     // where its log ends is read, before its container starts (OBS-029); the
     // block Oxploy wrote into the `traefik.yml` the server leaves is taken
-    // out before that container goes (OBS-033).
+    // out before that container goes (OBS-033); and the trusted proxies the
+    // server names are written into the configuration of the new proxy
+    // (OBS-035).
     let followed = follow_access_log(&state, server_id.as_deref(), previous, proxy_type).await?;
     let tx = state.db.begin().await?;
     proxy_sync::store_server_proxy_type(&tx, server_id.as_deref(), proxy_type).await?;

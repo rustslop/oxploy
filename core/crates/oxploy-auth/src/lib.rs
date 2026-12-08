@@ -5,6 +5,7 @@
 pub mod api_key;
 pub mod banning;
 pub mod challenge;
+pub mod cli_login;
 pub mod cookie;
 pub mod encryption;
 pub mod error;
@@ -18,8 +19,10 @@ pub mod recovery;
 pub mod reset;
 pub mod saml;
 pub mod session;
+pub mod setup_token;
 pub mod signing;
 pub mod sso_state;
+pub mod step_up;
 pub mod totp;
 pub mod verification;
 pub mod ws_auth;

@@ -45,6 +45,7 @@
 | UI-024 | The built admin SPA renders in a browser | O | 🟡 | Until P01.S05 the production build was a blank page: `manualChunks` in `admin/vite.config.ts` split the vendors into four chunks that import each other in a cycle, and Chromium stopped on `Cannot access 'Es' before initialization`. Nothing had loaded the built SPA in a browser: the old Playwright config used the dev server, and no scenario opens one. The split is gone, and Rollup's own chunking stands in. Measured in headless Chromium with the built files from a static server: the first page pulls 12 scripts, 688 KiB uncompressed, and shows the sign-in page; with the split it pulled 5 scripts, 1,405 KiB, and showed nothing. The suite's sign-in then passed against the product. Not done: on a clean install, which is the browser suite on the E2E stack, in P01.S10 | P01.S10 |
 | UI-025 | Deployment queue page and its clean buttons | D | ❌ | No page calls `GET /deployments/queue` (P02.S04), and nothing under `admin/src` calls `clean-queues`, `clear-deployments` or `clean-deployment-queue`. No other P17 step names them | P17.S12 |
 | UI-026 | The Requests page lists the requests of the access log | O | ❌ | `fetchLogs` (`admin/src/lib/pages/Requests.svelte`) takes the answer of `GET /monitoring/access-logs` for an array, but it is `{ data, total_count }` (`AccessLogsResponse`, `core/crates/oxploy-api/src/routers/monitoring.rs`), so the page that holds the switch of the access log lists nothing, the switch on or not; the Access Logs page reads it through the client. Found while P12.S10 was implemented | P17.S13 |
+| UI-027 | Approve a CLI sign-in in the browser, and confirm before a destructive action | PT | ❌ | `POST /auth/cli/approve` (IAM-036) is reachable only through the `/cli-login` page that `oxploy login` links to, and that page does not exist. The `403` of the step-up confirmation (IAM-035) has no prompt for the password or the code, and the toggle `/settings/step-up` has no switch | P17.S09 |
 
 ## Steps
 
@@ -113,9 +114,9 @@
 - **Size:** S
 
 ### P17.S09 — Identity and variable pages
-- **Features:** UI-018, UI-019, UI-023
+- **Features:** UI-018, UI-019, UI-023, UI-027
 - **Depends on:** P17.S01, P14.S04, P14.S08, P15.S05
-- **Do:** Add token scopes, OAuth and SSO settings, SCIM tokens and passkeys. Add a per-variable table with flags, plus paste-as-`.env`, shared variables and secret manager links.
+- **Do:** Add token scopes, OAuth and SSO settings, SCIM tokens and passkeys. Add the page that approves or denies a CLI sign-in, the prompt that confirms a destructive action, and the switch of that setting. Add a per-variable table with flags, plus paste-as-`.env`, shared variables and secret manager links.
 - **Acceptance:** Create a scoped token, and it is limited as expected. Paste a `.env` and see correct rows. Reopen the page, and saved variables are still there.
 - **Verify:** `cd admin && bunx playwright test identity variables`
 - **Size:** M

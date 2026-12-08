@@ -20,6 +20,15 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | serve | --help | - | - | - | Print help (see more with '--help') |
 | migrate | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | migrate | --help | - | - | - | Print help |
+| setup-token | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
+| setup-token | --help | - | - | - | Print help |
+| login | --server | - | - | required | The panel to sign in to, such as https://panel.example.com |
+| login | --device-name | - | - | - | What the approval page shows is asking. Defaults to `oxploy on <os>` |
+| login | --scopes | - | - | - | What the key may do: `read`, `read:sensitive`, `write`, `deploy` or `root`, comma-separated. Defaults to `read` |
+| login | --expires-in-days | - | - | - | How many days the key lasts. Defaults to 30 |
+| login | --no-browser | - | false | - | Print the link only; do not try to open a browser |
+| login | --timeout-secs | - | 600 | - | Seconds to wait for the approval before giving up. Defaults to 600 |
+| login | --help | - | - | - | Print help |
 | setup-admin | --email | - | - | required | Admin email |
 | setup-admin | --password | - | - | - | Admin password (prompted if omitted) |
 | setup-admin | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
@@ -41,6 +50,8 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | reset2-fa | --email | - | - | required | User email address |
 | reset2-fa | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | reset2-fa | --help | - | - | - | Print help |
+| clear-api-ip-allowlist | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
+| clear-api-ip-allowlist | --help | - | - | - | Print help |
 | wait-for-db | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | wait-for-db | --timeout-secs | - | 60 | - | Timeout in seconds |
 | wait-for-db | --interval-secs | - | 2 | - | Poll interval in seconds |

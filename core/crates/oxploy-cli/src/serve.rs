@@ -135,6 +135,18 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let db = Database::connect(&args.database_url).await?;
     tracing::info!("Database connected");
 
+    // A fresh panel makes its setup token here and shows it once: only its
+    // holder can create the first administrator (IAM-037). A token already
+    // made is not shown again, and a panel with an administrator needs none.
+    match oxploy_infra::setup::issue_setup_token(&db).await {
+        Ok(Some(token)) => crate::setup_token::show(&token),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(
+            error = %e,
+            "the setup token could not be made: `oxploy setup-token` prints one"
+        ),
+    }
+
     // Re-apply the persisted Traefik dashboard preference (defer
     // R-dashboard-startup): `toggle-apply` is the only path that writes the
     // `api.dashboard` flag into the static config, so a preference saved

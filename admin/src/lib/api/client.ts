@@ -78,7 +78,13 @@ export const authApi = {
 			body: JSON.stringify(body),
 		}),
 
-	register: (body: { email: string; password: string; first_name?: string; last_name?: string }) =>
+	register: (body: {
+		email: string;
+		password: string;
+		first_name?: string;
+		last_name?: string;
+		setup_token?: string;
+	}) =>
 		apiFetch<{ mfa_required: boolean }>("/auth/register", {
 			method: "POST",
 			body: JSON.stringify(body),

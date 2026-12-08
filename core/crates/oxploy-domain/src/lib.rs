@@ -77,6 +77,7 @@ pub mod scim;
 pub mod service_dependency;
 pub mod sso;
 pub mod status;
+pub mod step_up;
 pub mod swarm;
 pub mod traefik;
 pub mod transfer;

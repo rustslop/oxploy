@@ -7,10 +7,12 @@ use clap::{Parser, Subcommand};
 use oxploy_api::state::AppConfig;
 
 mod config_reference;
+mod login;
 mod migrate_secret;
 mod panel_port;
 mod serve;
 mod setup;
+mod setup_token;
 
 /// Oxploy - Self-hosted PaaS
 #[derive(Parser)]
@@ -36,7 +38,21 @@ enum Commands {
         )]
         database_url: String,
     },
-    /// Create the initial admin user.
+    /// Print a new first-run setup token, which replaces any earlier one and
+    /// is shown this once (IAM-037). Refused once an administrator exists.
+    SetupToken {
+        /// Database URL.
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
+        database_url: String,
+    },
+    /// Sign the CLI in to a panel: approve the request in a browser, and the
+    /// key is saved under ~/.config/oxploy for the commands that use it (IAM-036).
+    Login(login::LoginArgs),
+    /// Create the initial admin user, who owns the Default Organization.
     SetupAdmin {
         /// Admin email.
         #[arg(long)]
@@ -194,10 +210,15 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("Migrations complete");
             Ok(())
         }
+        Commands::SetupToken { database_url } => {
+            let token = cmd_setup_token(&database_url).await?;
+            println!("{token}");
+            Ok(())
+        }
+        Commands::Login(args) => login::run(args).await,
         Commands::SetupAdmin { email, password, database_url } => {
             use oxploy_auth::hash_password;
             use oxploy_infra::db::migrations::MigratorTrait;
-            use oxploy_infra::db::services::auth;
             use sea_orm::Database;
 
             let db = Database::connect(&database_url).await?;
@@ -216,18 +237,20 @@ async fn main() -> anyhow::Result<()> {
                 buf.trim().to_owned()
             };
 
+            // The first administrator, the default organization it owns and
+            // its membership are made in one transaction, and refused once
+            // an administrator exists. Whoever reached the database needs no
+            // setup token.
             let hash = hash_password(&password)?;
-            let user = auth::create_user(&db, email.clone(), true).await?;
-            auth::create_account(
+            let created = oxploy_infra::setup::create_admin_user(
                 &db,
-                user.id.clone(),
-                "credentials".to_owned(),
-                ulid::Ulid::new().to_string(),
-                Some(hash),
+                email,
+                hash,
+                oxploy_infra::setup::DEFAULT_ORGANIZATION_NAME,
+                None,
             )
             .await?;
-
-            tracing::info!(user_id = %user.id, email, "Admin user created");
+            tracing::info!(user_id = %created.user_id, email = %created.email, "Admin user created");
             Ok(())
         }
         Commands::Setup { proxy, data_dir, database_url, advertise_addr } => {
@@ -257,6 +280,29 @@ async fn main() -> anyhow::Result<()> {
         Commands::Openapi => cmd_openapi(),
         Commands::Doctor { data_dir, database_url } => cmd_doctor(&data_dir, &database_url).await,
     }
+}
+
+// ---------------------------------------------------------------------------
+// setup-token
+// ---------------------------------------------------------------------------
+
+/// Make a new first-run setup token and return it, to be printed once.
+///
+/// # Errors
+///
+/// When the database cannot be reached, or an administrator already exists.
+async fn cmd_setup_token(database_url: &str) -> anyhow::Result<String> {
+    use oxploy_infra::db::migrations::MigratorTrait;
+    use sea_orm::Database;
+
+    let db = Database::connect(database_url).await?;
+    oxploy_infra::db::migrations::Migrator::up(&db, None).await?;
+    let token = oxploy_infra::setup::rotate_setup_token(&db).await?;
+    tracing::info!(
+        "A new setup token was made. It replaces any earlier one and is shown once: only its \
+         holder can create the first administrator"
+    );
+    Ok(token)
 }
 
 // ---------------------------------------------------------------------------

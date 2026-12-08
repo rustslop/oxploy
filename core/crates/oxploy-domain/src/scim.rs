@@ -245,6 +245,11 @@ pub struct ScimCreateUser {
     /// (RFC 7644 §3.3), and rejecting them would refuse real clients.
     #[serde(default)]
     pub schemas: Option<Vec<String>>,
+    /// The resource's own id. Only a `PUT /Users/{id}` body carries it;
+    /// `id` is readOnly (RFC 7643 §5.2), so it is accepted and ignored —
+    /// the path names the resource.
+    #[serde(default)]
+    pub id: Option<String>,
     /// Unique identifier for the user (RFC 7644 §3.5.1, required). This
     /// server stores it as the account's email address, so the create
     /// handler validates it like one (email format, 1-255 characters).

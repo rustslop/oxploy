@@ -72,6 +72,7 @@ pub async fn create_user(
         trusted_origins: Set(None),
         bookmarked_templates: Set(None),
         onboarding_completed_at: Set(None),
+        force_password_reset: Set(false),
     };
 
     new_user.insert(db).await
@@ -120,7 +121,7 @@ pub async fn count_users(db: &DatabaseConnection) -> Result<u64, DbErr> {
 /// Returns a [`DbErr`] if the update fails or no matching row is found.
 #[instrument(skip_all)]
 pub async fn update_user(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     _id: &str,
     updates: user::ActiveModel,
 ) -> Result<user::Model, DbErr> {
@@ -452,7 +453,7 @@ pub async fn delete_two_factor_by_user(
 /// Returns a [`DbErr`] if the insert fails.
 #[instrument(skip_all)]
 pub async fn create_account(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: String,
     provider_id: String,
     account_id: String,
@@ -531,7 +532,7 @@ pub async fn delete_account(db: &DatabaseConnection, id: &str) -> Result<DeleteR
 /// Returns a [`DbErr`] if the update operation fails.
 #[instrument(skip_all)]
 pub async fn update_credentials_account(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     active: account::ActiveModel,
 ) -> Result<account::Model, DbErr> {
     active.update(db).await

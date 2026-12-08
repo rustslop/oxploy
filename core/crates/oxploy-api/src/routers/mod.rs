@@ -234,6 +234,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/forgot-password", post(auth::forgot_password))
         .route("/auth/reset-password", post(auth::reset_password))
+        .route("/auth/force-password-reset", post(user::change_password))
         .route("/auth/send-verification", post(auth::send_verification))
         .route("/auth/verify-email", post(auth::verify_email))
         .route("/auth/2fa/enroll", post(auth::enroll_2fa))
@@ -274,7 +275,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Auth (rate-limited)
         .merge(auth_routes)
         // Users
-        .route("/users/me", get(user::get_current_user))
+        .route("/users/me", get(user::get_current_user).delete(user::delete_own_account))
+        .route("/users/me/delete-account/check", get(user::check_account_deletion))
+        .route("/users/me/delete-account/request", post(user::request_account_deletion))
         .route("/users/me/permissions", get(user::get_permissions))
         .route("/users/me/sessions", get(user::list_sessions))
         .route("/users/me/bookmarks", get(user::list_bookmarks))
@@ -282,6 +285,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/users/me/sessions/{id}", delete(user::revoke_session))
         .route("/users/profile", patch(user::update_profile))
         .route("/users/change-password", post(user::change_password))
+        .route("/users/with-credentials", post(user::create_user_with_credentials))
         .route("/users", get(user::list_users).post(user::create_user))
         .route(
             "/users/{id}",
@@ -298,9 +302,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(organization::get_organization).patch(organization::update_organization),
         )
         .route("/organizations/{id}", delete(organization::delete_organization))
-        // Org lifecycle (auth-org task 2)
+        // Org lifecycle (auth-org task 2 + P14.S03)
         .route("/organizations/{id}/set-default", post(organization::set_default_organization))
         .route("/organizations/{id}/activate", post(organization::activate_organization))
+        .route("/organizations/{id}/transfer-ownership", post(organization::transfer_ownership))
+        .route(
+            "/organizations/{id}/delete-preview",
+            get(organization::preview_organization_deletion),
+        )
         // Membership & invitations (auth-org task 1)
         .route("/organizations/{id}/members", get(organization::list_members))
         .route(
@@ -1197,6 +1206,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(settings::get_log_cleanup_status).post(settings::update_log_cleanup),
         )
         .route("/settings/openapi", get(settings::get_open_api_document))
+        .route(
+            "/settings/registration",
+            get(settings::get_registration_settings).put(settings::set_registration_settings),
+        )
         // Monitoring
         .route("/monitoring/host", get(monitoring::host_stats))
         .route("/monitoring/fleet", get(metrics::fleet))
@@ -1210,6 +1223,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // User administration (auth-org task 8)
         .route("/admin/users/{id}/ban", post(admin::ban_user))
         .route("/admin/users/{id}/unban", post(admin::unban_user))
+        .route("/admin/users/{id}/force-password-reset", post(admin::force_password_reset))
         .route("/admin/users/{id}/impersonate", post(admin::impersonate_user))
         .route("/admin/impersonation/stop", post(admin::stop_impersonation))
         // AI

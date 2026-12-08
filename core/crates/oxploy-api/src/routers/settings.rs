@@ -52,6 +52,9 @@ pub struct SettingsResponse {
     /// application, a compose or a database whose server is the local host is
     /// refused, and what is there already keeps running (SRV-024).
     pub remote_servers_only: bool,
+    /// Whether public self-registration is enabled (IAM-026). When false, the
+    /// first admin can still register and invitations still succeed.
+    pub is_registration_enabled: bool,
     /// Why the proxy does not route the panel as these settings have it, when
     /// its routes could not be written again. Left out when they were.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,6 +114,9 @@ pub struct UpdateSettingsRequest {
     /// Refuse every deploy to the local host while on (SRV-024).
     #[garde(skip)]
     pub remote_servers_only: Option<bool>,
+    /// Toggle public self-registration (IAM-026).
+    #[garde(skip)]
+    pub is_registration_enabled: Option<bool>,
 }
 
 /// Get platform settings.
@@ -139,6 +145,7 @@ pub async fn get_settings(
             max_upload_size_mb: m.max_upload_size_mb,
             rollback_retention_count: m.rollback_retention_count,
             remote_servers_only: m.remote_servers_only,
+            is_registration_enabled: m.is_registration_enabled,
             error: None,
             managed_dns: None,
         })),
@@ -155,6 +162,7 @@ pub async fn get_settings(
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             remote_servers_only: false,
+            is_registration_enabled: true,
             error: None,
             managed_dns: None,
         })),
@@ -314,6 +322,9 @@ pub async fn update_settings(
     if let Some(remote_servers_only) = body.remote_servers_only {
         active.remote_servers_only = Set(remote_servers_only);
     }
+    if let Some(is_registration_enabled) = body.is_registration_enabled {
+        active.is_registration_enabled = Set(is_registration_enabled);
+    }
 
     let updated = if creating {
         use sea_orm::ActiveModelTrait;
@@ -371,9 +382,96 @@ pub async fn update_settings(
         max_upload_size_mb: updated.max_upload_size_mb,
         rollback_retention_count: updated.rollback_retention_count,
         remote_servers_only: updated.remote_servers_only,
+        is_registration_enabled: updated.is_registration_enabled,
         error,
         managed_dns,
     }))
+}
+
+/// Request body for toggling public registration (IAM-026).
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct RegistrationToggleRequest {
+    #[garde(skip)]
+    pub enabled: bool,
+}
+
+/// Whether public self-registration is currently enabled (defaults to `true`
+/// when no settings row exists yet).
+pub(crate) async fn is_registration_enabled(
+    db: &sea_orm::DatabaseConnection,
+) -> Result<bool, ApiError> {
+    let settings =
+        oxploy_infra::db::services::core::find_web_server_settings(db, "default").await?;
+    Ok(settings.is_none_or(|s| s.is_registration_enabled))
+}
+
+/// Get the current public registration setting (admin-only).
+#[instrument(skip_all)]
+pub async fn get_registration_settings(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let enabled = is_registration_enabled(&state.db).await?;
+    Ok(Json(serde_json::json!({
+        "enabled": enabled,
+        "is_registration_enabled": enabled,
+    })))
+}
+
+/// Toggle public self-registration (admin-only, IAM-026).
+///
+/// When disabled, `POST /auth/register` returns `403 Forbidden` for public
+/// signups while first-admin registration (`user_count == 0`) and valid
+/// invitations still succeed.
+#[instrument(skip_all)]
+pub async fn set_registration_settings(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<RegistrationToggleRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    use oxploy_infra::db::entities::web_server_settings;
+    use sea_orm::ActiveModelTrait;
+
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let mut active: web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => {
+            web_server_settings::ActiveModel { id: Set("default".to_owned()), ..Default::default() }
+        }
+    };
+    active.is_registration_enabled = Set(body.enabled);
+    if creating {
+        active.insert(&state.db).await?;
+    } else {
+        active.update(&state.db).await?;
+    }
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "settings.registration_enabled",
+        "settings",
+        Some("default"),
+        None,
+        Some(if body.enabled { "true" } else { "false" }),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "enabled": body.enabled,
+        "is_registration_enabled": body.enabled,
+    })))
 }
 
 /// Converge the live crons on the settings just saved (see
@@ -2514,6 +2612,7 @@ mod tests {
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             remote_servers_only: false,
+            is_registration_enabled: true,
             error: None,
             managed_dns: None,
         };
@@ -2541,6 +2640,7 @@ mod tests {
             max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
             rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
             remote_servers_only: false,
+            is_registration_enabled: true,
             error: None,
             managed_dns: None,
         };

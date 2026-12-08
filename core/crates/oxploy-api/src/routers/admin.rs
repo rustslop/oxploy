@@ -285,6 +285,57 @@ pub async fn unban_user(
 }
 
 // ---------------------------------------------------------------------------
+// Force password reset (IAM-027, P14.S03)
+// ---------------------------------------------------------------------------
+
+/// Force a user to reset their password on next login (admin-only).
+///
+/// Marks `force_password_reset = true` and revokes every live session for the
+/// target user. Once the user signs in again, every authenticated endpoint
+/// except password change and logout answers `403 Forbidden` until they set a
+/// new password.
+#[instrument(skip_all)]
+pub async fn force_password_reset(
+    auth: crate::extractors::AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let target = auth_service::find_user_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
+
+    use oxploy_infra::db::entities::user;
+    use sea_orm::TransactionTrait;
+    let txn = state.db.begin().await?;
+    let mut active: user::ActiveModel = target.into();
+    active.force_password_reset = Set(true);
+    active.update(&txn).await?;
+    auth_service::revoke_user_sessions(&txn, &id).await?;
+    txn.commit().await?;
+
+    record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "admin.force_password_reset",
+        "user",
+        Some(&id),
+        None,
+        None,
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "user_id": id,
+        "force_password_reset": true,
+    })))
+}
+
+// ---------------------------------------------------------------------------
 // Impersonation (auth-org plan task 8)
 // ---------------------------------------------------------------------------
 

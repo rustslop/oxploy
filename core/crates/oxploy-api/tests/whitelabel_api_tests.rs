@@ -68,6 +68,7 @@ async fn insert_user(db: &sea_orm::DatabaseConnection, id: &str, email: &str, ro
         trusted_origins: Set(None),
         bookmarked_templates: Set(None),
         onboarding_completed_at: Set(None),
+        force_password_reset: Set(false),
     }
     .insert(db)
     .await

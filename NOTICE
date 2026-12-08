@@ -351,3 +351,17 @@ crates/temps-notifications/src/routing.rs and
 crates/temps-notifications/src/digest/), Copyright Temps Contributors, licensed
 under MIT OR Apache-2.0. No code was taken; the behaviour was read and rebuilt.
 
+Account lifecycle guards and cleanup (core/crates/oxploy-api/src/routers/user.rs,
+organization.rs, auth.rs, settings.rs, admin.rs and extractors.rs: sole-owner
+blocking on account deletion, transactional team deletion and record cleanup
+without touching remote containers, public registration toggle allowing
+invitations and initial admin signup, and forced password reset blocking other
+actions until changed) follow the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Actions/User/DeleteUserAccount.php,
+app/Actions/Team/DeleteTeam.php, app/Actions/Team/DeleteTeamData.php,
+app/Http/Middleware/CheckForcePasswordReset.php and
+app/Livewire/ForcePasswordReset.php), Copyright Coolify Contributors, licensed
+under the Apache License, Version 2.0. No code was taken; the behaviour was
+read and rebuilt.
+
+

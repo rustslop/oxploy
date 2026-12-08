@@ -42,6 +42,10 @@ pub struct LoginRequest {
 pub struct LoginResponse {
     /// Whether 2FA is required.
     pub mfa_required: bool,
+    /// Whether the user must change their password before accessing other
+    /// endpoints (IAM-027).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub force_password_reset: bool,
 }
 
 /// Login handler.
@@ -93,7 +97,13 @@ pub async fn login(
     if user_model.two_factor_enabled == Some(true) {
         let tf = auth_service::find_two_factor_by_user(&state.db, &user_model.id).await?;
         if tf.is_some() {
-            return Ok((HeaderMap::new(), Json(LoginResponse { mfa_required: true })));
+            return Ok((
+                HeaderMap::new(),
+                Json(LoginResponse {
+                    mfa_required: true,
+                    force_password_reset: user_model.force_password_reset,
+                }),
+            ));
         }
     }
 
@@ -111,7 +121,8 @@ pub async fn login(
     )
     .await;
 
-    create_session_and_cookie(&state, &headers, user_model.id).await
+    create_session_and_cookie(&state, &headers, user_model.id, user_model.force_password_reset)
+        .await
 }
 
 /// Reject when `enforceSSO` is enabled platform-wide (auth-org task 4).
@@ -187,6 +198,11 @@ pub struct RegisterRequest {
     /// Last name.
     #[garde(length(max = 100))]
     pub last_name: Option<String>,
+    /// Optional organization invitation token; allows registration when public
+    /// registration is disabled (IAM-026) and joins the invited organization.
+    #[serde(default)]
+    #[garde(length(min = 1, max = 128))]
+    pub invitation_token: Option<String>,
 }
 
 /// Register a new user and create a session.
@@ -198,46 +214,102 @@ pub async fn register(
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     body.validate()?;
     reject_enforced_sso(&state).await?;
+
+    // First registered user is automatically admin and is always allowed even
+    // when public registration is disabled (IAM-026).
+    let user_count = auth_service::count_users(&state.db).await?;
+    let is_admin = user_count == 0;
+
+    // Validate any provided invitation token, and enforce the registration
+    // toggle for non-initial signups.
+    use oxploy_infra::db::entities::invitation;
+    let valid_invitation = if let Some(ref raw_token) = body.invitation_token {
+        let found = invitation::Entity::find_by_id(oxploy_auth::hash_token(raw_token.trim()))
+            .one(&state.db)
+            .await?;
+        let now = chrono::Utc::now().naive_utc();
+        found.filter(|inv| {
+            inv.status == "pending"
+                && inv.expires_at >= now
+                && inv.email.eq_ignore_ascii_case(&body.email)
+        })
+    } else {
+        None
+    };
+
+    if !is_admin {
+        let registration_enabled =
+            crate::routers::settings::is_registration_enabled(&state.db).await?;
+        if !registration_enabled && valid_invitation.is_none() {
+            return Err(ApiError::Forbidden("public registration is disabled".into()));
+        }
+        if body.invitation_token.is_some() && valid_invitation.is_none() {
+            return Err(ApiError::BadRequest("invalid or expired invitation".into()));
+        }
+    }
+
     // Check if user already exists
     if auth_service::find_user_by_email(&state.db, &body.email).await?.is_some() {
         return Err(ApiError::Conflict("Email already registered".into()));
     }
 
-    // First registered user is automatically admin.
-    let user_count = auth_service::count_users(&state.db).await?;
-    let is_admin = user_count == 0;
-
-    // Create the user
-    let user = auth_service::create_user(&state.db, body.email.clone(), is_admin).await?;
-
-    // Create credentials account with hashed password
     let password_hash =
         hash_password(&body.password).map_err(|e| ApiError::Internal(e.to_string()))?;
 
+    use sea_orm::{ActiveModelTrait, TransactionTrait};
+    let txn = state.db.begin().await?;
+
+    let mut created = auth_service::create_user(&txn, body.email.clone(), is_admin).await?;
+    if body.first_name.is_some() || body.last_name.is_some() {
+        let mut active: user::ActiveModel = created.into();
+        if let Some(first_name) = body.first_name {
+            active.first_name = Set(first_name);
+        }
+        if let Some(last_name) = body.last_name {
+            active.last_name = Set(last_name);
+        }
+        created = active.update(&txn).await?;
+    }
+
     auth_service::create_account(
-        &state.db,
-        user.id.clone(),
+        &txn,
+        created.id.clone(),
         "credentials".to_string(),
         body.email,
         Some(password_hash),
     )
     .await?;
 
+    if let Some(inv) = valid_invitation {
+        crate::routers::organization::create_member_row_in_txn(
+            &txn,
+            &inv.organization_id,
+            &created.id,
+            inv.role.as_deref().unwrap_or("member"),
+        )
+        .await?;
+        let mut used: invitation::ActiveModel = inv.into();
+        used.status = Set("accepted".to_owned());
+        used.update(&txn).await?;
+    }
+
+    txn.commit().await?;
+
     crate::routers::admin::record_auth_audit(
         &state.db,
         None,
-        Some(&user.id),
-        &user.email,
-        &user.role,
+        Some(&created.id),
+        &created.email,
+        &created.role,
         "auth.register",
         "user",
-        Some(&user.id),
+        Some(&created.id),
         None,
         None,
     )
     .await;
 
-    create_session_and_cookie(&state, &headers, user.id).await
+    create_session_and_cookie(&state, &headers, created.id, false).await
 }
 
 /// Logout handler: revoke the session carried by the cookie, then clear it.
@@ -417,7 +489,13 @@ pub async fn challenge_2fa(
     if verify_totp(&tf.secret, &body.code).unwrap_or(false) {
         // Ban status only after the code proves credential possession.
         ensure_not_banned(&user_model)?;
-        return create_session_and_cookie(&state, &headers, user_model.id).await;
+        return create_session_and_cookie(
+            &state,
+            &headers,
+            user_model.id,
+            user_model.force_password_reset,
+        )
+        .await;
     }
 
     // Try recovery code — single-use AND atomic: the consumption is a
@@ -453,7 +531,13 @@ pub async fn challenge_2fa(
                     return Err(ApiError::Unauthorized);
                 }
             }
-            return create_session_and_cookie(&state, &headers, user_model.id).await;
+            return create_session_and_cookie(
+                &state,
+                &headers,
+                user_model.id,
+                user_model.force_password_reset,
+            )
+            .await;
         }
     }
 
@@ -516,6 +600,7 @@ async fn create_session_and_cookie(
     state: &AppState,
     headers: &HeaderMap,
     user_id: String,
+    force_password_reset: bool,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     let (token, _expires_at) = crate::routers::admin::create_full_session(
         &state.db,
@@ -536,7 +621,7 @@ async fn create_session_and_cookie(
         cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
     );
 
-    Ok((headers, Json(LoginResponse { mfa_required: false })))
+    Ok((headers, Json(LoginResponse { mfa_required: false, force_password_reset })))
 }
 
 /// Generate a random 8-character recovery code.
@@ -671,7 +756,9 @@ pub async fn reset_password(
     let (acct, confirmation) =
         found.ok_or_else(|| ApiError::BadRequest("Invalid or expired reset token".into()))?;
 
-    // Update password on the account
+    // Update password on the account and clear any pending forced reset.
+    use sea_orm::TransactionTrait;
+    let txn = state.db.begin().await?;
     let update = account::ActiveModel {
         id: Set(acct.id.clone()),
         password: Set(Some(confirmation.new_password_hash)),
@@ -679,7 +766,14 @@ pub async fn reset_password(
         reset_password_expires_at: Set(None),
         ..Default::default()
     };
-    auth_service::update_credentials_account(&state.db, update).await?;
+    auth_service::update_credentials_account(&txn, update).await?;
+    let user_update = user::ActiveModel {
+        id: Set(acct.user_id.clone()),
+        force_password_reset: Set(false),
+        ..Default::default()
+    };
+    auth_service::update_user(&txn, &acct.user_id, user_update).await?;
+    txn.commit().await?;
 
     tracing::info!(user_id = %acct.user_id, "password reset completed");
 
@@ -1129,11 +1223,15 @@ pub async fn oauth_callback(
         auth_service::find_user_by_id(&state.db, &link_user_id)
             .await?
             .ok_or(ApiError::Unauthorized)?
+    } else if let Some(u) = auth_service::find_user_by_email(&state.db, &email).await? {
+        u
     } else {
-        match auth_service::find_user_by_email(&state.db, &email).await? {
-            Some(u) => u,
-            None => auth_service::create_user(&state.db, email.clone(), false).await?,
+        let user_count = auth_service::count_users(&state.db).await?;
+        let is_admin = user_count == 0;
+        if !is_admin && !crate::routers::settings::is_registration_enabled(&state.db).await? {
+            return Err(ApiError::Forbidden("public registration is disabled".into()));
         }
+        auth_service::create_user(&state.db, email.clone(), is_admin).await?
     };
     ensure_not_banned(&user_model)?;
 
@@ -1267,6 +1365,7 @@ mod oauth_tests {
             trusted_origins: None,
             bookmarked_templates: None,
             onboarding_completed_at: None,
+            force_password_reset: false,
         }
     }
 }
@@ -1450,7 +1549,7 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_mfa_not_required() {
-        let resp = LoginResponse { mfa_required: false };
+        let resp = LoginResponse { mfa_required: false, force_password_reset: false };
         let json = serde_json::to_string(&resp).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["mfa_required"], false);
@@ -1458,7 +1557,7 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_mfa_required() {
-        let resp = LoginResponse { mfa_required: true };
+        let resp = LoginResponse { mfa_required: true, force_password_reset: false };
         let json = serde_json::to_string(&resp).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["mfa_required"], true);
@@ -1466,7 +1565,7 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_roundtrip() {
-        let resp = LoginResponse { mfa_required: true };
+        let resp = LoginResponse { mfa_required: true, force_password_reset: false };
         let json = serde_json::to_value(&resp).unwrap();
         // LoginResponse is Serialize-only; verify structure via Value
         assert_eq!(json["mfa_required"], true);
@@ -1474,7 +1573,7 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_only_has_mfa_required() {
-        let resp = LoginResponse { mfa_required: false };
+        let resp = LoginResponse { mfa_required: false, force_password_reset: false };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json.as_object().unwrap().len(), 1);
         assert!(json.get("mfa_required").is_some());
@@ -1930,7 +2029,9 @@ mod tests {
     #[test]
     fn test_response_types_produce_valid_json() {
         // LoginResponse
-        let login = serde_json::to_value(LoginResponse { mfa_required: true }).unwrap();
+        let login =
+            serde_json::to_value(LoginResponse { mfa_required: true, force_password_reset: false })
+                .unwrap();
         assert!(login.is_object());
 
         // Enroll2faResponse

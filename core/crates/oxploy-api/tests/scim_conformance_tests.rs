@@ -1021,6 +1021,7 @@ async fn scim_conformance_provider_token_is_hashed_and_works() {
         trusted_origins: Set(None),
         bookmarked_templates: Set(None),
         onboarding_completed_at: Set(None),
+        force_password_reset: Set(false),
     }
     .insert(&state.db)
     .await

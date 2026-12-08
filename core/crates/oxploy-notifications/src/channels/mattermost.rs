@@ -1,12 +1,14 @@
-//! Mattermost incoming-webhook sender with the native payload format
-//! (notifications-git task 7).
+//! Mattermost incoming-webhook sender with the native payload format (NTF-024).
 //!
-//! Maps to: dokploy/packages/server/src/utils/notifications/mattermost.ts
-//!
-//! Mattermost incoming webhooks accept
-//! `{"text": ..., "channel": ..., "username": ...}` — posting the generic
-//! JSON envelope instead renders as an attachment-less message with wrong
-//! ownership.
+//! Per the Mattermost Incoming Webhooks documentation
+//! (`https://docs.mattermost.com/developers/integrate/webhooks/incoming`),
+//! incoming webhooks accept a JSON object with `text` (Markdown using
+//! `**bold**` and pipe tables with header + separator rows) and optional
+//! `channel` (channel URL slug such as `town-square`, or `@username` for a
+//! direct message) and `username` overrides. Empty overrides are omitted so
+//! Mattermost does not reject the post with "Couldn't find the channel".
+
+use std::fmt::Write as _;
 
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
@@ -18,6 +20,33 @@ pub struct MattermostSender {
     webhook_url: String,
     channel: Option<String>,
     username: Option<String>,
+}
+
+/// Normalize a Mattermost channel override to a channel URL slug or `@username`
+/// direct-message target, omitting empty or whitespace-only values.
+fn normalize_channel(raw: impl Into<String>) -> Option<String> {
+    let trimmed = raw.into();
+    let trimmed = trimmed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('@') {
+        return Some(trimmed.to_owned());
+    }
+    let slug = trimmed.trim_start_matches('#').trim();
+    if slug.is_empty() { None } else { Some(slug.to_owned()) }
+}
+
+/// Trim an optional override and drop empty/whitespace-only strings.
+fn normalize_optional(raw: impl Into<String>) -> Option<String> {
+    let trimmed = raw.into();
+    let trimmed = trimmed.trim();
+    if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+}
+
+/// Escape characters that would break a Mattermost Markdown pipe table cell.
+fn escape_table_cell(value: &str) -> String {
+    value.replace('|', r"\|").replace("\r\n", "<br>").replace('\n', "<br>")
 }
 
 impl MattermostSender {
@@ -32,16 +61,48 @@ impl MattermostSender {
         channel: Option<impl Into<String>>,
         username: Option<impl Into<String>>,
     ) -> Result<Self, NotificationError> {
-        let webhook_url = webhook_url.into();
+        let webhook_url = webhook_url.into().trim().to_owned();
         if webhook_url.is_empty() {
             return Err(NotificationError::config("mattermost", "webhook URL is required"));
         }
         Ok(Self {
             client,
             webhook_url,
-            channel: channel.map(Into::into),
-            username: username.map(Into::into),
+            channel: channel.and_then(normalize_channel),
+            username: username.and_then(normalize_optional),
         })
+    }
+
+    /// Build the Mattermost incoming-webhook JSON payload for `message`.
+    #[must_use]
+    pub fn build_payload(&self, message: &NotificationMessage) -> serde_json::Value {
+        let mut text = format!("**{} {}**", message.severity.emoji(), message.title);
+
+        if !message.body.is_empty() {
+            let _ = write!(text, "\n\n{}", message.body);
+        }
+
+        if !message.fields.is_empty() {
+            text.push_str("\n\n| Field | Value |\n| --- | --- |");
+            for (key, value) in &message.fields {
+                let _ =
+                    write!(text, "\n| {} | {} |", escape_table_cell(key), escape_table_cell(value));
+            }
+        }
+
+        if let Some(url) = message.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            let _ = write!(text, "\n\n[View Details]({url})");
+        }
+
+        let mut payload = serde_json::Map::new();
+        payload.insert("text".to_owned(), serde_json::Value::String(text));
+        if let Some(channel) = &self.channel {
+            payload.insert("channel".to_owned(), serde_json::Value::String(channel.clone()));
+        }
+        if let Some(username) = &self.username {
+            payload.insert("username".to_owned(), serde_json::Value::String(username.clone()));
+        }
+        serde_json::Value::Object(payload)
     }
 }
 
@@ -52,20 +113,7 @@ impl super::NotificationSender for MattermostSender {
     }
 
     async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
-        let text = format!("{} {}\n{}", message.severity.emoji(), message.title, message.body);
-
-        let mut payload = serde_json::json!({ "text": text });
-        if let Some(channel) = &self.channel {
-            payload["channel"] = serde_json::Value::String(channel.clone());
-        }
-        if let Some(username) = &self.username {
-            payload["username"] = serde_json::Value::String(username.clone());
-        }
-        if !message.fields.is_empty() {
-            let table: Vec<String> =
-                message.fields.iter().map(|(k, v)| format!("| {k} | {v} |")).collect();
-            payload["text"] = serde_json::Value::String(format!("{}\n{}", text, table.join("\n")));
-        }
+        let payload = self.build_payload(message);
 
         let resp = self
             .client

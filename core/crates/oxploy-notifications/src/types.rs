@@ -62,7 +62,7 @@ impl std::fmt::Display for NotificationChannel {
 }
 
 /// Events that can trigger a notification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationEvent {
     /// Application deployed successfully.

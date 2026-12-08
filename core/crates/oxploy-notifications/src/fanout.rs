@@ -114,7 +114,7 @@ pub async fn dispatch_event(
     let mut report = FanoutReport { subscribed: subscribed.len(), delivered: 0 };
 
     for n in subscribed {
-        match register_and_send(db, n, message).await {
+        match register_and_send_for_event(db, n, Some(event), message).await {
             Ok(()) => report.delivered += 1,
             Err(e) => {
                 tracing::warn!(
@@ -152,6 +152,21 @@ pub async fn register_and_send(
     n: &notification::Model,
     message: &NotificationMessage,
 ) -> Result<(), NotificationError> {
+    register_and_send_for_event(db, n, None, message).await
+}
+
+/// Build a sender for one notification row and send `message` in the context of
+/// `event` (used for per-event Telegram forum topic routing, NTF-026).
+///
+/// # Errors
+///
+/// Returns an error if the channel is not configured, or the send fails.
+pub async fn register_and_send_for_event(
+    db: &DatabaseConnection,
+    n: &notification::Model,
+    event: Option<NotificationEvent>,
+    message: &NotificationMessage,
+) -> Result<(), NotificationError> {
     let name = n.name.as_str();
     let mut dispatcher = crate::dispatcher::NotificationDispatcher::new();
 
@@ -179,12 +194,21 @@ pub async fn register_and_send(
                 .ok_or_else(|| {
                     NotificationError::config("telegram", "telegram config not found")
                 })?;
-            dispatcher.register_telegram(
-                name,
-                row.bot_token,
-                row.chat_id,
-                row.message_thread_id,
-            )?;
+            let event_threads = crate::channels::TelegramSender::parse_event_thread_ids(
+                row.event_thread_ids.as_ref(),
+            );
+            if let Some(ev) = event {
+                let effective_thread = event_threads.get(&ev).cloned().or(row.message_thread_id);
+                dispatcher.register_telegram(name, row.bot_token, row.chat_id, effective_thread)?;
+            } else {
+                dispatcher.register_telegram_with_event_threads(
+                    name,
+                    row.bot_token,
+                    row.chat_id,
+                    row.message_thread_id,
+                    event_threads,
+                )?;
+            }
             NotificationChannel::Telegram
         }
         enums::NotificationType::Discord => {

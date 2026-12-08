@@ -982,6 +982,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/notifications/channels", get(notification::list_channels))
         .route("/notifications/events", get(notification::list_events))
+        .route("/notifications/email-providers", get(notification::get_email_providers))
         .route(
             "/notifications/{id}",
             get(notification::get_notification)
@@ -999,7 +1000,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/notifications/discord/{id}", patch(notification::update_discord))
         .route("/notifications/discord/{id}/test", post(notification::test_discord))
         .route("/notifications/telegram", post(notification::create_telegram))
-        .route("/notifications/telegram/{id}", patch(notification::update_telegram))
+        .route(
+            "/notifications/telegram/{id}",
+            get(notification::get_telegram).patch(notification::update_telegram),
+        )
         .route("/notifications/telegram/{id}/test", post(notification::test_telegram))
         .route("/notifications/email", post(notification::create_email))
         .route("/notifications/email/{id}", patch(notification::update_email))

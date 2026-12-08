@@ -1,6 +1,6 @@
 //! Notification dispatcher for routing messages to registered channels.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use tracing::instrument;
 
@@ -10,7 +10,7 @@ use crate::channels::{
     TelegramSender, WebhookSender,
 };
 use crate::error::NotificationError;
-use crate::types::{NotificationChannel, NotificationMessage};
+use crate::types::{NotificationChannel, NotificationEvent, NotificationMessage};
 
 /// Dispatches notifications to registered channel senders.
 ///
@@ -83,8 +83,31 @@ impl NotificationDispatcher {
         chat_id: impl Into<String>,
         message_thread_id: Option<impl Into<String>>,
     ) -> Result<(), NotificationError> {
+        self.register_telegram_with_event_threads(
+            name,
+            bot_token,
+            chat_id,
+            message_thread_id,
+            BTreeMap::new(),
+        )
+    }
+
+    /// Register a Telegram sender with per-event forum topic thread IDs (NTF-026).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration is invalid.
+    pub fn register_telegram_with_event_threads(
+        &mut self,
+        name: impl Into<String>,
+        bot_token: impl Into<String>,
+        chat_id: impl Into<String>,
+        message_thread_id: Option<impl Into<String>>,
+        event_thread_ids: BTreeMap<NotificationEvent, String>,
+    ) -> Result<(), NotificationError> {
         let sender =
-            TelegramSender::new(self.http_client.clone(), bot_token, chat_id, message_thread_id)?;
+            TelegramSender::new(self.http_client.clone(), bot_token, chat_id, message_thread_id)?
+                .with_event_thread_ids(event_thread_ids);
         self.register(NotificationChannel::Telegram, name, Box::new(sender));
         Ok(())
     }
@@ -234,7 +257,7 @@ impl NotificationDispatcher {
         Ok(())
     }
 
-    /// Register a Lark/Feishu webhook sender (native interactive card).
+    /// Register a Lark/Feishu webhook sender (Card JSON 2.0 interactive card).
     ///
     /// # Errors
     ///
@@ -249,7 +272,7 @@ impl NotificationDispatcher {
         Ok(())
     }
 
-    /// Register a Microsoft Teams webhook sender (native MessageCard).
+    /// Register a Microsoft Teams webhook sender (Workflows Adaptive Card v1.4).
     ///
     /// # Errors
     ///

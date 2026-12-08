@@ -327,3 +327,17 @@ re-alert interval, and releasing state on recovery so restarts do not re-send),
 Copyright Coolify Contributors, licensed under the Apache License, Version 2.0.
 No code was taken; the behaviour was read and rebuilt.
 
+The email provider listing endpoint (`get_email_providers` in
+core/crates/oxploy-api/src/routers/notification.rs) follows Dokploy
+(https://github.com/Dokploy/dokploy, apps/dokploy/server/api/routers/notification.ts
+`getEmailProviders`), Copyright Dokploy Technology, Inc., licensed under the
+Apache License, Version 2.0, and per-event Telegram forum topic routing
+(core/crates/oxploy-notifications/src/channels/telegram.rs and the
+`telegram.event_thread_ids` column) follows the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Models/TelegramNotificationSettings.php,
+app/Notifications/Channels/TelegramChannel.php and
+app/Jobs/SendMessageToTelegramJob.php: routing each notification event to its
+configured Telegram `message_thread_id` with fallback to the default thread and
+trimmed credentials), Copyright Coolify Contributors, licensed under the Apache
+License, Version 2.0. No code was taken; the behaviour was read and rebuilt.
+

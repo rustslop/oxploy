@@ -45,6 +45,9 @@
 //! of the server is stored, in one transaction. The offset into a log is
 //! moved only from where a pass read it ([`TrafficCollector`]), so a pass that
 //! read one log while the server changed to another keeps nothing of it.
+//! Where only the switch of the request log keeps the log of the host the
+//! panel runs on in, a switch to Traefik puts its `accessLog` block in all the
+//! same, and nothing is counted (OBS-034).
 //!
 //! The same switch takes the `accessLog` block Oxploy wrote out of the
 //! `traefik.yml` of a server that leaves Traefik, where the switch of the
@@ -744,7 +747,8 @@ pub struct SwitchedLog {
 /// OBS-033).
 ///
 /// `None` where the server has no settings, and where neither its analytics
-/// are on nor it leaves Traefik with a block of Oxploy's to take out
+/// are on, nor the switch of the request log keeps the log in with Traefik as
+/// the new proxy, nor it leaves Traefik with a block of Oxploy's to take out
 /// ([`takes_out_access_log`]).
 ///
 /// Where the analytics of the server are on, the log of the new proxy is
@@ -753,10 +757,13 @@ pub struct SwitchedLog {
 /// configuration only when it starts, so the `accessLog` block is put in
 /// first, as [`set_access_log`] does when analytics are turned on, after the
 /// first config of Traefik where the server never had one; the switch then
-/// starts the container, which reads it. Caddy is written nothing here: the
-/// sites the switch writes carry their `log` directive from the saved setting
-/// ([`crate::proxy_routes::access_log_on`]), as they do when analytics are
-/// turned on.
+/// starts the container, which reads it. The block is put in the same way
+/// where only the switch of the request log keeps the log in (OBS-034): the
+/// host the panel runs on writes the log for its Requests and Access Logs
+/// pages then, and nothing is counted, so no offset is read. Caddy is written
+/// nothing here: the sites the switch writes carry their `log` directive from
+/// the saved setting ([`crate::proxy_routes::access_log_on`]), as they do
+/// when analytics are turned on.
 ///
 /// The log of the new proxy is counted from its end, so nothing the other
 /// proxy logged, nor the new one before, is counted: how long it is while
@@ -798,24 +805,28 @@ pub async fn follow_switch(
         return Ok(None);
     };
     let counted = setting.enabled && proxy_type != ProxyType::None;
+    // Where the switch of the request log keeps the log in and nothing is
+    // counted, Traefik gets its `accessLog` block all the same, for the pages
+    // of the panel (OBS-034).
+    let block_in = proxy_type == ProxyType::Traefik && (counted || setting.request_log_on);
     let taken_out = takes_out(&setting, left);
-    if !counted && !taken_out {
+    if !counted && !block_in && !taken_out {
         return Ok(None);
     }
     let mut switched = SwitchedLog { log_offset: None, change: AccessLogChange::Unchanged };
     if counted {
         switched.log_offset = Some(log_size(ctx, &access_log_path_of(proxy_type, data_dir)).await?);
-        if proxy_type == ProxyType::Traefik {
-            let proxy = crate::proxy_routes::proxy_of(proxy_type);
-            crate::proxy_routes::write_initial_config(ctx, proxy.as_ref(), data_dir)
-                .await
-                .map_err(|e| {
-                    InfraError::OperationFailed(format!(
-                        "the first config of Traefik could not be written, so there is no traefik.yml to turn its access log on in: {e}"
-                    ))
-                })?;
-            switched.change = set_access_log(db, ctx, proxy_type, data_dir, true, false).await?;
-        }
+    }
+    if block_in {
+        let proxy = crate::proxy_routes::proxy_of(proxy_type);
+        crate::proxy_routes::write_initial_config(ctx, proxy.as_ref(), data_dir)
+            .await
+            .map_err(|e| {
+                InfraError::OperationFailed(format!(
+                    "the first config of Traefik could not be written, so there is no traefik.yml to turn its access log on in: {e}"
+                ))
+            })?;
+        switched.change = set_access_log(db, ctx, proxy_type, data_dir, true, false).await?;
     }
     if taken_out {
         switched.change =

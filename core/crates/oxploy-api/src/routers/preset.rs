@@ -54,6 +54,7 @@ pub struct DetectPresetRequest {
 #[utoipa::path(
     post,
     path = "/applications/{id}/detect-preset",
+    operation_id = "preset_detect_preset",
     tag = "preset",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -200,6 +201,7 @@ fn checkout() -> Result<tempfile::TempDir, ApiError> {
 #[utoipa::path(
     post,
     path = "/applications/{id}/env-vars/prefill",
+    operation_id = "preset_prefill_application_env",
     tag = "preset",
     params(("id" = String, Path)),
     responses((status = OK, body = PrefillEnvResponse)),
@@ -249,6 +251,7 @@ async fn variables_of(
 #[utoipa::path(
     post,
     path = "/compose/{id}/env-vars/prefill",
+    operation_id = "preset_prefill_compose_env",
     tag = "preset",
     params(("id" = String, Path)),
     responses((status = OK, body = PrefillEnvResponse)),

@@ -157,6 +157,7 @@ async fn resolve_traefik_server(state: &AppState, id: &str) -> Result<Option<Str
 #[utoipa::path(
     get,
     path = "/servers/{id}/proxy/acme/certificates",
+    operation_id = "acme_list_acme_certificates",
     tag = "acme",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -188,6 +189,7 @@ pub async fn list_acme_certificates(
 #[utoipa::path(
     delete,
     path = "/servers/{id}/proxy/acme/certificates/{cert_id}",
+    operation_id = "acme_delete_acme_certificate",
     tag = "acme",
     params(("id" = String, Path), ("cert_id" = String, Path)),
     request_body = ConfirmAcmeActionRequest,
@@ -232,6 +234,7 @@ pub async fn delete_acme_certificate(
 #[utoipa::path(
     post,
     path = "/servers/{id}/proxy/acme/certificates/delete",
+    operation_id = "acme_delete_acme_certificates",
     tag = "acme",
     params(("id" = String, Path)),
     request_body = DeleteAcmeCertificatesRequest,
@@ -281,6 +284,7 @@ pub async fn delete_acme_certificates(
 #[utoipa::path(
     get,
     path = "/servers/{id}/proxy/acme/snapshots",
+    operation_id = "acme_list_acme_snapshots",
     tag = "acme",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -306,6 +310,7 @@ pub async fn list_acme_snapshots(
 #[utoipa::path(
     post,
     path = "/servers/{id}/proxy/acme/snapshots",
+    operation_id = "acme_create_acme_snapshot",
     tag = "acme",
     params(("id" = String, Path)),
     responses((status = CREATED, body = Object)),
@@ -332,6 +337,7 @@ pub async fn create_acme_snapshot(
 #[utoipa::path(
     post,
     path = "/servers/{id}/proxy/acme/snapshots/{name}/restore",
+    operation_id = "acme_restore_acme_snapshot",
     tag = "acme",
     params(("id" = String, Path), ("name" = String, Path)),
     request_body = ConfirmAcmeActionRequest,
@@ -373,6 +379,7 @@ pub async fn restore_acme_snapshot(
 #[utoipa::path(
     delete,
     path = "/servers/{id}/proxy/acme/snapshots/{name}",
+    operation_id = "acme_delete_acme_snapshot",
     tag = "acme",
     params(("id" = String, Path), ("name" = String, Path)),
     request_body = ConfirmAcmeActionRequest,
@@ -406,6 +413,7 @@ pub async fn delete_acme_snapshot(
 #[utoipa::path(
     post,
     path = "/settings/certificates/check-expiry",
+    operation_id = "acme_check_certificate_expiry",
     tag = "acme",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

@@ -309,6 +309,7 @@ async fn require_org_members(
 #[utoipa::path(
     get,
     path = "/organizations/{id}/groups",
+    operation_id = "groups_list_groups",
     tag = "groups",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<GroupResponse>)),
@@ -336,6 +337,7 @@ pub async fn list_groups(
 #[utoipa::path(
     get,
     path = "/organizations/{id}/groups/{group_id}",
+    operation_id = "groups_get_group",
     tag = "groups",
     params(("id" = String, Path), ("group_id" = String, Path)),
     responses((status = OK, body = GroupResponse)),
@@ -356,6 +358,7 @@ pub async fn get_group(
 #[utoipa::path(
     post,
     path = "/organizations/{id}/groups",
+    operation_id = "groups_create_group",
     tag = "groups",
     params(("id" = String, Path)),
     request_body = CreateGroupRequest,
@@ -407,6 +410,7 @@ pub async fn create_group(
 #[utoipa::path(
     patch,
     path = "/organizations/{id}/groups/{group_id}",
+    operation_id = "groups_update_group",
     tag = "groups",
     params(("id" = String, Path), ("group_id" = String, Path)),
     request_body = UpdateGroupRequest,
@@ -466,6 +470,7 @@ pub async fn update_group(
 #[utoipa::path(
     delete,
     path = "/organizations/{id}/groups/{group_id}",
+    operation_id = "groups_delete_group",
     tag = "groups",
     params(("id" = String, Path), ("group_id" = String, Path)),
     responses((status = OK)),
@@ -492,6 +497,7 @@ pub async fn delete_group(
 #[utoipa::path(
     post,
     path = "/organizations/{id}/groups/{group_id}/members",
+    operation_id = "groups_add_group_members",
     tag = "groups",
     params(("id" = String, Path), ("group_id" = String, Path)),
     request_body = AddGroupMembersRequest,
@@ -559,6 +565,7 @@ pub async fn add_group_members(
 #[utoipa::path(
     delete,
     path = "/organizations/{id}/groups/{group_id}/members/{user_id}",
+    operation_id = "groups_remove_group_member",
     tag = "groups",
     params(("id" = String, Path), ("group_id" = String, Path), ("user_id" = String, Path)),
     responses((status = OK)),
@@ -587,6 +594,7 @@ pub async fn remove_group_member(
 #[utoipa::path(
     get,
     path = "/capabilities",
+    operation_id = "groups_get_capability_matrix",
     tag = "groups",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

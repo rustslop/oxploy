@@ -191,6 +191,7 @@ async fn responses(
 #[utoipa::path(
     get,
     path = "/projects/{id}/dependencies",
+    operation_id = "dependencies_list_project",
     tag = "dependencies",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<DependencyResponse>)),
@@ -213,6 +214,7 @@ pub async fn list_project(
 #[utoipa::path(
     get,
     path = "/applications/{id}/dependencies",
+    operation_id = "dependencies_list_application",
     tag = "dependencies",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<DependencyResponse>)),
@@ -236,6 +238,7 @@ pub async fn list_application(
 #[utoipa::path(
     get,
     path = "/compose/{id}/dependencies",
+    operation_id = "dependencies_list_compose",
     tag = "dependencies",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<DependencyResponse>)),
@@ -355,6 +358,7 @@ async fn add_edge(
 #[utoipa::path(
     post,
     path = "/projects/{id}/dependencies",
+    operation_id = "dependencies_add",
     tag = "dependencies",
     params(("id" = String, Path)),
     request_body = Object,
@@ -380,6 +384,7 @@ pub async fn add(
 #[utoipa::path(
     post,
     path = "/applications/{id}/dependencies",
+    operation_id = "dependencies_add_application",
     tag = "dependencies",
     params(("id" = String, Path)),
     request_body = Object,
@@ -405,6 +410,7 @@ pub async fn add_application(
 #[utoipa::path(
     delete,
     path = "/applications/{id}/dependencies/{dependency_id}",
+    operation_id = "dependencies_remove_application",
     tag = "dependencies",
     params(("id" = String, Path), ("dependency_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -431,6 +437,7 @@ pub async fn remove_application(
 #[utoipa::path(
     post,
     path = "/compose/{id}/dependencies",
+    operation_id = "dependencies_add_compose",
     tag = "dependencies",
     params(("id" = String, Path)),
     request_body = Object,
@@ -456,6 +463,7 @@ pub async fn add_compose(
 #[utoipa::path(
     delete,
     path = "/compose/{id}/dependencies/{dependency_id}",
+    operation_id = "dependencies_remove_compose",
     tag = "dependencies",
     params(("id" = String, Path), ("dependency_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -482,6 +490,7 @@ pub async fn remove_compose(
 #[utoipa::path(
     delete,
     path = "/projects/{id}/dependencies/{dependency_id}",
+    operation_id = "dependencies_remove",
     tag = "dependencies",
     params(("id" = String, Path), ("dependency_id" = String, Path)),
     responses((status = OK, body = Object)),

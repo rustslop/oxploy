@@ -98,6 +98,7 @@ fn all_features(_tier: &LicenseTier) -> Vec<FeatureEntry> {
 #[utoipa::path(
     get,
     path = "/license",
+    operation_id = "license_get_license",
     tag = "license",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -127,6 +128,7 @@ pub async fn get_license(
 #[utoipa::path(
     post,
     path = "/license/activate",
+    operation_id = "license_activate_license",
     tag = "license",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -147,6 +149,7 @@ pub async fn activate_license(
 #[utoipa::path(
     delete,
     path = "/license",
+    operation_id = "license_deactivate_license",
     tag = "license",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -166,6 +169,7 @@ pub async fn deactivate_license(
 #[utoipa::path(
     get,
     path = "/license/features",
+    operation_id = "license_get_license_features",
     tag = "license",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

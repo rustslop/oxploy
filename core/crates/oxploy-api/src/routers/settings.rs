@@ -141,6 +141,7 @@ fn parse_stored_api_allowed_ips(saved: Option<&serde_json::Value>) -> Vec<String
 #[utoipa::path(
     get,
     path = "/settings",
+    operation_id = "settings_get_settings",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -212,6 +213,7 @@ fn effective_instance_timezone(stored: Option<&str>) -> String {
 #[utoipa::path(
     patch,
     path = "/settings",
+    operation_id = "settings_update_settings",
     tag = "settings",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -461,6 +463,7 @@ pub struct ApiIpAllowlistRequest {
 #[utoipa::path(
     get,
     path = "/settings/api-ip-allowlist",
+    operation_id = "settings_get_api_ip_allowlist",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -487,6 +490,7 @@ pub async fn get_api_ip_allowlist(
 #[utoipa::path(
     put,
     path = "/settings/api-ip-allowlist",
+    operation_id = "settings_set_api_ip_allowlist",
     tag = "settings",
     request_body = ApiIpAllowlistRequest,
     responses((status = OK, body = Object)),
@@ -574,6 +578,7 @@ pub(crate) async fn is_registration_enabled(
 #[utoipa::path(
     get,
     path = "/settings/registration",
+    operation_id = "settings_get_registration_settings",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -599,6 +604,7 @@ pub async fn get_registration_settings(
 #[utoipa::path(
     put,
     path = "/settings/registration",
+    operation_id = "settings_set_registration_settings",
     tag = "settings",
     request_body = RegistrationToggleRequest,
     responses((status = OK, body = Object)),
@@ -674,6 +680,7 @@ pub(crate) async fn is_passkey_enabled(db: &sea_orm::DatabaseConnection) -> Resu
 #[utoipa::path(
     get,
     path = "/settings/passkeys",
+    operation_id = "settings_get_passkey_settings",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -695,6 +702,7 @@ pub async fn get_passkey_settings(
 #[utoipa::path(
     put,
     path = "/settings/passkeys",
+    operation_id = "settings_set_passkey_settings",
     tag = "settings",
     request_body = PasskeyToggleRequest,
     responses((status = OK, body = Object)),
@@ -784,6 +792,7 @@ pub struct BuildTypesResponse {
 #[utoipa::path(
     get,
     path = "/settings/build-types",
+    operation_id = "settings_list_build_types",
     tag = "settings",
     responses((status = OK, body = BuildTypesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -809,6 +818,7 @@ pub async fn list_build_types(auth: AuthUser) -> Result<Json<BuildTypesResponse>
 #[utoipa::path(
     post,
     path = "/settings/reload-traefik",
+    operation_id = "settings_reload_traefik",
     tag = "settings",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -848,6 +858,7 @@ pub struct ToggleDashboardRequest {
 #[utoipa::path(
     post,
     path = "/settings/toggle-dashboard",
+    operation_id = "settings_toggle_dashboard",
     tag = "settings",
     request_body = ToggleDashboardRequest,
     responses((status = OK, body = Object)),
@@ -967,6 +978,7 @@ pub fn set_dashboard_flag(path: &std::path::Path, enabled: bool) -> Result<(), A
 #[utoipa::path(
     get,
     path = "/settings/traefik-config",
+    operation_id = "settings_read_traefik_config",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -998,6 +1010,7 @@ pub struct UpdateTraefikConfigRequest {
 #[utoipa::path(
     post,
     path = "/settings/traefik-config",
+    operation_id = "settings_update_traefik_config",
     tag = "settings",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -1022,6 +1035,7 @@ pub async fn update_traefik_config(
 #[utoipa::path(
     get,
     path = "/settings/webserver-traefik-config",
+    operation_id = "settings_read_webserver_traefik_config",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1047,6 +1061,7 @@ pub async fn read_webserver_traefik_config(
 #[utoipa::path(
     post,
     path = "/settings/webserver-traefik-config",
+    operation_id = "settings_update_webserver_traefik_config",
     tag = "settings",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -1071,6 +1086,7 @@ pub async fn update_webserver_traefik_config(
 #[utoipa::path(
     get,
     path = "/settings/middleware-traefik-config",
+    operation_id = "settings_read_middleware_traefik_config",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1095,6 +1111,7 @@ pub async fn read_middleware_traefik_config(
 #[utoipa::path(
     post,
     path = "/settings/middleware-traefik-config",
+    operation_id = "settings_update_middleware_traefik_config",
     tag = "settings",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -1129,6 +1146,7 @@ fn managed_proxy_container_name() -> &'static str {
 #[utoipa::path(
     get,
     path = "/settings/traefik-env",
+    operation_id = "settings_read_traefik_env",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1195,6 +1213,7 @@ fn traefik_env_file_path(data_dir: &str) -> std::path::PathBuf {
 #[utoipa::path(
     post,
     path = "/settings/traefik-env",
+    operation_id = "settings_write_traefik_env",
     tag = "settings",
     request_body = WriteTraefikEnvRequest,
     responses((status = OK, body = Object)),
@@ -1287,6 +1306,7 @@ pub async fn write_traefik_env(
 #[utoipa::path(
     get,
     path = "/settings/traefik-dashboard-port",
+    operation_id = "settings_have_traefik_dashboard_port_enabled",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1358,6 +1378,7 @@ fn resolve_traefik_file(
 #[utoipa::path(
     get,
     path = "/settings/traefik-file",
+    operation_id = "settings_read_traefik_file",
     tag = "settings",
     params(ReadTraefikFileQuery),
     responses((status = OK, body = Object)),
@@ -1394,6 +1415,7 @@ pub struct UpdateTraefikFileRequest {
 #[utoipa::path(
     post,
     path = "/settings/traefik-file",
+    operation_id = "settings_update_traefik_file",
     tag = "settings",
     request_body = UpdateTraefikFileRequest,
     responses((status = OK, body = Object)),
@@ -1426,6 +1448,7 @@ pub async fn update_traefik_file(
 #[utoipa::path(
     delete,
     path = "/settings/traefik-file",
+    operation_id = "settings_delete_traefik_file",
     tag = "settings",
     params(ReadTraefikFileQuery),
     responses((status = OK, body = Object)),
@@ -1457,6 +1480,7 @@ pub async fn delete_traefik_file(
 #[utoipa::path(
     get,
     path = "/settings/traefik-directories",
+    operation_id = "settings_read_directories",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1492,6 +1516,7 @@ pub async fn read_directories(
 #[utoipa::path(
     get,
     path = "/settings/enterprise",
+    operation_id = "settings_get_enterprise_status",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1527,6 +1552,7 @@ pub async fn get_enterprise_status(
 #[utoipa::path(
     get,
     path = "/settings/version",
+    operation_id = "settings_get_oxploy_version",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1550,6 +1576,7 @@ pub async fn get_oxploy_version(
 #[utoipa::path(
     get,
     path = "/settings/health",
+    operation_id = "settings_health_check",
     tag = "settings",
     responses((status = OK, body = Object)),
 )]
@@ -1582,6 +1609,7 @@ pub async fn health_check(
 #[utoipa::path(
     get,
     path = "/settings/infrastructure-health",
+    operation_id = "settings_check_infrastructure_health",
     tag = "settings",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -1629,6 +1657,7 @@ pub struct SetupGpuRequest {
 #[utoipa::path(
     post,
     path = "/settings/gpu/setup",
+    operation_id = "settings_setup_gpu",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1651,6 +1680,7 @@ pub async fn setup_gpu(
 #[utoipa::path(
     get,
     path = "/settings/gpu/status",
+    operation_id = "settings_check_gpu_status",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1702,6 +1732,7 @@ pub struct UpdateTraefikPortsRequest {
 #[utoipa::path(
     post,
     path = "/settings/traefik-ports",
+    operation_id = "settings_update_traefik_ports",
     tag = "settings",
     request_body = UpdateTraefikPortsRequest,
     responses((status = OK, body = Object)),
@@ -1790,6 +1821,7 @@ OXPLOY_HTTPS_PORT={https_port}
 #[utoipa::path(
     get,
     path = "/settings/traefik-ports",
+    operation_id = "settings_get_traefik_ports",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1854,6 +1886,7 @@ fn published_entry_ports(
 #[utoipa::path(
     get,
     path = "/settings/cloud",
+    operation_id = "settings_is_cloud",
     tag = "settings",
     responses((status = OK, body = Object)),
 )]
@@ -1870,6 +1903,7 @@ pub async fn is_cloud(State(_state): State<AppState>) -> Result<Json<serde_json:
 #[utoipa::path(
     get,
     path = "/settings/release-tag",
+    operation_id = "settings_get_release_tag",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1895,6 +1929,7 @@ pub async fn get_release_tag(
 #[utoipa::path(
     get,
     path = "/settings/cloud-ips",
+    operation_id = "settings_get_cloud_ips",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1928,6 +1963,7 @@ pub struct UpdateGlobalBuildsConcurrencyRequest {
 #[utoipa::path(
     get,
     path = "/settings/builds-concurrency",
+    operation_id = "settings_get_builds_concurrency",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1961,6 +1997,7 @@ pub async fn get_builds_concurrency(
 #[utoipa::path(
     post,
     path = "/settings/builds-concurrency",
+    operation_id = "settings_update_builds_concurrency",
     tag = "settings",
     request_body = UpdateGlobalBuildsConcurrencyRequest,
     responses((status = OK, body = Object)),
@@ -2017,6 +2054,7 @@ pub struct UpdateGlobalDeploymentQueueLimitRequest {
 #[utoipa::path(
     get,
     path = "/settings/deployment-queue-limit",
+    operation_id = "settings_get_deployment_queue_limit",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -2041,8 +2079,9 @@ pub async fn get_deployment_queue_limit(
 /// global default by `oxploy_jobs::queue::enqueue`.
 #[instrument(skip_all)]
 #[utoipa::path(
-    method(post, patch),
+    post,
     path = "/settings/deployment-queue-limit",
+    operation_id = "settings_update_deployment_queue_limit",
     tag = "settings",
     request_body = UpdateGlobalDeploymentQueueLimitRequest,
     responses((status = OK, body = Object)),
@@ -2080,6 +2119,27 @@ pub async fn update_deployment_queue_limit(
     Ok(Json(serde_json::json!({
         "deployment_queue_limit": updated.deployment_queue_limit,
     })))
+}
+
+/// Update the global deployment queue length limit with `PATCH` (JOB-005).
+///
+/// The update of `POST /settings/deployment-queue-limit`, under the other
+/// method the route takes.
+#[utoipa::path(
+    patch,
+    path = "/settings/deployment-queue-limit",
+    operation_id = "settings_patch_deployment_queue_limit",
+    tag = "settings",
+    request_body = UpdateGlobalDeploymentQueueLimitRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn patch_deployment_queue_limit(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<UpdateGlobalDeploymentQueueLimitRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    update_deployment_queue_limit(auth, State(state), Json(body)).await
 }
 
 /// What the switch of the access log of the proxy on the host of the panel
@@ -2148,6 +2208,7 @@ fn refuse_no_proxy() -> ApiError {
 #[utoipa::path(
     get,
     path = "/settings/requests/active",
+    operation_id = "settings_have_activate_requests",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -2217,6 +2278,7 @@ pub struct ToggleRequestsRequest {
 #[utoipa::path(
     post,
     path = "/settings/requests/toggle",
+    operation_id = "settings_toggle_requests",
     tag = "settings",
     request_body = ToggleRequestsRequest,
     responses((status = OK, body = Object)),
@@ -2424,6 +2486,7 @@ pub struct StatsPaginationQuery {
 #[utoipa::path(
     get,
     path = "/settings/stats-logs",
+    operation_id = "settings_read_stats_logs",
     tag = "settings",
     params(StatsPaginationQuery),
     responses((status = OK, body = Object)),
@@ -2459,6 +2522,7 @@ pub async fn read_stats_logs(
 #[utoipa::path(
     get,
     path = "/settings/stats",
+    operation_id = "settings_read_stats",
     tag = "settings",
     params(StatsPaginationQuery),
     responses((status = OK, body = Object)),
@@ -2517,6 +2581,7 @@ pub struct UpdateLogCleanupRequest {
 #[utoipa::path(
     post,
     path = "/settings/log-cleanup",
+    operation_id = "settings_update_log_cleanup",
     tag = "settings",
     request_body = UpdateLogCleanupRequest,
     responses((status = OK, body = Object)),
@@ -2545,6 +2610,7 @@ pub async fn update_log_cleanup(
 #[utoipa::path(
     get,
     path = "/settings/log-cleanup",
+    operation_id = "settings_get_log_cleanup_status",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -2570,6 +2636,7 @@ pub async fn get_log_cleanup_status(
 #[utoipa::path(
     get,
     path = "/settings/openapi",
+    operation_id = "settings_get_open_api_document",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -2593,6 +2660,7 @@ pub async fn get_open_api_document(
 #[utoipa::path(
     post,
     path = "/settings/reload-server",
+    operation_id = "settings_reload_server",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -2615,6 +2683,7 @@ pub async fn reload_server(
 #[utoipa::path(
     post,
     path = "/settings/clean-unused-images",
+    operation_id = "settings_clean_unused_images",
     tag = "settings",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -2645,6 +2714,7 @@ pub async fn clean_unused_images(
 #[utoipa::path(
     post,
     path = "/settings/clean-unused-volumes",
+    operation_id = "settings_clean_unused_volumes",
     tag = "settings",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -2670,6 +2740,7 @@ pub async fn clean_unused_volumes(
 #[utoipa::path(
     post,
     path = "/settings/clean-stopped-containers",
+    operation_id = "settings_clean_stopped_containers",
     tag = "settings",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -2695,6 +2766,7 @@ pub async fn clean_stopped_containers(
 #[utoipa::path(
     post,
     path = "/settings/clean-docker-builder",
+    operation_id = "settings_clean_docker_builder",
     tag = "settings",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -2720,6 +2792,7 @@ pub async fn clean_docker_builder(
 #[utoipa::path(
     post,
     path = "/settings/clean-docker-prune",
+    operation_id = "settings_clean_docker_prune",
     tag = "settings",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -2760,6 +2833,7 @@ pub async fn clean_docker_prune(
 #[utoipa::path(
     post,
     path = "/settings/clean-all",
+    operation_id = "settings_clean_all",
     tag = "settings",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -2845,6 +2919,7 @@ pub async fn clean_all(
 #[utoipa::path(
     post,
     path = "/settings/clean-monitoring",
+    operation_id = "settings_clean_monitoring",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -2872,6 +2947,7 @@ pub async fn clean_monitoring(
 #[utoipa::path(
     post,
     path = "/settings/clean-deployment-queue",
+    operation_id = "settings_clean_all_deployment_queue",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -2895,6 +2971,7 @@ pub async fn clean_all_deployment_queue(
 #[utoipa::path(
     get,
     path = "/settings/docker-disk-usage",
+    operation_id = "settings_get_docker_disk_usage",
     tag = "settings",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -2933,6 +3010,7 @@ pub struct UpdateCleanupRequest {
 #[utoipa::path(
     post,
     path = "/settings/update-docker-cleanup",
+    operation_id = "settings_update_docker_cleanup",
     tag = "settings",
     request_body = UpdateCleanupRequest,
     responses((status = OK, body = Object)),
@@ -2970,6 +3048,7 @@ pub struct SaveSshKeyRequest {
 #[utoipa::path(
     post,
     path = "/settings/save-ssh-key",
+    operation_id = "settings_save_ssh_private_key",
     tag = "settings",
     request_body = SaveSshKeyRequest,
     responses((status = OK, body = Object)),
@@ -2999,6 +3078,7 @@ pub async fn save_ssh_private_key(
 #[utoipa::path(
     post,
     path = "/settings/clean-ssh-key",
+    operation_id = "settings_clean_ssh_private_key",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -3050,6 +3130,7 @@ pub struct AssignDomainRequest {
 #[utoipa::path(
     post,
     path = "/settings/assign-domain",
+    operation_id = "settings_assign_domain_server",
     tag = "settings",
     request_body = AssignDomainRequest,
     responses((status = OK, body = Object)),
@@ -3112,6 +3193,7 @@ pub struct UpdateServerIpRequest {
 #[utoipa::path(
     post,
     path = "/settings/server-ip",
+    operation_id = "settings_update_server_ip",
     tag = "settings",
     request_body = UpdateServerIpRequest,
     responses((status = OK, body = Object)),
@@ -3169,6 +3251,7 @@ pub async fn update_server_ip(
 #[utoipa::path(
     get,
     path = "/settings/server-ip",
+    operation_id = "settings_get_server_ip",
     tag = "settings",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

@@ -53,6 +53,7 @@ pub struct LoginResponse {
 #[utoipa::path(
     post,
     path = "/auth/login",
+    operation_id = "auth_login",
     tag = "auth",
     request_body = LoginRequest,
     responses((status = OK, body = LoginResponse)),
@@ -229,6 +230,7 @@ pub struct RegisterRequest {
 #[utoipa::path(
     post,
     path = "/auth/register",
+    operation_id = "auth_register",
     tag = "auth",
     request_body = RegisterRequest,
     responses((status = OK, body = LoginResponse)),
@@ -414,6 +416,7 @@ async fn register_first_admin(
 #[utoipa::path(
     post,
     path = "/auth/logout",
+    operation_id = "auth_logout",
     tag = "auth",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -482,6 +485,7 @@ pub struct Enroll2faResponse {
 #[utoipa::path(
     post,
     path = "/auth/2fa/enroll",
+    operation_id = "auth_enroll_2fa",
     tag = "auth",
     request_body = Enroll2faRequest,
     responses((status = OK, body = Enroll2faResponse)),
@@ -545,6 +549,7 @@ pub struct Verify2faRequest {
 #[utoipa::path(
     post,
     path = "/auth/2fa/verify",
+    operation_id = "auth_verify_2fa",
     tag = "auth",
     request_body = Verify2faRequest,
     responses((status = OK, body = Object)),
@@ -594,6 +599,7 @@ pub struct Challenge2faRequest {
 #[utoipa::path(
     post,
     path = "/auth/2fa/challenge",
+    operation_id = "auth_challenge_2fa",
     tag = "auth",
     request_body = Challenge2faRequest,
     responses((status = OK, body = LoginResponse)),
@@ -691,6 +697,7 @@ pub struct Disable2faRequest {
 #[utoipa::path(
     post,
     path = "/auth/2fa/disable",
+    operation_id = "auth_disable_2fa",
     tag = "auth",
     request_body = Disable2faRequest,
     responses((status = OK, body = Object)),
@@ -819,6 +826,7 @@ pub struct ForgotPasswordRequest {
 #[utoipa::path(
     post,
     path = "/auth/forgot-password",
+    operation_id = "auth_forgot_password",
     tag = "auth",
     request_body = ForgotPasswordRequest,
     responses((status = OK, body = Object)),
@@ -877,6 +885,7 @@ pub struct ResetPasswordRequest {
 #[utoipa::path(
     post,
     path = "/auth/reset-password",
+    operation_id = "auth_reset_password",
     tag = "auth",
     request_body = ResetPasswordRequest,
     responses((status = OK, body = Object)),
@@ -953,6 +962,7 @@ pub struct SendVerificationRequest {
 #[utoipa::path(
     post,
     path = "/auth/send-verification",
+    operation_id = "auth_send_verification",
     tag = "auth",
     request_body = SendVerificationRequest,
     responses((status = OK, body = Object)),
@@ -1009,6 +1019,7 @@ pub struct VerifyEmailRequest {
 #[utoipa::path(
     post,
     path = "/auth/verify-email",
+    operation_id = "auth_verify_email",
     tag = "auth",
     request_body = VerifyEmailRequest,
     responses((status = OK, body = Object)),
@@ -1067,6 +1078,7 @@ pub struct BackupCodesRequest {
 #[utoipa::path(
     post,
     path = "/auth/2fa/backup-codes",
+    operation_id = "auth_generate_backup_codes",
     tag = "auth",
     request_body = BackupCodesRequest,
     responses((status = OK, body = Object)),
@@ -1136,6 +1148,7 @@ pub struct OAuthAuthorizeQuery {
 #[utoipa::path(
     get,
     path = "/auth/oauth/{provider}",
+    operation_id = "auth_oauth_authorize",
     tag = "auth",
     params(("provider" = String, Path), OAuthAuthorizeQuery),
     responses((status = OK, body = Object)),
@@ -1291,6 +1304,7 @@ async fn find_user_by_email_ci(
 #[utoipa::path(
     get,
     path = "/auth/oauth/{provider}/callback",
+    operation_id = "auth_oauth_callback",
     tag = "auth",
     params(("provider" = String, Path), OAuthCallbackQuery),
     responses((status = OK, body = Object)),

@@ -224,6 +224,7 @@ pub struct CreateTokenRequest {
 #[utoipa::path(
     post,
     path = "/cloud-providers/tokens",
+    operation_id = "cloud_create_token",
     tag = "cloud",
     request_body = CreateTokenRequest,
     responses((status = OK, body = TokenResponse)),
@@ -267,6 +268,7 @@ pub struct ListTokensQuery {
 #[utoipa::path(
     get,
     path = "/cloud-providers/tokens",
+    operation_id = "cloud_list_tokens",
     tag = "cloud",
     params(ListTokensQuery),
     responses((status = OK, body = Vec<TokenResponse>)),
@@ -295,6 +297,7 @@ pub async fn list_tokens(
 #[utoipa::path(
     get,
     path = "/cloud-providers/tokens/{id}",
+    operation_id = "cloud_get_token",
     tag = "cloud",
     params(("id" = String, Path)),
     responses((status = OK, body = TokenResponse)),
@@ -328,6 +331,7 @@ pub struct UpdateTokenRequest {
 #[utoipa::path(
     patch,
     path = "/cloud-providers/tokens/{id}",
+    operation_id = "cloud_update_token",
     tag = "cloud",
     params(("id" = String, Path)),
     request_body = UpdateTokenRequest,
@@ -372,6 +376,7 @@ pub async fn update_token(
 #[utoipa::path(
     delete,
     path = "/cloud-providers/tokens/{id}",
+    operation_id = "cloud_delete_token",
     tag = "cloud",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -408,6 +413,7 @@ pub async fn delete_token(
 #[utoipa::path(
     post,
     path = "/cloud-providers/tokens/{id}/validate",
+    operation_id = "cloud_validate_token",
     tag = "cloud",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -434,6 +440,7 @@ pub async fn validate_token(
 #[utoipa::path(
     get,
     path = "/cloud-providers/tokens/{id}/regions",
+    operation_id = "cloud_list_regions",
     tag = "cloud",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -460,6 +467,7 @@ pub struct SizesQuery {
 #[utoipa::path(
     get,
     path = "/cloud-providers/tokens/{id}/sizes",
+    operation_id = "cloud_list_sizes",
     tag = "cloud",
     params(("id" = String, Path), SizesQuery),
     responses((status = OK, body = Object)),
@@ -482,6 +490,7 @@ pub async fn list_sizes(
 #[utoipa::path(
     get,
     path = "/cloud-providers/tokens/{id}/images",
+    operation_id = "cloud_list_images",
     tag = "cloud",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -502,6 +511,7 @@ pub async fn list_images(
 #[utoipa::path(
     get,
     path = "/cloud-providers/tokens/{id}/ssh-keys",
+    operation_id = "cloud_list_ssh_keys",
     tag = "cloud",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -558,6 +568,7 @@ pub struct CreateInitScriptRequest {
 #[utoipa::path(
     post,
     path = "/cloud-init-scripts",
+    operation_id = "cloud_create_init_script",
     tag = "cloud",
     request_body = CreateInitScriptRequest,
     responses((status = OK, body = ScriptResponse)),
@@ -614,6 +625,7 @@ pub struct ListScriptsQuery {
 #[utoipa::path(
     get,
     path = "/cloud-init-scripts",
+    operation_id = "cloud_list_init_scripts",
     tag = "cloud",
     params(ListScriptsQuery),
     responses((status = OK, body = Vec<ScriptSummary>)),
@@ -653,6 +665,7 @@ pub async fn list_init_scripts(
 #[utoipa::path(
     get,
     path = "/cloud-init-scripts/{id}",
+    operation_id = "cloud_get_init_script",
     tag = "cloud",
     params(("id" = String, Path)),
     responses((status = OK, body = ScriptResponse)),
@@ -697,6 +710,7 @@ pub struct UpdateInitScriptRequest {
 #[utoipa::path(
     patch,
     path = "/cloud-init-scripts/{id}",
+    operation_id = "cloud_update_init_script",
     tag = "cloud",
     params(("id" = String, Path)),
     request_body = UpdateInitScriptRequest,
@@ -730,6 +744,7 @@ pub async fn update_init_script(
 #[utoipa::path(
     delete,
     path = "/cloud-init-scripts/{id}",
+    operation_id = "cloud_delete_init_script",
     tag = "cloud",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -859,6 +874,7 @@ fn server_type_of(raw: Option<&str>) -> Result<ServerTypeEnum, ApiError> {
 #[utoipa::path(
     post,
     path = "/cloud-providers/servers",
+    operation_id = "cloud_create_cloud_server",
     tag = "cloud",
     request_body = CreateCloudServerRequest,
     responses((status = ACCEPTED, body = Object)),
@@ -986,6 +1002,7 @@ async fn cloud_server_by_id(state: &AppState, id: &str) -> Result<server::Model,
 #[utoipa::path(
     get,
     path = "/servers/{id}/cloud",
+    operation_id = "cloud_server_cloud",
     tag = "cloud",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1082,6 +1099,7 @@ async fn ask_now(state: &AppState, server: &server::Model) -> Asked {
 #[utoipa::path(
     post,
     path = "/servers/{id}/cloud/provision",
+    operation_id = "cloud_retry_provision",
     tag = "cloud",
     params(("id" = String, Path)),
     responses((status = ACCEPTED, body = Object)),
@@ -1127,6 +1145,7 @@ pub async fn retry_provision(
 #[utoipa::path(
     get,
     path = "/servers/{id}/cloud/jobs/{job_id}/logs",
+    operation_id = "cloud_read_provision_logs",
     tag = "cloud",
     params(("id" = String, Path), ("job_id" = String, Path)),
     responses((status = OK, body = Object)),

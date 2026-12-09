@@ -55,6 +55,7 @@ pub struct ListRollbacksQuery {
 #[utoipa::path(
     get,
     path = "/rollbacks",
+    operation_id = "rollbacks_list_rollbacks",
     tag = "rollbacks",
     responses((status = OK, body = PaginatedResponse<RollbackResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -125,6 +126,7 @@ pub struct CreateRollbackRequest {
 #[utoipa::path(
     post,
     path = "/rollbacks",
+    operation_id = "rollbacks_create_rollback",
     tag = "rollbacks",
     request_body = CreateRollbackRequest,
     responses((status = OK, body = RollbackResponse)),
@@ -154,6 +156,7 @@ pub async fn create_rollback(
 #[utoipa::path(
     get,
     path = "/rollbacks/{id}",
+    operation_id = "rollbacks_get_rollback",
     tag = "rollbacks",
     params(("id" = String, Path)),
     responses((status = OK, body = RollbackResponse)),
@@ -176,6 +179,7 @@ pub async fn get_rollback(
 #[utoipa::path(
     delete,
     path = "/rollbacks/{id}",
+    operation_id = "rollbacks_delete_rollback",
     tag = "rollbacks",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -206,6 +210,7 @@ pub async fn delete_rollback(
 #[utoipa::path(
     post,
     path = "/rollbacks/{id}/restore",
+    operation_id = "rollbacks_restore_rollback",
     tag = "rollbacks",
     params(("id" = String, Path)),
     responses((status = ACCEPTED, body = Object)),

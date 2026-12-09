@@ -56,6 +56,7 @@ impl From<oxploy_infra::db::entities::preview_deployment::Model> for PreviewDepl
 #[utoipa::path(
     get,
     path = "/preview-deployments",
+    operation_id = "preview_deployment_list_preview_deployments",
     tag = "preview_deployment",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<PreviewDeploymentResponse>)),
@@ -104,6 +105,7 @@ pub struct CreatePreviewDeploymentRequest {
 #[utoipa::path(
     post,
     path = "/preview-deployments",
+    operation_id = "preview_deployment_create_preview_deployment",
     tag = "preview_deployment",
     request_body = CreatePreviewDeploymentRequest,
     responses((status = OK, body = PreviewDeploymentResponse)),
@@ -137,6 +139,7 @@ pub async fn create_preview_deployment(
 #[utoipa::path(
     get,
     path = "/preview-deployments/{id}",
+    operation_id = "preview_deployment_get_preview_deployment",
     tag = "preview_deployment",
     params(("id" = String, Path)),
     responses((status = OK, body = PreviewDeploymentResponse)),
@@ -159,6 +162,7 @@ pub async fn get_preview_deployment(
 #[utoipa::path(
     delete,
     path = "/preview-deployments/{id}",
+    operation_id = "preview_deployment_delete_preview_deployment",
     tag = "preview_deployment",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -745,6 +749,7 @@ fn github_repository_of(app: &ApplicationModel) -> Result<Option<(String, String
 #[utoipa::path(
     post,
     path = "/applications/{id}/preview-deploy",
+    operation_id = "preview_deployment_preview_deploy",
     tag = "preview_deployment",
     params(("id" = String, Path)),
     request_body = PreviewDeployRequest,
@@ -901,6 +906,7 @@ pub async fn preview_deploy(
 #[utoipa::path(
     post,
     path = "/applications/{id}/preview-deploy/{preview_id}/redeploy",
+    operation_id = "preview_deployment_redeploy_preview_deploy",
     tag = "preview_deployment",
     params(("id" = String, Path), ("preview_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1361,6 +1367,7 @@ pub(crate) async fn close_previews_of(
 #[utoipa::path(
     delete,
     path = "/applications/{id}/preview-deploy/{preview_id}",
+    operation_id = "preview_deployment_destroy_preview_deploy",
     tag = "preview_deployment",
     params(("id" = String, Path), ("preview_id" = String, Path)),
     responses((status = OK, body = Object)),

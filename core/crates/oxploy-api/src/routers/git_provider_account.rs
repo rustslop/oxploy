@@ -957,6 +957,7 @@ fn read_body<T: DeserializeOwned>(host: Host, body: serde_json::Value) -> Result
 #[utoipa::path(
     post,
     path = "/github/{id}/account",
+    operation_id = "git_provider_account_create",
     tag = "git_provider_account",
     params(("id" = String, Path), ("id" = String, Path)),
     request_body = Object,
@@ -1067,6 +1068,7 @@ pub async fn create(
 #[utoipa::path(
     get,
     path = "/github/{id}/account",
+    operation_id = "git_provider_account_read",
     tag = "git_provider_account",
     params(("id" = String, Path), ("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1113,6 +1115,7 @@ async fn account_written<T>(
 #[utoipa::path(
     patch,
     path = "/github/{id}/account",
+    operation_id = "git_provider_account_update",
     tag = "git_provider_account",
     params(("id" = String, Path), ("id" = String, Path)),
     request_body = Object,
@@ -1186,6 +1189,7 @@ pub async fn update(
 #[utoipa::path(
     delete,
     path = "/github/{id}/account",
+    operation_id = "git_provider_account_delete",
     tag = "git_provider_account",
     params(("id" = String, Path), ("id" = String, Path), DeleteAccountQuery),
     responses((status = OK, body = Object)),

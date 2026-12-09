@@ -148,6 +148,7 @@ fn now() -> chrono::NaiveDateTime {
 #[utoipa::path(
     post,
     path = "/auth/cli/start",
+    operation_id = "cli_login_start",
     tag = "cli_login",
     request_body = Object,
     responses((status = OK, body = CliStartResponse)),
@@ -249,6 +250,7 @@ fn ran_out() -> ApiError {
 #[utoipa::path(
     post,
     path = "/auth/cli/poll",
+    operation_id = "cli_login_poll",
     tag = "cli_login",
     request_body = CliPollRequest,
     responses((status = OK, body = Object)),
@@ -332,6 +334,7 @@ async fn collect(
 #[utoipa::path(
     get,
     path = "/auth/cli/request",
+    operation_id = "cli_login_request",
     tag = "cli_login",
     params(CliUserCodeRequest),
     responses((status = OK, body = Object)),
@@ -365,6 +368,7 @@ pub async fn request(
 #[utoipa::path(
     post,
     path = "/auth/cli/approve",
+    operation_id = "cli_login_approve",
     tag = "cli_login",
     request_body = CliUserCodeRequest,
     responses((status = OK, body = Object)),
@@ -413,6 +417,7 @@ pub async fn approve(
 #[utoipa::path(
     post,
     path = "/auth/cli/deny",
+    operation_id = "cli_login_deny",
     tag = "cli_login",
     request_body = CliUserCodeRequest,
     responses((status = OK, body = Object)),

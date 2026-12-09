@@ -481,6 +481,7 @@ impl From<webhook_delivery::Model> for WebhookDeliveryResponse {
 #[utoipa::path(
     get,
     path = "/webhook-deliveries",
+    operation_id = "webhook_delivery_list_webhook_deliveries",
     tag = "webhook_delivery",
     params(PaginationParams),
     responses((status = OK, body = Object)),

@@ -82,6 +82,7 @@ pub struct ImageConfigParams {
 #[utoipa::path(
     get,
     path = "/docker/image-config",
+    operation_id = "docker_image_get_image_config",
     tag = "docker_image",
     params(ImageConfigParams),
     responses((status = OK, body = Object)),
@@ -125,6 +126,7 @@ pub struct RemoveImageRequest {
 #[utoipa::path(
     post,
     path = "/docker/images/remove",
+    operation_id = "docker_image_remove_image",
     tag = "docker_image",
     params(ServerQuery),
     request_body = RemoveImageRequest,
@@ -165,6 +167,7 @@ pub async fn remove_image(
 #[utoipa::path(
     get,
     path = "/docker/build-cache",
+    operation_id = "docker_image_get_build_cache",
     tag = "docker_image",
     params(ServerQuery),
     responses((status = OK, body = Vec<Value>)),
@@ -230,6 +233,7 @@ pub struct ImageHistoryParams {
 #[utoipa::path(
     get,
     path = "/docker/image-history",
+    operation_id = "docker_image_get_image_history",
     tag = "docker_image",
     params(ImageHistoryParams),
     responses((status = OK, body = Vec<ImageHistoryItem>)),
@@ -289,6 +293,7 @@ const fn default_true() -> bool {
 #[utoipa::path(
     post,
     path = "/docker/buildx/prune",
+    operation_id = "docker_image_prune_buildx",
     tag = "docker_image",
     params(ServerQuery),
     request_body = PruneBuildxRequest,

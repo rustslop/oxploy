@@ -332,6 +332,7 @@ pub struct ManifestStart {
 #[utoipa::path(
     post,
     path = "/github/{id}/manifest",
+    operation_id = "github_manifest_start_manifest",
     tag = "github_manifest",
     params(("id" = String, Path)),
     request_body = StartManifestRequest,
@@ -443,6 +444,7 @@ pub struct ManifestMade {
 #[utoipa::path(
     get,
     path = "/github/manifest/{id}/callback",
+    operation_id = "github_manifest_manifest_callback",
     tag = "github_manifest",
     params(("id" = String, Path), ManifestCallbackQuery),
     responses((status = OK, body = ManifestMade)),
@@ -545,6 +547,7 @@ pub struct ManifestInstall {
 #[utoipa::path(
     get,
     path = "/github/{id}/manifest/install",
+    operation_id = "github_manifest_install_url",
     tag = "github_manifest",
     params(("id" = String, Path)),
     responses((status = OK, body = ManifestInstall)),
@@ -628,6 +631,7 @@ pub struct ManifestInstalled {
 #[utoipa::path(
     get,
     path = "/github/manifest/{id}/installed",
+    operation_id = "github_manifest_manifest_installed",
     tag = "github_manifest",
     params(("id" = String, Path), ManifestInstalledQuery),
     responses((status = OK, body = ManifestInstalled)),
@@ -802,6 +806,7 @@ pub struct GitHubAppPermissions {
 #[utoipa::path(
     get,
     path = "/github/{id}/permissions",
+    operation_id = "github_manifest_app_permissions",
     tag = "github_manifest",
     params(("id" = String, Path)),
     responses((status = OK, body = GitHubAppPermissions)),

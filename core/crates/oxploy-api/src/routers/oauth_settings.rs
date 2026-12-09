@@ -313,6 +313,7 @@ pub(crate) async fn resolve_active_provider(
 #[utoipa::path(
     get,
     path = "/settings/oauth",
+    operation_id = "oauth_settings_list_providers",
     tag = "oauth_settings",
     responses((status = OK, body = Vec<OAuthProviderSettingResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -337,6 +338,7 @@ pub async fn list_providers(
 #[utoipa::path(
     get,
     path = "/settings/oauth/{provider}",
+    operation_id = "oauth_settings_get_provider",
     tag = "oauth_settings",
     params(("provider" = String, Path)),
     responses((status = OK, body = OAuthProviderSettingResponse)),
@@ -363,6 +365,7 @@ pub async fn get_provider(
 #[utoipa::path(
     put,
     path = "/settings/oauth/{provider}",
+    operation_id = "oauth_settings_upsert_provider",
     tag = "oauth_settings",
     params(("provider" = String, Path)),
     request_body = UpsertOAuthProviderRequest,
@@ -466,6 +469,7 @@ pub async fn upsert_provider(
 #[utoipa::path(
     delete,
     path = "/settings/oauth/{provider}",
+    operation_id = "oauth_settings_delete_provider",
     tag = "oauth_settings",
     params(("provider" = String, Path)),
     responses((status = OK, body = Object)),
@@ -511,6 +515,7 @@ pub async fn delete_provider(
 #[utoipa::path(
     get,
     path = "/auth/oauth/providers",
+    operation_id = "oauth_settings_list_public_providers",
     tag = "oauth_settings",
     responses((status = OK, body = Vec<PublicOAuthProviderResponse>)),
 )]

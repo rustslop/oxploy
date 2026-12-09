@@ -93,6 +93,7 @@ pub struct AdoptedContainer {
 #[utoipa::path(
     post,
     path = "/applications/adopt",
+    operation_id = "adopt_adopt_container",
     tag = "adopt",
     request_body = AdoptContainerRequest,
     responses((status = OK, body = Object)),

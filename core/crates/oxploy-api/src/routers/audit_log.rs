@@ -83,6 +83,7 @@ pub struct AuditLogQuery {
 #[utoipa::path(
     get,
     path = "/audit-logs",
+    operation_id = "audit_log_list_audit_logs",
     tag = "audit_log",
     params(AuditLogQuery),
     responses((status = OK, body = PaginatedResponse<AuditLogResponse>)),
@@ -151,6 +152,7 @@ pub async fn list_audit_logs(
 #[utoipa::path(
     get,
     path = "/audit-logs/{id}",
+    operation_id = "audit_log_get_audit_log",
     tag = "audit_log",
     params(("id" = String, Path)),
     responses((status = OK, body = AuditLogResponse)),
@@ -180,6 +182,7 @@ pub async fn get_audit_log(
 #[utoipa::path(
     get,
     path = "/audit-logs/export",
+    operation_id = "audit_log_export_audit_logs",
     tag = "audit_log",
     params(AuditLogQuery),
     responses((status = OK, body = Vec<AuditLogResponse>)),

@@ -601,6 +601,7 @@ async fn store_image(
 #[utoipa::path(
     get,
     path = "/whitelabel",
+    operation_id = "whitelabel_get_whitelabel",
     tag = "whitelabel",
     responses((status = OK, body = WhitelabelSettings)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -622,6 +623,7 @@ pub async fn get_whitelabel(
 #[utoipa::path(
     put,
     path = "/whitelabel",
+    operation_id = "whitelabel_update_whitelabel",
     tag = "whitelabel",
     request_body = UpdateWhitelabelRequest,
     responses((status = OK, body = WhitelabelSettings)),
@@ -677,6 +679,7 @@ pub async fn update_whitelabel(
 #[utoipa::path(
     post,
     path = "/whitelabel/logo",
+    operation_id = "whitelabel_upload_logo",
     tag = "whitelabel",
     request_body(content_type = "multipart/form-data"),
     responses((status = OK, body = WhitelabelSettings)),
@@ -700,6 +703,7 @@ pub async fn upload_logo(
 #[utoipa::path(
     post,
     path = "/whitelabel/favicon",
+    operation_id = "whitelabel_upload_favicon",
     tag = "whitelabel",
     request_body(content_type = "multipart/form-data"),
     responses((status = OK, body = WhitelabelSettings)),
@@ -728,6 +732,7 @@ pub async fn upload_favicon(
 #[utoipa::path(
     get,
     path = "/whitelabel/public",
+    operation_id = "whitelabel_public_whitelabel",
     tag = "whitelabel",
     responses((status = OK, body = WhitelabelSettings)),
 )]
@@ -743,6 +748,7 @@ pub async fn public_whitelabel(
 #[utoipa::path(
     get,
     path = "/whitelabel/logo",
+    operation_id = "whitelabel_serve_logo",
     tag = "whitelabel",
     responses((status = OK)),
 )]
@@ -755,6 +761,7 @@ pub async fn serve_logo(State(state): State<AppState>) -> Result<Response, ApiEr
 #[utoipa::path(
     get,
     path = "/whitelabel/favicon",
+    operation_id = "whitelabel_serve_favicon",
     tag = "whitelabel",
     responses((status = OK)),
 )]

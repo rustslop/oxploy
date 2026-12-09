@@ -514,6 +514,7 @@ impl ListApplicationsQuery {
 #[utoipa::path(
     get,
     path = "/applications",
+    operation_id = "application_list_applications",
     tag = "application",
     params(ListApplicationsQuery),
     responses((status = OK, body = PaginatedResponse<ApplicationResponse>)),
@@ -1862,6 +1863,7 @@ fn apply_routing_options(
 #[utoipa::path(
     post,
     path = "/applications",
+    operation_id = "application_create_application",
     tag = "application",
     request_body = Object,
     responses((status = OK, body = ApplicationResponse)),
@@ -2177,6 +2179,7 @@ pub async fn create_application(
 #[utoipa::path(
     get,
     path = "/applications/{id}",
+    operation_id = "application_get_application",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = ApplicationResponse)),
@@ -2724,6 +2727,7 @@ impl SourceColumns {
 #[utoipa::path(
     patch,
     path = "/applications/{id}",
+    operation_id = "application_update_application",
     tag = "application",
     params(("id" = String, Path)),
     request_body = Object,
@@ -3726,6 +3730,7 @@ async fn remove_proxy_configs(state: &AppState, app_name: &str, targets: &[Deplo
 #[utoipa::path(
     delete,
     path = "/applications/{id}",
+    operation_id = "application_delete_application",
     tag = "application",
     params(("id" = String, Path), ServerScope),
     responses((status = OK, body = Object)),
@@ -3814,6 +3819,7 @@ pub async fn delete_application(
 #[utoipa::path(
     post,
     path = "/applications/{id}/deploy",
+    operation_id = "application_deploy",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -4236,6 +4242,7 @@ fn registry_push_refusal(
 #[utoipa::path(
     post,
     path = "/deploy/{refresh_token}",
+    operation_id = "application_deploy_by_token",
     tag = "application",
     params(("refresh_token" = String, Path)),
     responses((status = OK, body = Object)),
@@ -4476,6 +4483,7 @@ pub(crate) async fn list_standalone_app_containers(
 #[utoipa::path(
     post,
     path = "/applications/{id}/stop",
+    operation_id = "application_stop",
     tag = "application",
     params(("id" = String, Path), ServerScope),
     responses((status = OK, body = Object)),
@@ -4516,6 +4524,7 @@ pub async fn stop(
 #[utoipa::path(
     post,
     path = "/applications/{id}/start",
+    operation_id = "application_start",
     tag = "application",
     params(("id" = String, Path), ServerScope),
     responses((status = OK, body = Object)),
@@ -4557,6 +4566,7 @@ pub async fn start(
 #[utoipa::path(
     post,
     path = "/applications/{id}/pause",
+    operation_id = "application_pause",
     tag = "application",
     params(("id" = String, Path), ServerScope),
     responses((status = OK, body = Object)),
@@ -4596,6 +4606,7 @@ pub async fn pause(
 #[utoipa::path(
     post,
     path = "/applications/{id}/unpause",
+    operation_id = "application_unpause",
     tag = "application",
     params(("id" = String, Path), ServerScope),
     responses((status = OK, body = Object)),
@@ -4632,6 +4643,7 @@ pub async fn unpause(
 #[utoipa::path(
     post,
     path = "/applications/{id}/redeploy",
+    operation_id = "application_redeploy",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -4656,6 +4668,7 @@ pub async fn redeploy(
 #[utoipa::path(
     post,
     path = "/applications/{id}/reload",
+    operation_id = "application_reload",
     tag = "application",
     params(("id" = String, Path), ServerScope),
     responses((status = OK, body = Object)),
@@ -4709,6 +4722,7 @@ pub struct SaveEnvironmentRequest {
 #[utoipa::path(
     get,
     path = "/applications/{id}/environment",
+    operation_id = "application_get_environment",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -4753,6 +4767,7 @@ pub async fn get_environment(
 #[utoipa::path(
     post,
     path = "/applications/{id}/save-environment",
+    operation_id = "application_save_environment",
     tag = "application",
     params(("id" = String, Path)),
     request_body = Object,
@@ -4847,6 +4862,7 @@ pub struct SaveBuildTypeRequest {
 #[utoipa::path(
     post,
     path = "/applications/{id}/save-build-type",
+    operation_id = "application_save_build_type",
     tag = "application",
     params(("id" = String, Path)),
     request_body = Object,
@@ -4942,6 +4958,7 @@ pub struct SaveGithubProviderRequest {
 #[utoipa::path(
     post,
     path = "/applications/{id}/save-github-provider",
+    operation_id = "application_save_github_provider",
     tag = "application",
     params(("id" = String, Path)),
     request_body = SaveGithubProviderRequest,
@@ -5012,6 +5029,7 @@ pub struct SaveGitlabProviderRequest {
 #[utoipa::path(
     post,
     path = "/applications/{id}/save-gitlab-provider",
+    operation_id = "application_save_gitlab_provider",
     tag = "application",
     params(("id" = String, Path)),
     request_body = SaveGitlabProviderRequest,
@@ -5080,6 +5098,7 @@ pub struct SaveBitbucketProviderRequest {
 #[utoipa::path(
     post,
     path = "/applications/{id}/save-bitbucket-provider",
+    operation_id = "application_save_bitbucket_provider",
     tag = "application",
     params(("id" = String, Path)),
     request_body = SaveBitbucketProviderRequest,
@@ -5146,6 +5165,7 @@ pub struct SaveGiteaProviderRequest {
 #[utoipa::path(
     post,
     path = "/applications/{id}/save-gitea-provider",
+    operation_id = "application_save_gitea_provider",
     tag = "application",
     params(("id" = String, Path)),
     request_body = SaveGiteaProviderRequest,
@@ -5204,6 +5224,7 @@ pub struct SaveDockerProviderRequest {
 #[utoipa::path(
     post,
     path = "/applications/{id}/save-docker-provider",
+    operation_id = "application_save_docker_provider",
     tag = "application",
     params(("id" = String, Path)),
     request_body = SaveDockerProviderRequest,
@@ -5255,6 +5276,7 @@ pub struct SaveGitProviderRequest {
 #[utoipa::path(
     post,
     path = "/applications/{id}/save-git-provider",
+    operation_id = "application_save_git_provider",
     tag = "application",
     params(("id" = String, Path)),
     request_body = SaveGitProviderRequest,
@@ -5311,6 +5333,7 @@ pub struct SaveDockerfileProviderRequest {
 #[utoipa::path(
     post,
     path = "/applications/{id}/save-dockerfile-provider",
+    operation_id = "application_save_dockerfile_provider",
     tag = "application",
     params(("id" = String, Path)),
     request_body = SaveDockerfileProviderRequest,
@@ -5356,6 +5379,7 @@ pub async fn save_dockerfile_provider(
 #[utoipa::path(
     post,
     path = "/applications/{id}/disconnect-git-provider",
+    operation_id = "application_disconnect_git_provider",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = ApplicationResponse)),
@@ -5417,6 +5441,7 @@ pub async fn disconnect_git_provider(
 #[utoipa::path(
     post,
     path = "/applications/{id}/mark-running",
+    operation_id = "application_mark_running",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -5448,6 +5473,7 @@ pub async fn mark_running(
 #[utoipa::path(
     post,
     path = "/applications/{id}/cancel-deployment",
+    operation_id = "application_cancel_deployment",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -5481,6 +5507,7 @@ pub async fn cancel_deployment(
 #[utoipa::path(
     post,
     path = "/applications/{id}/clean-queues",
+    operation_id = "application_clean_queues",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -5507,6 +5534,7 @@ pub async fn clean_queues(
 #[utoipa::path(
     post,
     path = "/applications/{id}/clear-deployments",
+    operation_id = "application_clear_deployments",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -5538,6 +5566,7 @@ pub async fn clear_deployments(
 #[utoipa::path(
     post,
     path = "/applications/{id}/kill-build",
+    operation_id = "application_kill_build",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -5613,6 +5642,7 @@ async fn legacy_token_match(
 #[utoipa::path(
     post,
     path = "/applications/{id}/refresh-token",
+    operation_id = "application_refresh_token",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -5644,6 +5674,7 @@ pub async fn refresh_token(
 #[utoipa::path(
     get,
     path = "/applications/{id}/traefik-config",
+    operation_id = "application_read_traefik_config",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -5684,6 +5715,7 @@ pub struct UpdateTraefikConfigRequest {
 #[utoipa::path(
     put,
     path = "/applications/{id}/traefik-config",
+    operation_id = "application_update_traefik_config",
     tag = "application",
     params(("id" = String, Path)),
     request_body = Object,
@@ -5719,6 +5751,7 @@ pub async fn update_traefik_config(
 #[utoipa::path(
     get,
     path = "/applications/{id}/monitoring",
+    operation_id = "application_read_app_monitoring",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -5756,6 +5789,7 @@ pub async fn read_app_monitoring(
 #[utoipa::path(
     post,
     path = "/applications/{id}/upload",
+    operation_id = "application_upload",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -5969,6 +6003,7 @@ pub struct NginxQuickstartRequest {
 #[utoipa::path(
     post,
     path = "/applications/nginx-quickstart",
+    operation_id = "application_deploy_nginx_quickstart",
     tag = "application",
     request_body = NginxQuickstartRequest,
     responses((status = OK, body = Object)),
@@ -6066,6 +6101,7 @@ fn default_per_page() -> i64 {
 #[utoipa::path(
     get,
     path = "/applications/search",
+    operation_id = "application_search",
     tag = "application",
     params(SearchApplicationsParams),
     responses((status = OK, body = PaginatedResponse<ApplicationResponse>)),
@@ -6128,6 +6164,7 @@ fn default_tail() -> u64 {
 #[utoipa::path(
     get,
     path = "/applications/{id}/logs",
+    operation_id = "application_read_logs",
     tag = "application",
     params(("id" = String, Path), ReadLogsParams),
     responses((status = OK, body = Object)),
@@ -6227,6 +6264,7 @@ pub struct AddApplicationServerRequest {
 #[utoipa::path(
     get,
     path = "/applications/{id}/servers",
+    operation_id = "application_list_servers",
     tag = "application",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<ApplicationServerResponse>)),
@@ -6256,6 +6294,7 @@ pub async fn list_servers(
 #[utoipa::path(
     post,
     path = "/applications/{id}/servers",
+    operation_id = "application_add_server",
     tag = "application",
     params(("id" = String, Path)),
     request_body = AddApplicationServerRequest,
@@ -6339,6 +6378,7 @@ pub struct MoveApplicationRequest {
 #[utoipa::path(
     post,
     path = "/applications/{id}/move",
+    operation_id = "application_move_application",
     tag = "application",
     params(("id" = String, Path)),
     request_body = MoveApplicationRequest,

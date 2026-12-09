@@ -91,6 +91,7 @@ pub struct ImageUpdateReport {
 #[utoipa::path(
     post,
     path = "/applications/image-update/run",
+    operation_id = "image_update_run_now",
     tag = "image_update",
     responses((status = OK, body = ImageUpdateReport)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

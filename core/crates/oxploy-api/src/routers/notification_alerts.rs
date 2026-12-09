@@ -117,6 +117,7 @@ pub struct CloseAlertRequest {
 #[utoipa::path(
     get,
     path = "/notifications/alerts",
+    operation_id = "notification_alerts_list_alerts",
     tag = "notification_alerts",
     params(AlertListQuery),
     responses((status = OK, body = PaginatedResponse<AlertHistoryResponse>)),
@@ -186,6 +187,7 @@ pub async fn list_alerts(
 #[utoipa::path(
     get,
     path = "/notifications/alerts/{id}",
+    operation_id = "notification_alerts_get_alert",
     tag = "notification_alerts",
     params(("id" = String, Path)),
     responses((status = OK, body = AlertHistoryResponse)),
@@ -209,6 +211,7 @@ pub async fn get_alert(
 #[utoipa::path(
     post,
     path = "/notifications/alerts/{id}/close",
+    operation_id = "notification_alerts_close_alert",
     tag = "notification_alerts",
     params(("id" = String, Path)),
     responses((status = OK, body = AlertHistoryResponse)),
@@ -314,6 +317,7 @@ fn parse_severity_field(field: &str, raw: &str) -> Result<Severity, ApiError> {
 #[utoipa::path(
     get,
     path = "/notifications/routes",
+    operation_id = "notification_alerts_list_routes",
     tag = "notification_alerts",
     responses((status = OK, body = Vec<NotificationRouteResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -332,6 +336,7 @@ pub async fn list_routes(
 #[utoipa::path(
     post,
     path = "/notifications/routes",
+    operation_id = "notification_alerts_create_route",
     tag = "notification_alerts",
     request_body = CreateNotificationRouteRequest,
     responses((status = OK, body = NotificationRouteResponse)),
@@ -373,6 +378,7 @@ pub async fn create_route(
 #[utoipa::path(
     get,
     path = "/notifications/routes/{id}",
+    operation_id = "notification_alerts_get_route",
     tag = "notification_alerts",
     params(("id" = String, Path)),
     responses((status = OK, body = NotificationRouteResponse)),
@@ -396,6 +402,7 @@ pub async fn get_route(
 #[utoipa::path(
     patch,
     path = "/notifications/routes/{id}",
+    operation_id = "notification_alerts_update_route",
     tag = "notification_alerts",
     params(("id" = String, Path)),
     request_body = UpdateNotificationRouteRequest,
@@ -443,6 +450,7 @@ pub async fn update_route(
 #[utoipa::path(
     delete,
     path = "/notifications/routes/{id}",
+    operation_id = "notification_alerts_delete_route",
     tag = "notification_alerts",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -467,6 +475,7 @@ pub async fn delete_route(
 #[utoipa::path(
     get,
     path = "/notifications/routing/coverage",
+    operation_id = "notification_alerts_routing_coverage",
     tag = "notification_alerts",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -557,6 +566,7 @@ pub struct DigestSendResponse {
 #[utoipa::path(
     get,
     path = "/notifications/digest/settings",
+    operation_id = "notification_alerts_get_digest_settings",
     tag = "notification_alerts",
     responses((status = OK, body = DigestSettingsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -576,6 +586,7 @@ pub async fn get_digest_settings(
 #[utoipa::path(
     patch,
     path = "/notifications/digest/settings",
+    operation_id = "notification_alerts_update_digest_settings",
     tag = "notification_alerts",
     request_body = UpdateDigestSettingsRequest,
     responses((status = OK, body = DigestSettingsResponse)),
@@ -605,6 +616,7 @@ pub async fn update_digest_settings(
 #[utoipa::path(
     get,
     path = "/notifications/digest/preview",
+    operation_id = "notification_alerts_preview_weekly_digest",
     tag = "notification_alerts",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -627,6 +639,7 @@ pub async fn preview_weekly_digest(
 #[utoipa::path(
     post,
     path = "/notifications/digest/send",
+    operation_id = "notification_alerts_send_weekly_digest_now",
     tag = "notification_alerts",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

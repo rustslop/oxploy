@@ -121,6 +121,7 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
 #[utoipa::path(
     get,
     path = "/servers",
+    operation_id = "server_list_servers",
     tag = "server",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<ServerResponse>)),
@@ -263,6 +264,7 @@ pub(crate) fn validate_runtime_target(
 #[utoipa::path(
     post,
     path = "/servers",
+    operation_id = "server_create_server",
     tag = "server",
     request_body = CreateServerRequest,
     responses((status = OK, body = ServerResponse)),
@@ -315,6 +317,7 @@ pub async fn create_server(
 #[utoipa::path(
     get,
     path = "/servers/{id}",
+    operation_id = "server_get_server",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = ServerResponse)),
@@ -360,6 +363,7 @@ pub struct UpdateServerRequest {
 #[utoipa::path(
     patch,
     path = "/servers/{id}",
+    operation_id = "server_update_server",
     tag = "server",
     params(("id" = String, Path)),
     request_body = UpdateServerRequest,
@@ -469,6 +473,7 @@ pub async fn update_server(
 #[utoipa::path(
     get,
     path = "/servers/{id}/proxy",
+    operation_id = "server_get_server_proxy",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -503,6 +508,7 @@ pub struct WildcardDomain {
 #[utoipa::path(
     get,
     path = "/servers/{id}/wildcard-domain",
+    operation_id = "server_get_server_wildcard_domain",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = WildcardDomain)),
@@ -540,6 +546,7 @@ pub struct UpdateWildcardDomainRequest {
 #[utoipa::path(
     put,
     path = "/servers/{id}/wildcard-domain",
+    operation_id = "server_update_server_wildcard_domain",
     tag = "server",
     params(("id" = String, Path)),
     request_body = UpdateWildcardDomainRequest,
@@ -719,6 +726,7 @@ pub struct SwitchProxyRequest {
 #[utoipa::path(
     post,
     path = "/servers/{id}/proxy",
+    operation_id = "server_switch_server_proxy",
     tag = "server",
     params(("id" = String, Path)),
     request_body = SwitchProxyRequest,
@@ -856,6 +864,7 @@ pub struct DeleteServerRequest {
 #[utoipa::path(
     delete,
     path = "/servers/{id}",
+    operation_id = "server_delete_server",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1067,6 +1076,7 @@ fn label(name: &str, app_name: &str) -> String {
 #[utoipa::path(
     post,
     path = "/servers/{id}/test",
+    operation_id = "server_test_connection",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1115,6 +1125,7 @@ pub async fn test_connection(
 #[utoipa::path(
     get,
     path = "/servers/count",
+    operation_id = "server_count",
     tag = "server",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1170,6 +1181,7 @@ const NOT_CHECKED: &str = "not checked";
 #[utoipa::path(
     post,
     path = "/servers/{id}/validate",
+    operation_id = "server_validate",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1262,6 +1274,7 @@ pub async fn validate(
 #[utoipa::path(
     get,
     path = "/servers/{id}/metrics",
+    operation_id = "server_get_server_metrics",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1319,6 +1332,7 @@ pub async fn get_server_metrics(
 #[utoipa::path(
     get,
     path = "/servers/{id}/time",
+    operation_id = "server_get_server_time",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1344,6 +1358,7 @@ pub async fn get_server_time(
 #[utoipa::path(
     get,
     path = "/servers/{id}/default-command",
+    operation_id = "server_get_default_command",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1368,6 +1383,7 @@ pub async fn get_default_command(
 #[utoipa::path(
     get,
     path = "/servers/{id}/ssh-key",
+    operation_id = "server_with_ssh_key",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1406,6 +1422,7 @@ pub async fn with_ssh_key(
 #[utoipa::path(
     post,
     path = "/servers/{id}/setup",
+    operation_id = "server_setup",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1434,6 +1451,7 @@ pub async fn setup(
 #[utoipa::path(
     post,
     path = "/servers/{id}/setup-with-logs",
+    operation_id = "server_setup_with_logs",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1474,6 +1492,7 @@ pub async fn setup_with_logs(
 #[utoipa::path(
     get,
     path = "/servers/{id}/security",
+    operation_id = "server_security",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1547,6 +1566,7 @@ pub struct UpdateBuildsConcurrencyRequest {
 #[utoipa::path(
     get,
     path = "/servers/{id}/builds-concurrency",
+    operation_id = "server_get_builds_concurrency",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1575,6 +1595,7 @@ pub async fn get_builds_concurrency(
 #[utoipa::path(
     patch,
     path = "/servers/{id}/builds-concurrency",
+    operation_id = "server_update_builds_concurrency",
     tag = "server",
     params(("id" = String, Path)),
     request_body = UpdateBuildsConcurrencyRequest,
@@ -1616,6 +1637,7 @@ pub struct UpdateDeploymentQueueLimitRequest {
 #[utoipa::path(
     get,
     path = "/servers/{id}/deployment-queue-limit",
+    operation_id = "server_get_deployment_queue_limit",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1644,6 +1666,7 @@ pub async fn get_deployment_queue_limit(
 #[utoipa::path(
     patch,
     path = "/servers/{id}/deployment-queue-limit",
+    operation_id = "server_update_deployment_queue_limit",
     tag = "server",
     params(("id" = String, Path)),
     request_body = UpdateDeploymentQueueLimitRequest,
@@ -1679,6 +1702,7 @@ pub async fn update_deployment_queue_limit(
 #[utoipa::path(
     get,
     path = "/servers/public-ip",
+    operation_id = "server_public_ip",
     tag = "server",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1725,6 +1749,7 @@ pub async fn public_ip(
 #[utoipa::path(
     post,
     path = "/servers/{id}/build",
+    operation_id = "server_build_servers",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1760,6 +1785,7 @@ pub async fn build_servers(
 #[utoipa::path(
     post,
     path = "/servers/{id}/setup-server",
+    operation_id = "server_setup_server",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1810,6 +1836,7 @@ pub async fn setup_server(
 #[utoipa::path(
     get,
     path = "/servers/{id}/prerequisites",
+    operation_id = "server_check_server_prerequisites",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1842,6 +1869,7 @@ pub async fn check_server_prerequisites(
 #[utoipa::path(
     get,
     path = "/servers/{id}/sysbox/status",
+    operation_id = "server_sysbox_status",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1895,6 +1923,7 @@ pub async fn sysbox_status(
 #[utoipa::path(
     post,
     path = "/servers/{id}/sysbox/install",
+    operation_id = "server_install_sysbox",
     tag = "server",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

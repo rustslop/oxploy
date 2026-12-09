@@ -184,6 +184,7 @@ pub fn routes<S: EngineStore>() -> axum::Router<AppState> {
 #[utoipa::path(
     get,
     path = "/postgres",
+    operation_id = "database_list",
     tag = "database",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<DatabaseResponse>)),
@@ -497,6 +498,7 @@ fn check_create_fields(engine: Engine, body: &CreateDatabaseRequest) -> Result<(
 #[utoipa::path(
     post,
     path = "/postgres",
+    operation_id = "database_create",
     tag = "database",
     request_body = Object,
     responses((status = OK, body = DatabaseResponse)),
@@ -631,6 +633,7 @@ pub struct SearchParams {
 #[utoipa::path(
     get,
     path = "/postgres/search",
+    operation_id = "database_search",
     tag = "database",
     params(SearchParams),
     responses((status = OK, body = Object)),
@@ -659,6 +662,7 @@ pub async fn search<S: EngineStore>(
 #[utoipa::path(
     get,
     path = "/postgres/{id}",
+    operation_id = "database_get_database",
     tag = "database",
     params(("id" = String, Path)),
     responses((status = OK, body = DatabaseResponse)),
@@ -684,6 +688,7 @@ pub async fn get_database<S: EngineStore>(
 #[utoipa::path(
     delete,
     path = "/postgres/{id}",
+    operation_id = "database_delete",
     tag = "database",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -805,6 +810,7 @@ pub(crate) async fn enqueue_for<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/deploy",
+    operation_id = "database_deploy",
     tag = "database",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -863,6 +869,7 @@ async fn start_database(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/stop",
+    operation_id = "database_stop",
     tag = "database",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -890,6 +897,7 @@ pub async fn stop<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/start",
+    operation_id = "database_start",
     tag = "database",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -975,6 +983,7 @@ fn checked_extra_env(engine: Engine, env: Option<&str>) -> Result<(), ApiError> 
 #[utoipa::path(
     post,
     path = "/postgres/{id}/save-environment",
+    operation_id = "database_save_environment",
     tag = "database",
     params(("id" = String, Path)),
     request_body = Object,
@@ -1006,6 +1015,7 @@ pub struct SaveConnectionRequest {
 #[utoipa::path(
     post,
     path = "/postgres/{id}/save-connection",
+    operation_id = "database_save_connection",
     tag = "database",
     params(("id" = String, Path)),
     request_body = SaveConnectionRequest,
@@ -1310,6 +1320,7 @@ async fn enqueue_import(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/import",
+    operation_id = "database_import",
     tag = "database",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1339,6 +1350,7 @@ pub async fn import<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/databases/{database}/import",
+    operation_id = "database_import_logical",
     tag = "database",
     params(("id" = String, Path), ("database" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1483,6 +1495,7 @@ fn flush_command(engine: Engine) -> Result<&'static str, ApiError> {
 #[utoipa::path(
     post,
     path = "/postgres/{id}/flush",
+    operation_id = "database_flush",
     tag = "database",
     params(("id" = String, Path)),
     request_body = FlushRequest,
@@ -1540,6 +1553,7 @@ pub struct ChangeStatusRequest {
 #[utoipa::path(
     post,
     path = "/postgres/{id}/change-status",
+    operation_id = "database_change_status",
     tag = "database",
     params(("id" = String, Path)),
     request_body = ChangeStatusRequest,
@@ -1575,6 +1589,7 @@ pub async fn change_status<S: EngineStore>(
 #[utoipa::path(
     get,
     path = "/postgres/{id}/stats",
+    operation_id = "database_stats",
     tag = "database",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1841,6 +1856,7 @@ async fn probe_password_written(ctx: &ServerContext, container: &str, password: 
 #[utoipa::path(
     post,
     path = "/postgres/{id}/change-password",
+    operation_id = "database_change_password",
     tag = "database",
     params(("id" = String, Path)),
     request_body = Object,
@@ -1950,6 +1966,7 @@ pub async fn change_password<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/rebuild",
+    operation_id = "database_rebuild",
     tag = "database",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1973,6 +1990,7 @@ pub async fn rebuild<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/reload",
+    operation_id = "database_reload",
     tag = "database",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2013,6 +2031,7 @@ fn default_tail() -> u64 {
 #[utoipa::path(
     get,
     path = "/postgres/{id}/logs",
+    operation_id = "database_read_logs",
     tag = "database",
     params(("id" = String, Path), ReadLogsParams),
     responses((status = OK, body = Object)),
@@ -2063,6 +2082,7 @@ pub struct MoveDatabaseRequest {
 #[utoipa::path(
     post,
     path = "/postgres/{id}/move",
+    operation_id = "database_move_database",
     tag = "database",
     params(("id" = String, Path)),
     request_body = MoveDatabaseRequest,
@@ -2188,6 +2208,7 @@ fn check_update_fields(engine: Engine, body: &UpdateDatabaseRequest) -> Result<(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/update",
+    operation_id = "database_update",
     tag = "database",
     params(("id" = String, Path)),
     request_body = Object,
@@ -2372,6 +2393,7 @@ async fn database_ca(
 #[utoipa::path(
     get,
     path = "/postgres/{id}/ca",
+    operation_id = "database_download_ca",
     tag = "database",
     params(("id" = String, Path)),
     responses((status = OK)),
@@ -2417,6 +2439,7 @@ pub async fn download_ca<S: EngineStore>(
 #[utoipa::path(
     get,
     path = "/postgres/{id}/connection",
+    operation_id = "database_connection",
     tag = "database",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

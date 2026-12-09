@@ -39,6 +39,7 @@ pub struct ContainerStatsResponse {
 #[utoipa::path(
     get,
     path = "/monitoring/host",
+    operation_id = "monitoring_host_stats",
     tag = "monitoring",
     responses((status = OK, body = HostStatsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -110,6 +111,7 @@ pub struct TestAlertResponse {
 #[utoipa::path(
     get,
     path = "/monitoring/alert-thresholds",
+    operation_id = "monitoring_get_alert_thresholds",
     tag = "monitoring",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -133,6 +135,7 @@ pub async fn get_alert_thresholds(
 #[utoipa::path(
     put,
     path = "/monitoring/alert-thresholds",
+    operation_id = "monitoring_update_alert_thresholds",
     tag = "monitoring",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -168,6 +171,7 @@ pub async fn update_alert_thresholds(
 #[utoipa::path(
     post,
     path = "/monitoring/test-alert",
+    operation_id = "monitoring_test_alert",
     tag = "monitoring",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -275,6 +279,7 @@ pub struct AccessLogsSummaryResponse {
 #[utoipa::path(
     get,
     path = "/monitoring/access-logs",
+    operation_id = "monitoring_get_access_logs",
     tag = "monitoring",
     params(AccessLogsQuery),
     responses((status = OK, body = Object)),
@@ -334,6 +339,7 @@ pub async fn get_access_logs(
 #[utoipa::path(
     get,
     path = "/monitoring/access-logs/summary",
+    operation_id = "monitoring_get_access_logs_summary",
     tag = "monitoring",
     params(AccessLogsQuery),
     responses((status = OK, body = Object)),

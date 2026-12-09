@@ -247,6 +247,7 @@ fn certificate_name(certificate_type: CertificateType) -> String {
 #[utoipa::path(
     get,
     path = "/servers/{id}/forward-auth",
+    operation_id = "forward_auth_get_forward_auth",
     tag = "forward_auth",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -273,6 +274,7 @@ pub async fn get_forward_auth(
 #[utoipa::path(
     post,
     path = "/servers/{id}/forward-auth/deploy",
+    operation_id = "forward_auth_deploy_forward_auth",
     tag = "forward_auth",
     params(("id" = String, Path)),
     request_body = DeployForwardAuthRequest,
@@ -579,6 +581,7 @@ async fn rewrite_protected(state: &AppState, server_id: Option<&str>) {
 #[utoipa::path(
     delete,
     path = "/servers/{id}/forward-auth",
+    operation_id = "forward_auth_remove_forward_auth",
     tag = "forward_auth",
     params(("id" = String, Path)),
     request_body = RemoveForwardAuthRequest,

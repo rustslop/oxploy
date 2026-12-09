@@ -654,6 +654,7 @@ pub(crate) async fn resolve_container_server(
 #[utoipa::path(
     get,
     path = "/ws/terminal",
+    operation_id = "ws_terminal_ws",
     tag = "ws",
     servers((url = "/")),
     params(TerminalQuery),
@@ -1061,6 +1062,7 @@ async fn handle_docker_exec_terminal(
 #[utoipa::path(
     get,
     path = "/ws/docker-container-logs/{id}",
+    operation_id = "ws_container_logs_ws",
     tag = "ws",
     servers((url = "/")),
     params(("id" = String, Path), ContainerLogsQuery),
@@ -1224,6 +1226,7 @@ async fn pump_logs(
 #[utoipa::path(
     get,
     path = "/ws/compose-service-logs/{id}",
+    operation_id = "ws_compose_service_logs_ws",
     tag = "ws",
     servers((url = "/")),
     params(("id" = String, Path), ComposeServiceLogsQuery),
@@ -1264,6 +1267,7 @@ pub async fn compose_service_logs_ws(
 #[utoipa::path(
     get,
     path = "/ws/docker-container-terminal/{id}",
+    operation_id = "ws_container_terminal_ws",
     tag = "ws",
     servers((url = "/")),
     params(("id" = String, Path)),
@@ -1470,6 +1474,7 @@ async fn replay(socket: &mut WebSocket, lead: &[u8], scrollback: &[u8]) -> bool 
 #[utoipa::path(
     get,
     path = "/ws/terminals/{id}",
+    operation_id = "ws_terminal_session_ws",
     tag = "ws",
     servers((url = "/")),
     params(("id" = String, Path)),
@@ -1623,6 +1628,7 @@ async fn relay_session(
 #[utoipa::path(
     get,
     path = "/ws/listen-deployment/{id}",
+    operation_id = "ws_deployment_logs_ws",
     tag = "ws",
     servers((url = "/")),
     params(("id" = String, Path)),
@@ -1745,6 +1751,7 @@ async fn stream_deployment_logs(
 #[utoipa::path(
     get,
     path = "/ws/listen-docker-stats-monitoring/{id}",
+    operation_id = "ws_container_stats_ws",
     tag = "ws",
     servers((url = "/")),
     params(("id" = String, Path), ContainerStatsQuery),
@@ -1856,6 +1863,7 @@ async fn stream_container_stats(
 #[utoipa::path(
     get,
     path = "/ws/drawer-logs",
+    operation_id = "ws_drawer_logs_ws",
     tag = "ws",
     servers((url = "/")),
     params(DrawerLogsQuery),

@@ -44,6 +44,7 @@ impl From<oxploy_infra::db::entities::ai::Model> for AiResponse {
 #[utoipa::path(
     get,
     path = "/ai",
+    operation_id = "ai_list_ai",
     tag = "ai",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<AiResponse>)),
@@ -112,6 +113,7 @@ fn encrypt_api_key(state: &AppState, plaintext: &str) -> Result<String, ApiError
 #[utoipa::path(
     post,
     path = "/ai",
+    operation_id = "ai_create_ai",
     tag = "ai",
     request_body = CreateAiRequest,
     responses((status = OK, body = AiResponse)),
@@ -144,6 +146,7 @@ pub async fn create_ai(
 #[utoipa::path(
     get,
     path = "/ai/{id}",
+    operation_id = "ai_get_ai",
     tag = "ai",
     params(("id" = String, Path)),
     responses((status = OK, body = AiResponse)),
@@ -188,6 +191,7 @@ pub struct UpdateAiRequest {
 #[utoipa::path(
     patch,
     path = "/ai/{id}",
+    operation_id = "ai_update_ai",
     tag = "ai",
     params(("id" = String, Path)),
     request_body = UpdateAiRequest,
@@ -256,6 +260,7 @@ async fn ensure_api_url_allowed(
 #[utoipa::path(
     delete,
     path = "/ai/{id}",
+    operation_id = "ai_delete_ai",
     tag = "ai",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -321,6 +326,7 @@ impl From<svc::AiCustomProvider> for AiCustomProviderResponse {
 #[utoipa::path(
     put,
     path = "/ai/custom-providers",
+    operation_id = "ai_save_custom_providers",
     tag = "ai",
     request_body = SaveAiCustomProvidersRequest,
     responses((status = OK, body = Object)),
@@ -417,6 +423,7 @@ async fn ensure_org_read_access(
 #[utoipa::path(
     get,
     path = "/ai/custom-providers",
+    operation_id = "ai_get_custom_providers",
     tag = "ai",
     params(OrganizationQuery),
     responses((status = OK, body = Object)),
@@ -453,6 +460,7 @@ pub struct EnabledAiResponse {
 #[utoipa::path(
     get,
     path = "/ai/enabled",
+    operation_id = "ai_list_enabled_ai",
     tag = "ai",
     responses((status = OK, body = Vec<EnabledAiResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -795,6 +803,7 @@ async fn load_enabled_provider(state: &AppState, id: &str) -> Result<(String, Ai
 #[utoipa::path(
     get,
     path = "/ai/models",
+    operation_id = "ai_get_ai_models",
     tag = "ai",
     params(AiQuery),
     responses((status = OK, body = Object)),
@@ -816,6 +825,7 @@ pub async fn get_ai_models(
 #[utoipa::path(
     get,
     path = "/ai/test-connection",
+    operation_id = "ai_test_ai_connection",
     tag = "ai",
     params(AiQuery),
     responses((status = OK, body = Object)),
@@ -875,6 +885,7 @@ fn truncate_logs(logs: &str) -> String {
 #[utoipa::path(
     post,
     path = "/ai/analyze-logs",
+    operation_id = "ai_analyze_logs",
     tag = "ai",
     request_body = AnalyzeLogsRequest,
     responses((status = OK, body = Object)),
@@ -942,6 +953,7 @@ pub struct SuggestVariantsRequest {
 #[utoipa::path(
     post,
     path = "/ai/suggest-variants",
+    operation_id = "ai_suggest_variants",
     tag = "ai",
     request_body = SuggestVariantsRequest,
     responses((status = OK, body = Object)),

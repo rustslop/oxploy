@@ -457,6 +457,7 @@ async fn abandon(
 #[utoipa::path(
     get,
     path = "/servers/{id}/cloudflare-tunnel",
+    operation_id = "cloudflare_tunnel_status",
     tag = "cloudflare_tunnel",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -492,6 +493,7 @@ pub async fn status(
 #[utoipa::path(
     post,
     path = "/servers/{id}/cloudflare-tunnel/enable",
+    operation_id = "cloudflare_tunnel_enable",
     tag = "cloudflare_tunnel",
     params(("id" = String, Path)),
     request_body = EnableTunnelRequest,
@@ -641,6 +643,7 @@ async fn enable_made(
 #[utoipa::path(
     post,
     path = "/servers/{id}/cloudflare-tunnel/disable",
+    operation_id = "cloudflare_tunnel_disable",
     tag = "cloudflare_tunnel",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -755,6 +758,7 @@ pub async fn disable(
 #[utoipa::path(
     post,
     path = "/servers/{id}/cloudflare-tunnel/update",
+    operation_id = "cloudflare_tunnel_update",
     tag = "cloudflare_tunnel",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

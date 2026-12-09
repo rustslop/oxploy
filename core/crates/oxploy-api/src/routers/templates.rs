@@ -161,6 +161,7 @@ pub struct PreviewTemplateBody {
 #[utoipa::path(
     get,
     path = "/templates",
+    operation_id = "templates_list_templates",
     tag = "templates",
     responses((status = OK, body = Vec<TemplateSummary>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -244,6 +245,7 @@ pub async fn list_templates(
 #[utoipa::path(
     get,
     path = "/templates/{name}",
+    operation_id = "templates_get_template",
     tag = "templates",
     params(("name" = String, Path)),
     responses((status = OK, body = TemplateDetail)),
@@ -403,6 +405,7 @@ fn parse_variable_definitions(raw: &serde_json::Value) -> HashMap<String, Templa
 #[utoipa::path(
     post,
     path = "/templates/{name}/preview",
+    operation_id = "templates_preview_template",
     tag = "templates",
     params(("name" = String, Path)),
     request_body = PreviewTemplateBody,
@@ -603,6 +606,7 @@ pub struct DeployTemplateResponse {
 #[utoipa::path(
     post,
     path = "/templates/{name}/deploy",
+    operation_id = "templates_deploy_template",
     tag = "templates",
     params(("name" = String, Path)),
     request_body = DeployTemplateBody,

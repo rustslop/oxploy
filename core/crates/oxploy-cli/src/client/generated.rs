@@ -36106,7 +36106,7 @@ pub mod operations {
         }
     }
 
-    #[doc = "`PATCH /settings/deployment-queue-limit` Update the global deployment queue length limit (JOB-005)."]
+    #[doc = "`PATCH /settings/deployment-queue-limit` Update the global deployment queue length limit with `PATCH` (JOB-005)."]
     #[derive(Debug, Clone, Copy)]
     pub struct PatchSettingsDeploymentQueueLimit;
     impl Operation for PatchSettingsDeploymentQueueLimit {

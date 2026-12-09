@@ -134,6 +134,7 @@ fn parse_service_type(raw: &str) -> Result<ServiceType, ApiError> {
 #[utoipa::path(
     get,
     path = "/mounts",
+    operation_id = "mount_list_mounts",
     tag = "mount",
     params(ListMountsQuery),
     responses((status = OK, body = PaginatedResponse<MountResponse>)),
@@ -278,6 +279,7 @@ fn build_mount_input(body: CreateMountRequest) -> Result<MountCreateInput, ApiEr
 #[utoipa::path(
     post,
     path = "/mounts",
+    operation_id = "mount_create_mount",
     tag = "mount",
     request_body = CreateMountRequest,
     responses((status = OK, body = MountResponse)),
@@ -301,6 +303,7 @@ pub async fn create_mount(
 #[utoipa::path(
     post,
     path = "/mounts/bulk",
+    operation_id = "mount_bulk_create_mounts",
     tag = "mount",
     request_body = BulkCreateMountsRequest,
     responses((status = OK, body = Vec<MountResponse>)),
@@ -329,6 +332,7 @@ pub async fn bulk_create_mounts(
 #[utoipa::path(
     post,
     path = "/mounts/bulk-delete",
+    operation_id = "mount_bulk_delete_mounts",
     tag = "mount",
     request_body = BulkDeleteMountsRequest,
     responses((status = OK, body = Object)),
@@ -354,6 +358,7 @@ pub async fn bulk_delete_mounts(
 #[utoipa::path(
     get,
     path = "/mounts/application/{id}/named",
+    operation_id = "mount_list_named_by_app",
     tag = "mount",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<MountResponse>)),
@@ -375,6 +380,7 @@ pub async fn list_named_by_app(
 #[utoipa::path(
     get,
     path = "/mounts/service/{service_type}/{service_id}",
+    operation_id = "mount_list_by_service",
     tag = "mount",
     params(("service_type" = String, Path), ("service_id" = String, Path)),
     responses((status = OK, body = Vec<MountResponse>)),
@@ -398,6 +404,7 @@ pub async fn list_by_service(
 #[utoipa::path(
     get,
     path = "/mounts/{id}",
+    operation_id = "mount_get_mount",
     tag = "mount",
     params(("id" = String, Path)),
     responses((status = OK, body = MountResponse)),
@@ -439,6 +446,7 @@ pub struct UpdateMountRequest {
 #[utoipa::path(
     patch,
     path = "/mounts/{id}",
+    operation_id = "mount_update_mount",
     tag = "mount",
     params(("id" = String, Path)),
     request_body = UpdateMountRequest,
@@ -485,6 +493,7 @@ pub async fn update_mount(
 #[utoipa::path(
     delete,
     path = "/mounts/{id}",
+    operation_id = "mount_delete_mount",
     tag = "mount",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

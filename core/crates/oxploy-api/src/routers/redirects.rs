@@ -48,6 +48,7 @@ impl From<oxploy_infra::db::entities::redirect::Model> for RedirectResponse {
 #[utoipa::path(
     get,
     path = "/redirects",
+    operation_id = "redirects_list_redirects",
     tag = "redirects",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<RedirectResponse>)),
@@ -88,6 +89,7 @@ pub struct CreateRedirectRequest {
 #[utoipa::path(
     post,
     path = "/redirects",
+    operation_id = "redirects_create_redirect",
     tag = "redirects",
     request_body = CreateRedirectRequest,
     responses((status = OK, body = RedirectResponse)),
@@ -138,6 +140,7 @@ pub struct UpdateRedirectRequest {
 #[utoipa::path(
     patch,
     path = "/redirects/{id}",
+    operation_id = "redirects_update_redirect",
     tag = "redirects",
     params(("id" = String, Path)),
     request_body = UpdateRedirectRequest,
@@ -185,6 +188,7 @@ pub async fn update_redirect(
 #[utoipa::path(
     get,
     path = "/redirects/{id}",
+    operation_id = "redirects_get_redirect",
     tag = "redirects",
     params(("id" = String, Path)),
     responses((status = OK, body = RedirectResponse)),
@@ -207,6 +211,7 @@ pub async fn get_redirect(
 #[utoipa::path(
     delete,
     path = "/redirects/{id}",
+    operation_id = "redirects_delete_redirect",
     tag = "redirects",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -246,6 +251,7 @@ pub struct GenerateConfigResponse {
 #[utoipa::path(
     post,
     path = "/redirects/{id}/generate-config",
+    operation_id = "redirects_generate_redirect_config",
     tag = "redirects",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

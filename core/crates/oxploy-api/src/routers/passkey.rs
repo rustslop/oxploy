@@ -192,6 +192,7 @@ async fn passkeys_of(
 #[utoipa::path(
     get,
     path = "/auth/passkey/status",
+    operation_id = "passkey_passkey_status",
     tag = "passkey",
     responses((status = OK, body = PasskeyStatusResponse)),
 )]
@@ -207,6 +208,7 @@ pub async fn passkey_status(
 #[utoipa::path(
     post,
     path = "/auth/passkey/register/start",
+    operation_id = "passkey_register_start",
     tag = "passkey",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -257,6 +259,7 @@ pub async fn register_start(
 #[utoipa::path(
     post,
     path = "/auth/passkey/register/finish",
+    operation_id = "passkey_register_finish",
     tag = "passkey",
     request_body = Object,
     responses((status = CREATED, body = PasskeyResponse)),
@@ -344,6 +347,7 @@ pub async fn register_finish(
 #[utoipa::path(
     post,
     path = "/auth/passkey/login/start",
+    operation_id = "passkey_login_start",
     tag = "passkey",
     request_body = LoginStartRequest,
     responses((status = OK, body = Object)),
@@ -384,6 +388,7 @@ pub async fn login_start(
 #[utoipa::path(
     post,
     path = "/auth/passkey/login/finish",
+    operation_id = "passkey_login_finish",
     tag = "passkey",
     request_body = Object,
     responses((status = OK, body = LoginResponse)),
@@ -458,6 +463,7 @@ pub async fn login_finish(
 #[utoipa::path(
     get,
     path = "/users/me/passkeys",
+    operation_id = "passkey_list_passkeys",
     tag = "passkey",
     responses((status = OK, body = Vec<PasskeyResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -480,6 +486,7 @@ pub async fn list_passkeys(
 #[utoipa::path(
     patch,
     path = "/users/me/passkeys/{id}",
+    operation_id = "passkey_rename_passkey",
     tag = "passkey",
     params(("id" = String, Path)),
     request_body = RenamePasskeyRequest,
@@ -521,6 +528,7 @@ pub async fn rename_passkey(
 #[utoipa::path(
     delete,
     path = "/users/me/passkeys/{id}",
+    operation_id = "passkey_delete_passkey",
     tag = "passkey",
     params(("id" = String, Path)),
     responses((status = OK)),

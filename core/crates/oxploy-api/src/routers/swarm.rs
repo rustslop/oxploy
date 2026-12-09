@@ -58,6 +58,7 @@ pub struct SwarmNodeSummary {
 #[utoipa::path(
     get,
     path = "/swarm/services",
+    operation_id = "swarm_list_swarm_services",
     tag = "swarm",
     params(SwarmListQuery),
     responses((status = OK, body = PaginatedResponse<SwarmServiceSummary>)),
@@ -125,6 +126,7 @@ pub async fn list_swarm_services(
 #[utoipa::path(
     get,
     path = "/swarm/nodes",
+    operation_id = "swarm_list_swarm_nodes",
     tag = "swarm",
     params(SwarmListQuery),
     responses((status = OK, body = PaginatedResponse<SwarmNodeSummary>)),
@@ -188,6 +190,7 @@ pub struct DeploySwarmRequest {
 #[utoipa::path(
     post,
     path = "/swarm/deploy",
+    operation_id = "swarm_deploy_swarm_service",
     tag = "swarm",
     params(ServerQuery),
     request_body = DeploySwarmRequest,
@@ -249,6 +252,7 @@ pub async fn deploy_swarm_service(
 #[utoipa::path(
     get,
     path = "/swarm/nodes/{node_id}",
+    operation_id = "swarm_get_node_info",
     tag = "swarm",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -273,6 +277,7 @@ pub async fn get_node_info(
 #[utoipa::path(
     get,
     path = "/swarm/nodes/{node_id}/apps",
+    operation_id = "swarm_get_node_apps",
     tag = "swarm",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -333,6 +338,7 @@ pub async fn get_node_apps(
 #[utoipa::path(
     get,
     path = "/swarm/apps/{service_id}",
+    operation_id = "swarm_get_app_info",
     tag = "swarm",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -391,6 +397,7 @@ pub async fn get_app_info(
 #[utoipa::path(
     get,
     path = "/swarm/apps/{service_id}/stats",
+    operation_id = "swarm_get_app_stats",
     tag = "swarm",
     params(ServerQuery),
     responses((status = OK, body = Object)),

@@ -179,6 +179,7 @@ async fn latest_release() -> Option<ProxyVersion> {
 #[utoipa::path(
     get,
     path = "/servers/{id}/proxy/version",
+    operation_id = "proxy_ops_get_server_proxy_version",
     tag = "proxy_ops",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -243,6 +244,7 @@ pub(crate) async fn proxy_job_in_flight(
 #[utoipa::path(
     post,
     path = "/servers/{id}/proxy/upgrade",
+    operation_id = "proxy_ops_upgrade_server_proxy",
     tag = "proxy_ops",
     params(("id" = String, Path)),
     request_body = UpgradeProxyRequest,
@@ -424,6 +426,7 @@ pub async fn run_version_check(state: &AppState) -> Result<VersionCheckReport, A
 #[utoipa::path(
     post,
     path = "/settings/proxy-version/check",
+    operation_id = "proxy_ops_check_proxy_versions",
     tag = "proxy_ops",
     responses((status = OK, body = VersionCheckReport)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -451,6 +454,7 @@ pub async fn check_proxy_versions(
 #[utoipa::path(
     post,
     path = "/servers/{id}/proxy/reconcile",
+    operation_id = "proxy_ops_reconcile_server_proxy",
     tag = "proxy_ops",
     params(("id" = String, Path)),
     responses((status = ACCEPTED, body = Object)),
@@ -500,6 +504,7 @@ pub async fn reconcile_server_proxy(
 #[utoipa::path(
     get,
     path = "/servers/{id}/proxy/overview",
+    operation_id = "proxy_ops_get_server_proxy_overview",
     tag = "proxy_ops",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -648,6 +653,7 @@ pub struct PanelPortStatus {
 #[utoipa::path(
     get,
     path = "/settings/panel-port",
+    operation_id = "proxy_ops_get_panel_port",
     tag = "proxy_ops",
     responses((status = OK, body = PanelPortStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -753,6 +759,7 @@ pub struct PanelPortChange {
 #[utoipa::path(
     post,
     path = "/settings/panel-port",
+    operation_id = "proxy_ops_set_panel_port",
     tag = "proxy_ops",
     request_body = PanelPortRequest,
     responses((status = OK, body = PanelPortChange)),

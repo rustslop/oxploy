@@ -1362,7 +1362,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/settings/deployment-queue-limit",
             get(settings::get_deployment_queue_limit)
                 .post(settings::update_deployment_queue_limit)
-                .patch(settings::update_deployment_queue_limit),
+                .patch(settings::patch_deployment_queue_limit),
         )
         .route("/settings/requests/active", get(settings::have_activate_requests))
         .route("/settings/requests/toggle", post(settings::toggle_requests))

@@ -59,6 +59,7 @@ pub struct ListRegistryQuery {
 #[utoipa::path(
     get,
     path = "/registry",
+    operation_id = "registry_list_registries",
     tag = "registry",
     params(ListRegistryQuery),
     responses((status = OK, body = PaginatedResponse<RegistryResponse>)),
@@ -96,6 +97,7 @@ pub async fn list_registries(
 #[utoipa::path(
     get,
     path = "/registry/{id}",
+    operation_id = "registry_get_registry",
     tag = "registry",
     params(("id" = String, Path)),
     responses((status = OK, body = RegistryResponse)),
@@ -137,6 +139,7 @@ pub struct CreateRegistryRequest {
 #[utoipa::path(
     post,
     path = "/registry",
+    operation_id = "registry_create_registry",
     tag = "registry",
     request_body = CreateRegistryRequest,
     responses((status = OK, body = RegistryResponse)),
@@ -177,6 +180,7 @@ pub async fn create_registry(
 #[utoipa::path(
     delete,
     path = "/registry/{id}",
+    operation_id = "registry_delete_registry",
     tag = "registry",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -217,6 +221,7 @@ pub struct UpdateRegistryRequest {
 #[utoipa::path(
     patch,
     path = "/registry/{id}",
+    operation_id = "registry_update_registry",
     tag = "registry",
     params(("id" = String, Path)),
     request_body = UpdateRegistryRequest,
@@ -275,6 +280,7 @@ pub struct TestRegistryConnectionQuery {
 #[utoipa::path(
     post,
     path = "/registry/{id}/test-connection",
+    operation_id = "registry_test_registry_connection",
     tag = "registry",
     params(("id" = String, Path), TestRegistryConnectionQuery),
     responses((status = OK, body = Object)),
@@ -346,6 +352,7 @@ async fn attached(state: &AppState, server_id: &str) -> Result<Vec<RegistryRespo
 #[utoipa::path(
     get,
     path = "/servers/{id}/registries",
+    operation_id = "registry_server_registries",
     tag = "registry",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<RegistryResponse>)),
@@ -369,6 +376,7 @@ pub async fn server_registries(
 #[utoipa::path(
     put,
     path = "/servers/{id}/registries",
+    operation_id = "registry_attach_server_registries",
     tag = "registry",
     params(("id" = String, Path)),
     request_body = AttachServerRegistriesRequest,

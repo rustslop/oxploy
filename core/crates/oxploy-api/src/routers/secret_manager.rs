@@ -292,6 +292,7 @@ pub async fn import(
 #[utoipa::path(
     get,
     path = "/applications/{id}/secret-manager",
+    operation_id = "secret_manager_get_application",
     tag = "secret_manager",
     responses((status = OK, body = LinkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -308,6 +309,7 @@ pub async fn get_application(
 #[utoipa::path(
     put,
     path = "/applications/{id}/secret-manager",
+    operation_id = "secret_manager_put_application",
     tag = "secret_manager",
     request_body = LinkRequest,
     responses((status = OK, body = LinkResponse)),
@@ -326,6 +328,7 @@ pub async fn put_application(
 #[utoipa::path(
     delete,
     path = "/applications/{id}/secret-manager",
+    operation_id = "secret_manager_delete_application",
     tag = "secret_manager",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -342,6 +345,7 @@ pub async fn delete_application(
 #[utoipa::path(
     get,
     path = "/applications/{id}/secret-manager/secrets",
+    operation_id = "secret_manager_secrets_application",
     tag = "secret_manager",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -358,6 +362,7 @@ pub async fn secrets_application(
 #[utoipa::path(
     post,
     path = "/applications/{id}/secret-manager/import",
+    operation_id = "secret_manager_import_application",
     tag = "secret_manager",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -374,6 +379,7 @@ pub async fn import_application(
 #[utoipa::path(
     get,
     path = "/compose/{id}/secret-manager",
+    operation_id = "secret_manager_get_compose",
     tag = "secret_manager",
     responses((status = OK, body = LinkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -390,6 +396,7 @@ pub async fn get_compose(
 #[utoipa::path(
     put,
     path = "/compose/{id}/secret-manager",
+    operation_id = "secret_manager_put_compose",
     tag = "secret_manager",
     request_body = LinkRequest,
     responses((status = OK, body = LinkResponse)),
@@ -408,6 +415,7 @@ pub async fn put_compose(
 #[utoipa::path(
     delete,
     path = "/compose/{id}/secret-manager",
+    operation_id = "secret_manager_delete_compose",
     tag = "secret_manager",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -424,6 +432,7 @@ pub async fn delete_compose(
 #[utoipa::path(
     get,
     path = "/compose/{id}/secret-manager/secrets",
+    operation_id = "secret_manager_secrets_compose",
     tag = "secret_manager",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -440,6 +449,7 @@ pub async fn secrets_compose(
 #[utoipa::path(
     post,
     path = "/compose/{id}/secret-manager/import",
+    operation_id = "secret_manager_import_compose",
     tag = "secret_manager",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

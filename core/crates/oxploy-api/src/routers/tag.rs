@@ -42,6 +42,7 @@ impl From<oxploy_infra::db::entities::tag::Model> for TagResponse {
 #[utoipa::path(
     get,
     path = "/tags",
+    operation_id = "tag_list_tags",
     tag = "tag",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<TagResponse>)),
@@ -79,6 +80,7 @@ pub struct CreateTagRequest {
 #[utoipa::path(
     post,
     path = "/tags",
+    operation_id = "tag_create_tag",
     tag = "tag",
     request_body = CreateTagRequest,
     responses((status = OK, body = TagResponse)),
@@ -106,6 +108,7 @@ pub async fn create_tag(
 #[utoipa::path(
     delete,
     path = "/tags/{id}",
+    operation_id = "tag_delete_tag",
     tag = "tag",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -129,6 +132,7 @@ pub async fn delete_tag(
 #[utoipa::path(
     get,
     path = "/tags/{id}",
+    operation_id = "tag_get_tag",
     tag = "tag",
     params(("id" = String, Path)),
     responses((status = OK, body = TagResponse)),
@@ -162,6 +166,7 @@ pub struct UpdateTagRequest {
 #[utoipa::path(
     patch,
     path = "/tags/{id}",
+    operation_id = "tag_update_tag",
     tag = "tag",
     params(("id" = String, Path)),
     request_body = UpdateTagRequest,
@@ -205,6 +210,7 @@ pub struct BulkAssignTagRequest {
 #[utoipa::path(
     post,
     path = "/tags/{id}/bulk-assign",
+    operation_id = "tag_bulk_assign_tag",
     tag = "tag",
     params(("id" = String, Path)),
     request_body = BulkAssignTagRequest,
@@ -259,6 +265,7 @@ pub struct AssignTagRequest {
 #[utoipa::path(
     post,
     path = "/tags/{id}/assign",
+    operation_id = "tag_assign_tag",
     tag = "tag",
     params(("id" = String, Path)),
     request_body = AssignTagRequest,
@@ -299,6 +306,7 @@ pub struct UnassignTagRequest {
 #[utoipa::path(
     post,
     path = "/tags/{id}/unassign",
+    operation_id = "tag_unassign_tag",
     tag = "tag",
     params(("id" = String, Path)),
     request_body = UnassignTagRequest,

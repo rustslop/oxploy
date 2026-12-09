@@ -203,6 +203,7 @@ fn build_saml_sp(
 #[utoipa::path(
     get,
     path = "/sso/providers",
+    operation_id = "sso_list_providers",
     tag = "sso",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -223,6 +224,7 @@ pub async fn list_providers(
 #[utoipa::path(
     post,
     path = "/sso/providers",
+    operation_id = "sso_create_provider",
     tag = "sso",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -282,6 +284,7 @@ pub async fn create_provider(
 #[utoipa::path(
     get,
     path = "/sso/providers/{provider_id}",
+    operation_id = "sso_get_provider",
     tag = "sso",
     params(("provider_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -304,6 +307,7 @@ pub async fn get_provider(
 #[utoipa::path(
     patch,
     path = "/sso/providers/{provider_id}",
+    operation_id = "sso_update_provider",
     tag = "sso",
     params(("provider_id" = String, Path)),
     request_body = Object,
@@ -364,6 +368,7 @@ pub async fn update_provider(
 #[utoipa::path(
     delete,
     path = "/sso/providers/{provider_id}",
+    operation_id = "sso_delete_provider",
     tag = "sso",
     params(("provider_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -413,6 +418,7 @@ pub struct SsoLoginQuery {
 #[utoipa::path(
     get,
     path = "/sso/{provider_id}/metadata",
+    operation_id = "sso_saml_metadata",
     tag = "sso",
     params(("provider_id" = String, Path)),
     responses((status = OK, content_type = "text/plain")),
@@ -447,6 +453,7 @@ pub async fn saml_metadata(
 #[utoipa::path(
     get,
     path = "/sso/{provider_id}/login",
+    operation_id = "sso_sso_login",
     tag = "sso",
     params(("provider_id" = String, Path), SsoLoginQuery),
     responses((status = OK, body = Object)),
@@ -595,6 +602,7 @@ pub struct SamlAcsForm {
 #[utoipa::path(
     post,
     path = "/sso/{provider_id}/acs",
+    operation_id = "sso_saml_acs",
     tag = "sso",
     params(("provider_id" = String, Path)),
     request_body(content = SamlAcsForm, content_type = "application/x-www-form-urlencoded"),
@@ -895,6 +903,7 @@ pub struct SsoCallbackQuery {
 #[utoipa::path(
     get,
     path = "/sso/{provider_id}/callback",
+    operation_id = "sso_sso_callback",
     tag = "sso",
     params(("provider_id" = String, Path), SsoCallbackQuery),
     responses((status = OK, body = Object)),
@@ -1205,6 +1214,7 @@ pub struct EnforceSsoRequest {
 #[utoipa::path(
     get,
     path = "/sso/enforce",
+    operation_id = "sso_get_enforce_sso",
     tag = "sso",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1228,6 +1238,7 @@ pub async fn get_enforce_sso(
 #[utoipa::path(
     put,
     path = "/sso/enforce",
+    operation_id = "sso_set_enforce_sso",
     tag = "sso",
     request_body = EnforceSsoRequest,
     responses((status = OK, body = Object)),
@@ -1307,6 +1318,7 @@ async fn default_origins(state: &AppState) -> Vec<String> {
 #[utoipa::path(
     get,
     path = "/sso/trusted-origins",
+    operation_id = "sso_get_trusted_origins",
     tag = "sso",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1336,6 +1348,7 @@ pub async fn get_trusted_origins(
 #[utoipa::path(
     put,
     path = "/sso/trusted-origins",
+    operation_id = "sso_set_trusted_origins",
     tag = "sso",
     request_body = TrustedOriginsRequest,
     responses((status = OK, body = Object)),
@@ -1382,6 +1395,7 @@ pub async fn set_trusted_origins(
 #[utoipa::path(
     get,
     path = "/sso/forward-auth",
+    operation_id = "sso_get_forward_auth",
     tag = "sso",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

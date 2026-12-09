@@ -246,6 +246,7 @@ async fn model_to_response(
 #[utoipa::path(
     get,
     path = "/custom-roles",
+    operation_id = "custom_role_list_roles",
     tag = "custom_role",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<CustomRoleResponse>)),
@@ -276,6 +277,7 @@ pub async fn list_roles(
 #[utoipa::path(
     post,
     path = "/custom-roles",
+    operation_id = "custom_role_create_role",
     tag = "custom_role",
     request_body = CreateRoleRequest,
     responses((status = OK, body = CustomRoleResponse)),
@@ -311,6 +313,7 @@ pub async fn create_role(
 #[utoipa::path(
     patch,
     path = "/custom-roles/{id}",
+    operation_id = "custom_role_update_role",
     tag = "custom_role",
     params(("id" = String, Path)),
     request_body = Object,
@@ -358,6 +361,7 @@ pub async fn update_role(
 #[utoipa::path(
     delete,
     path = "/custom-roles/{id}",
+    operation_id = "custom_role_delete_role",
     tag = "custom_role",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -395,6 +399,7 @@ pub async fn delete_role(
 #[utoipa::path(
     get,
     path = "/custom-roles/{id}/members",
+    operation_id = "custom_role_members_by_role",
     tag = "custom_role",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<MemberSummary>)),
@@ -443,6 +448,7 @@ pub async fn members_by_role(
 #[utoipa::path(
     get,
     path = "/custom-roles/{id}/permissions",
+    operation_id = "custom_role_get_role_permissions",
     tag = "custom_role",
     params(("id" = String, Path)),
     responses((status = OK, body = RolePermissionsResponse)),
@@ -471,6 +477,7 @@ pub async fn get_role_permissions(
 #[utoipa::path(
     put,
     path = "/custom-roles/{id}/permissions",
+    operation_id = "custom_role_update_role_permissions",
     tag = "custom_role",
     params(("id" = String, Path)),
     request_body = UpdatePermissionsRequest,
@@ -508,6 +515,7 @@ pub async fn update_role_permissions(
 #[utoipa::path(
     get,
     path = "/custom-roles/statements",
+    operation_id = "custom_role_get_statements",
     tag = "custom_role",
     responses((status = OK, body = PermissionStatementsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

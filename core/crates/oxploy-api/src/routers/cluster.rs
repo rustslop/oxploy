@@ -35,6 +35,7 @@ pub struct ClusterStatusResponse {
 #[utoipa::path(
     get,
     path = "/cluster/status",
+    operation_id = "cluster_cluster_status",
     tag = "cluster",
     params(ServerQuery),
     responses((status = OK, body = ClusterStatusResponse)),
@@ -93,6 +94,7 @@ pub struct JoinClusterRequest {
 #[utoipa::path(
     post,
     path = "/cluster/join",
+    operation_id = "cluster_join_cluster",
     tag = "cluster",
     params(ServerQuery),
     request_body = JoinClusterRequest,
@@ -126,6 +128,7 @@ pub async fn join_cluster(
 #[utoipa::path(
     post,
     path = "/cluster/leave",
+    operation_id = "cluster_leave_cluster",
     tag = "cluster",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -202,6 +205,7 @@ pub struct UpdatedNode {
 #[utoipa::path(
     post,
     path = "/cluster/nodes",
+    operation_id = "cluster_update_node",
     tag = "cluster",
     params(ServerQuery),
     request_body = UpdateNodeRequest,
@@ -308,6 +312,7 @@ pub struct RemoveNodeParams {
 #[utoipa::path(
     delete,
     path = "/cluster/nodes/{node_id}",
+    operation_id = "cluster_remove_node",
     tag = "cluster",
     params(RemoveNodeParams),
     responses((status = OK, body = Object)),
@@ -336,6 +341,7 @@ pub async fn remove_node(
 #[utoipa::path(
     get,
     path = "/cluster/join-tokens",
+    operation_id = "cluster_join_tokens",
     tag = "cluster",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -377,6 +383,7 @@ pub struct AddNodeRequest {
 #[utoipa::path(
     post,
     path = "/cluster/add-node",
+    operation_id = "cluster_add_node",
     tag = "cluster",
     request_body = AddNodeRequest,
     responses((status = OK, body = Object)),
@@ -508,6 +515,7 @@ const MANAGER_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
 #[utoipa::path(
     post,
     path = "/cluster/add-manager",
+    operation_id = "cluster_add_manager",
     tag = "cluster",
     params(ServerQuery),
     request_body = AddManagerRequest,

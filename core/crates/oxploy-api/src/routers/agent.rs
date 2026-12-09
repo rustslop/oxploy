@@ -379,6 +379,7 @@ async fn start_agent(
 #[utoipa::path(
     get,
     path = "/servers/{id}/agent",
+    operation_id = "agent_status",
     tag = "agent",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -402,6 +403,7 @@ pub async fn status(
 #[utoipa::path(
     post,
     path = "/servers/{id}/agent/install",
+    operation_id = "agent_install",
     tag = "agent",
     params(("id" = String, Path)),
     request_body = InstallAgentRequest,
@@ -435,6 +437,7 @@ pub async fn install(
 #[utoipa::path(
     post,
     path = "/servers/{id}/agent/upgrade",
+    operation_id = "agent_upgrade",
     tag = "agent",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -482,6 +485,7 @@ async fn answered(
 #[utoipa::path(
     post,
     path = "/servers/{id}/agent/token/rotate",
+    operation_id = "agent_rotate_token",
     tag = "agent",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -549,6 +553,7 @@ pub async fn rotate_token(
 #[utoipa::path(
     post,
     path = "/servers/{id}/agent/token/revoke",
+    operation_id = "agent_revoke_token",
     tag = "agent",
     params(("id" = String, Path)),
     request_body = RevokeTokenRequest,
@@ -584,6 +589,7 @@ pub async fn revoke_token(
 #[utoipa::path(
     delete,
     path = "/servers/{id}/agent",
+    operation_id = "agent_uninstall",
     tag = "agent",
     params(("id" = String, Path), UninstallQuery),
     responses((status = OK, body = Object)),
@@ -649,6 +655,7 @@ fn bearer_credentials(authorization: Option<&str>) -> Option<&str> {
 #[utoipa::path(
     post,
     path = "/agent/servers/{id}/metrics",
+    operation_id = "agent_ingest",
     tag = "agent",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

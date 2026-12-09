@@ -55,6 +55,7 @@ pub struct CreateEnvironmentRequest {
 #[utoipa::path(
     post,
     path = "/projects/{projectId}/environments",
+    operation_id = "environment_create_environment",
     tag = "environment",
     params(("projectId" = String, Path)),
     request_body = CreateEnvironmentRequest,
@@ -92,6 +93,7 @@ pub async fn create_environment(
 #[utoipa::path(
     get,
     path = "/projects/{projectId}/environments",
+    operation_id = "environment_list_environments",
     tag = "environment",
     params(("projectId" = String, Path), PaginationParams),
     responses((status = OK, body = PaginatedResponse<EnvironmentResponse>)),
@@ -145,6 +147,7 @@ pub struct DuplicateEnvironmentRequest {
 #[utoipa::path(
     post,
     path = "/environments/{id}/duplicate",
+    operation_id = "environment_duplicate_environment",
     tag = "environment",
     params(("id" = String, Path)),
     request_body = DuplicateEnvironmentRequest,
@@ -192,6 +195,7 @@ pub struct UpdateEnvironmentRequest {
 #[utoipa::path(
     patch,
     path = "/environments/{id}",
+    operation_id = "environment_update_environment",
     tag = "environment",
     params(("id" = String, Path)),
     request_body = UpdateEnvironmentRequest,
@@ -235,6 +239,7 @@ pub async fn update_environment(
 #[utoipa::path(
     delete,
     path = "/environments/{id}",
+    operation_id = "environment_delete_environment",
     tag = "environment",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -295,6 +300,7 @@ pub struct SearchEnvironmentsQuery {
 #[utoipa::path(
     get,
     path = "/environments/search",
+    operation_id = "environment_search_environments",
     tag = "environment",
     params(SearchEnvironmentsQuery),
     responses((status = OK, body = Vec<EnvironmentResponse>)),

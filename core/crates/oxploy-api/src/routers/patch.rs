@@ -62,6 +62,7 @@ impl From<oxploy_infra::db::entities::patch::Model> for PatchResponse {
 #[utoipa::path(
     get,
     path = "/patches",
+    operation_id = "patch_list_patches",
     tag = "patch",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<PatchResponse>)),
@@ -117,6 +118,7 @@ fn validate_patch_file_path(file_path: &str) -> Result<String, ApiError> {
 #[utoipa::path(
     post,
     path = "/patches",
+    operation_id = "patch_create_patch",
     tag = "patch",
     request_body = CreatePatchRequest,
     responses((status = OK, body = PatchResponse)),
@@ -156,6 +158,7 @@ pub async fn create_patch(
 #[utoipa::path(
     get,
     path = "/patches/{id}",
+    operation_id = "patch_get_patch",
     tag = "patch",
     params(("id" = String, Path)),
     responses((status = OK, body = PatchResponse)),
@@ -178,6 +181,7 @@ pub async fn get_patch(
 #[utoipa::path(
     delete,
     path = "/patches/{id}",
+    operation_id = "patch_delete_patch",
     tag = "patch",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -214,6 +218,7 @@ pub struct UpdatePatchRequest {
 #[utoipa::path(
     patch,
     path = "/patches/{id}",
+    operation_id = "patch_update_patch",
     tag = "patch",
     params(("id" = String, Path)),
     request_body = UpdatePatchRequest,
@@ -278,6 +283,7 @@ pub struct ApplyPatchResponse {
 #[utoipa::path(
     post,
     path = "/patches/{id}/apply",
+    operation_id = "patch_apply_single_patch",
     tag = "patch",
     params(("id" = String, Path)),
     responses((status = OK, body = ApplyPatchResponse)),
@@ -1099,6 +1105,7 @@ async fn clone_working_copy(
 #[utoipa::path(
     get,
     path = "/applications/{id}/patches",
+    operation_id = "patch_list_application_patches",
     tag = "patch",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<PatchResponse>)),
@@ -1121,6 +1128,7 @@ pub async fn list_application_patches(
 #[utoipa::path(
     get,
     path = "/compose/{id}/patches",
+    operation_id = "patch_list_compose_patches",
     tag = "patch",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<PatchResponse>)),
@@ -1151,6 +1159,7 @@ pub struct TogglePatchRequest {
 #[utoipa::path(
     post,
     path = "/patches/{id}/toggle",
+    operation_id = "patch_toggle_patch_enabled",
     tag = "patch",
     params(("id" = String, Path)),
     responses((status = OK, body = PatchResponse)),
@@ -1234,6 +1243,7 @@ async fn ensure_repo_for_target(
 #[utoipa::path(
     post,
     path = "/applications/{id}/patches/ensure-repo",
+    operation_id = "patch_ensure_application_repo",
     tag = "patch",
     params(("id" = String, Path)),
     responses((status = OK, body = EnsureRepoResponse)),
@@ -1254,6 +1264,7 @@ pub async fn ensure_application_repo(
 #[utoipa::path(
     post,
     path = "/compose/{id}/patches/ensure-repo",
+    operation_id = "patch_ensure_compose_repo",
     tag = "patch",
     params(("id" = String, Path)),
     responses((status = OK, body = EnsureRepoResponse)),
@@ -1274,6 +1285,7 @@ pub async fn ensure_compose_repo(
 #[utoipa::path(
     post,
     path = "/patches/{id}/ensure-repo",
+    operation_id = "patch_ensure_repo",
     tag = "patch",
     params(("id" = String, Path)),
     responses((status = OK, body = EnsureRepoResponse)),
@@ -1346,6 +1358,7 @@ async fn read_repo_directories_for_target(
 #[utoipa::path(
     get,
     path = "/applications/{id}/patches/repo-directories",
+    operation_id = "patch_read_application_repo_directories",
     tag = "patch",
     params(("id" = String, Path), RepoDirectoriesQuery),
     responses((status = OK, body = Object)),
@@ -1367,6 +1380,7 @@ pub async fn read_application_repo_directories(
 #[utoipa::path(
     get,
     path = "/compose/{id}/patches/repo-directories",
+    operation_id = "patch_read_compose_repo_directories",
     tag = "patch",
     params(("id" = String, Path), RepoDirectoriesQuery),
     responses((status = OK, body = Object)),
@@ -1388,6 +1402,7 @@ pub async fn read_compose_repo_directories(
 #[utoipa::path(
     get,
     path = "/patches/{id}/repo-directories",
+    operation_id = "patch_read_repo_directories",
     tag = "patch",
     params(("id" = String, Path), RepoDirectoriesQuery),
     responses((status = OK, body = Object)),
@@ -1510,6 +1525,7 @@ async fn read_repo_file_for_target(
 #[utoipa::path(
     get,
     path = "/applications/{id}/patches/repo-file",
+    operation_id = "patch_read_application_repo_file",
     tag = "patch",
     params(("id" = String, Path), RepoFileQuery),
     responses((status = OK, body = RepoFileResponse)),
@@ -1531,6 +1547,7 @@ pub async fn read_application_repo_file(
 #[utoipa::path(
     get,
     path = "/compose/{id}/patches/repo-file",
+    operation_id = "patch_read_compose_repo_file",
     tag = "patch",
     params(("id" = String, Path), RepoFileQuery),
     responses((status = OK, body = RepoFileResponse)),
@@ -1552,6 +1569,7 @@ pub async fn read_compose_repo_file(
 #[utoipa::path(
     get,
     path = "/patches/{id}/repo-file",
+    operation_id = "patch_read_repo_file",
     tag = "patch",
     params(("id" = String, Path), RepoFileQuery),
     responses((status = OK, body = RepoFileResponse)),
@@ -1668,6 +1686,7 @@ async fn save_file_as_patch_for_target(
 #[utoipa::path(
     post,
     path = "/applications/{id}/patches/save-file",
+    operation_id = "patch_save_application_file_as_patch",
     tag = "patch",
     params(("id" = String, Path)),
     request_body = SaveFileAsPatchRequest,
@@ -1690,6 +1709,7 @@ pub async fn save_application_file_as_patch(
 #[utoipa::path(
     post,
     path = "/compose/{id}/patches/save-file",
+    operation_id = "patch_save_compose_file_as_patch",
     tag = "patch",
     params(("id" = String, Path)),
     request_body = SaveFileAsPatchRequest,
@@ -1712,6 +1732,7 @@ pub async fn save_compose_file_as_patch(
 #[utoipa::path(
     post,
     path = "/patches/{id}/save-file",
+    operation_id = "patch_save_file_as_patch",
     tag = "patch",
     params(("id" = String, Path)),
     request_body = SaveFileAsPatchRequest,
@@ -1796,6 +1817,7 @@ async fn mark_file_for_deletion_for_target(
 #[utoipa::path(
     post,
     path = "/applications/{id}/patches/mark-deletion",
+    operation_id = "patch_mark_application_file_for_deletion",
     tag = "patch",
     params(("id" = String, Path)),
     request_body = MarkFileForDeletionRequest,
@@ -1818,6 +1840,7 @@ pub async fn mark_application_file_for_deletion(
 #[utoipa::path(
     post,
     path = "/compose/{id}/patches/mark-deletion",
+    operation_id = "patch_mark_compose_file_for_deletion",
     tag = "patch",
     params(("id" = String, Path)),
     request_body = MarkFileForDeletionRequest,
@@ -1840,6 +1863,7 @@ pub async fn mark_compose_file_for_deletion(
 #[utoipa::path(
     post,
     path = "/patches/{id}/mark-deletion",
+    operation_id = "patch_mark_file_for_deletion",
     tag = "patch",
     params(("id" = String, Path)),
     request_body = MarkFileForDeletionRequest,
@@ -1927,6 +1951,7 @@ async fn clean_kind_dir(
 #[utoipa::path(
     post,
     path = "/patches/clean-repos",
+    operation_id = "patch_clean_patch_repos",
     tag = "patch",
     responses((status = OK, body = CleanPatchReposResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

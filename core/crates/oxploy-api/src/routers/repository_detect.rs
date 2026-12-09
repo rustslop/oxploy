@@ -374,6 +374,7 @@ async fn through_provider(
 #[utoipa::path(
     get,
     path = "/repositories/detect",
+    operation_id = "repository_detect_detect_repository",
     tag = "repository_detect",
     params(DetectRepositoryParams),
     responses((status = OK, body = DetectedRepository)),

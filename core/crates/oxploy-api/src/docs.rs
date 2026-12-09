@@ -993,6 +993,7 @@ use crate::state::AppState;
         crate::routers::settings::update_builds_concurrency,
         crate::routers::settings::get_deployment_queue_limit,
         crate::routers::settings::update_deployment_queue_limit,
+        crate::routers::settings::patch_deployment_queue_limit,
         crate::routers::settings::have_activate_requests,
         crate::routers::settings::toggle_requests,
         crate::routers::settings::read_stats_logs,
@@ -1555,6 +1556,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
 #[utoipa::path(
     get,
     path = "/api/openapi.json",
+    operation_id = "docs_openapi_json_route",
     tag = "docs",
     servers((url = "/")),
     responses((status = OK, description = "The OpenAPI document.")),

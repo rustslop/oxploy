@@ -59,6 +59,7 @@ impl ListCertificatesQuery {
 #[utoipa::path(
     get,
     path = "/certificates",
+    operation_id = "certificate_list_certificates",
     tag = "certificate",
     params(ListCertificatesQuery),
     responses((status = OK, body = PaginatedResponse<CertificateResponse>)),
@@ -95,6 +96,7 @@ pub async fn list_certificates(
 #[utoipa::path(
     get,
     path = "/certificates/{id}",
+    operation_id = "certificate_get_certificate",
     tag = "certificate",
     params(("id" = String, Path)),
     responses((status = OK, body = CertificateResponse)),
@@ -116,6 +118,7 @@ pub async fn get_certificate(
 #[utoipa::path(
     delete,
     path = "/certificates/{id}",
+    operation_id = "certificate_delete_certificate",
     tag = "certificate",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -223,6 +226,7 @@ pub struct UploadCertificateRequest {
 #[utoipa::path(
     post,
     path = "/certificates",
+    operation_id = "certificate_upload_certificate",
     tag = "certificate",
     request_body = UploadCertificateRequest,
     responses((status = OK, body = CertificateResponse)),
@@ -310,6 +314,7 @@ pub struct UpdateCertificateRequest {
 #[utoipa::path(
     patch,
     path = "/certificates/{id}",
+    operation_id = "certificate_update_certificate",
     tag = "certificate",
     params(("id" = String, Path)),
     request_body = UpdateCertificateRequest,

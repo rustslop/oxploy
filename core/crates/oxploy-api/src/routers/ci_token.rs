@@ -133,6 +133,7 @@ async fn find_application(
 #[utoipa::path(
     get,
     path = "/applications/{id}/ci-tokens",
+    operation_id = "ci_token_list_ci_tokens",
     tag = "ci_token",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<CiTokenResponse>)),
@@ -161,6 +162,7 @@ pub async fn list_ci_tokens(
 #[utoipa::path(
     post,
     path = "/applications/{id}/ci-tokens",
+    operation_id = "ci_token_create_ci_token",
     tag = "ci_token",
     params(("id" = String, Path)),
     request_body = CreateCiTokenRequest,
@@ -230,6 +232,7 @@ pub async fn create_ci_token(
 #[utoipa::path(
     delete,
     path = "/applications/{id}/ci-tokens/{token_id}",
+    operation_id = "ci_token_revoke_ci_token",
     tag = "ci_token",
     params(("id" = String, Path), ("token_id" = String, Path)),
     responses((status = OK, body = CiTokenResponse)),
@@ -268,6 +271,7 @@ pub async fn revoke_ci_token(
 #[utoipa::path(
     post,
     path = "/ci/images",
+    operation_id = "ci_token_register_image",
     tag = "ci_token",
     request_body = RegisterImageRequest,
     responses((status = OK, body = RegisterImageResponse)),

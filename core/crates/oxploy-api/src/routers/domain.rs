@@ -218,6 +218,7 @@ fn validate_domain_shape(
 #[utoipa::path(
     get,
     path = "/domains",
+    operation_id = "domain_list_domains",
     tag = "domain",
     params(ListDomainsQuery),
     responses((status = OK, body = Object)),
@@ -260,6 +261,7 @@ pub async fn list_domains(
 #[utoipa::path(
     get,
     path = "/domains/{id}",
+    operation_id = "domain_get_domain",
     tag = "domain",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -281,6 +283,7 @@ pub async fn get_domain(
 #[utoipa::path(
     delete,
     path = "/domains/{id}",
+    operation_id = "domain_delete_domain",
     tag = "domain",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -451,6 +454,7 @@ async fn domain_dns_check(
 #[utoipa::path(
     post,
     path = "/domains",
+    operation_id = "domain_create_domain",
     tag = "domain",
     request_body = CreateDomainRequest,
     responses((status = OK, body = Object)),
@@ -586,6 +590,7 @@ fn change_needs_redeploy(domain: &oxploy_infra::db::entities::domain::Model) -> 
 #[utoipa::path(
     post,
     path = "/domains/{id}/toggle",
+    operation_id = "domain_toggle_domain",
     tag = "domain",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -634,6 +639,7 @@ pub async fn toggle_domain(
 #[utoipa::path(
     post,
     path = "/domains/{id}/primary",
+    operation_id = "domain_set_primary_domain",
     tag = "domain",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -697,6 +703,7 @@ pub async fn set_primary_domain(
 #[utoipa::path(
     delete,
     path = "/domains/{id}/primary",
+    operation_id = "domain_unset_primary_domain",
     tag = "domain",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -757,6 +764,7 @@ pub struct UpdateDomainRequest {
 #[utoipa::path(
     patch,
     path = "/domains/{id}",
+    operation_id = "domain_update_domain",
     tag = "domain",
     params(("id" = String, Path)),
     request_body = UpdateDomainRequest,
@@ -954,6 +962,7 @@ pub fn generate_wildcard_domain(app_name: &str, wildcard_domain: &str) -> String
 #[utoipa::path(
     get,
     path = "/domains/traefik-me/can-generate",
+    operation_id = "domain_can_generate_traefik_me_domains",
     tag = "domain",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -993,6 +1002,7 @@ pub struct GenerateTraefikMeRequest {
 #[utoipa::path(
     post,
     path = "/domains/traefik-me/generate",
+    operation_id = "domain_generate_traefik_me_domain_route",
     tag = "domain",
     request_body = GenerateTraefikMeRequest,
     responses((status = OK, body = Object)),
@@ -1048,6 +1058,7 @@ pub struct ValidateDomainQuery {
 #[utoipa::path(
     get,
     path = "/domains/validate",
+    operation_id = "domain_validate_domain",
     tag = "domain",
     params(ValidateDomainQuery),
     responses((status = OK, body = Object)),
@@ -1094,6 +1105,7 @@ pub struct DetectCdnQuery {
 #[utoipa::path(
     get,
     path = "/domains/detect-cdn",
+    operation_id = "domain_detect_cdn_provider",
     tag = "domain",
     params(DetectCdnQuery),
     responses((status = OK, body = Object)),

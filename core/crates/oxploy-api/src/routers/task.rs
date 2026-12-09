@@ -61,6 +61,7 @@ fn one_kind(name: &str) -> Result<JobKind, ApiError> {
 #[utoipa::path(
     get,
     path = "/tasks",
+    operation_id = "task_list_tasks",
     tag = "task",
     params(TaskQuery),
     responses((status = OK, body = Object)),
@@ -104,6 +105,7 @@ pub async fn list_tasks(
 #[utoipa::path(
     get,
     path = "/tasks/{id}",
+    operation_id = "task_get_task",
     tag = "task",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -131,6 +133,7 @@ pub async fn get_task(
 #[utoipa::path(
     post,
     path = "/tasks/{id}/cancel",
+    operation_id = "task_cancel_task",
     tag = "task",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -226,6 +229,7 @@ async fn find_template(state: &AppState, id: &str) -> Result<task_template::Mode
 #[utoipa::path(
     get,
     path = "/task-templates",
+    operation_id = "task_list_templates",
     tag = "task",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -247,6 +251,7 @@ pub async fn list_templates(
 #[utoipa::path(
     post,
     path = "/task-templates",
+    operation_id = "task_create_template",
     tag = "task",
     request_body = CreateTaskTemplateRequest,
     responses((status = OK, body = Object)),
@@ -285,6 +290,7 @@ pub async fn create_template(
 #[utoipa::path(
     get,
     path = "/task-templates/{id}",
+    operation_id = "task_get_template",
     tag = "task",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -305,6 +311,7 @@ pub async fn get_template(
 #[utoipa::path(
     delete,
     path = "/task-templates/{id}",
+    operation_id = "task_delete_template",
     tag = "task",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -344,6 +351,7 @@ async fn find_database(
 #[utoipa::path(
     post,
     path = "/task-templates/{id}/run",
+    operation_id = "task_run_template",
     tag = "task",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

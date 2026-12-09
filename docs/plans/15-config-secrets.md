@@ -14,11 +14,11 @@
 | ENV-002 | References with cycle detection | D | ✅ | `${{project.X}}`, `${{environment.X}}`, `${{X}}` in the same file | — |
 | ENV-003 | Preview-only variables | DC | ✅ | `preview_env` column | — |
 | ENV-004 | Team and server level variables | C | ❌ | Coolify `SharedEnvironmentVariable`; no table | P15.S01 |
-| ENV-005 | Build-time and runtime flags per variable | C | ❌ | Variables are one text blob; Coolify has per-variable rows | P15.S02 |
-| ENV-006 | Multiline and literal values | C | ❌ | Same cause | P15.S02 |
-| ENV-007 | Variable-level API with bulk update | C | ❌ | Coolify `/applications/{uuid}/envs/bulk` | P15.S02 |
+| ENV-005 | Build-time and runtime flags per variable | C | 🟡 | Implemented in the commit of P15.S02 on 2026-12-09: an `env_var` record carries `build_time` and `runtime`, and a deploy of an application hands a variable to the build alone, to the container alone or to both (`resolve_app_env` in `core/crates/oxploy-jobs/src/deploy.rs`). The flags are those of the variables of an application: the variables of a project and of an environment, and those of a compose, are still built and run with everything. Not yet verified: that is the final pass (D-21). | P15.S02 |
+| ENV-006 | Multiline and literal values | C | 🟡 | Implemented in the commit of P15.S02 on 2026-12-09: `oxploy_domain::env::parse_env_text` reads a double-quoted value that runs over several lines and a single-quoted one as literal, `format_env_text` writes both back, a record says whether it is multiline or literal, and a deploy leaves a literal value as written. `POST …/env-vars/import` takes a value with line breaks; the older `save-environment` route still refuses one. Not yet verified: that is the final pass (D-21). | P15.S02 |
+| ENV-007 | Variable-level API with bulk update | C | 🟡 | Implemented in the commit of P15.S02 on 2026-12-09: `/applications/{id}/env-vars` and `/compose/{id}/env-vars` list and add, `/{var_id}` changes and removes (`?confirm=true`), and `/bulk`, `/import` (paste as `.env`) and `/export` complete them; the forward migration `m20261209_000001` makes a sealed record of each line of the old blobs of applications, of their `preview_env` and of composes. The database engines, projects and environments keep their blob alone. Not yet verified: that is the final pass (D-21). | P15.S02 |
 | ENV-008 | Hide values from logs | C | ❌ | No redaction found in deploy logs | P15.S03 |
-| ENV-009 | Sort and show or hide secrets | C | ❌ | Coolify `is_env_sorting_enabled` | P15.S02 |
+| ENV-009 | Sort and show or hide secrets | C | 🟡 | Implemented in the commit of P15.S02 on 2026-12-09: a record has `sort_order`, add, change and bulk move a variable, `GET …/env-vars?order=alpha` lists by name, and a caller whose token cannot read sensitive values gets every value as `********` there and from the older `environment` route, which now masks a value with line breaks as a whole. The alphabetical order is asked for per request: there is no instance-wide setting. Not yet verified: that is the final pass (D-21). | P15.S02 |
 | ENV-010 | `.env` file written for builds | DC | ✅ | `create_env_file`: `core/crates/oxploy-jobs/src/build.rs:98` | — |
 | ENV-011 | Instance-wide variables and secrets with `[[NAME]]` interpolation | K | ❌ | `ref/komodo/docsite/docs/configuration/variables.md` | P15.S06 |
 | ENV-012 | Prefill variables from `.env.example` | T | ❌ | `ref/temps/crates/temps-presets/src/env_example.rs` | P15.S06 |
@@ -52,6 +52,7 @@
 - **Acceptance:** Migration round-trips the old blobs, proven with test data. Build-only variables are absent at runtime. Multiline values survive. Values are encrypted in the database.
 - **Verify:** `cargo test -p oxploy-infra env_var_ && just e2e env_flags`
 - **Size:** L
+- **Implemented:** 2026-12-09. Verification is deferred to the final pass (D-21). Check first, on a real PostgreSQL with `OXPLOY_DATA_KEY` set: that `m20261209_000001` turns the lines of an application's old blob, of its `preview_env` and of a compose into sealed `env_var` records, and that a deploy of an application whose variable is `runtime: false` leaves it out of the environment of the container while the build still gets it.
 
 ### P15.S03 — Redaction and secret audit
 - **Features:** ENV-008, SEC-003

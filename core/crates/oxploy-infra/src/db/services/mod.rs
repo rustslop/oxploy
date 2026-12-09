@@ -5,5 +5,6 @@
 
 pub mod auth;
 pub mod core;
+pub mod env_var;
 pub mod groups;
 pub mod infra;

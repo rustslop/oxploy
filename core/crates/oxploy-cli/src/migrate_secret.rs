@@ -8,10 +8,12 @@
 //! rotatable key are the `enc:`-prefixed AES-256-GCM fields protected by
 //! `OXPLOY_DATA_KEY` (see `oxploy-api::crypto` / `oxploy_jobs::secrets`).
 //!
-//! Every `enc:` column known to the API is re-encrypted under the new key in
-//! ONE transaction: any single row that fails to decrypt aborts the whole
-//! migration and rolls back (mirroring the upstream script), leaving the data
-//! readable under the old key. Run this BEFORE restarting with the new key:
+//! Every `enc:` value in the database is re-encrypted under the new key in
+//! ONE transaction, wherever it stands: a whole column, a string of JSON or a
+//! line of a `.env` blob. The first value the old key cannot open fails the
+//! whole migration and rolls it back (mirroring the upstream script), leaving
+//! the data readable under the old key. Run this BEFORE restarting with the
+//! new key:
 //!
 //! ```text
 //! OXPLOY_OLD_DATA_KEY=<old hex> OXPLOY_NEW_DATA_KEY=<new hex> oxploy migrate-secret
@@ -24,8 +26,11 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, bail};
 use sea_orm::{
-    ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, Set, TransactionTrait,
+    ActiveModelTrait, DatabaseConnection, EntityName, EntityTrait, IdenStatic, IntoActiveModel,
+    Set, TransactionTrait,
 };
+
+use crate::recover_secrets::{Seat, Table, place_of, sealed_rows, seats, tables, write_row};
 
 /// The `enc:` prefix marking an AES-256-GCM value at rest (must match
 /// `oxploy-api::crypto` / `oxploy_jobs::secrets`).
@@ -113,50 +118,173 @@ pub fn parse_data_key(raw: &str) -> Result<Vec<u8>> {
 /// Per-table outcome counts.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TableSummary {
-    /// Rows scanned for the table.
+    /// Rows read for the table: every row of a table that is re-encrypted
+    /// through its entity, and each row that holds a sealed value of any other.
     pub scanned: usize,
     /// Rows whose values were re-encrypted.
     pub rotated: usize,
 }
 
-/// Re-encrypt every known `enc:` column in the database.
+/// Re-encrypt every `enc:` value in the database.
 ///
-/// All writes run in ONE transaction — any failure rolls the whole migration
-/// back, leaving every row readable under the old key.
+/// The tables that have an entity here are re-encrypted through it. Every
+/// other column of the schema that can hold a sealed value is then walked for
+/// `enc:` values as `oxploy recover-secrets` walks it, so that a column whose
+/// code seals with the data key is never left out.
+///
+/// All writes run in ONE transaction: the first value the old key cannot open
+/// fails the whole rotation and rolls it back, leaving every row readable
+/// under the old key.
 ///
 /// # Errors
 ///
-/// Propagates database and crypto errors; the transaction is rolled back.
-#[tracing::instrument(skip(db, old_key, new_key), fields(tables = 14))]
+/// At the first value the old key cannot open, and on a database or crypto
+/// error; the transaction is rolled back.
+#[tracing::instrument(skip(db, old_key, new_key))]
 pub async fn rotate_all(
     db: &DatabaseConnection,
     old_key: &[u8],
     new_key: &[u8],
-) -> Result<BTreeMap<&'static str, TableSummary>> {
+) -> Result<BTreeMap<String, TableSummary>> {
     let txn = db.begin().await?;
     let mut summary = BTreeMap::new();
 
-    // Simple string columns: (table label, re-encrypt closure over the txn).
-    summary.insert("certificate", rotate_certificates(&txn, old_key, new_key).await?);
-    summary.insert("destination", rotate_destinations(&txn, old_key, new_key).await?);
-    summary.insert("ssh_key", rotate_ssh_keys(&txn, old_key, new_key).await?);
-    summary.insert("sso_provider", rotate_sso_providers(&txn, old_key, new_key).await?);
-    summary.insert(
-        "oauth_provider_setting",
-        rotate_oauth_provider_settings(&txn, old_key, new_key).await?,
-    );
-    summary.insert("dns_provider", rotate_dns_providers(&txn, old_key, new_key).await?);
-    summary.insert("vault_provider", rotate_vault_providers(&txn, old_key, new_key).await?);
-    summary.insert("backup", rotate_backups(&txn, old_key, new_key).await?);
-    summary.insert("postgres", rotate_postgres(&txn, old_key, new_key).await?);
-    summary.insert("mysql", rotate_mysql(&txn, old_key, new_key).await?);
-    summary.insert("mariadb", rotate_mariadb(&txn, old_key, new_key).await?);
-    summary.insert("mongo", rotate_mongo(&txn, old_key, new_key).await?);
-    summary.insert("redis", rotate_redis(&txn, old_key, new_key).await?);
-    summary.insert("libsql", rotate_libsql(&txn, old_key, new_key).await?);
+    // Each line names the function that re-encrypts a table through its entity
+    // and the columns it walks, under the names the database knows them by.
+    // The walk of every other column leaves these alone: a value already
+    // sealed again under the new key is one the old key cannot open.
+    let mut covered: Vec<(String, Vec<&'static str>)> = Vec::new();
+    macro_rules! named {
+        ($rotate:ident, $entity:ident: $($column:ident),+ $(,)?) => {{
+            use oxploy_infra::db::entities::$entity::{Column, Entity};
+            summary.insert(Entity.table_name().to_owned(), $rotate(&txn, old_key, new_key).await?);
+            covered.push((Entity.table_name().to_owned(), vec![$(Column::$column.as_str()),+]));
+        }};
+    }
+    named!(rotate_certificates, certificate: CertificateData, PrivateKey);
+    named!(rotate_destinations, destination: AccessKey, SecretAccessKey);
+    named!(rotate_ssh_keys, ssh_key: PrivateKey);
+    named!(rotate_sso_providers, sso_provider: OidcConfig, SamlConfig);
+    named!(rotate_oauth_provider_settings, oauth_provider_setting: ConfigEncrypted);
+    named!(rotate_dns_providers, dns_provider: Config);
+    named!(rotate_vault_providers, vault_provider: Config);
+    named!(rotate_backups, backup: Metadata);
+    named!(rotate_postgres, postgres: DatabasePassword);
+    named!(rotate_mysql, mysql: DatabasePassword, DatabaseRootPassword);
+    named!(rotate_mariadb, mariadb: DatabasePassword, DatabaseRootPassword);
+    named!(rotate_mongo, mongo: DatabasePassword);
+    named!(rotate_redis, redis: DatabasePassword);
+    named!(rotate_libsql, libsql: DatabasePassword);
+
+    rotate_other_columns(&txn, old_key, new_key, &covered, &mut summary).await?;
 
     txn.commit().await?;
     Ok(summary)
+}
+
+/// Whether one of the per-table functions re-encrypts the column itself.
+fn is_covered(covered: &[(String, Vec<&'static str>)], table: &Table, index: usize) -> bool {
+    covered.iter().any(|(name, columns)| {
+        *name == table.name && columns.iter().any(|column| *column == table.columns[index].name)
+    })
+}
+
+/// Re-encrypt every sealed value in every text, varchar, char, JSON and JSONB
+/// column of the schema that the per-table functions do not name, wherever it
+/// stands: a whole value, a string of JSON, or a line of a `.env` blob. Only
+/// the tables that hold a sealed value are added to the summary.
+///
+/// # Errors
+///
+/// At the first value the old key cannot open, which fails the whole rotation;
+/// also when the schema or a row cannot be read, or a row cannot be written.
+async fn rotate_other_columns(
+    txn: &sea_orm::DatabaseTransaction,
+    old_key: &[u8],
+    new_key: &[u8],
+    covered: &[(String, Vec<&'static str>)],
+    summary: &mut BTreeMap<String, TableSummary>,
+) -> Result<()> {
+    for table in tables(txn).await? {
+        let walked: Vec<usize> =
+            (0..table.columns.len()).filter(|&index| !is_covered(covered, &table, index)).collect();
+        if walked.is_empty() {
+            continue;
+        }
+        let count = rotate_table(txn, &table, &walked, old_key, new_key).await?;
+        if count.scanned > 0 {
+            summary.insert(table.name.clone(), count);
+        }
+    }
+    Ok(())
+}
+
+/// Re-encrypt every sealed value of the rows of a table, in the columns at the
+/// positions `walked` of its columns.
+///
+/// # Errors
+///
+/// At the first value the old key cannot open, naming its table, row and
+/// column; also when a row cannot be read or written.
+async fn rotate_table(
+    txn: &sea_orm::DatabaseTransaction,
+    table: &Table,
+    walked: &[usize],
+    old_key: &[u8],
+    new_key: &[u8],
+) -> Result<TableSummary> {
+    let rows = sealed_rows(txn, table, walked).await?;
+    let mut out = TableSummary { scanned: rows.len(), rotated: 0 };
+    for row in &rows {
+        let mut fresh = Vec::new();
+        for (position, &index) in walked.iter().enumerate() {
+            let Some(text) = &row.texts[position] else { continue };
+            let sealed = rotate_text(old_key, new_key, text).map_err(|e| {
+                e.context(format!("{} {} {}", table.name, row.name, table.columns[index].name))
+            })?;
+            if let Some(sealed) = sealed {
+                fresh.push((position, sealed));
+            }
+        }
+        if !fresh.is_empty() {
+            write_row(txn, table, walked, row, &fresh).await?;
+            out.rotated += 1;
+        }
+    }
+    Ok(out)
+}
+
+/// Seal again under the new key every sealed value of a text, wherever it
+/// stands. Only the base64 of a value is replaced, so the text around it is
+/// kept.
+///
+/// # Errors
+///
+/// At the first value the old key cannot open, saying where it stands, and
+/// when a value cannot be sealed under the new key.
+fn rotate_text(old_key: &[u8], new_key: &[u8], text: &str) -> Result<Option<String>> {
+    let found = seats(text);
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let mut fresh = String::with_capacity(text.len());
+    let mut copied = 0;
+    for seat in found {
+        let Seat { start, end } = seat;
+        let plaintext = oxploy_auth::decrypt(old_key, &text[start..end]).map_err(|e| {
+            anyhow::Error::new(e).context(format!(
+                "the old data key cannot open the sealed value at {}: nothing was rotated. When \
+                 an older key sealed it, run oxploy recover-secrets with that key first, then \
+                 the rotation again",
+                place_of(text, seat)
+            ))
+        })?;
+        fresh.push_str(&text[copied..start]);
+        fresh.push_str(&oxploy_auth::encrypt(new_key, &plaintext)?);
+        copied = end;
+    }
+    fresh.push_str(&text[copied..]);
+    Ok(Some(fresh))
 }
 
 // -- certificate: private_key, certificate_data (chain) ----------------------

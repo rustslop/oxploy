@@ -1,15 +1,17 @@
 //! `oxploy recover-secrets` — make sealed rows readable again when the panel
 //! holds a data key other than the one that sealed them (SEC-010, P15.S07).
 //!
-//! `oxploy migrate-secret` turns the tables it knows over to a new key and
-//! stops at the first row it cannot open. This command is for what is left:
-//! the panel ran with another key before a rotation, keys changed more than
-//! once, or a table was sealed that the rotation does not walk.
+//! `oxploy migrate-secret` turns every sealed value over to a new key and
+//! stops at the first one it cannot open. This command is for what is left
+//! when the key changed without a rotation: the panel ran with another key
+//! before, or keys changed more than once.
 //!
 //! It looks for every `enc:` value in every text, JSON and `.env`-like column
 //! of the database, tries the current key and then each older key on each,
 //! and seals again under the current key what one of them opens. A value no
 //! key opens is listed with its table, row and column, and is left as it is.
+//! The rotation walks the database with the same functions
+//! ([`seats`], [`tables`], [`sealed_rows`] and [`write_row`]).
 //!
 //! It runs only when an operator asks for it: nothing in the server or in a
 //! job calls it. The older keys live in the memory of this one run and are
@@ -46,16 +48,16 @@ fn is_base64(byte: u8) -> bool {
 
 /// Where a sealed value stands in a text: the base64 run after `enc:`.
 #[derive(Debug, Clone, Copy)]
-struct Seat {
+pub struct Seat {
     /// First byte of the run.
-    start: usize,
+    pub start: usize,
     /// One past the last byte of the run.
-    end: usize,
+    pub end: usize,
 }
 
 /// Every sealed value in a text: a run of base64 after `enc:` that nothing of
 /// the alphabet precedes and that is long enough to be a seal.
-fn seats(text: &str) -> Vec<Seat> {
+pub fn seats(text: &str) -> Vec<Seat> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut from = 0;
@@ -174,7 +176,7 @@ fn pointer_to(json: &serde_json::Value, sealed: &str, prefix: String) -> Option<
 /// Say where a sealed value stands in its column, for the operator: a JSON
 /// pointer, the name of the variable of a line, `-` for the whole value, or
 /// the number of the line.
-fn place_of(text: &str, seat: Seat) -> String {
+pub fn place_of(text: &str, seat: Seat) -> String {
     let sealed = &text[seat.start..seat.end];
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(text)
         && let Some(pointer) = pointer_to(&json, sealed, String::new())
@@ -237,22 +239,22 @@ pub struct Report {
 
 /// A column that can hold a sealed value: text, varchar, char, json or jsonb.
 #[derive(Debug)]
-struct Column {
+pub struct Column {
     /// Name in the database.
-    name: String,
+    pub name: String,
     /// `json` or `jsonb`: a value written back is cast to the type of the column.
     cast: Option<String>,
 }
 
 /// A table of the schema, with the columns that can hold a sealed value.
 #[derive(Debug)]
-struct Table {
+pub struct Table {
     /// Name in the database.
-    name: String,
+    pub name: String,
     /// Columns of the primary key, in their order; empty when there is none.
     primary_key: Vec<String>,
     /// Columns that can hold a sealed value.
-    columns: Vec<Column>,
+    pub columns: Vec<Column>,
 }
 
 /// Every column of every ordinary table of the schema that is text, varchar,
@@ -273,7 +275,7 @@ const PRIMARY_KEYS: &str = "SELECT c.relname AS table_name, a.attname AS column_
      n.nspname = current_schema() ORDER BY c.relname, array_position(k.conkey, a.attnum)";
 
 /// Quote an identifier for a statement.
-fn quoted(name: &str) -> String {
+pub fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
@@ -283,7 +285,7 @@ fn quoted(name: &str) -> String {
 /// # Errors
 ///
 /// When the catalog cannot be read.
-async fn tables(db: &DatabaseConnection) -> Result<Vec<Table>> {
+pub async fn tables(db: &impl ConnectionTrait) -> Result<Vec<Table>> {
     let mut columns: BTreeMap<String, Vec<Column>> = BTreeMap::new();
     let rows =
         db.query_all(Statement::from_string(DatabaseBackend::Postgres, COLUMNS.to_owned())).await?;
@@ -314,10 +316,117 @@ async fn tables(db: &DatabaseConnection) -> Result<Vec<Table>> {
         .collect())
 }
 
+/// A row of a table that holds a sealed value, with the columns walked as text.
+#[derive(Debug)]
+pub struct SealedRow {
+    /// The `ctid` of the row, by which it is written back.
+    ctid: String,
+    /// The primary key of the row as text, or its `ctid` when it has none.
+    pub name: String,
+    /// The text of each column walked, in the order given; `None` when it is NULL.
+    pub texts: Vec<Option<String>>,
+}
+
+/// Read the rows of a table that hold a sealed value in the columns at the
+/// positions `walked` of its columns. A row is addressed by its `ctid`, which
+/// is stable while the transaction holds it.
+///
+/// # Errors
+///
+/// When the table cannot be read.
+pub async fn sealed_rows(
+    txn: &sea_orm::DatabaseTransaction,
+    table: &Table,
+    walked: &[usize],
+) -> Result<Vec<SealedRow>> {
+    let mut select = vec!["ctid::text AS \"ctid\"".to_owned()];
+    for (index, key) in table.primary_key.iter().enumerate() {
+        select.push(format!("{}::text AS \"p{index}\"", quoted(key)));
+    }
+    let mut filter = Vec::new();
+    for (position, &index) in walked.iter().enumerate() {
+        let name = quoted(&table.columns[index].name);
+        select.push(format!("{name}::text AS \"c{position}\""));
+        filter.push(format!("{name}::text LIKE ${}", position + 1));
+    }
+    let sql = format!(
+        "SELECT {} FROM {} WHERE {}",
+        select.join(", "),
+        quoted(&table.name),
+        filter.join(" OR ")
+    );
+    let values: Vec<Value> = walked.iter().map(|_| Value::from(SEAL_PATTERN)).collect();
+    let rows = txn
+        .query_all(Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values))
+        .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let ctid: String = row.try_get_by("ctid")?;
+        let mut key = String::new();
+        for (index, name) in table.primary_key.iter().enumerate() {
+            let part: Option<String> = row.try_get_by(format!("p{index}").as_str())?;
+            key.push_str(name);
+            key.push('=');
+            key.push_str(part.as_deref().unwrap_or("null"));
+            key.push(' ');
+        }
+        let name = if table.primary_key.is_empty() {
+            format!("ctid={ctid}")
+        } else {
+            key.trim_end().to_owned()
+        };
+        let mut texts = Vec::with_capacity(walked.len());
+        for position in 0..walked.len() {
+            texts.push(row.try_get_by(format!("c{position}").as_str())?);
+        }
+        out.push(SealedRow { ctid, name, texts });
+    }
+    Ok(out)
+}
+
+/// Write back the columns of a row whose text changed: `fresh` holds, for each,
+/// its position among the columns walked and its new text.
+///
+/// # Errors
+///
+/// When the row cannot be written, or another writer changed it meanwhile.
+pub async fn write_row(
+    txn: &sea_orm::DatabaseTransaction,
+    table: &Table,
+    walked: &[usize],
+    row: &SealedRow,
+    fresh: &[(usize, String)],
+) -> Result<()> {
+    let mut sets = Vec::new();
+    let mut values = Vec::new();
+    for (position, text) in fresh {
+        let column = &table.columns[walked[*position]];
+        let cast = column.cast.as_deref().map_or_else(String::new, |t| format!("::{t}"));
+        sets.push(format!("{} = ${}{cast}", quoted(&column.name), values.len() + 1));
+        values.push(Value::from(text.as_str()));
+    }
+    values.push(Value::from(row.ctid.as_str()));
+    let sql = format!(
+        "UPDATE {} SET {} WHERE ctid = ${}::text::tid",
+        quoted(&table.name),
+        sets.join(", "),
+        values.len()
+    );
+    let done =
+        txn.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)).await?;
+    if done.rows_affected() != 1 {
+        bail!(
+            "a row of {} changed while the command ran: stop the server and run it again",
+            table.name
+        );
+    }
+    Ok(())
+}
+
 /// Read the rows of a table that hold a sealed value, try the keys on every
 /// one of their values and write back each row an older key opened something
-/// of. A row is addressed by its `ctid`, which is stable while the
-/// transaction holds it.
+/// of.
 ///
 /// # Errors
 ///
@@ -329,84 +438,33 @@ async fn recover_table(
     older: &[Vec<u8>],
     report: &mut Report,
 ) -> Result<()> {
-    let mut select = vec!["ctid::text AS \"ctid\"".to_owned()];
-    for (index, key) in table.primary_key.iter().enumerate() {
-        select.push(format!("{}::text AS \"p{index}\"", quoted(key)));
-    }
-    let mut filter = Vec::new();
-    for (index, column) in table.columns.iter().enumerate() {
-        let name = quoted(&column.name);
-        select.push(format!("{name}::text AS \"c{index}\""));
-        filter.push(format!("{name}::text LIKE ${}", index + 1));
-    }
-    let sql = format!(
-        "SELECT {} FROM {} WHERE {}",
-        select.join(", "),
-        quoted(&table.name),
-        filter.join(" OR ")
-    );
-    let values: Vec<Value> = table.columns.iter().map(|_| Value::from(SEAL_PATTERN)).collect();
-    let rows = txn
-        .query_all(Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values))
-        .await?;
+    let walked: Vec<usize> = (0..table.columns.len()).collect();
+    let rows = sealed_rows(txn, table, &walked).await?;
 
     let mut count = TableCount { sealed_rows: rows.len(), ..TableCount::default() };
-    for row in rows {
-        let ctid: String = row.try_get_by("ctid")?;
-        let mut key = String::new();
-        for (index, name) in table.primary_key.iter().enumerate() {
-            let part: Option<String> = row.try_get_by(format!("p{index}").as_str())?;
-            key.push_str(name);
-            key.push('=');
-            key.push_str(part.as_deref().unwrap_or("null"));
-            key.push(' ');
-        }
-        let row_name = if table.primary_key.is_empty() {
-            format!("ctid={ctid}")
-        } else {
-            key.trim_end().to_owned()
-        };
-
-        let mut sets = Vec::new();
-        let mut values = Vec::new();
-        for (index, column) in table.columns.iter().enumerate() {
-            let text: Option<String> = row.try_get_by(format!("c{index}").as_str())?;
-            let Some(text) = text else { continue };
-            let recovered = recover_text(current, older, &text)?;
+    for row in &rows {
+        let mut fresh = Vec::new();
+        for (position, &index) in walked.iter().enumerate() {
+            let column = &table.columns[index];
+            let Some(text) = &row.texts[position] else { continue };
+            let recovered = recover_text(current, older, text)?;
             count.current += recovered.current;
             count.recovered += recovered.older;
             count.unopened += recovered.unopened.len();
-            if let Some(fresh) = recovered.text {
-                let cast = column.cast.as_deref().map_or_else(String::new, |t| format!("::{t}"));
-                sets.push(format!("{} = ${}{cast}", quoted(&column.name), values.len() + 1));
-                values.push(Value::from(fresh));
+            if let Some(sealed) = recovered.text {
+                fresh.push((position, sealed));
             }
             for seat in &recovered.unopened {
                 report.unopened.push(Unopened {
                     table: table.name.clone(),
-                    row: row_name.clone(),
+                    row: row.name.clone(),
                     column: column.name.clone(),
-                    place: place_of(&text, *seat),
+                    place: place_of(text, *seat),
                 });
             }
         }
-        if !sets.is_empty() {
-            values.push(Value::from(ctid));
-            let sql = format!(
-                "UPDATE {} SET {} WHERE ctid = ${}::text::tid",
-                quoted(&table.name),
-                sets.join(", "),
-                values.len()
-            );
-            let done = txn
-                .execute(Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values))
-                .await?;
-            if done.rows_affected() != 1 {
-                bail!(
-                    "a row of {} changed while the command ran: stop the server and run it again",
-                    table.name
-                );
-            }
+        if !fresh.is_empty() {
+            write_row(txn, table, &walked, row, &fresh).await?;
             count.recovered_rows += 1;
         }
     }

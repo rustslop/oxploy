@@ -571,7 +571,7 @@ fn remembered_panel_port(data_dir: &str) -> Option<u16> {
 ///
 /// When the daemon cannot be asked, or when the container cannot be told from
 /// the others.
-async fn own_container(state: &AppState) -> Result<ContainerInspectResponse, ApiError> {
+pub(crate) async fn own_container(state: &AppState) -> Result<ContainerInspectResponse, ApiError> {
     let ctx = state.resolve_server(None).await?;
     let found = async {
         let secret = std::env::var("OXPLOY_SECRET")

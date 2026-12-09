@@ -970,8 +970,12 @@ use crate::state::AppState;
 
         crate::routers::acme::check_certificate_expiry,
 
-        crate::routers::settings::get_update_data,
-        crate::routers::settings::update_server,
+        crate::routers::update::get_update_data,
+        crate::routers::update::update_server,
+        crate::routers::update::get_update_status,
+        crate::routers::update::get_changelog,
+        crate::routers::update::get_auto_update,
+        crate::routers::update::update_auto_update,
         crate::routers::settings::health_check,
         crate::routers::settings::check_infrastructure_health,
         crate::routers::settings::setup_gpu,

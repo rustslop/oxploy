@@ -78,6 +78,7 @@ pub mod redirects;
 pub mod registry;
 pub mod repository_detect;
 pub mod repository_file;
+pub mod resources;
 pub mod rollbacks;
 pub mod schedule;
 pub mod secret_manager;
@@ -1471,6 +1472,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/tags/{id}/assign", post(tag::assign_tag))
         .route("/tags/{id}/unassign", post(tag::unassign_tag))
         .route("/tags/{id}/bulk-assign", post(tag::bulk_assign_tag))
+        // The resource-agnostic API (PLT-009, PLT-010, PLT-013): one deploy by resource id or
+        // by tag, the list of what it takes, and one search.
+        .route("/deploy", post(resources::deploy))
+        .route("/resources", get(resources::list_resources))
+        .route("/search", get(resources::search))
         // Git Providers
         .route(
             "/git-providers",

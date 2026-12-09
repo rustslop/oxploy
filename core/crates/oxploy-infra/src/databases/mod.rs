@@ -12,8 +12,8 @@ pub use store::{
     ClickhouseStore, DatabaseRecord, DragonflyStore, EngineActive, EngineStore, KeydbStore,
     LibsqlStore, MariadbStore, MongoStore, MysqlStore, NewDatabase, PostgisStore, PostgresStore,
     RedisStore, RustfsStore, SqliteStore, TimescaledbStore, TransferableStore, ValkeyStore,
-    find_database, find_database_of_kind, find_engine_database, find_engine_database_of_kind,
-    set_database_status,
+    all_databases, find_database, find_database_of_kind, find_engine_database,
+    find_engine_database_of_kind, set_database_status,
 };
 pub use store::{DatabaseTls, find_databases_with_tls, set_database_tls, tls_certificate_names};
 pub use types::{

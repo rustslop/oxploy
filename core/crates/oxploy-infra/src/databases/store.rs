@@ -877,3 +877,19 @@ pub async fn find_databases_with_tls(
     }
     Ok(found)
 }
+
+/// Every database of every engine, with its engine: what the resource-agnostic API lists
+/// (PLT-009, P16.S02).
+///
+/// Each of the fourteen stores is read: a row is in one of them.
+pub async fn all_databases(
+    db: &DatabaseConnection,
+) -> Result<Vec<(Engine, DatabaseRecord)>, DbErr> {
+    let mut found = Vec::new();
+    for engine in Engine::ALL {
+        for row in records_of_every_engine!(engine, load_all(db)) {
+            found.push((engine, row));
+        }
+    }
+    Ok(found)
+}

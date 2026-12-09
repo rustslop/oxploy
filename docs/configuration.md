@@ -60,6 +60,7 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | wait-for-db | --timeout-secs | - | 60 | - | Timeout in seconds |
 | wait-for-db | --interval-secs | - | 2 | - | Poll interval in seconds |
 | wait-for-db | --help | - | - | - | Print help |
+| openapi | --typescript | - | false | - | Print the document as TypeScript types instead of JSON (what `just gen-api` writes to admin/src/lib/api/generated.ts) |
 | openapi | --help | - | - | - | Print help |
 | panel-port | --container | - | - | required | The container to change |
 | panel-port | --port | - | - | - | The host port to publish the container port on |

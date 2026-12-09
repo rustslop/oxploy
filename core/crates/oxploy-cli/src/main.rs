@@ -186,8 +186,14 @@ enum Commands {
         #[arg(long, default_value = "2")]
         interval_secs: u64,
     },
-    /// Generate and print the OpenAPI JSON spec to stdout.
-    Openapi,
+    /// Generate and print the OpenAPI JSON spec to stdout, or, with
+    /// `--typescript`, the same document as TypeScript types.
+    Openapi {
+        /// Print the document as TypeScript types instead of JSON (what
+        /// `just gen-api` writes to admin/src/lib/api/generated.ts).
+        #[arg(long)]
+        typescript: bool,
+    },
     /// Make a container again as it is, with one host port published or no
     /// longer published (the port of the panel, PRX-013).
     PanelPort(panel_port::PanelPortArgs),
@@ -301,7 +307,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::WaitForDb { database_url, timeout_secs, interval_secs } => {
             cmd_wait_for_db(&database_url, timeout_secs, interval_secs).await
         }
-        Commands::Openapi => cmd_openapi(),
+        Commands::Openapi { typescript } => cmd_openapi(typescript),
         Commands::Doctor { data_dir, database_url } => cmd_doctor(&data_dir, &database_url).await,
     }
 }
@@ -703,8 +709,12 @@ async fn cmd_wait_for_db(
 // ---------------------------------------------------------------------------
 
 /// Print the OpenAPI document to stdout: the one the panel builds from the annotations on
-/// its handlers, as `GET /api/openapi.json` serves it.
-fn cmd_openapi() -> anyhow::Result<()> {
+/// its handlers, as `GET /api/openapi.json` serves it. As TypeScript with `typescript`.
+fn cmd_openapi(typescript: bool) -> anyhow::Result<()> {
+    if typescript {
+        print!("{}", oxploy_api::openapi_typescript::typescript_types()?);
+        return Ok(());
+    }
     let document = oxploy_api::docs::openapi_json()?;
     println!("{}", serde_json::to_string_pretty(&document)?);
     Ok(())
@@ -1263,7 +1273,7 @@ mod tests {
     fn parse_openapi_subcommand() {
         let cli = Cli::try_parse_from(["oxploy", "openapi"]);
         match cli.expect("should parse") {
-            Cli { command: Commands::Openapi } => {}
+            Cli { command: Commands::Openapi { typescript: false } } => {}
             _ => panic!("expected Openapi command"),
         }
     }

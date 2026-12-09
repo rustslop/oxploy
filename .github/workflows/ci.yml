@@ -302,16 +302,47 @@ jobs:
         working-directory: core
         run: cargo test --workspace --features billing
 
+  # The TypeScript types of the admin come from the OpenAPI document the panel builds
+  # (P16.S02): `just gen-api` prints them from the code, and the committed file has to be
+  # what it prints. That needs the panel built, so this job builds it.
   admin:
     name: admin check + test + build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install bun
         uses: oven-sh/setup-bun@v2
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
 
       - name: Cache bun install cache
         uses: actions/cache@v4
@@ -343,6 +374,14 @@ jobs:
       # known-vulnerable fixture dependency.
       - name: Prove bun audit fails on a vulnerable dependency
         run: scripts/audit_fixture_check.sh bun
+
+      # P16.S02: the types the admin is checked against, printed from the OpenAPI
+      # document. A committed file that differs is out of date, and fails here.
+      - name: Generate the API types from the OpenAPI document
+        run: just gen-api
+
+      - name: The committed API types are up to date
+        run: git diff --exit-code admin/src/lib/api/generated.ts
 
       - name: Type-check (svelte-check)
         working-directory: admin

@@ -118,8 +118,7 @@ async fn detect(
     for (key, value) in
         oxploy_domain::env::parse_stored_env(compose.env.as_deref().unwrap_or_default())
     {
-        variables
-            .insert(key, crate::crypto::decrypt_value(state.encryption_key.as_deref(), &value)?);
+        variables.insert(key, super::compose::plain_env_value(state, &value)?);
     }
     Ok(detect_service_databases(&spec, &|name| variables.get(name).cloned()))
 }

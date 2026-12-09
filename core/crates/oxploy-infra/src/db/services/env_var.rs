@@ -184,6 +184,13 @@ where
         if stored.contains(name.as_str()) {
             continue;
         }
+        // A sealed line is the value itself, or the text that encoded it in a
+        // blob written before P15.S08. An unsealed line is already parsed.
+        let value = if sealed.starts_with(ENC_PREFIX) {
+            oxploy_domain::env::sealed_env_value(&reveal(key, &sealed)?)
+        } else {
+            sealed
+        };
         records.push(EnvVarRecord {
             id: None,
             is_build_time: true,
@@ -192,7 +199,7 @@ where
             is_literal: false,
             sort_order: i32::MAX,
             key: name,
-            value: reveal(key, &sealed)?,
+            value,
         });
     }
     Ok(records)

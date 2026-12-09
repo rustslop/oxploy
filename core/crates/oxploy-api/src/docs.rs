@@ -970,6 +970,7 @@ use crate::state::AppState;
         crate::routers::settings::get_traefik_ports,
         crate::routers::settings::update_traefik_ports,
         crate::routers::settings::get_oxploy_version,
+        crate::routers::feature_maturity::get_feature_maturity,
 
         crate::routers::proxy_ops::check_proxy_versions,
 

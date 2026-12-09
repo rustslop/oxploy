@@ -35,12 +35,13 @@
 | PLT-023 | Body size limits | O | ✅ | Set per route group in `core/crates/oxploy-api/src/routers/mod.rs` | — |
 | PLT-024 | Everyday CLI: list, deploy, logs, exec, ssh | KT | 🟡 | Implemented in the commit of P16.S07 on 2026-12-09: `oxploy list`, `oxploy deploy`, `oxploy logs` (with `--follow` over the WebSocket of the panel), `oxploy exec` and `oxploy ssh` (`core/crates/oxploy-cli/src/everyday.rs`), each with `--json`, each taking `--server` and `--api-key` or the key `oxploy login` saves, and each calling the panel through the generated Rust client alone. Not yet verified: that is the final pass (D-21). | P16.S07 |
 | PLT-025 | Generated TypeScript and Rust API clients | KT | 🟡 | Implemented in the commit of P16.S07 on 2026-12-09: `oxploy openapi --rust` prints the Rust client of the OpenAPI document (`core/crates/oxploy-api/src/openapi_rust.rs`: one type per schema and one per method and path), `just gen-api` writes it to `core/crates/oxploy-cli/src/client/generated.rs` beside the admin's TypeScript types, and CI fails when a committed file is not what the command prints. Not yet verified: that is the final pass (D-21). | P16.S07 |
-| PLT-026 | Stable, Beta and Experimental labels in the API, CLI and UI | T | ❌ | `ref/temps/crates/temps-core/src/feature_maturity.rs` | P16.S08 |
+| PLT-026 | Stable, Beta and Experimental labels in the API, CLI and UI | T | 🟡 | Implemented in the commit of P16.S08 on 2026-12-09: one registry (`core/crates/oxploy-api/src/routers/feature_maturity.rs`) labels 26 features, 7 Stable, 17 Beta and 2 Experimental, each with its reason and the scenarios of the E2E suite that cover it; `GET /settings/feature-maturity` serves it and `oxploy features` (with `--json`) prints it. `tests/feature_maturity_tests.rs` fails when a Stable feature names no scenario of `oxploy_e2e::scenarios::all()` or one that still waits for its step; no page of the admin shows a label yet. Not yet verified: that is the final pass (D-21). | P16.S08 |
 | PLT-027 | The configuration reference is what the command prints | O | ❌ | `docs/configuration.md` differs from `oxploy config --markdown`: two sections were added to it by hand (instance variables, secret managers; P15.S05, P15.S06) that the generator does not print, and the help of `recover-secrets --current-key` changed, so `config_reference_matches_committed_file` cannot pass. P16.S02 and P16.S07 added the rows of their flags by hand for the same reason | P16.S09 |
 | PLT-029 | A compose install keeps the panel's data dir | O | ❌ | `docker-compose.dev.yml` mounts a volume at `/var/lib/oxploy` alone, and the panel's data dir is `/etc/oxploy`: nothing there survives a container that is made again (`oxploy panel-port`, an update), and an updater cannot share it, so `GET /settings/update-status` reads no update on such an install. Found by P16.S04 | P16.S11 |
 | PLT-028 | Operation ids unique in the OpenAPI document | O | ❌ | 68 operation ids name more than one operation (174 of the 1,457 operations of the document of 2026-12-09): the id is the handler's name, so `deploy` names the deploy of an application, of a compose and of a database, and `update` names six. OpenAPI requires an id to be unique, and a linter rejects the document for it, which the Acceptance line of P16.S01 asks for. Found by P16.S02, whose table of operations is keyed by method and path instead | P16.S10 |
 | PLT-030 | Query parameters are documented as path parameters | O | ❌ | 457 parameters of 237 operations say `in: path` in the document of 2026-12-09 and not one says `in: query`: the `IntoParams` structs carry no `parameter_in`, so utoipa writes Path, and the Rust client refuses to call those operations rather than drop a filter. P16.S07 fixed the eight its commands call. Found by P16.S07 | P16.S12 |
 | PLT-031 | The OpenAPI document names no upstream product | O | ❌ | The runtime name guard strips comments, and since P16.S01 the doc comments of annotated handlers are published as descriptions: seven descriptions of the document of 2026-12-09 named the upstream product, which P16.S07 removed by hand, and nothing stops the next one. No test reads the document for the name. Found by P16.S07 | P16.S13 |
+| PLT-032 | The admin shows the label of a feature | O | ❌ | The registry of PLT-026 is served at `GET /settings/feature-maturity` and its TypeScript types are generated, but nothing under `admin/src` reads them but `admin/src/lib/api/generated.ts`, so a user sees no Stable, Beta or Experimental label. The Do text of P16.S08 names the API and the CLI alone, and no step of P17 adds it. Found by P16.S08 | P16.S14 |
 
 ## Steps
 
@@ -125,6 +126,7 @@
 - **Acceptance:** A Stable feature with no scenario fails the test. The API lists each label and its reason.
 - **Verify:** `cargo test -p oxploy-api feature_maturity`
 - **Size:** S
+- **Implemented:** 2026-12-09. Verification is deferred to the final pass (D-21). Check first that `cargo test -p oxploy-api feature_maturity` passes, then that `GET /settings/feature-maturity` and `oxploy features --json` answer the same 26 entries: the test was written and never run, and the route and the command were never called.
 
 ### P16.S09 — Configuration reference regenerated, its prose in the generator
 - **Features:** PLT-027
@@ -157,3 +159,11 @@
 - **Acceptance:** `oxploy openapi` prints one id per operation, and a linter accepts the document.
 - **Verify:** `cargo test -p oxploy-api openapi_`
 - **Size:** M
+
+### P16.S14 — The admin shows the maturity labels
+- **Features:** PLT-032
+- **Depends on:** P16.S08
+- **Do:** Read the registry through the generated TypeScript types and show the label of a Beta or Experimental feature beside it, with its reason, from one shared component. A Stable feature shows none. No new dependencies.
+- **Acceptance:** In the browser, a Beta feature shows its label and its reason, and a Stable one shows none.
+- **Verify:** `cd admin && bunx playwright test maturity`
+- **Size:** S

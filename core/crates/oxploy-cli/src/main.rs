@@ -9,6 +9,7 @@ use oxploy_api::state::AppConfig;
 mod client;
 mod config_reference;
 mod everyday;
+mod features;
 mod login;
 mod migrate_secret;
 mod panel_port;
@@ -211,6 +212,10 @@ enum Commands {
         #[arg(long)]
         rust: bool,
     },
+    /// Print the registry of feature maturity labels: every feature, whether
+    /// it is Stable, Beta or Experimental, and why (PLT-026). It is the table
+    /// the panel answers at `GET /settings/feature-maturity`.
+    Features(features::FeaturesArgs),
     /// Make a container again as it is, with one host port published or no
     /// longer published (the port of the panel, PRX-013).
     PanelPort(panel_port::PanelPortArgs),
@@ -335,6 +340,7 @@ async fn main() -> anyhow::Result<()> {
             cmd_wait_for_db(&database_url, timeout_secs, interval_secs).await
         }
         Commands::Openapi { typescript, rust } => cmd_openapi(typescript, rust),
+        Commands::Features(args) => features::run(args.json),
         Commands::Doctor { data_dir, database_url } => cmd_doctor(&data_dir, &database_url).await,
     }
 }

@@ -58,6 +58,9 @@ utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }
 
 [dev-dependencies]
 oxploy-test-support = { path = "../oxploy-test-support" }
+# The scenarios of the E2E suite: the test that holds every Stable feature of the maturity
+# registry to one of them asks the suite for its table (PLT-026).
+oxploy-e2e = { path = "../oxploy-e2e" }
 tracing-subscriber = { workspace = true }
 serde_json = { workspace = true }
 serde_urlencoded = "0.7"

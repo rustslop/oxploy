@@ -41,6 +41,7 @@ pub mod domain;
 pub mod env_vars;
 pub mod environment;
 pub mod export;
+pub mod feature_maturity;
 pub mod forward_auth;
 pub mod git_provider;
 pub mod git_provider_account;
@@ -1330,6 +1331,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(settings::get_traefik_ports).post(settings::update_traefik_ports),
         )
         .route("/settings/version", get(settings::get_oxploy_version))
+        .route("/settings/feature-maturity", get(feature_maturity::get_feature_maturity))
         .route("/settings/proxy-version/check", post(proxy_ops::check_proxy_versions))
         .route("/settings/certificates/check-expiry", post(acme::check_certificate_expiry))
         .route("/settings/update-data", post(update::get_update_data))

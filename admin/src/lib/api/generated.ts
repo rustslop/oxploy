@@ -1612,6 +1612,20 @@ export interface components {
 		"ExportRequest": {
 			"password": string;
 		};
+		"FeatureMaturity": {
+			/** The feature, as `kebab-case`. */
+			"key": string;
+			/** What the feature promises. */
+			"maturity": components["schemas"]["Maturity"];
+			/** Why the feature has that label. */
+			"reason": string;
+			/** The scenarios of the E2E suite (`just e2e <name>`) that cover the feature, each one that must pass. Empty for a feature that is not Stable. */
+			"scenarios": string[];
+		};
+		"FeatureMaturityList": {
+			/** Every feature of the registry, the Stable ones first. */
+			"features": components["schemas"]["FeatureMaturity"][];
+		};
 		"FleetResponse": {
 			/** Every server, the local one first and the rest by name. */
 			"servers": components["schemas"]["FleetServer"][];
@@ -2141,6 +2155,7 @@ export interface components {
 			"username"?: string | null;
 			"webhook_url": string;
 		};
+		"Maturity": "stable" | "beta" | "experimental";
 		"McpWriteToggleRequest": {
 			/** Whether MCP clients may call write tools from now on; a write then still needs the `write` scope of the token. */
 			"enabled": boolean;
@@ -5779,6 +5794,7 @@ export const operations: Record<string, Operation> = {
 	"post /settings/deployment-queue-limit": { request: "UpdateGlobalDeploymentQueueLimitRequest", response: null },
 	"get /settings/docker-disk-usage": { request: null, response: null },
 	"get /settings/enterprise": { request: null, response: null },
+	"get /settings/feature-maturity": { request: null, response: "FeatureMaturityList" },
 	"post /settings/gpu/setup": { request: null, response: null },
 	"get /settings/gpu/status": { request: null, response: null },
 	"get /settings/health": { request: null, response: null },

@@ -33,12 +33,14 @@
 | PLT-021 | Config truth: documented env vars only | O | ✅ | `docs/configuration.md` generated from the clap definitions by `oxploy config --markdown`; `cargo test -p oxploy-cli config_reference` (5 tests) fails CI when the file is stale (proven by adding a flag and watching it fail) and when an env var read in code has no row. Final audit: the env-var half of that claim was vacuous — the source scan collected only files whose whole name equals ".rs" (`name.eq_ignore_ascii_case(".rs")` in `config_reference.rs`), matched zero files, so the coverage test always passed over an empty list; fixed to compare the file extension case-insensitively (`Path::extension()` + `eq_ignore_ascii_case("rs")` — clippy's own suggested form, which the old whole-name comparison appears to have been a mangled version of), the scan now finds the 11 literals read in code (all documented, no drift), the machinery is pinned red-first by `env_literal_scan_visits_rust_sources` (an empty scan fails it), and the gate was proven to bite by deleting a row (red naming DOCKER_HOST, restored). Honesty re-audit 2026-11-17: `cargo test -p oxploy-cli config_reference` re-run, 5/5 green | — |
 | PLT-022 | Rate limits on API | DC | ✅ | `core/crates/oxploy-api/src/routers/mod.rs:100` | — |
 | PLT-023 | Body size limits | O | ✅ | Set per route group in `core/crates/oxploy-api/src/routers/mod.rs` | — |
-| PLT-024 | Everyday CLI: list, deploy, logs, exec, ssh | KT | ❌ | The CLI only has admin commands today: `core/crates/oxploy-cli/src/main.rs`. See `ref/komodo/bin/cli/src/command`, `ref/temps/crates/temps-cli` | P16.S07 |
-| PLT-025 | Generated TypeScript and Rust API clients | KT | ❌ | `ref/komodo/client`, `ref/temps/packages/api` | P16.S07 |
+| PLT-024 | Everyday CLI: list, deploy, logs, exec, ssh | KT | 🟡 | Implemented in the commit of P16.S07 on 2026-12-09: `oxploy list`, `oxploy deploy`, `oxploy logs` (with `--follow` over the WebSocket of the panel), `oxploy exec` and `oxploy ssh` (`core/crates/oxploy-cli/src/everyday.rs`), each with `--json`, each taking `--server` and `--api-key` or the key `oxploy login` saves, and each calling the panel through the generated Rust client alone. Not yet verified: that is the final pass (D-21). | P16.S07 |
+| PLT-025 | Generated TypeScript and Rust API clients | KT | 🟡 | Implemented in the commit of P16.S07 on 2026-12-09: `oxploy openapi --rust` prints the Rust client of the OpenAPI document (`core/crates/oxploy-api/src/openapi_rust.rs`: one type per schema and one per method and path), `just gen-api` writes it to `core/crates/oxploy-cli/src/client/generated.rs` beside the admin's TypeScript types, and CI fails when a committed file is not what the command prints. Not yet verified: that is the final pass (D-21). | P16.S07 |
 | PLT-026 | Stable, Beta and Experimental labels in the API, CLI and UI | T | ❌ | `ref/temps/crates/temps-core/src/feature_maturity.rs` | P16.S08 |
-| PLT-027 | The configuration reference is what the command prints | O | ❌ | `docs/configuration.md` differs from `oxploy config --markdown`: two sections were added to it by hand (instance variables, secret managers; P15.S05, P15.S06) that the generator does not print, and the help of `recover-secrets --current-key` changed, so `config_reference_matches_committed_file` cannot pass. P16.S02 added the row of `openapi --typescript` by hand for the same reason | P16.S09 |
+| PLT-027 | The configuration reference is what the command prints | O | ❌ | `docs/configuration.md` differs from `oxploy config --markdown`: two sections were added to it by hand (instance variables, secret managers; P15.S05, P15.S06) that the generator does not print, and the help of `recover-secrets --current-key` changed, so `config_reference_matches_committed_file` cannot pass. P16.S02 and P16.S07 added the rows of their flags by hand for the same reason | P16.S09 |
 | PLT-029 | A compose install keeps the panel's data dir | O | ❌ | `docker-compose.dev.yml` mounts a volume at `/var/lib/oxploy` alone, and the panel's data dir is `/etc/oxploy`: nothing there survives a container that is made again (`oxploy panel-port`, an update), and an updater cannot share it, so `GET /settings/update-status` reads no update on such an install. Found by P16.S04 | P16.S11 |
 | PLT-028 | Operation ids unique in the OpenAPI document | O | ❌ | 68 operation ids name more than one operation (174 of the 1,457 operations of the document of 2026-12-09): the id is the handler's name, so `deploy` names the deploy of an application, of a compose and of a database, and `update` names six. OpenAPI requires an id to be unique, and a linter rejects the document for it, which the Acceptance line of P16.S01 asks for. Found by P16.S02, whose table of operations is keyed by method and path instead | P16.S10 |
+| PLT-030 | Query parameters are documented as path parameters | O | ❌ | 457 parameters of 237 operations say `in: path` in the document of 2026-12-09 and not one says `in: query`: the `IntoParams` structs carry no `parameter_in`, so utoipa writes Path, and the Rust client refuses to call those operations rather than drop a filter. P16.S07 fixed the eight its commands call. Found by P16.S07 | P16.S12 |
+| PLT-031 | The OpenAPI document names no upstream product | O | ❌ | The runtime name guard strips comments, and since P16.S01 the doc comments of annotated handlers are published as descriptions: seven descriptions of the document of 2026-12-09 named the upstream product, which P16.S07 removed by hand, and nothing stops the next one. No test reads the document for the name. Found by P16.S07 | P16.S13 |
 
 ## Steps
 
@@ -114,6 +116,7 @@
 - **Acceptance:** Each command works in the E2E suite against a real panel. A client is regenerated in CI, and a route change that breaks it fails the build.
 - **Verify:** `just e2e cli_everyday`
 - **Size:** L
+- **Implemented:** 2026-12-09. Verification is deferred to the final pass (D-21). Not done: the E2E scenario `cli_everyday` of the Acceptance line, which is not written, so `just e2e cli_everyday` answers "unknown scenario". Check first, against a real panel and a key of `oxploy login`, that `oxploy list --json`, `oxploy deploy <id> --json` and `oxploy exec <id> -- ls` answer, then that `oxploy ssh <id>` opens a terminal in raw mode: no command has been run against a panel, and the WebSocket streams and the raw terminal never ran.
 
 ### P16.S08 — Feature maturity labels
 - **Features:** PLT-026
@@ -129,6 +132,22 @@
 - **Do:** Move the prose of `docs/configuration.md` that the generator does not print (instance variables, secret managers) into `config_reference.rs`, regenerate the file with `oxploy config --markdown`, and commit it, so the reference is again what the command prints.
 - **Acceptance:** `cargo test -p oxploy-cli config_reference` passes with nothing added to the file by hand.
 - **Verify:** `cargo test -p oxploy-cli config_reference`
+- **Size:** S
+
+### P16.S12 — Query parameters in the document
+- **Features:** PLT-030
+- **Depends on:** P16.S01
+- **Do:** Give every `utoipa::IntoParams` struct `parameter_in = Query`, and declare in the annotation the query structs the handlers read and the document leaves out, as P16.S07 did for the eight its commands call. Regenerate both clients.
+- **Acceptance:** No operation has a path parameter its path does not name, and the Rust client calls `GET /applications?project_id=` with the filter in the query string.
+- **Verify:** `cargo test -p oxploy-api openapi_`
+- **Size:** M
+
+### P16.S13 — The document names no upstream product
+- **Features:** PLT-031
+- **Depends on:** P16.S01
+- **Do:** Add a test that reads `openapi_json()` and fails on the upstream name in any tag, summary, description or schema, spelled as `dokploy_name_tests.rs` spells it, so that the doc comment of a handler cannot publish it again.
+- **Acceptance:** A handler doc comment naming the upstream product fails the test.
+- **Verify:** `cargo test -p oxploy-api openapi_`
 - **Size:** S
 
 ### P16.S10 — Every operation of the document has an id of its own

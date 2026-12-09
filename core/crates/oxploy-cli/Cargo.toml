@@ -37,6 +37,13 @@ rand = { workspace = true }
 hex = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
+# The client of the everyday commands (P16.S07): the streams of the panel are WebSockets, a
+# shell on them puts the terminal in raw mode, and a query string is written with the same
+# serializer reqwest reads. Each is already in the tree.
+futures-util = { workspace = true }
+serde_urlencoded = "0.7"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+rustix = { version = "1", default-features = false, features = ["std", "termios"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

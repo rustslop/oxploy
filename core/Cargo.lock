@@ -4731,6 +4731,7 @@ dependencies = [
  "bollard",
  "chrono",
  "clap",
+ "futures-util",
  "hex",
  "oxploy-api",
  "oxploy-auth",
@@ -4745,12 +4746,15 @@ dependencies = [
  "oxploy-traefik",
  "rand 0.9.5",
  "reqwest",
+ "rustix",
  "sea-orm",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "serde_yaml",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "ulid",
@@ -7756,8 +7760,12 @@ checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
 dependencies = [
  "futures-util",
  "log",
+ "rustls 0.23.46",
+ "rustls-pki-types",
  "tokio",
+ "tokio-rustls 0.26.6",
  "tungstenite",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -8093,6 +8101,8 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
+ "rustls 0.23.46",
+ "rustls-pki-types",
  "sha1 0.10.7",
  "thiserror 2.0.21",
 ]

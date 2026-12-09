@@ -189,6 +189,7 @@ struct ServerRow {
 struct ServiceRow {
     id: String,
     name: String,
+    app_name: String,
     description: Option<String>,
     status: ApplicationStatus,
     environment_id: String,
@@ -201,6 +202,8 @@ struct Resource {
     kind: Kind,
     id: String,
     name: String,
+    /// The name of the container, as Docker knows it: where a shell opens and a command runs.
+    container_name: String,
     description: Option<String>,
     status: String,
     environment_id: String,
@@ -214,6 +217,7 @@ impl Resource {
             kind,
             id: row.id,
             name: row.name,
+            container_name: row.app_name,
             description: row.description,
             status: format!("{:?}", row.status).to_lowercase(),
             environment_id: row.environment_id,
@@ -227,6 +231,7 @@ impl Resource {
             kind: Kind::Database(engine),
             id: row.id,
             name: row.name,
+            container_name: row.app_name,
             description: row.description,
             status: format!("{:?}", row.application_status).to_lowercase(),
             environment_id: row.environment_id,
@@ -253,6 +258,7 @@ macro_rules! service_base {
             .select_only()
             .column_as($entity::Column::$id, "id")
             .column_as($entity::Column::Name, "name")
+            .column_as($entity::Column::AppName, "app_name")
             .column_as($entity::Column::Description, "description")
             .column_as($entity::Column::$status, "status")
             .column_as($entity::Column::EnvironmentId, "environment_id")
@@ -715,6 +721,7 @@ pub async fn deploy(
 
 /// The query of `GET /resources`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ListResourcesQuery {
     /// Only this kind: `application`, `compose`, or the slug of a database engine.
     pub resource_type: Option<String>,
@@ -731,6 +738,9 @@ pub struct ResourceItem {
     /// `application`, `compose`, or the slug of the database's engine.
     pub resource_type: String,
     pub name: String,
+    /// The name of the container, as Docker knows it: where a shell opens, a command runs and
+    /// the logs are read. A compose names several: the name of its stack.
+    pub container_name: String,
     pub description: Option<String>,
     pub status: String,
     pub project_id: String,
@@ -807,6 +817,7 @@ pub async fn list_resources(
             id: resource.id,
             resource_type: resource.kind.name(),
             name: resource.name,
+            container_name: resource.container_name,
             description: resource.description,
             status: resource.status,
             project_id: project_id.clone(),

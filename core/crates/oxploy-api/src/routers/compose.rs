@@ -1022,7 +1022,7 @@ fn requested_delete_volumes(
 /// Delete a compose service by ID.
 ///
 /// Full cleanup (compose-templates task 3): disconnect the isolated network
-/// from dokploy-traefik, `docker compose down` (optionally `--volumes`) or
+/// from the proxy's, `docker compose down` (optionally `--volumes`) or
 /// `docker stack rm`, remove the compose code directory, then delete the DB
 /// rows — no orphan containers/volumes/networks remain. All of it on the
 /// compose's own server (CMP-025).
@@ -3581,6 +3581,7 @@ pub(crate) async fn service_log_source(
 
 /// Query parameters for compose logs.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ComposeLogsQuery {
     /// Service name as Docker knows it (the key in the deployed compose
     /// file): only that service's logs are read (CMP-015).

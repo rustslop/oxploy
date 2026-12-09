@@ -3216,6 +3216,8 @@ export interface components {
 			"token": string;
 		};
 		"ResourceItem": {
+			/** The name of the container, as Docker knows it: where a shell opens, a command runs and the logs are read. A compose names several: the name of its stack. */
+			"container_name": string;
 			"created_at": string;
 			/** Whether `POST /deploy` with this id queues a deploy for this caller. */
 			"deployable": boolean;

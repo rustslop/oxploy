@@ -59,18 +59,22 @@ test-core:
 test-admin:
     cd admin && bun run test
 
-# The TypeScript types of the admin, from the OpenAPI document the panel builds
-# from its handlers (P16.S02). CI runs this and fails the admin build when the
-# file changes, so commit what it prints with the change that caused it. The
-# file is replaced only when the command succeeded.
+# The clients of the OpenAPI document the panel builds from its handlers: the
+# TypeScript types of the admin (P16.S02) and the Rust client of the CLI
+# (P16.S07). CI runs this and fails when either file changes, so commit what
+# it prints with the change that caused it. The Rust client goes through
+# rustfmt, of the toolchain core/rust-toolchain.toml pins, so that the file
+# is what `cargo fmt --check` wants. A file is replaced only when its command
+# succeeded.
 gen-api:
     #!/usr/bin/env bash
     set -euo pipefail
-    out=admin/src/lib/api/generated.ts
     tmp="$(mktemp)"
     trap 'rm -f "$tmp"' EXIT
     (cd core && {{cargo}} run -q -p oxploy-cli -- openapi --typescript) > "$tmp"
-    mv "$tmp" "$out"
+    mv "$tmp" admin/src/lib/api/generated.ts
+    (cd core && {{cargo}} run -q -p oxploy-cli -- openapi --rust | rustfmt --edition 2024) > "$tmp"
+    mv "$tmp" core/crates/oxploy-cli/src/client/generated.rs
 
 # End-to-end scenarios on a throwaway Docker-in-Docker host (P01.S02).
 #   just e2e              every scenario

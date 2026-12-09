@@ -6,7 +6,9 @@
 use clap::{Parser, Subcommand};
 use oxploy_api::state::AppConfig;
 
+mod client;
 mod config_reference;
+mod everyday;
 mod login;
 mod migrate_secret;
 mod panel_port;
@@ -54,6 +56,16 @@ enum Commands {
     /// Sign the CLI in to a panel: approve the request in a browser, and the
     /// key is saved under ~/.config/oxploy for the commands that use it (IAM-036).
     Login(login::LoginArgs),
+    /// List the resources the signed-in key may read (PLT-024).
+    List(everyday::ListArgs),
+    /// Queue the deploy of a resource, or of every resource of a tag (PLT-024).
+    Deploy(everyday::DeployArgs),
+    /// Read what a resource wrote, and keep reading with `--follow` (PLT-024).
+    Logs(everyday::LogsArgs),
+    /// Run one command in the container of a resource, or on a server (PLT-024).
+    Exec(everyday::ExecArgs),
+    /// Open an interactive shell in the container of a resource, or on a server (PLT-024).
+    Ssh(everyday::SshArgs),
     /// Create the initial admin user, who owns the Default Organization.
     SetupAdmin {
         /// Admin email.
@@ -188,12 +200,16 @@ enum Commands {
         interval_secs: u64,
     },
     /// Generate and print the OpenAPI JSON spec to stdout, or, with
-    /// `--typescript`, the same document as TypeScript types.
+    /// `--typescript`, the same document as TypeScript types, or, with `--rust`,
+    /// as the Rust client of the CLI.
     Openapi {
         /// Print the document as TypeScript types instead of JSON (what
         /// `just gen-api` writes to admin/src/lib/api/generated.ts).
         #[arg(long)]
         typescript: bool,
+        /// Print the document as the Rust client of the CLI instead of JSON (what `just gen-api` writes to core/crates/oxploy-cli/src/client/generated.rs).
+        #[arg(long)]
+        rust: bool,
     },
     /// Make a container again as it is, with one host port published or no
     /// longer published (the port of the panel, PRX-013).
@@ -249,6 +265,11 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Commands::Login(args) => login::run(args).await,
+        Commands::List(args) => Box::pin(everyday::list(args)).await,
+        Commands::Deploy(args) => Box::pin(everyday::deploy(args)).await,
+        Commands::Logs(args) => Box::pin(everyday::logs(args)).await,
+        Commands::Exec(args) => Box::pin(everyday::exec(args)).await,
+        Commands::Ssh(args) => Box::pin(everyday::ssh(args)).await,
         Commands::SetupAdmin { email, password, database_url } => {
             use oxploy_auth::hash_password;
             use oxploy_infra::db::migrations::MigratorTrait;
@@ -313,7 +334,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::WaitForDb { database_url, timeout_secs, interval_secs } => {
             cmd_wait_for_db(&database_url, timeout_secs, interval_secs).await
         }
-        Commands::Openapi { typescript } => cmd_openapi(typescript),
+        Commands::Openapi { typescript, rust } => cmd_openapi(typescript, rust),
         Commands::Doctor { data_dir, database_url } => cmd_doctor(&data_dir, &database_url).await,
     }
 }
@@ -715,8 +736,13 @@ async fn cmd_wait_for_db(
 // ---------------------------------------------------------------------------
 
 /// Print the OpenAPI document to stdout: the one the panel builds from the annotations on
-/// its handlers, as `GET /api/openapi.json` serves it. As TypeScript with `typescript`.
-fn cmd_openapi(typescript: bool) -> anyhow::Result<()> {
+/// its handlers, as `GET /api/openapi.json` serves it. As TypeScript with `typescript`, as the
+/// Rust client of the CLI with `rust`.
+fn cmd_openapi(typescript: bool, rust: bool) -> anyhow::Result<()> {
+    if rust {
+        print!("{}", oxploy_api::openapi_rust::rust_client()?);
+        return Ok(());
+    }
     if typescript {
         print!("{}", oxploy_api::openapi_typescript::typescript_types()?);
         return Ok(());
@@ -1279,7 +1305,7 @@ mod tests {
     fn parse_openapi_subcommand() {
         let cli = Cli::try_parse_from(["oxploy", "openapi"]);
         match cli.expect("should parse") {
-            Cli { command: Commands::Openapi { typescript: false } } => {}
+            Cli { command: Commands::Openapi { typescript: false, .. } } => {}
             _ => panic!("expected Openapi command"),
         }
     }

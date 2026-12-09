@@ -20,6 +20,7 @@ use axum::{
     extract::{Path, Query, State},
 };
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_providers::vault::{SecretManager, SecretManagerClient, VaultError};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -260,37 +261,42 @@ pub async fn delete_vault_provider(
 }
 
 // ---------------------------------------------------------------------------
-// Provider connectivity
+// Provider connectivity (P15.S04)
 // ---------------------------------------------------------------------------
 
-fn config_string(config: &serde_json::Value, key: &str) -> Option<String> {
-    config.get(key).and_then(|v| v.as_str()).map(str::to_owned)
+/// The client of a stored provider, with its config decrypted for the time of
+/// one request.
+async fn provider_client(state: &AppState, id: &str) -> Result<SecretManagerClient, ApiError> {
+    let provider = entity::Entity::find_by_id(id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("vault provider {id} not found")))?;
+    let manager = match provider.provider_type {
+        VaultProviderType::Hashicorp => SecretManager::Hashicorp,
+        VaultProviderType::Infisical => SecretManager::Infisical,
+        VaultProviderType::Aws => SecretManager::Aws,
+        VaultProviderType::Doppler => SecretManager::Doppler,
+        VaultProviderType::Azure => SecretManager::Azure,
+        VaultProviderType::Scaleway => SecretManager::Scaleway,
+        VaultProviderType::Phase => SecretManager::Phase,
+    };
+    let config = decrypt_sensitive(state.encryption_key.as_deref(), &provider.config)?;
+    SecretManagerClient::new(manager, &config).map_err(ApiError::from)
 }
 
-async fn http_get_json(url: &str, token: &str) -> Result<serde_json::Value, ApiError> {
-    let client = reqwest::Client::builder()
-        .use_rustls_tls()
-        .build()
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let resp = client
-        .get(url)
-        .bearer_auth(token)
-        .header("X-Vault-Token", token)
-        .send()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("vault request failed: {e}")))?;
-    let status = resp.status();
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("vault response parse failed: {e}")))?;
-    if !status.is_success() {
-        return Err(ApiError::Upstream(format!("vault returned {status}")));
+impl From<VaultError> for ApiError {
+    fn from(error: VaultError) -> Self {
+        match error {
+            // A field the manager needs is not in the stored config: what was
+            // saved is incomplete, and the provider was never asked.
+            VaultError::MissingConfig { .. } => Self::BadRequest(error.to_string()),
+            other => Self::Upstream(other.to_string()),
+        }
     }
-    Ok(body)
 }
 
-/// Test that the provider endpoint + token authenticate.
+/// Test that the provider accepts the credentials stored for it. Read access
+/// is enough for every manager: nothing is written to it.
 #[instrument(skip_all)]
 pub async fn test_vault_provider_connection(
     auth: AuthUser,
@@ -298,57 +304,26 @@ pub async fn test_vault_provider_connection(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let provider = entity::Entity::find_by_id(&id)
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("vault provider {id} not found")))?;
-    let config = decrypt_sensitive(state.encryption_key.as_deref(), &provider.config)?;
-
-    match provider.provider_type {
-        VaultProviderType::Hashicorp => {
-            let endpoint = config_string(&config, "apiUrl")
-                .ok_or_else(|| ApiError::BadRequest("apiUrl missing from config".into()))?;
-            let token = config_string(&config, "token")
-                .ok_or_else(|| ApiError::BadRequest("token missing from config".into()))?;
-            http_get_json(&format!("{endpoint}/v1/sys/health"), &token).await?;
-            Ok(Json(serde_json::json!({ "ok": true })))
-        }
-        other => Err(ApiError::Unavailable(format!(
-            "testConnection for vault provider type '{other:?}' is not implemented yet"
-        ))),
-    }
+    provider_client(&state, &id).await?.test_connection().await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-/// List the secret names visible to the provider credentials.
+/// The names of the secrets the credentials of a provider reach. Each is a
+/// reference a deploy can read. A value is never part of an answer.
+#[derive(Debug, Serialize)]
+pub struct SecretNames {
+    pub names: Vec<String>,
+}
+
 #[instrument(skip_all)]
 pub async fn list_vault_secret_names(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<SecretNames>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let provider = entity::Entity::find_by_id(&id)
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("vault provider {id} not found")))?;
-    let config = decrypt_sensitive(state.encryption_key.as_deref(), &provider.config)?;
-
-    match provider.provider_type {
-        VaultProviderType::Hashicorp => {
-            let endpoint = config_string(&config, "apiUrl")
-                .ok_or_else(|| ApiError::BadRequest("apiUrl missing from config".into()))?;
-            let token = config_string(&config, "token")
-                .ok_or_else(|| ApiError::BadRequest("token missing from config".into()))?;
-            let mount = config_string(&config, "secretsMount").unwrap_or_else(|| "secret".into());
-            let body =
-                http_get_json(&format!("{endpoint}/v1/{mount}/metadata?list=true"), &token).await?;
-            let keys = body.pointer("/data/keys").cloned().unwrap_or(serde_json::Value::Null);
-            Ok(Json(serde_json::json!({ "secrets": keys })))
-        }
-        other => Err(ApiError::Unavailable(format!(
-            "listSecretNames for vault provider type '{other:?}' is not implemented yet"
-        ))),
-    }
+    let names = provider_client(&state, &id).await?.list_secret_names().await?;
+    Ok(Json(SecretNames { names }))
 }
 
 #[cfg(test)]

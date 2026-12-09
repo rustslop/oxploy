@@ -122,6 +122,7 @@ mod m20261209_000002_add_application_needs_redeploy;
 mod m20261209_000003_create_secret_manager_link;
 mod m20261209_000004_create_instance_variable;
 mod m20261209_000005_add_panel_update_settings;
+mod m20261209_000006_add_mcp_write_toggle;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -245,6 +246,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261209_000003_create_secret_manager_link::Migration),
             Box::new(m20261209_000004_create_instance_variable::Migration),
             Box::new(m20261209_000005_add_panel_update_settings::Migration),
+            Box::new(m20261209_000006_add_mcp_write_toggle::Migration),
         ]
     }
 }

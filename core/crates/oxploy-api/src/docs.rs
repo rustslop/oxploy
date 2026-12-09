@@ -135,12 +135,17 @@ use crate::state::AppState;
         (name = "license", description = "License key management endpoints."),
         (name = "whitelabel", description = "Whitelabeling settings endpoints (IAM-028, P14.S09)."),
         (name = "ws", description = "WebSocket streams of terminals, logs and container statistics."),
+        (name = "mcp", description = "The MCP server of the panel (PLT-017): `POST /mcp` answers JSON-RPC over Streamable HTTP with tools read from this document, and `GET` and `PUT /settings/mcp` read and turn the toggle that exposes its write tools."),
         (name = "billing", description = "Billing and subscription endpoints."),
         (name = "prometheus", description = "GET /metrics`: what the panel measures of itself, in the Prometheus text"),
     ),
     components(schemas(crate::error::ProblemJson)),
     paths(
         crate::docs::openapi_json_route,
+
+        crate::routers::mcp::mcp_post,
+        crate::routers::mcp::mcp_get,
+        crate::routers::mcp::mcp_delete,
 
         crate::routers::auth::register,
         crate::routers::auth::login,
@@ -1001,6 +1006,9 @@ use crate::state::AppState;
 
         crate::routers::step_up::get_step_up_settings,
         crate::routers::step_up::set_step_up_settings,
+
+        crate::routers::mcp::get_mcp_settings,
+        crate::routers::mcp::set_mcp_settings,
 
         crate::routers::settings::get_api_ip_allowlist,
         crate::routers::settings::set_api_ip_allowlist,

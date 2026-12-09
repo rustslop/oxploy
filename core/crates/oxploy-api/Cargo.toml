@@ -32,6 +32,9 @@ toml = { workspace = true }
 garde = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+# Calling the panel's own router in process: a tool call of the MCP endpoint is a
+# request to it (PLT-017).
+tower = { workspace = true }
 time = { workspace = true }
 tower_governor = { workspace = true }
 ulid = { workspace = true }
@@ -58,7 +61,6 @@ oxploy-test-support = { path = "../oxploy-test-support" }
 tracing-subscriber = { workspace = true }
 serde_json = { workspace = true }
 serde_urlencoded = "0.7"
-tower = { workspace = true }
 tokio = { workspace = true }
 
 [features]

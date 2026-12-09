@@ -89,6 +89,10 @@ pub struct Model {
     /// Whether the database is dumped before an update and put back when the
     /// update fails (BAK-018).
     pub is_backup_before_update_enabled: bool,
+    /// Whether the MCP server exposes write tools. Off until an administrator
+    /// turns it on, and a write then still needs the `write` scope of the
+    /// token (PLT-017).
+    pub is_mcp_write_enabled: bool,
 }
 
 /// This table relates to no other entity.

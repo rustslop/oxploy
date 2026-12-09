@@ -1,3 +1,3 @@
 # oxploy-providers
 
-Git provider clients and registry integration.
+Git provider clients, registry integration and clients of the secret managers.

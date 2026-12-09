@@ -389,3 +389,14 @@ licensed under the Apache License, Version 2.0. No code was taken; the behaviour
 was read and rebuilt.
 
 
+
+The clients of the seven secret managers (core/crates/oxploy-providers/src/vault)
+follow the behaviour of Dokploy (https://github.com/Dokploy/dokploy,
+packages/server/src/utils/vault: hashicorp.ts, infisical.ts, aws.ts, doppler.ts,
+azure.ts, scaleway.ts and phase.ts) and of Coolify
+(https://github.com/coollabsio/coolify, app/Services/VaultService.php:
+`/auth/token/lookup-self` as the check of a token), Copyright Dokploy Technology,
+Inc. and Coolify Contributors, licensed under the Apache License, Version 2.0:
+the endpoint each call makes, the fields of the config of each manager, and how
+a reference names one value of a secret that holds several. No code was taken;
+the behaviour was read and rebuilt.

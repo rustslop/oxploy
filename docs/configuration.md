@@ -153,3 +153,19 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | instance_timezone | UTC | IANA timezone used by cron scheduling and schedule display (PLT-019); set via PATCH /settings |
 
 Not implemented (upstream-only): PORT (use OXPLOY_HOST), BETTER_AUTH_SECRET (use OXPLOY_SECRET).
+
+## Secret managers (database, set through `/vault-providers`)
+
+Oxploy only reads from a secret manager: `POST /vault-providers/{id}/test-connection` asks whether the stored credentials are accepted, `GET /vault-providers/{id}/secrets` lists the names of the secrets they reach, and a deploy reads a value when a variable refers to one. Nothing is created, changed or deleted there, so a credential that may **read alone is enough**: give each manager the least access below, and never one that may write. The fields are the keys of a provider's `config`; every value of it is encrypted at rest and masked in every answer.
+
+| Type | Fields | Read access that is enough |
+|---|---|---|
+| `hashicorp` | `url`, `token`, `mount` (`secret` by default), `namespace` (optional) | A token whose policy allows reading `auth/token/lookup-self`, `<mount>/data/<path>`, and listing `<mount>/metadata/` for the names to be listed |
+| `infisical` | `site_url` (`https://app.infisical.com` by default), `client_id`, `client_secret`, `project_id`, `environment_slug`, `secret_path` (`/` by default) | A machine identity (universal auth) that may read the secrets of that project and environment |
+| `aws` | `region`, `access_key_id`, `secret_access_key`, `endpoint` (optional: the region's own address by default) | `secretsmanager:ListSecrets` and `secretsmanager:GetSecretValue` |
+| `doppler` | `service_token`, `project` and `config` (optional) | A service token with read access to the config |
+| `azure` | `vault_uri`, `tenant_id`, `client_id`, `client_secret`, `login_url` (optional: `https://login.microsoftonline.com` by default) | A service principal with `get` and `list` on the secrets of the vault |
+| `scaleway` | `project_id`, `secret_key`, `region` (`fr-par` by default), `api_url` (optional) | An API key that may read the secrets of the project |
+| `phase` | `token`, `app_id`, `env`, `path` (`/` by default), `api_url` (optional) | A service account token of the app, on an app that has Server-side Encryption on, which the REST secrets API needs |
+
+A listed name is a reference a deploy reads. Where one secret holds several values, the name ends in `:field`: `path:field` for Vault, `name:field` for AWS Secrets Manager and `folder/name:field` for Scaleway. Infisical, Doppler and Phase list a key, Azure Key Vault a name.

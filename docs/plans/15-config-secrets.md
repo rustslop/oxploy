@@ -26,10 +26,10 @@
 | SEC-002 | Rotate the encryption key | O | ✅ | `oxploy migrate-secret`: `core/crates/oxploy-cli/src/main.rs:75` | — |
 | SEC-003 | Audit which secret fields are encrypted | O | 🟡 | Implemented in the commit of P15.S03 on 2026-12-09: `core/crates/oxploy-infra/tests/sensitive-columns.txt` lists the 100 entity columns whose name looks sensitive, and `sensitive_columns_tests.rs` beside it fails when such a column has no line, when a line names no column, and when a line is not yet a decision. 30 columns are read (encrypted, hashed, public or a reference), each with the line of code that says so; 70 are `unconfirmed`, each with what to read, so `no_column_is_unconfirmed` fails until the audit is finished. Not yet verified: that is the final pass (D-21). | P15.S03 |
 | SEC-004 | Secret manager records | D | ✅ | `core/crates/oxploy-api/src/routers/vault_provider.rs:80`: create, list, test | — |
-| SEC-005 | List secret names | D | 🟡 | `GET /vault-providers/{id}/secrets`; some types return "not implemented" at `core/crates/oxploy-api/src/routers/vault_provider.rs:349` | P15.S04 |
+| SEC-005 | List secret names | D | 🟡 | Implemented in the commit of P15.S04 on 2026-12-09: `GET /vault-providers/{id}/secrets` answers `names` for all seven managers, sorted and without a double, and each name is a reference that `fetch` reads (`path:field` where one secret holds several values). A refusal of a manager is an error, never an empty list, and the admin's Secrets page reads `names` as it always did. Not yet verified: that is the final pass (D-21). | P15.S04 |
 | SEC-006 | Use manager secrets at deploy | DC | ❌ | Nothing resolves references: `core/crates/oxploy-domain/src/env.rs:44` | P15.S05 |
-| SEC-007 | HashiCorp Vault, Infisical, Doppler | DC | 🟡 | Records exist; Coolify `VaultService`, `InfisicalService`, `DopplerService` | P15.S04 |
-| SEC-008 | AWS, Azure, Scaleway, Phase | D | 🟡 | Types listed; test connection missing for some | P15.S04 |
+| SEC-007 | HashiCorp Vault, Infisical, Doppler | DC | 🟡 | Implemented in the commit of P15.S04 on 2026-12-09: the `Hashicorp`, `Infisical` and `Doppler` clients in `core/crates/oxploy-providers/src/vault` test their connection (`auth/token/lookup-self`, a login and a read, and a download of the config), list the names of their secrets and fetch the values of references, with read access alone (`docs/configuration.md`). Infisical asks `/api/v4/secrets` first and `/api/v3/secrets/raw` when that is not there. Not yet verified: that is the final pass (D-21). | P15.S04 |
+| SEC-008 | AWS, Azure, Scaleway, Phase | D | 🟡 | Implemented in the commit of P15.S04 on 2026-12-09: the `Aws`, `Azure`, `Scaleway` and `Phase` clients in `core/crates/oxploy-providers/src/vault` answer the same three calls, and AWS signs each request as Signature Version 4. No manager answers `501` from `test-connection` or `secrets` any more. Not yet verified: that is the final pass (D-21). | P15.S04 |
 | SEC-009 | Link and import per resource | C | ❌ | Coolify `SecretManagerLink`, `/{resource_type}/{uuid}/secret-manager/*` | P15.S05 |
 | SEC-010 | Recover encrypted data after a changed master key | P | ❌ | `ref/pier/crates/pier-core/src/crypto_recovery.rs` | P15.S07 |
 
@@ -72,6 +72,7 @@
 - **Acceptance:** Each provider passes success and auth-failure tests.
 - **Verify:** `cargo test -p oxploy-providers vault_`
 - **Size:** L
+- **Implemented:** 2026-12-09. Verification is deferred to the final pass (D-21). Check first that the `vault_` tests against fake servers exist, since this phase writes none, and that each of the seven clients in `core/crates/oxploy-providers/src/vault` passes a success and an auth-failure case for `test_connection` and `list_secret_names` and reads a reference through `fetch`, including the SigV4 signature the fake AWS endpoint receives.
 
 ### P15.S05 — Use manager secrets at deploy
 - **Features:** SEC-006, SEC-009

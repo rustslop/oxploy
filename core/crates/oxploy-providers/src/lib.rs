@@ -13,6 +13,7 @@ pub mod gitlab;
 pub mod registry;
 pub mod soft_serve;
 pub mod token_refresh;
+pub mod vault;
 pub mod webhook;
 
 pub use bitbucket::{APP_PASSWORD_DEPRECATION, BitbucketClient, CLONE_TOKEN_USER};
@@ -25,6 +26,7 @@ pub use gitlab::GitLabClient;
 pub use registry::RegistryClient;
 pub use soft_serve::SoftServeWebhookPayload;
 pub use token_refresh::{OAuthToken, RefreshError, TokenAccount, TokenError, TokenState};
+pub use vault::{SecretManager, SecretManagerClient, VaultError};
 pub use webhook::{
     GitProvider, RegistryPush, SignatureHash, Webhook, WebhookEvent, WebhookEventKind,
 };

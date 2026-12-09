@@ -26,6 +26,8 @@ jsonwebtoken = "10"
 # The lock that lets one refresh at a time through for an account
 # (src/token_refresh.rs, P10.S03).
 tokio = { workspace = true, features = ["sync"] }
+# The date a request to AWS Secrets Manager is signed with (src/vault/aws.rs, P15.S04).
+chrono = { workspace = true }
 
 [dev-dependencies]
 wiremock = { workspace = true }

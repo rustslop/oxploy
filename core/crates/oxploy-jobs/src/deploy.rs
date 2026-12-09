@@ -603,6 +603,9 @@ async fn run_application_deploy_inner(
             } else {
                 snapshot_env
             };
+            // The snapshot holds a reference to an instance variable as it was
+            // written too, never the value (P15.S06), so it is put in again.
+            let runtime = crate::instance::resolve_recorded(db, &runtime).await?;
             AppEnv { build: runtime.clone(), runtime, references: HashMap::new() }
         } else {
             resolve_app_env(
@@ -1559,6 +1562,34 @@ async fn run_compose_deploy_inner(
         })?;
         extra_yaml.push(content);
     }
+    // 3a. The instance variables of the compose files (P15.S06, ENV-011): put
+    // in before a file is parsed, checked or written, and before anything is
+    // started. A name that is not an instance variable, and one whose value is
+    // empty, stop the deploy here. The reference is the user's own word, so
+    // raw mode puts it in as well: a file that reached Docker with `[[NAME]]`
+    // in it would give a container the reference for the value.
+    let compose_files: Vec<&str> = std::iter::once(source_yaml.as_str())
+        .chain(extra_yaml.iter().map(String::as_str))
+        .collect();
+    let instance = crate::instance::referenced(db, &compose_files).await?;
+    if raw_mode {
+        for (rel, content) in extra_files.iter().zip(&extra_yaml) {
+            let names = oxploy_domain::env::instance_references_in(content);
+            if !names.is_empty() {
+                return Err(JobError::DeployFailed(format!(
+                    "raw mode hands the compose file {rel} to Docker as it is in the compose \
+                     directory, so it cannot refer to an instance variable ({}). Put the \
+                     references in the compose file, or turn raw mode off. Nothing was deployed",
+                    names.join(", ")
+                )));
+            }
+        }
+    }
+    let source_yaml = crate::instance::in_compose_file(&source_yaml, &instance)?;
+    let extra_yaml = extra_yaml
+        .iter()
+        .map(|content| crate::instance::in_compose_file(content, &instance))
+        .collect::<JobResult<Vec<String>>>()?;
     // Raw mode changes no byte: Docker merges the files, as `docker compose
     // -f a -f b` does. Anything else is merged here, so that the suffix, the
     // labels and the networks reach the one file that is written and deployed.
@@ -2654,6 +2685,7 @@ struct AppEnv {
 }
 
 /// One variable of the merged environment, with where a deploy passes it.
+#[derive(Clone)]
 struct ScopedVar {
     value: String,
     build: bool,
@@ -2711,9 +2743,17 @@ async fn shared_vars(
 /// the secret is kept out of the log, and a rollback snapshot records each of
 /// these variables with the reference in place of the secret.
 ///
+/// An instance variable goes in first, as `[[VAR]]` (P15.S06, ENV-011): in
+/// every value that is not kept as written, before any reference above is
+/// read. A name that is not an instance variable, and one whose value is
+/// empty, fail the deploy here, so that a reference never reaches a container
+/// as text and never as an empty value. The value of one marked secret is
+/// kept out of the log from its first byte, and a rollback snapshot records
+/// the reference.
+///
 /// `overlay_only` is the environment of a preview of a pull request from a
 /// fork (PRV-015): the preview overlay alone, and no variable of any other
-/// scope.
+/// scope, and no instance variable.
 #[instrument(skip(db))]
 async fn resolve_app_env(
     db: &DatabaseConnection,
@@ -2805,7 +2845,8 @@ async fn resolve_app_env(
     scoped.extend(service);
 
     // Which secrets this deploy reads: those a value writes as a reference,
-    // and those it reads through a chain, as `${{team.VAR}}` does.
+    // and those it reads through a chain, as `${{team.VAR}}` does. And which
+    // variables write a reference to an instance variable (P15.S06).
     let mut references: HashMap<String, String> = HashMap::new();
     let mut wanted = Vec::new();
     {
@@ -2817,12 +2858,50 @@ async fn resolve_app_env(
             let written =
                 oxploy_domain::env::vault_references_in(&variable.value).unwrap_or_default();
             let read = before.vault_references(&variable.value).unwrap_or_default();
-            if written.is_empty() && read.is_empty() {
+            let instance = oxploy_domain::env::instance_references_in(&variable.value);
+            if written.is_empty() && read.is_empty() && instance.is_empty() {
                 continue;
             }
             wanted.extend(written);
             wanted.extend(read);
             references.insert(key.clone(), variable.value.clone());
+        }
+    }
+
+    // An instance variable goes in first (P15.S06, ENV-011): before any other
+    // reference is read, so that its value can take part in one. A name that
+    // is not an instance variable, and one whose value is empty, stop the
+    // deploy here, where nothing was deployed. What is deployed is `filled`;
+    // `scoped` keeps every value as it was written, with the reference.
+    // A preview of a public pull request gets no instance variable: it runs
+    // code of anyone's, and a secret of the instance is a production value
+    // (PRV-015).
+    let referred: Vec<String> = scoped
+        .values()
+        .filter(|variable| !variable.literal)
+        .flat_map(|variable| oxploy_domain::env::instance_references_in(&variable.value))
+        .fold(Vec::new(), |mut names, name| {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+            names
+        });
+    let mut filled = scoped.clone();
+    if overlay_only {
+        if !referred.is_empty() {
+            return Err(JobError::DeployFailed(format!(
+                "the preview overlay refers to the instance variable(s) {}, and a preview of a \
+                 public pull request gets none. Nothing was deployed",
+                referred.join(", ")
+            )));
+        }
+    } else if !referred.is_empty() {
+        let written: Vec<&str> =
+            scoped.values().filter(|v| !v.literal).map(|v| v.value.as_str()).collect();
+        let instance = crate::instance::referenced(db, &written).await?;
+        let template = crate::instance::values_for_a_reader(&instance);
+        for variable in filled.values_mut().filter(|v| !v.literal) {
+            variable.value = crate::instance::interpolate(&variable.value, &template)?;
         }
     }
 
@@ -2835,12 +2914,16 @@ async fn resolve_app_env(
             None => crate::vault::organization_of_environment(db, &app.environment_id).await?,
         };
         scopes.vault = crate::vault::values(db, &organization_id, &wanted).await?;
-        // What a rollback snapshot records for these variables: the value as
-        // the deploy resolved it, with every secret back as the reference it
-        // was read from, so that no secret is ever stored (P15.S05).
-        let mut as_written = scopes.clone();
-        as_written.vault =
-            scopes.vault.keys().map(|key| (key.clone(), format!("${{{{vault.{key}}}}}"))).collect();
+    }
+    // What a rollback snapshot records for the variables that refer to a
+    // secret or to an instance variable: the value as it was written, with
+    // every other reference resolved, the secret back as the reference it was
+    // read from (P15.S05) and the instance variable as the reference it is
+    // (P15.S06), so that neither is ever stored.
+    let mut as_written = scopes.clone();
+    as_written.vault =
+        scopes.vault.keys().map(|key| (key.clone(), format!("${{{{vault.{key}}}}}"))).collect();
+    if !env.references.is_empty() {
         let back = EnvResolver::with_scopes(as_written);
         for (key, variable) in &scoped {
             if env.references.contains_key(key)
@@ -2852,7 +2935,7 @@ async fn resolve_app_env(
     }
     let resolver = EnvResolver::with_scopes(scopes);
 
-    for (key, variable) in scoped {
+    for (key, variable) in filled {
         let value = if variable.literal {
             variable.value
         } else {

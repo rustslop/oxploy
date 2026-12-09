@@ -1,14 +1,16 @@
 //! A repository on disk as the build presets read it (P05.S15, BLD-024).
 //!
 //! [`detect_repo`] gives [`oxploy_domain::build_preset::detect_build_preset`]
-//! a checkout's files. It reads small files only, never follows a symlink and
-//! never leaves the checkout, so a repository cannot make the panel read
-//! something else on its host.
+//! a checkout's files, and [`env_example_in`] reads the example environment of
+//! one of its directories (P15.S06, ENV-012). Both read small files only,
+//! never follow a symlink and never leave the checkout, so a repository cannot
+//! make the panel read something else on its host.
 
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use oxploy_domain::build_preset::{BuildPreset, PresetError, RepoEntry, RepoView};
+use oxploy_domain::env_example::EnvExample;
 
 /// The most that is read of one file. No file the detector parses is near
 /// this size; one that is larger is left alone.
@@ -96,4 +98,16 @@ impl RepoOnDisk<'_> {
 /// of the checkout.
 pub fn detect_repo(root: &Path, dir: &str) -> Result<BuildPreset, PresetError> {
     oxploy_domain::build_preset::detect_build_preset(&RepoOnDisk { root }, dir)
+}
+
+/// The example environment of one directory of a checkout (P15.S06, ENV-012).
+///
+/// It is the file named as
+/// [`oxploy_domain::env_example::ENV_EXAMPLE_FILE_NAMES`] that is directly
+/// inside `dir`, read to prefill the variables of a resource. `dir` is
+/// relative to the root of the checkout, as for [`detect_repo`]. A directory
+/// that is not in the checkout, or one with no such file, has none.
+#[must_use]
+pub fn env_example_in(root: &Path, dir: &str) -> Option<EnvExample> {
+    oxploy_domain::env_example::read_env_example(&RepoOnDisk { root }, dir)
 }

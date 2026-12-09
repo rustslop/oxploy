@@ -36,6 +36,23 @@ pub enum DomainError {
         reference: String,
     },
 
+    /// A reference `[[NAME]]` names no instance variable (P15.S06, ENV-011).
+    #[error(
+        "[[{name}]] is not an instance variable: define it among the instance variables or remove the reference"
+    )]
+    UnknownInstanceVariable {
+        /// The name as it was written between the brackets.
+        name: String,
+    },
+
+    /// A reference `[[NAME]]` names an instance variable that has no value
+    /// (P15.S06, ENV-011).
+    #[error("the instance variable {name} has no value, so it cannot be put in a deployment")]
+    EmptyInstanceVariable {
+        /// The name as it was written between the brackets.
+        name: String,
+    },
+
     /// An invalid ULID was encountered.
     #[error("invalid ULID: {0}")]
     InvalidUlid(String),

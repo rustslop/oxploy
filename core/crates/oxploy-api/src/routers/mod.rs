@@ -51,6 +51,7 @@ pub mod gitlab;
 pub mod groups;
 pub mod health;
 pub mod image_update;
+pub mod instance_variable;
 pub mod log_drain;
 pub mod managed_dns;
 pub mod metrics;
@@ -749,6 +750,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/env-vars/bulk", post(env_vars::bulk_application))
         .route("/applications/{id}/env-vars/import", post(env_vars::import_application))
         .route("/applications/{id}/env-vars/export", get(env_vars::export_application))
+        .route("/applications/{id}/env-vars/prefill", post(preset::prefill_application_env))
         .route(
             "/applications/{id}/env-vars/{var_id}",
             patch(env_vars::update_application_variable)
@@ -885,6 +887,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/env-vars/bulk", post(env_vars::bulk_compose))
         .route("/compose/{id}/env-vars/import", post(env_vars::import_compose))
         .route("/compose/{id}/env-vars/export", get(env_vars::export_compose))
+        .route("/compose/{id}/env-vars/prefill", post(preset::prefill_compose_env))
         .route(
             "/compose/{id}/env-vars/{var_id}",
             patch(env_vars::update_compose_variable).delete(env_vars::delete_compose_variable),
@@ -1255,6 +1258,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/schedules/{id}/executions", get(schedule::list_executions))
         // Settings
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
+        .route(
+            "/settings/instance-variables",
+            get(instance_variable::list).post(instance_variable::create),
+        )
+        .route(
+            "/settings/instance-variables/{id}",
+            patch(instance_variable::update).delete(instance_variable::delete),
+        )
         .route("/settings/enterprise", get(settings::get_enterprise_status))
         .route("/settings/build-types", get(settings::list_build_types))
         .route("/settings/reload-server", post(settings::reload_server))

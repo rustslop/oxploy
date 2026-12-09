@@ -27,11 +27,12 @@
 | SEC-003 | Audit which secret fields are encrypted | O | 🟡 | Implemented in the commit of P15.S03 on 2026-12-09: `core/crates/oxploy-infra/tests/sensitive-columns.txt` lists the 100 entity columns whose name looks sensitive, and `sensitive_columns_tests.rs` beside it fails when such a column has no line, when a line names no column, and when a line is not yet a decision. 30 columns are read (encrypted, hashed, public or a reference), each with the line of code that says so; 70 are `unconfirmed`, each with what to read, so `no_column_is_unconfirmed` fails until the audit is finished. Not yet verified: that is the final pass (D-21). | P15.S03 |
 | SEC-004 | Secret manager records | D | ✅ | `core/crates/oxploy-api/src/routers/vault_provider.rs:80`: create, list, test | — |
 | SEC-005 | List secret names | D | 🟡 | Implemented in the commit of P15.S04 on 2026-12-09: `GET /vault-providers/{id}/secrets` answers `names` for all seven managers, sorted and without a double, and each name is a reference that `fetch` reads (`path:field` where one secret holds several values). A refusal of a manager is an error, never an empty list, and the admin's Secrets page reads `names` as it always did. Not yet verified: that is the final pass (D-21). | P15.S04 |
-| SEC-006 | Use manager secrets at deploy | DC | ❌ | Nothing resolves references: `core/crates/oxploy-domain/src/env.rs:44` | P15.S05 |
+| SEC-006 | Use manager secrets at deploy | DC | 🟡 | Implemented in the commit of P15.S05 on 2026-12-09: a variable refers to a secret as `${{vault.<provider>/<name>}}` (`VaultReference` in `core/crates/oxploy-domain/src/env.rs`), and a deploy of an application (`resolve_app_env` in `core/crates/oxploy-jobs/src/deploy.rs`) or of a compose (`compose_env` in `core/crates/oxploy-jobs/src/vault.rs`) reads every secret it needs from the providers of the organization of the resource before it builds or starts anything; one that is missing, a reference that names no provider there and a manager that cannot be asked fail the deploy there. The value lives in the memory of the deploy alone, is kept out of the log from its first byte, and a rollback snapshot records the reference in its place. Not yet verified: that is the final pass (D-21). | P15.S05 |
 | SEC-007 | HashiCorp Vault, Infisical, Doppler | DC | 🟡 | Implemented in the commit of P15.S04 on 2026-12-09: the `Hashicorp`, `Infisical` and `Doppler` clients in `core/crates/oxploy-providers/src/vault` test their connection (`auth/token/lookup-self`, a login and a read, and a download of the config), list the names of their secrets and fetch the values of references, with read access alone (`docs/configuration.md`). Infisical asks `/api/v4/secrets` first and `/api/v3/secrets/raw` when that is not there. Not yet verified: that is the final pass (D-21). | P15.S04 |
 | SEC-008 | AWS, Azure, Scaleway, Phase | D | 🟡 | Implemented in the commit of P15.S04 on 2026-12-09: the `Aws`, `Azure`, `Scaleway` and `Phase` clients in `core/crates/oxploy-providers/src/vault` answer the same three calls, and AWS signs each request as Signature Version 4. No manager answers `501` from `test-connection` or `secrets` any more. Not yet verified: that is the final pass (D-21). | P15.S04 |
-| SEC-009 | Link and import per resource | C | ❌ | Coolify `SecretManagerLink`, `/{resource_type}/{uuid}/secret-manager/*` | P15.S05 |
+| SEC-009 | Link and import per resource | C | 🟡 | Implemented in the commit of P15.S05 on 2026-12-09: `secret_manager_link` (migration `m20261209_000003`) joins an application or a compose to one vault provider of its organization, and `/applications/{id}/secret-manager` and `/compose/{id}/secret-manager` link (`PUT`), read (`GET`), remove (`DELETE`), list the names of its secrets (`/secrets`) and add a reference variable for each secret that has no variable of that name (`/import`); deleting a provider removes its links. Not yet verified: that is the final pass (D-21). | P15.S05 |
 | SEC-010 | Recover encrypted data after a changed master key | P | ❌ | `ref/pier/crates/pier-core/src/crypto_recovery.rs` | P15.S07 |
+| ENV-013 | A sealed value of a compose comes back as it was sealed | O | ❌ | `keep_env_encryption` in `core/crates/oxploy-api/src/routers/compose.rs` seals the text of the new line, quotes of the encoding included, where `reveal_env` beside it and `decrypt_env_values` in `core/crates/oxploy-jobs/src/compose_builder.rs` read the sealed text as the value itself, so a value with a space or a quote reaches the `.env` file of a deploy with its quotes | P15.S08 |
 
 ## Steps
 
@@ -82,6 +83,7 @@
 - **Acceptance:** A secret from a fake Vault reaches a container. A missing secret fails the deploy and the old version keeps serving. The value never appears in the database or the logs.
 - **Verify:** `just e2e vault_secret_deploy`
 - **Size:** M
+- **Implemented:** 2026-12-09. Verification is deferred to the final pass (D-21). Check first that a secret of a fake Vault reaches the container of an application and of a compose through `${{vault.<provider>/<name>}}`, that a missing one fails the deploy before anything is written, that neither the log nor `rollback.full_context` holds the value, and that a rollback to a snapshot whose variable read a secret reads it again.
 
 ### P15.S06 — Global variables and prefill
 - **Features:** ENV-011, ENV-012
@@ -97,4 +99,12 @@
 - **Do:** Add a CLI command that takes older keys, tries each against encrypted rows, re-encrypts what it can with the current key, and reports what it could not. It never runs automatically or stores the old keys.
 - **Acceptance:** Rows encrypted with an old key become readable. Rows no key can open are listed and left unchanged.
 - **Verify:** `cargo test -p oxploy-cli key_recovery`
+- **Size:** S
+
+### P15.S08 — Seal the plain value of a compose
+- **Features:** ENV-013
+- **Depends on:** P15.S02
+- **Do:** When a save keeps a value of the environment of a compose sealed, seal the value itself and not the line that encodes it, so that the API and the `.env` file of a deploy read it back as it was written. A blob that holds the encoded text must still be read right.
+- **Acceptance:** A sealed value with a space or a quote is the same in the list of variables, in the API and in the `.env` file of a deploy.
+- **Verify:** `cargo test -p oxploy-api compose_env_seal`
 - **Size:** S

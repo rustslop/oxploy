@@ -51,6 +51,7 @@ pub mod timezone;
 pub mod token_expiry;
 pub mod traffic;
 pub mod transfer;
+mod vault;
 pub mod wal_archive;
 pub mod worker;
 

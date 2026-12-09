@@ -44,8 +44,18 @@ pub async fn capture_rollback_context(
     db: &DatabaseConnection,
     app: &application::Model,
     env_vars: &HashMap<String, String>,
+    vault_references: &HashMap<String, String>,
     internal_port: Option<i32>,
 ) -> JobResult<RollbackContext> {
+    // A variable that read a secret of a vault provider is recorded by what
+    // `vault_references` holds for it, with the secret back as its reference:
+    // no secret is ever stored (P15.S05).
+    let recorded_env: HashMap<String, String> = env_vars
+        .iter()
+        .map(|(key, value)| {
+            (key.clone(), vault_references.get(key).cloned().unwrap_or_else(|| value.clone()))
+        })
+        .collect();
     let port_rows =
         find_ports_by_application(db, &app.application_id).await.map_err(JobError::Database)?;
     let ports = port_rows
@@ -95,7 +105,7 @@ pub async fn capture_rollback_context(
         build_registry_id: app.build_registry_id.clone(),
         registry_url: app.registry_url.clone(),
         env: app.env.clone(),
-        env_vars: env_vars.clone(),
+        env_vars: recorded_env,
         command: app.command.clone(),
         args: app.args.clone(),
         replicas: app.replicas,
@@ -322,7 +332,7 @@ pub async fn mounts_from_snapshot(
 /// beyond the `rollback_retention_count` setting.
 // Crate-internal helper; every caller passes a std-hashed HashMap.
 #[allow(clippy::implicit_hasher, clippy::too_many_arguments)]
-#[instrument(skip(db, app, job, env_vars, server_ctx, cancel), fields(
+#[instrument(skip(db, app, job, env_vars, vault_references, server_ctx, cancel), fields(
     application_id = %app.application_id,
     deployment_id = %job.deployment_id,
     deployed_image = %deployed_image,
@@ -333,6 +343,7 @@ pub async fn record_rollback_snapshot(
     job: &DeployJob,
     deployed_image: &str,
     env_vars: &HashMap<String, String>,
+    vault_references: &HashMap<String, String>,
     internal_port: Option<i32>,
     server_ctx: &ServerContext,
     cancel: &CancelScope,
@@ -345,7 +356,8 @@ pub async fn record_rollback_snapshot(
         prepare_rollback_image(db, app, job, deployed_image, next_version, server_ctx, cancel)
             .await?;
 
-    let context = capture_rollback_context(db, app, env_vars, internal_port).await?;
+    let context =
+        capture_rollback_context(db, app, env_vars, vault_references, internal_port).await?;
     let context_json = serde_json::to_value(&context).map_err(|e| {
         JobError::DeployFailed(format!("failed to serialize rollback context: {e}"))
     })?;

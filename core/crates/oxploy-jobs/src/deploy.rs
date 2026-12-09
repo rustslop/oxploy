@@ -591,10 +591,19 @@ async fn run_application_deploy_inner(
     // anyone's: it gets the overlay alone, and no production value (PRV-015).
     // The variables a record marks as built with the application and not
     // given to its container are in the build's environment alone (P15.S02).
-    let AppEnv { build: build_env_vars, runtime: env_vars } =
+    let AppEnv { build: build_env_vars, runtime: env_vars, references: vault_references } =
         if let Some(snapshot_env) = restored_env {
             // A rollback restores what its snapshot recorded, and builds nothing.
-            AppEnv { build: snapshot_env.clone(), runtime: snapshot_env }
+            // The snapshot holds a reference to a secret of a vault provider as
+            // it was written, never the secret (P15.S05), so it is read again.
+            let runtime = if snapshot_env.values().any(|value| value.contains("{{vault.")) {
+                let organization_id =
+                    crate::vault::organization_of_environment(db, &app.environment_id).await?;
+                crate::vault::resolve_recorded(db, &organization_id, &snapshot_env).await?
+            } else {
+                snapshot_env
+            };
+            AppEnv { build: runtime.clone(), runtime, references: HashMap::new() }
         } else {
             resolve_app_env(
                 db,
@@ -746,6 +755,7 @@ async fn run_application_deploy_inner(
         &image_tag,
         &env_vars,
         &build_env_vars,
+        &vault_references,
         internal_port,
         ssh_key_path.as_deref(),
         rollback_restore,
@@ -775,6 +785,7 @@ async fn run_application_deploy_with_contexts(
     image_tag: &str,
     env_vars: &HashMap<String, String>,
     build_env_vars: &HashMap<String, String>,
+    vault_references: &HashMap<String, String>,
     internal_port: Option<i32>,
     ssh_key_path: Option<&str>,
     rollback_restore: Option<RollbackRestorePlan>,
@@ -1288,6 +1299,7 @@ async fn run_application_deploy_with_contexts(
             &job,
             &build_output.image_tag,
             env_vars,
+            vault_references,
             internal_port,
             server_ctx,
             cancel,
@@ -1461,9 +1473,19 @@ async fn run_compose_deploy_inner(
         })?;
 
     // No value of the environment of the compose goes to the log (P15.S03).
-    if let Some(env) = crate::compose_builder::decrypt_env_values(compose.env.as_deref())? {
+    // The environment is written as the `.env` file when `create_env_file` is
+    // on, and then a reference to a secret of a vault provider in it is read
+    // here, before anything is written or started: one that is missing stops
+    // the deploy (P15.S05).
+    let compose_env = match compose.env.as_deref() {
+        Some(env) if compose.create_env_file => {
+            Some(crate::vault::compose_env(db, &compose.environment_id, env).await?)
+        }
+        env => crate::compose_builder::decrypt_env_values(env)?,
+    };
+    if let Some(env) = compose_env.as_deref() {
         crate::redact::hide_all(
-            oxploy_domain::env::parse_stored_env(&env).iter().map(|(_, value)| value.as_str()),
+            oxploy_domain::env::parse_stored_env(env).iter().map(|(_, value)| value.as_str()),
         );
     }
 
@@ -1701,7 +1723,7 @@ async fn run_compose_deploy_inner(
     let env_file_content = if compose.create_env_file {
         Some(crate::compose_builder::build_env_file_content(
             &job.app_name,
-            crate::compose_builder::decrypt_env_values(compose.env.as_deref())?.as_deref(),
+            compose_env.as_deref(),
             job.randomize,
             &suffix,
         ))
@@ -2620,11 +2642,15 @@ pub async fn write_application_proxy_config(
 // ---------------------------------------------------------------------------
 
 /// The environment of an application as a deploy hands it out: what the build
-/// gets, and what the container gets.
+/// gets, and what the container gets. `references` holds, for each variable
+/// that reads a secret of a vault provider, the value a rollback snapshot
+/// records (P15.S05): as the deploy resolved it, with every secret back as the
+/// reference it was read from.
 #[derive(Debug, Default)]
 struct AppEnv {
     build: HashMap<String, String>,
     runtime: HashMap<String, String>,
+    references: HashMap<String, String>,
 }
 
 /// One variable of the merged environment, with where a deploy passes it.
@@ -2678,6 +2704,13 @@ async fn shared_vars(
 /// `${{environment.VAR}}` and `${{VAR}}`, in every value that is not kept as
 /// written.
 ///
+/// A reference to a secret of a vault provider, `${{vault.provider/name}}`, is
+/// read first, and all of them before anything is built or started
+/// (P15.S05, SEC-006). One that cannot be read fails the deploy here, where
+/// nothing was deployed yet. The value lives in the memory of the deploy alone:
+/// the secret is kept out of the log, and a rollback snapshot records each of
+/// these variables with the reference in place of the secret.
+///
 /// `overlay_only` is the environment of a preview of a pull request from a
 /// fork (PRV-015): the preview overlay alone, and no variable of any other
 /// scope.
@@ -2696,6 +2729,7 @@ async fn resolve_app_env(
     let mut project = HashMap::new();
     let mut environment = HashMap::new();
     let mut own = Vec::new();
+    let mut organization_id = None;
     let data_key = crate::secrets::data_key();
 
     if !overlay_only {
@@ -2706,6 +2740,7 @@ async fn resolve_app_env(
             if let Ok(Some(row)) = ProjectEntity::find_by_id(row.project_id).one(db).await {
                 project = parse_env_string(&row.env).into_iter().collect();
                 team = shared_vars(db, env_var::ORGANIZATION, &row.organization_id).await?;
+                organization_id = Some(row.organization_id);
             }
         }
         // The local host is no server row, so it has no variables.
@@ -2751,14 +2786,14 @@ async fn resolve_app_env(
             },
         );
     }
-    let scopes = EnvScopes {
+    let mut scopes = EnvScopes {
         team,
         server,
         project,
         environment,
         service: service.iter().map(|(key, var)| (key.clone(), var.value.clone())).collect(),
+        vault: HashMap::new(),
     };
-    let resolver = EnvResolver::with_scopes(scopes.clone());
 
     // What the build and the container get: a variable of a scope under the
     // application goes to both.
@@ -2769,13 +2804,68 @@ async fn resolve_app_env(
     }
     scoped.extend(service);
 
-    let mut env = AppEnv::default();
+    // Which secrets this deploy reads: those a value writes as a reference,
+    // and those it reads through a chain, as `${{team.VAR}}` does.
+    let mut references: HashMap<String, String> = HashMap::new();
+    let mut wanted = Vec::new();
+    {
+        let before = EnvResolver::with_scopes(scopes.clone());
+        for (key, variable) in &scoped {
+            if variable.literal {
+                continue;
+            }
+            let written =
+                oxploy_domain::env::vault_references_in(&variable.value).unwrap_or_default();
+            let read = before.vault_references(&variable.value).unwrap_or_default();
+            if written.is_empty() && read.is_empty() {
+                continue;
+            }
+            wanted.extend(written);
+            wanted.extend(read);
+            references.insert(key.clone(), variable.value.clone());
+        }
+    }
+
+    let mut env = AppEnv { references, ..AppEnv::default() };
+    // Every secret is read before anything is built or started: one that is
+    // missing stops the deploy here, with nothing deployed (P15.S05).
+    if !wanted.is_empty() {
+        let organization_id = match organization_id {
+            Some(id) => id,
+            None => crate::vault::organization_of_environment(db, &app.environment_id).await?,
+        };
+        scopes.vault = crate::vault::values(db, &organization_id, &wanted).await?;
+        // What a rollback snapshot records for these variables: the value as
+        // the deploy resolved it, with every secret back as the reference it
+        // was read from, so that no secret is ever stored (P15.S05).
+        let mut as_written = scopes.clone();
+        as_written.vault =
+            scopes.vault.keys().map(|key| (key.clone(), format!("${{{{vault.{key}}}}}"))).collect();
+        let back = EnvResolver::with_scopes(as_written);
+        for (key, variable) in &scoped {
+            if env.references.contains_key(key)
+                && let Ok(value) = back.resolve(&variable.value)
+            {
+                env.references.insert(key.clone(), value);
+            }
+        }
+    }
+    let resolver = EnvResolver::with_scopes(scopes);
+
     for (key, variable) in scoped {
         let value = if variable.literal {
             variable.value
         } else {
             match resolver.resolve(&variable.value) {
                 Ok(resolved_value) => resolved_value,
+                // A variable that reads a secret must resolve whole: a secret
+                // never reaches the container as the text of its reference
+                // (P15.S05).
+                Err(e) if env.references.contains_key(&key) => {
+                    return Err(JobError::DeployFailed(format!(
+                        "the variable {key} cannot be resolved: {e}. Nothing was deployed"
+                    )));
+                }
                 Err(e) => {
                     // Log but don't fail -- unresolved vars keep raw value
                     warn!(key = %key, error = %e, "failed to resolve env var, using raw value");

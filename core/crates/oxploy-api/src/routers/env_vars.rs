@@ -68,7 +68,7 @@ pub enum Resource {
 }
 
 impl Resource {
-    fn kind(self) -> &'static str {
+    pub(crate) fn kind(self) -> &'static str {
         match self {
             Self::Application => APPLICATION,
             Self::Compose => COMPOSE,
@@ -86,7 +86,7 @@ impl Resource {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Application => "application",
             Self::Compose => "compose",
@@ -321,7 +321,7 @@ fn response(record: &EnvVarRecord, unmasked: bool, preview: bool) -> VariableRes
     }
 }
 
-fn inputs(records: &[EnvVarRecord]) -> Vec<EnvVarInput> {
+pub(crate) fn inputs(records: &[EnvVarRecord]) -> Vec<EnvVarInput> {
     records
         .iter()
         .map(|record| EnvVarInput {
@@ -336,7 +336,7 @@ fn inputs(records: &[EnvVarRecord]) -> Vec<EnvVarInput> {
 }
 
 /// The environment of the resource, and the `env` blob it stores.
-async fn load(
+pub(crate) async fn load(
     state: &AppState,
     resource: Resource,
     id: &str,
@@ -360,7 +360,7 @@ async fn load(
 
 /// The variables of the scope as they are now: the records over the lines of
 /// the blob.
-async fn current(
+pub(crate) async fn current(
     state: &AppState,
     resource: Resource,
     id: &str,
@@ -421,7 +421,7 @@ async fn store(
 /// application that takes a key the write changed from the scope, and each
 /// of them is marked for a redeploy; a write that changes nothing reaches
 /// none. Nothing is deployed here.
-async fn save(
+pub(crate) async fn save(
     state: &AppState,
     resource: Resource,
     id: &str,
@@ -517,7 +517,7 @@ async fn shared_access(
 
 /// Check that the caller may change the variables of the resource, and return
 /// its environment and its blob.
-async fn write_access(
+pub(crate) async fn write_access(
     auth: &AuthUser,
     state: &AppState,
     resource: Resource,
@@ -544,7 +544,7 @@ async fn write_access(
 
 /// Check that the caller may read the variables of the resource. Returns
 /// whether it may read the values, with the blob.
-async fn read_access(
+pub(crate) async fn read_access(
     auth: &AuthUser,
     state: &AppState,
     resource: Resource,

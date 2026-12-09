@@ -20,6 +20,22 @@ pub enum DomainError {
         name: String,
     },
 
+    /// A reference to a secret of a vault provider is not
+    /// `${{vault.provider/name}}` (P15.S05).
+    #[error("not a reference to a secret: {reference}; write ${{{{vault.provider/name}}}}")]
+    InvalidVaultReference {
+        /// The reference as it was written.
+        reference: String,
+    },
+
+    /// The value of a secret a reference names was not read before the
+    /// environment was resolved (P15.S05).
+    #[error("the secret of a vault provider was not read: {reference}")]
+    VaultSecretUnresolved {
+        /// The reference as it is written, without `vault.`.
+        reference: String,
+    },
+
     /// An invalid ULID was encountered.
     #[error("invalid ULID: {0}")]
     InvalidUlid(String),

@@ -354,6 +354,18 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/capabilities", get(groups::get_capability_matrix))
         .route("/organizations/{id}/groups", get(groups::list_groups).post(groups::create_group))
         .route(
+            "/organizations/{id}/env-vars",
+            get(env_vars::list_organization).post(env_vars::create_organization),
+        )
+        .route("/organizations/{id}/env-vars/bulk", post(env_vars::bulk_organization))
+        .route("/organizations/{id}/env-vars/import", post(env_vars::import_organization))
+        .route("/organizations/{id}/env-vars/export", get(env_vars::export_organization))
+        .route(
+            "/organizations/{id}/env-vars/{var_id}",
+            patch(env_vars::update_organization_variable)
+                .delete(env_vars::delete_organization_variable),
+        )
+        .route(
             "/organizations/{id}/groups/{group_id}",
             get(groups::get_group).patch(groups::update_group).delete(groups::delete_group),
         )
@@ -459,6 +471,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(server::get_server).patch(server::update_server).delete(server::delete_server),
         )
         .route("/servers/{id}/test", post(server::test_connection))
+        .route("/servers/{id}/env-vars", get(env_vars::list_server).post(env_vars::create_server))
+        .route("/servers/{id}/env-vars/bulk", post(env_vars::bulk_server))
+        .route("/servers/{id}/env-vars/import", post(env_vars::import_server))
+        .route("/servers/{id}/env-vars/export", get(env_vars::export_server))
+        .route(
+            "/servers/{id}/env-vars/{var_id}",
+            patch(env_vars::update_server_variable).delete(env_vars::delete_server_variable),
+        )
         .route("/servers/{id}/validate", post(server::validate))
         .route("/servers/{id}/metrics", get(server::get_server_metrics))
         .route("/servers/{id}/containers/metrics", get(metrics::container_histories))

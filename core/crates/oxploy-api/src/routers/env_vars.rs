@@ -1,5 +1,6 @@
 //! Environment variables one by one, for an application and for a compose
-//! (P15.S02, ENV-005 to ENV-009).
+//! (P15.S02, ENV-005 to ENV-009), and shared by a team or by a server
+//! (P15.S01, ENV-004).
 //!
 //! A variable is a record of the `env_var` table: a name, a value sealed with
 //! the data key, and the flags a deploy reads (built with the application,
@@ -21,6 +22,15 @@
 //! back from them, in one transaction, so that what a deploy reads and what
 //! the older `environment` route answers agree. Reading follows that route: a
 //! caller whose token cannot read sensitive values gets every value masked.
+//!
+//! A team and a server have the same routes under `/organizations/{id}` and
+//! `/servers/{id}`, with no preview overlay. Their variables have no blob: a
+//! deploy merges them under the variables of the project, of the environment
+//! and of the application. The answer of a write to one of them, and of its
+//! list, names the applications that take a changed key from it
+//! (`affected`), and marks each of them for a redeploy. Nothing is deployed
+//! by a write: the deploy of an application that then succeeds clears its
+//! mark.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -29,9 +39,13 @@ use oxploy_domain::env::is_valid_env_name;
 use oxploy_domain::permissions::{Action, ResourceType, SECRET_MASK};
 use oxploy_infra::db::entities::{application, compose};
 use oxploy_infra::db::services::core::{
-    find_application_by_id, find_compose_by_id, update_application, update_compose,
+    find_application_by_id, find_compose_by_id, find_organization_by_id, find_server_by_id,
+    update_application, update_compose,
 };
-use oxploy_infra::db::services::env_var::{self, APPLICATION, COMPOSE, EnvVarInput, EnvVarRecord};
+use oxploy_infra::db::services::env_var::{
+    self, APPLICATION, AffectedApplication, COMPOSE, EnvVarInput, EnvVarRecord, ORGANIZATION,
+    SERVER, SharedScope,
+};
 use sea_orm::{EntityTrait, Set, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -47,6 +61,10 @@ pub enum Resource {
     Application,
     /// `/compose/{id}`.
     Compose,
+    /// `/organizations/{id}`: the variables of a team.
+    Organization,
+    /// `/servers/{id}`: the variables of a server.
+    Server,
 }
 
 impl Resource {
@@ -54,6 +72,8 @@ impl Resource {
         match self {
             Self::Application => APPLICATION,
             Self::Compose => COMPOSE,
+            Self::Organization => ORGANIZATION,
+            Self::Server => SERVER,
         }
     }
 
@@ -61,6 +81,8 @@ impl Resource {
         match self {
             Self::Application => ResourceType::Application,
             Self::Compose => ResourceType::Compose,
+            Self::Organization => ResourceType::Organization,
+            Self::Server => ResourceType::Server,
         }
     }
 
@@ -68,17 +90,31 @@ impl Resource {
         match self {
             Self::Application => "application",
             Self::Compose => "compose",
+            Self::Organization => "organization",
+            Self::Server => "server",
         }
     }
 
-    /// A compose has no preview overlay.
+    /// Only an application has a preview overlay.
     fn allows_preview(self, preview: bool) -> Result<(), ApiError> {
-        if self == Self::Compose && preview {
-            return Err(ApiError::BadRequest(
-                "a compose has no preview overlay: preview must be false".to_owned(),
-            ));
+        if self == Self::Application || !preview {
+            return Ok(());
         }
-        Ok(())
+        let what = match self {
+            Self::Compose => "a compose has no preview overlay",
+            _ => "a shared variable has no preview overlay",
+        };
+        Err(ApiError::BadRequest(format!("{what}: preview must be false")))
+    }
+
+    /// The scope of the variables a team or a server shares; `None` for the
+    /// variables of one application or compose.
+    fn shared(self) -> Option<SharedScope> {
+        match self {
+            Self::Organization => Some(SharedScope::Team),
+            Self::Server => Some(SharedScope::Server),
+            _ => None,
+        }
     }
 }
 
@@ -317,6 +353,8 @@ async fn load(
                 find_compose_by_id(&state.db, id).await?.ok_or_else(|| missing(resource, id))?;
             Ok((row.environment_id, row.env))
         }
+        // A shared scope has no blob, and [`shared_access`] checks its owner.
+        Resource::Organization | Resource::Server => Ok((id.to_owned(), None)),
     }
 }
 
@@ -371,9 +409,110 @@ async fn store(
             active.env = Set(Some(text));
             update_compose(&tx, active).await?;
         }
+        // A shared scope has no blob to write back.
+        Resource::Organization | Resource::Server => {}
     }
     tx.commit().await?;
     Ok(records)
+}
+
+/// Store `inputs` as the whole set of a scope, and name what a change
+/// reaches. For the variables of a team or of a server that is every
+/// application that takes a key the write changed from the scope, and each
+/// of them is marked for a redeploy; a write that changes nothing reaches
+/// none. Nothing is deployed here.
+async fn save(
+    state: &AppState,
+    resource: Resource,
+    id: &str,
+    preview: bool,
+    before: &[EnvVarRecord],
+    inputs: &[EnvVarInput],
+) -> Result<(Vec<EnvVarRecord>, Vec<AffectedApplication>), ApiError> {
+    let stored = store(state, resource, id, preview, inputs).await?;
+    let Some(scope) = resource.shared() else {
+        return Ok((stored, Vec::new()));
+    };
+    let changed = env_var::changed_keys(before, inputs);
+    if changed.is_empty() {
+        return Ok((stored, Vec::new()));
+    }
+    let affected = env_var::affected(&state.db, scope, id, &changed).await?;
+    let application_ids =
+        affected.iter().map(|application| application.application_id.clone()).collect::<Vec<_>>();
+    env_var::mark_for_redeploy(&state.db, &application_ids).await?;
+    let affected = affected
+        .into_iter()
+        .map(|mut application| {
+            application.needs_redeploy = true;
+            application
+        })
+        .collect();
+    Ok((stored, affected))
+}
+
+/// The applications that take at least one variable of a shared scope, with
+/// whether a change waits for their deploy.
+async fn affected_of_all(
+    state: &AppState,
+    resource: Resource,
+    id: &str,
+    records: &[EnvVarRecord],
+) -> Result<Vec<AffectedApplication>, ApiError> {
+    let Some(scope) = resource.shared() else {
+        return Ok(Vec::new());
+    };
+    let keys = records.iter().map(|record| record.key.clone()).collect::<Vec<_>>();
+    env_var::affected(&state.db, scope, id, &keys).await.map_err(ApiError::from)
+}
+
+/// A written variable as the answer of a write, with the applications a
+/// change of a shared variable reaches where the scope is shared.
+fn written(
+    record: &EnvVarRecord,
+    resource: Resource,
+    preview: bool,
+    affected: &[AffectedApplication],
+) -> serde_json::Value {
+    let mut value =
+        serde_json::to_value(response(record, true, preview)).unwrap_or(serde_json::Value::Null);
+    if resource.shared().is_some()
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert("affected".to_owned(), serde_json::json!(affected));
+    }
+    value
+}
+
+/// Check that the caller may change the variables of a team or of a server:
+/// the owner is in the caller's organization, and the caller may update that
+/// kind of resource. A server must also be in the caller's resource scope.
+async fn shared_access(
+    auth: &AuthUser,
+    state: &AppState,
+    resource: Resource,
+    id: &str,
+) -> Result<(), ApiError> {
+    auth.require_permission(Action::Update, resource.resource_type())?;
+    match resource {
+        Resource::Organization => {
+            let organization = find_organization_by_id(&state.db, id)
+                .await?
+                .ok_or_else(|| missing(resource, id))?;
+            auth.require_org_match(&organization.id, resource.label())
+        }
+        Resource::Server => {
+            let server =
+                find_server_by_id(&state.db, id).await?.ok_or_else(|| missing(resource, id))?;
+            auth.require_org_match(&server.organization_id, resource.label())?;
+            if auth.can_access_server(&server.server_id) {
+                Ok(())
+            } else {
+                Err(missing(resource, id))
+            }
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Check that the caller may change the variables of the resource, and return
@@ -385,7 +524,13 @@ async fn write_access(
     id: &str,
 ) -> Result<(String, Option<String>), ApiError> {
     auth.require_permission(Action::Update, resource.resource_type())?;
+    if resource.shared().is_some() {
+        shared_access(auth, state, resource, id).await?;
+    }
     let (environment_id, blob) = load(state, resource, id).await?;
+    if resource.shared().is_some() {
+        return Ok((environment_id, blob));
+    }
     auth.require_env_and_service_access(
         &state.db,
         &environment_id,
@@ -407,6 +552,10 @@ async fn read_access(
 ) -> Result<(bool, Option<String>), ApiError> {
     let unmasked = auth.require_env_read_access(resource.resource_type())?;
     let (environment_id, blob) = load(state, resource, id).await?;
+    if resource.shared().is_some() {
+        shared_access(auth, state, resource, id).await?;
+        return Ok((unmasked, blob));
+    }
     let action = if unmasked { Action::Update } else { Action::Read };
     auth.require_env_and_service_access(
         &state.db,
@@ -502,10 +651,12 @@ pub async fn list(
     }
     let variables =
         records.iter().map(|record| response(record, unmasked, query.preview)).collect::<Vec<_>>();
+    let affected = affected_of_all(&state, resource, &id, &records).await?;
     Ok(Json(serde_json::json!({
         "variables": variables,
         "preview": query.preview,
         "masked": !unmasked,
+        "affected": affected,
     })))
 }
 
@@ -517,7 +668,7 @@ pub async fn create(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<CreateVariableRequest>,
-) -> Result<(StatusCode, Json<VariableResponse>), ApiError> {
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     let (_, blob) = write_access(&auth, &state, resource, &id).await?;
     resource.allows_preview(body.preview)?;
     let name = body.key.trim();
@@ -539,11 +690,11 @@ pub async fn create(
             is_literal: body.literal,
         },
     );
-    let stored = store(&state, resource, &id, body.preview, &list).await?;
+    let (stored, affected) = save(&state, resource, &id, body.preview, &records, &list).await?;
     let record = stored
         .get(at)
         .ok_or_else(|| ApiError::Internal("the stored variables came back short".to_owned()))?;
-    Ok((StatusCode::CREATED, Json(response(record, true, body.preview))))
+    Ok((StatusCode::CREATED, Json(written(record, resource, body.preview, &affected))))
 }
 
 /// `PATCH /{resource}/{id}/env-vars/{var_id}`.
@@ -555,7 +706,7 @@ pub async fn update(
     Path((id, var_id)): Path<(String, String)>,
     Query(query): Query<ScopeQuery>,
     Json(body): Json<UpdateVariableRequest>,
-) -> Result<Json<VariableResponse>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let (_, blob) = write_access(&auth, &state, resource, &id).await?;
     resource.allows_preview(query.preview)?;
     let preview = query.preview;
@@ -592,12 +743,12 @@ pub async fn update(
         let moved = list.remove(at);
         list.insert(place(order, list.len()), moved);
     }
-    let stored = store(&state, resource, &id, preview, &list).await?;
+    let (stored, affected) = save(&state, resource, &id, preview, &records, &list).await?;
     let record = stored
         .iter()
         .find(|record| record.id.as_deref() == Some(var_id.as_str()))
         .ok_or_else(|| ApiError::Internal("the stored variables came back short".to_owned()))?;
-    Ok(Json(response(record, true, preview)))
+    Ok(Json(written(record, resource, preview, &affected)))
 }
 
 /// `DELETE /{resource}/{id}/env-vars/{var_id}`.
@@ -625,8 +776,8 @@ pub async fn delete(
         .ok_or_else(|| no_variable(resource, &var_id))?;
     let mut list = inputs(&records);
     list.remove(at);
-    store(&state, resource, &id, query.preview, &list).await?;
-    Ok(Json(serde_json::json!({ "ok": true, "removed": var_id })))
+    let (_, affected) = save(&state, resource, &id, query.preview, &records, &list).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "removed": var_id, "affected": affected })))
 }
 
 /// `POST /{resource}/{id}/env-vars/bulk`: every variable is changed where the
@@ -716,10 +867,14 @@ pub async fn bulk(
     for (input, order) in moved {
         list.insert(place(order, list.len()), input);
     }
-    let stored = store(&state, resource, &id, body.preview, &list).await?;
+    let (stored, affected) = save(&state, resource, &id, body.preview, &records, &list).await?;
     let variables =
         stored.iter().map(|record| response(record, true, body.preview)).collect::<Vec<_>>();
-    Ok(Json(serde_json::json!({ "variables": variables, "preview": body.preview })))
+    Ok(Json(serde_json::json!({
+        "variables": variables,
+        "preview": body.preview,
+        "affected": affected,
+    })))
 }
 
 /// `POST /{resource}/{id}/env-vars/import`.
@@ -735,10 +890,14 @@ pub async fn import_env(
     resource.allows_preview(body.preview)?;
     let records = current(&state, resource, &id, body.preview, blob.as_deref()).await?;
     let inputs = env_var::import_inputs(&body.env, &records).map_err(bad_text)?;
-    let stored = store(&state, resource, &id, body.preview, &inputs).await?;
+    let (stored, affected) = save(&state, resource, &id, body.preview, &records, &inputs).await?;
     let variables =
         stored.iter().map(|record| response(record, true, body.preview)).collect::<Vec<_>>();
-    Ok(Json(serde_json::json!({ "variables": variables, "preview": body.preview })))
+    Ok(Json(serde_json::json!({
+        "variables": variables,
+        "preview": body.preview,
+        "affected": affected,
+    })))
 }
 
 /// `GET /{resource}/{id}/env-vars/export`.
@@ -773,7 +932,7 @@ pub async fn create_application(
     state: State<AppState>,
     path: Path<String>,
     body: Json<CreateVariableRequest>,
-) -> Result<(StatusCode, Json<VariableResponse>), ApiError> {
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     create(Resource::Application, auth, state, path, body).await
 }
 
@@ -784,7 +943,7 @@ pub async fn update_application_variable(
     path: Path<(String, String)>,
     query: Query<ScopeQuery>,
     body: Json<UpdateVariableRequest>,
-) -> Result<Json<VariableResponse>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     update(Resource::Application, auth, state, path, query, body).await
 }
 
@@ -844,7 +1003,7 @@ pub async fn create_compose(
     state: State<AppState>,
     path: Path<String>,
     body: Json<CreateVariableRequest>,
-) -> Result<(StatusCode, Json<VariableResponse>), ApiError> {
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     create(Resource::Compose, auth, state, path, body).await
 }
 
@@ -855,7 +1014,7 @@ pub async fn update_compose_variable(
     path: Path<(String, String)>,
     query: Query<ScopeQuery>,
     body: Json<UpdateVariableRequest>,
-) -> Result<Json<VariableResponse>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     update(Resource::Compose, auth, state, path, query, body).await
 }
 
@@ -897,4 +1056,146 @@ pub async fn export_compose(
     query: Query<ListQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     export_env(Resource::Compose, auth, state, path, query).await
+}
+
+/// `GET /organizations/{id}/env-vars`.
+pub async fn list_organization(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    query: Query<ListQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    list(Resource::Organization, auth, state, path, query).await
+}
+
+/// `POST /organizations/{id}/env-vars`.
+pub async fn create_organization(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<CreateVariableRequest>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    create(Resource::Organization, auth, state, path, body).await
+}
+
+/// `PATCH /organizations/{id}/env-vars/{var_id}`.
+pub async fn update_organization_variable(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    query: Query<ScopeQuery>,
+    body: Json<UpdateVariableRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    update(Resource::Organization, auth, state, path, query, body).await
+}
+
+/// `DELETE /organizations/{id}/env-vars/{var_id}`.
+pub async fn delete_organization_variable(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    query: Query<DeleteQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    delete(Resource::Organization, auth, state, path, query).await
+}
+
+/// `POST /organizations/{id}/env-vars/bulk`.
+pub async fn bulk_organization(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<BulkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    bulk(Resource::Organization, auth, state, path, body).await
+}
+
+/// `POST /organizations/{id}/env-vars/import`.
+pub async fn import_organization(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<ImportRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    import_env(Resource::Organization, auth, state, path, body).await
+}
+
+/// `GET /organizations/{id}/env-vars/export`.
+pub async fn export_organization(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    query: Query<ListQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    export_env(Resource::Organization, auth, state, path, query).await
+}
+
+/// `GET /servers/{id}/env-vars`.
+pub async fn list_server(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    query: Query<ListQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    list(Resource::Server, auth, state, path, query).await
+}
+
+/// `POST /servers/{id}/env-vars`.
+pub async fn create_server(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<CreateVariableRequest>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    create(Resource::Server, auth, state, path, body).await
+}
+
+/// `PATCH /servers/{id}/env-vars/{var_id}`.
+pub async fn update_server_variable(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    query: Query<ScopeQuery>,
+    body: Json<UpdateVariableRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    update(Resource::Server, auth, state, path, query, body).await
+}
+
+/// `DELETE /servers/{id}/env-vars/{var_id}`.
+pub async fn delete_server_variable(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    query: Query<DeleteQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    delete(Resource::Server, auth, state, path, query).await
+}
+
+/// `POST /servers/{id}/env-vars/bulk`.
+pub async fn bulk_server(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<BulkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    bulk(Resource::Server, auth, state, path, body).await
+}
+
+/// `POST /servers/{id}/env-vars/import`.
+pub async fn import_server(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<ImportRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    import_env(Resource::Server, auth, state, path, body).await
+}
+
+/// `GET /servers/{id}/env-vars/export`.
+pub async fn export_server(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    query: Query<ListQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    export_env(Resource::Server, auth, state, path, query).await
 }

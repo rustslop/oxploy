@@ -484,6 +484,7 @@ pub async fn create_application(
         ulimits_swarm: Set(None),
         replicas: Set(1),
         application_status: Set(ApplicationStatus::Idle),
+        needs_redeploy: Set(false),
         build_type: Set(BuildType::Nixpacks),
         railpack_version: Set(None),
         heroku_version: Set(None),

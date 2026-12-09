@@ -37,11 +37,12 @@
 | PLT-025 | Generated TypeScript and Rust API clients | KT | 🟡 | Implemented in the commit of P16.S07 on 2026-12-09: `oxploy openapi --rust` prints the Rust client of the OpenAPI document (`core/crates/oxploy-api/src/openapi_rust.rs`: one type per schema and one per method and path), `just gen-api` writes it to `core/crates/oxploy-cli/src/client/generated.rs` beside the admin's TypeScript types, and CI fails when a committed file is not what the command prints. Not yet verified: that is the final pass (D-21). | P16.S07 |
 | PLT-026 | Stable, Beta and Experimental labels in the API, CLI and UI | T | 🟡 | Implemented in the commit of P16.S08 on 2026-12-09: one registry (`core/crates/oxploy-api/src/routers/feature_maturity.rs`) labels 26 features, 7 Stable, 17 Beta and 2 Experimental, each with its reason and the scenarios of the E2E suite that cover it; `GET /settings/feature-maturity` serves it and `oxploy features` (with `--json`) prints it. `tests/feature_maturity_tests.rs` fails when a Stable feature names no scenario of `oxploy_e2e::scenarios::all()` or one that still waits for its step; no page of the admin shows a label yet. Not yet verified: that is the final pass (D-21). | P16.S08 |
 | PLT-027 | The configuration reference is what the command prints | O | 🟡 | Implemented in the commit of P16.S09 on 2026-12-09: the prose of the sections on instance variables and on secret managers is held in `config_reference.rs` (`PROSE_SECTIONS`), and `docs/configuration.md` is what `oxploy config --markdown` prints, byte for byte, with a row for each of the five env vars read in code that had none. `--on-server` of `oxploy exec` and `oxploy ssh` has an id of its own: it shared `server` with `--server`, which made `oxploy config --markdown` panic on the assertion of clap that names are unique. Not yet verified: that is the final pass (D-21). | P16.S09 |
-| PLT-029 | A compose install keeps the panel's data dir | O | ❌ | `docker-compose.dev.yml` mounts a volume at `/var/lib/oxploy` alone, and the panel's data dir is `/etc/oxploy`: nothing there survives a container that is made again (`oxploy panel-port`, an update), and an updater cannot share it, so `GET /settings/update-status` reads no update on such an install. Found by P16.S04 | P16.S11 |
+| PLT-029 | A compose install keeps the panel's data dir | O | 🟡 | Implemented in the commit of P16.S11 on 2026-12-09: the `oxploy` service of `docker-compose.dev.yml` mounts the named volume `oxploy-config` at `/etc/oxploy`, the data dir `core/entrypoint.sh` starts `oxploy serve` with, beside the volume it already had at `/var/lib/oxploy`; so what the panel keeps there survives a container that is made again, and `start_updater` finds that mount and gives the updater the same volume. Not yet verified: that is the final pass (D-21). | P16.S11 |
 | PLT-028 | Operation ids unique in the OpenAPI document | O | 🟡 | Implemented in the commit of P16.S10 on 2026-12-09: each of the 1,039 `#[utoipa::path]` annotations states an `operation_id` built from the module of its file and its handler (`application_list_applications`), and `PATCH /settings/deployment-queue-limit` has a handler of its own, since one annotation cannot give two methods two ids; a copied path keeps the slug that `copy_path` appends (`database_deploy_mysql`). `tests/openapi_operation_id_tests.rs` reads `openapi_json()` and fails on an operation with no id and on an id that names more than one; nothing was run, and no linter read the document. Not yet verified: that is the final pass (D-21). | P16.S10 |
 | PLT-030 | Query parameters are documented as path parameters | O | ❌ | 457 parameters of 237 operations say `in: path` in the document of 2026-12-09 and not one says `in: query`: the `IntoParams` structs carry no `parameter_in`, so utoipa writes Path, and the Rust client refuses to call those operations rather than drop a filter. P16.S07 fixed the eight its commands call. Found by P16.S07 | P16.S12 |
 | PLT-031 | The OpenAPI document names no upstream product | O | ❌ | The runtime name guard strips comments, and since P16.S01 the doc comments of annotated handlers are published as descriptions: seven descriptions of the document of 2026-12-09 named the upstream product, which P16.S07 removed by hand, and nothing stops the next one. No test reads the document for the name. Found by P16.S07 | P16.S13 |
 | PLT-032 | The admin shows the label of a feature | O | ❌ | The registry of PLT-026 is served at `GET /settings/feature-maturity` and its TypeScript types are generated, but nothing under `admin/src` reads them but `admin/src/lib/api/generated.ts`, so a user sees no Stable, Beta or Experimental label. The Do text of P16.S08 names the API and the CLI alone, and no step of P17 adds it. Found by P16.S08 | P16.S14 |
+| PLT-033 | The compose file of the second installer keeps the panel's data dir | O | ❌ | `core/install.sh` writes its own compose file, which mounts `oxploy-data:/var/lib/oxploy` alone, as `docker-compose.dev.yml` did before P16.S11: the data dir of the panel, `/etc/oxploy`, is lost when its container is made again, and no updater can share it. Found by P16.S11 | P16.S15 |
 
 ## Steps
 
@@ -90,6 +91,7 @@
 - **Acceptance:** After an update, a compose install still has its data dir, and `GET /settings/update-status` reads the update.
 - **Verify:** `just e2e --stack`, then `GET /settings/update-status` on the panel it started
 - **Size:** S
+- **Implemented:** 2026-12-09. Verification is deferred to the final pass (D-21). Check first what `just e2e --stack` cannot show, since it starts `oxploy serve` as a process with its own `--data-dir` and never the compose file: on a Docker host, `install.sh` in compose mode, then the mounts of the container of the panel, then an update and `GET /settings/update-status`.
 
 ### P16.S05 — AI provider settings
 - **Features:** PLT-016
@@ -168,4 +170,13 @@
 - **Do:** Read the registry through the generated TypeScript types and show the label of a Beta or Experimental feature beside it, with its reason, from one shared component. A Stable feature shows none. No new dependencies.
 - **Acceptance:** In the browser, a Beta feature shows its label and its reason, and a Stable one shows none.
 - **Verify:** `cd admin && bunx playwright test maturity`
+- **Size:** S
+
+### P16.S15 — The compose file of the second installer keeps the panel's data dir
+- **Features:** PLT-033
+- **Depends on:** P16.S11
+- **Files:** `core/install.sh`
+- **Do:** Mount a volume at the panel's data dir, `/etc/oxploy`, in the compose file `core/install.sh` writes, as `docker-compose.dev.yml` does, so that what the panel keeps there survives a container that is made again and an updater can share it.
+- **Acceptance:** After its container is made again, a panel installed by `core/install.sh` still has its data dir.
+- **Verify:** `core/install.sh` on a Docker host, then `docker inspect` shows the mount at `/etc/oxploy` of the panel's container
 - **Size:** S

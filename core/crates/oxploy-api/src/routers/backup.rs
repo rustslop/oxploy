@@ -80,6 +80,7 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
 /// service/destination instead of always returning every backup row;
 /// without filters the behavior is unchanged.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListBackupsQuery {
     /// Scope to one service by its app name.
     pub app_name: Option<String>,
@@ -1870,6 +1871,7 @@ pub async fn restore_webserver(
 
 /// Query parameters for listing backup files on a destination.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListBackupFilesParams {
     /// S3 prefix or search path to filter files under.
     pub search: Option<String>,
@@ -2004,6 +2006,7 @@ const DOWNLOAD_LINK_MAX_SECS: u64 = 3_600;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct DownloadLinkParams {
     /// The file to link to, as `GET /backups/{id}/files` names it. When empty,
     /// the newest file of the backup.
@@ -2334,6 +2337,7 @@ pub async fn restore_sqlite(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct RestorePlanParams {
     /// The file a restore of a dump would read, as `GET /backups/{id}/files`
     /// names it. When empty, the newest file of the backup.
@@ -2449,6 +2453,7 @@ pub async fn restore_plan(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListExecutionsQuery {
     /// Page number (1-based).
     pub page: Option<usize>,

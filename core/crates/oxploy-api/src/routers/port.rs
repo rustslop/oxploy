@@ -42,6 +42,7 @@ impl From<oxploy_infra::db::entities::port::Model> for PortResponse {
 /// Scoping query for the ports list (J-17, run 6): `application_id` scopes
 /// the list to one application; without it the behavior is unchanged.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListPortsQuery {
     /// Scope to one application.
     pub application_id: Option<String>,

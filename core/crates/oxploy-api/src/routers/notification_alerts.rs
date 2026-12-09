@@ -44,6 +44,7 @@ fn fmt_ts(ts: OffsetDateTime) -> String {
 
 /// Query parameters for `GET /notifications/alerts`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct AlertListQuery {
     pub state: Option<String>,
     pub event: Option<String>,

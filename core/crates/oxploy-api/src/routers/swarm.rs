@@ -14,6 +14,7 @@ use tracing::instrument;
 
 /// Paginated query parameters with an optional target `server_id`.
 #[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SwarmListQuery {
     #[serde(default)]
     pub server_id: Option<String>,

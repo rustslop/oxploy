@@ -1230,6 +1230,7 @@ async fn load_github_webhook_secrets(state: &AppState) -> Result<Vec<String>, Ap
 
 /// Query parameters for listing GitHub repositories.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListGithubReposParams {
     /// Items per page.
     #[serde(default = "default_github_per_page")]
@@ -1687,6 +1688,7 @@ pub(crate) fn installation_client(
 
 /// Query parameters for listing the branches of a GitHub repository.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListGithubBranchesParams {
     /// Repository in `owner/repo` form.
     pub repo: String,
@@ -1786,7 +1788,7 @@ pub async fn list_branches(
     path = "/github/{id}/file",
     operation_id = "github_read_file",
     tag = "github",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), super::repository_file::ReadFileParams),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

@@ -235,6 +235,7 @@ pub async fn test_alert(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct AccessLogsQuery {
     /// Filter by status code ranges (e.g. `["success","client"]`).
     pub status: Option<Vec<String>>,

@@ -440,6 +440,7 @@ pub async fn remove_panel_address(
 
 /// Query of the ask endpoint.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct TlsAskQuery {
     /// The host a proxy is asked to get a certificate for.
     pub domain: String,

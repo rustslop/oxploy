@@ -300,6 +300,7 @@ pub async fn update_node(
 
 /// Query parameters for node removal.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct RemoveNodeParams {
     #[serde(default)]
     pub force: bool,

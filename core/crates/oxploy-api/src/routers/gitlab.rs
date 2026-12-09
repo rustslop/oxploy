@@ -26,6 +26,7 @@ use tracing::{instrument, warn};
 
 /// Query parameters for listing GitLab repositories.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListGitlabReposParams {
     /// Page number (1-based).
     #[serde(default = "default_page")]
@@ -46,6 +47,7 @@ fn default_per_page() -> i64 {
 
 /// Query parameters for listing GitLab branches.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListGitlabBranchesParams {
     /// GitLab project path (namespace/project), each segment of letters,
     /// digits, `.`, `-` and `_`.
@@ -320,7 +322,7 @@ pub async fn list_branches(
     path = "/gitlab/{id}/file",
     operation_id = "gitlab_read_file",
     tag = "gitlab",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), super::repository_file::ReadFileParams),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

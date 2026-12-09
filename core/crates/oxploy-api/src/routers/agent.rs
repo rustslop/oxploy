@@ -100,6 +100,7 @@ pub struct RevokeTokenRequest {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct UninstallQuery {
     /// Has to be `true`: the agent is removed, with what it read that the
     /// panel has not taken.

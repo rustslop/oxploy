@@ -28,6 +28,7 @@ use crate::state::AppState;
 /// Query of `GET /tasks`. A field that is set must match; a field left empty
 /// matches every task.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct TaskQuery {
     /// Only tasks in this state: `queued`, `running`, `cancel_requested`,
     /// `done`, `failed`, `cancelled` or `interrupted`.

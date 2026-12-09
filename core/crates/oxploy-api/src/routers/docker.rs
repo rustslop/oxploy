@@ -20,6 +20,7 @@ use tracing::instrument;
 
 /// Optional target server selector for Docker tool routes.
 #[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ServerQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
@@ -28,6 +29,7 @@ pub struct ServerQuery {
 
 /// Paginated query parameters with an optional target `server_id`.
 #[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListDockerQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
@@ -443,6 +445,7 @@ pub async fn remove_container(
 
 /// Query parameters for container removal.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct RemoveContainerParams {
     #[serde(default)]
     pub force: bool,
@@ -548,6 +551,7 @@ fn is_upload_directory(path: &str) -> bool {
 
 /// Query parameters for file upload and container file explorer.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct UploadParams {
     /// Destination path inside the container.
     pub path: Option<String>,
@@ -572,6 +576,7 @@ const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
 
 /// Query parameters for finding containers by app name.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ContainersByAppNameQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
@@ -582,6 +587,7 @@ pub struct ContainersByAppNameQuery {
 
 /// Query parameters for finding containers by label.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ContainersByAppLabelQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
@@ -721,6 +727,7 @@ async fn containers_with_label(
 
 /// Query parameters for the events endpoint.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct EventsParams {
     /// Look-back window in seconds (default 300, capped at 3600).
     pub since: Option<u64>,
@@ -1093,6 +1100,7 @@ pub async fn get_volume_size(
 
 /// Query parameters for volume removal.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct RemoveVolumeParams {
     #[serde(default)]
     pub force: bool,
@@ -1144,6 +1152,7 @@ pub async fn delete_volume(
 
 /// Query parameters of the volume file browser.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct VolumeFileParams {
     /// Path inside the volume, from its root (`/`).
     pub path: Option<String>,

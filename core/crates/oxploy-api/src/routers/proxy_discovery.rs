@@ -48,6 +48,7 @@ const DEFAULT_API_PORT: u16 = 8080;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct DiscoveryQuery {
     /// The Traefik container. The one Oxploy makes when not set.
     #[serde(default)]

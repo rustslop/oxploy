@@ -29,6 +29,7 @@ const MAX_URL_LEN: usize = 2048;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct DetectRepositoryParams {
     /// The `http` or `https` URL of a git repository, written without a user
     /// or a password.

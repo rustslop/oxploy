@@ -750,10 +750,11 @@ pub async fn ssh(args: SshArgs) -> Result<()> {
             .open(
                 ops::GetWsDockerContainerTerminalById,
                 ops::GetWsDockerContainerTerminalByIdParams { id: container },
-                (),
+                ops::GetWsDockerContainerTerminalByIdQuery::default(),
             )
             .await?;
-        // The document gives this stream no query: the size goes as the `resize` of a terminal.
+        // The size still goes as the `resize` of a terminal and not in the query, which the
+        // document declares since P16.S12: what this command sends did not change with it.
         let resize = json!({ "type": "resize", "cols": cols, "rows": rows }).to_string();
         send(&mut socket, Message::text(resize)).await?;
         socket

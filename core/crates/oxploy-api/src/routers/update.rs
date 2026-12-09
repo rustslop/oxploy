@@ -335,6 +335,7 @@ impl From<Release> for ReleaseView {
 
 /// Query of the changelog.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ChangelogQuery {
     /// How many releases to list, at most 50. 20 when left out.
     pub limit: Option<u8>,

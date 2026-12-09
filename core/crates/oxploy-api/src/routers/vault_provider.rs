@@ -181,6 +181,7 @@ pub async fn create_vault_provider(
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListVaultProvidersQuery {
     pub organization_id: Option<String>,
 }

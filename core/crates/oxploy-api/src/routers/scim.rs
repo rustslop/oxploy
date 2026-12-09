@@ -306,7 +306,8 @@ fn scim_user_from(m: oxploy_infra::db::entities::user::Model) -> ScimUser {
 /// `filter` is RFC 7644 §3.4.2.2, `startIndex`/`count` §3.4.2.4. The
 /// numbers parse as `i64` so negative values stay reachable — the RFC
 /// defines their meaning instead of rejecting them.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ScimListQuery {
     pub filter: Option<String>,
     #[serde(rename = "startIndex", alias = "start_index")]
@@ -327,6 +328,7 @@ pub struct ScimListQuery {
     path = "/scim/v2/Users",
     operation_id = "scim_scim_list_users",
     tag = "scim",
+    params(ScimListQuery),
     responses((status = OK, body = Object)),
 )]
 pub async fn scim_list_users(
@@ -753,6 +755,7 @@ async fn group_for_role(
     path = "/scim/v2/Groups",
     operation_id = "scim_scim_list_groups",
     tag = "scim",
+    params(ScimListQuery),
     responses((status = OK, body = Object)),
 )]
 pub async fn scim_list_groups(

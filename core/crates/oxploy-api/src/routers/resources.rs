@@ -837,6 +837,7 @@ pub async fn list_resources(
 
 /// The query of `GET /search`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct SearchQuery {
     /// What the name or the description of a resource contains, whatever the case.
     pub q: Option<String>,

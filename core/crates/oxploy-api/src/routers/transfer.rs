@@ -269,6 +269,7 @@ impl TransferResponse {
 
 /// Query parameters for `GET /transfers`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListTransfersQuery {
     pub resource_type: Option<String>,
     pub resource_id: Option<String>,

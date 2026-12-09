@@ -80,6 +80,7 @@ pub struct CreateTerminalRequest {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListTerminalsQuery {
     /// Only the sessions on this server: shells on it, and containers in it.
     pub server_id: Option<String>,

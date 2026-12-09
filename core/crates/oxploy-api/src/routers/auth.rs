@@ -1133,6 +1133,7 @@ fn parse_expiry(s: &str) -> Result<time::OffsetDateTime, ApiError> {
 
 /// Query params for starting an OAuth flow.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct OAuthAuthorizeQuery {
     /// Initiated from an authenticated session: link instead of sign-in.
     pub link: Option<bool>,
@@ -1201,6 +1202,7 @@ pub async fn oauth_authorize(
 
 /// Query params for the OAuth callback.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct OAuthCallbackQuery {
     pub code: String,
     pub state: String,

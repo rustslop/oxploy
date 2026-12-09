@@ -40,6 +40,7 @@ impl From<oxploy_infra::db::entities::certificate::Model> for CertificateRespons
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListCertificatesQuery {
     pub organization_id: Option<String>,
     pub page: Option<usize>,

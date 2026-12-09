@@ -880,12 +880,15 @@ impl QueryStatsOrder {
 }
 
 /// The query of `GET /{engine}/{id}/query-stats`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct QueryStatsParams {
     /// How many queries at most.
     pub limit: Option<u32>,
-    /// What makes a query one of the top; `total_time` when nothing is sent.
+    /// What makes a query one of the top: `total_time`, the default, `calls`,
+    /// `mean_time` or `rows`.
     #[serde(default)]
+    #[param(value_type = String)]
     pub order: QueryStatsOrder,
 }
 
@@ -910,7 +913,7 @@ pub struct QueryStats {
     path = "/postgres/{id}/query-stats",
     operation_id = "database_admin_query_stats",
     tag = "database_admin",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), QueryStatsParams),
     responses((status = OK, body = QueryStats)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

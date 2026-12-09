@@ -395,16 +395,19 @@ async fn keep_within_retention(
 }
 
 /// The filters of `GET /webhook-deliveries`, all optional.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ListWebhookDeliveriesParams {
     /// Only the deliveries of one host: `github`, `gitlab`, `gitea`,
     /// `bitbucket` or `soft-serve`.
     pub provider: Option<String>,
     /// Only the deliveries taken one way: `success`, `rejected`, `invalid` or
     /// `failed`.
+    #[param(value_type = Option<String>)]
     pub status: Option<WebhookDeliveryStatus>,
     /// Only the deliveries that came to one thing: `triggered`, `skipped`,
     /// `ignored`, `closed` or `pong`.
+    #[param(value_type = Option<String>)]
     pub outcome: Option<WebhookDeliveryOutcome>,
     /// Only the deliveries that name one repository, as `owner/repository`.
     pub repository: Option<String>,
@@ -483,7 +486,7 @@ impl From<webhook_delivery::Model> for WebhookDeliveryResponse {
     path = "/webhook-deliveries",
     operation_id = "webhook_delivery_list_webhook_deliveries",
     tag = "webhook_delivery",
-    params(PaginationParams),
+    params(PaginationParams, ListWebhookDeliveriesParams),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

@@ -1303,6 +1303,7 @@ pub async fn ensure_repo(
 
 /// Query parameters for browsing directories in a patch working copy.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct RepoDirectoriesQuery {
     pub path: Option<String>,
     pub recursive: Option<bool>,
@@ -1421,6 +1422,7 @@ pub async fn read_repo_directories(
 
 /// Query parameters for reading a file from a patch working copy.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct RepoFileQuery {
     pub path: String,
     pub raw: Option<bool>,

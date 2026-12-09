@@ -31,7 +31,8 @@
 | SEC-007 | HashiCorp Vault, Infisical, Doppler | DC | 🟡 | Implemented in the commit of P15.S04 on 2026-12-09: the `Hashicorp`, `Infisical` and `Doppler` clients in `core/crates/oxploy-providers/src/vault` test their connection (`auth/token/lookup-self`, a login and a read, and a download of the config), list the names of their secrets and fetch the values of references, with read access alone (`docs/configuration.md`). Infisical asks `/api/v4/secrets` first and `/api/v3/secrets/raw` when that is not there. Not yet verified: that is the final pass (D-21). | P15.S04 |
 | SEC-008 | AWS, Azure, Scaleway, Phase | D | 🟡 | Implemented in the commit of P15.S04 on 2026-12-09: the `Aws`, `Azure`, `Scaleway` and `Phase` clients in `core/crates/oxploy-providers/src/vault` answer the same three calls, and AWS signs each request as Signature Version 4. No manager answers `501` from `test-connection` or `secrets` any more. Not yet verified: that is the final pass (D-21). | P15.S04 |
 | SEC-009 | Link and import per resource | C | 🟡 | Implemented in the commit of P15.S05 on 2026-12-09: `secret_manager_link` (migration `m20261209_000003`) joins an application or a compose to one vault provider of its organization, and `/applications/{id}/secret-manager` and `/compose/{id}/secret-manager` link (`PUT`), read (`GET`), remove (`DELETE`), list the names of its secrets (`/secrets`) and add a reference variable for each secret that has no variable of that name (`/import`); deleting a provider removes its links. Not yet verified: that is the final pass (D-21). | P15.S05 |
-| SEC-010 | Recover encrypted data after a changed master key | P | ❌ | `ref/pier/crates/pier-core/src/crypto_recovery.rs` | P15.S07 |
+| SEC-010 | Recover encrypted data after a changed master key | P | 🟡 | Implemented in the commit of P15.S07 on 2026-12-09: `oxploy recover-secrets` (`core/crates/oxploy-cli/src/recover_secrets.rs`) takes older keys (`--old-key`, repeatable, or `OXPLOY_OLD_DATA_KEYS`, comma-separated) and the current one (`OXPLOY_DATA_KEY` or `--current-key`), reads from the catalog of Postgres every text, varchar, char, JSON and JSONB column of every table, and tries on each `enc:` value inside them (a whole value, a string of JSON or a line of a `.env` blob) the current key and then each older key: what an older key opens is sealed again under the current key in one transaction, and what none opens is listed with its table, primary key, column and place, left as it is, and makes the command fail. Nothing calls it but the operator, and the older keys are never logged or written anywhere. Not yet verified: that is the final pass (D-21), and no SQL of it has run. | P15.S07 |
+| SEC-011 | The rotation walks every sealed value | O | ❌ | `rotate_all` (`core/crates/oxploy-cli/src/migrate_secret.rs:140`) names 14 tables, and the columns that later steps gave a sealed value are not among them: `env_var.value` (`core/crates/oxploy-infra/src/db/services/env_var.rs:107`), `instance_variable.value` and `registry.password` stay under the old key after `oxploy migrate-secret`, and the panel cannot open them. `oxploy recover-secrets` (P15.S07) repairs them one by one when an operator runs it; the rotation itself is not fixed | P15.S09 |
 | ENV-013 | A sealed value of a compose comes back as it was sealed | O | ❌ | `keep_env_encryption` in `core/crates/oxploy-api/src/routers/compose.rs` seals the text of the new line, quotes of the encoding included, where `reveal_env` beside it and `decrypt_env_values` in `core/crates/oxploy-jobs/src/compose_builder.rs` read the sealed text as the value itself, so a value with a space or a quote reaches the `.env` file of a deploy with its quotes | P15.S08 |
 
 ## Steps
@@ -101,6 +102,7 @@
 - **Acceptance:** Rows encrypted with an old key become readable. Rows no key can open are listed and left unchanged.
 - **Verify:** `cargo test -p oxploy-cli key_recovery`
 - **Size:** S
+- **Implemented:** 2026-12-09. Verification is deferred to the final pass (D-21). Check first, on a real PostgreSQL with `OXPLOY_DATA_KEY` set: that `recover-secrets` given an older key makes a row of `env_var` sealed with it readable again, lists and leaves byte for byte a row sealed with a key it was not given, and that its catalog queries and its `ctid` update run on this schema, since none of its SQL has run.
 
 ### P15.S08 — Seal the plain value of a compose
 - **Features:** ENV-013
@@ -108,4 +110,12 @@
 - **Do:** When a save keeps a value of the environment of a compose sealed, seal the value itself and not the line that encodes it, so that the API and the `.env` file of a deploy read it back as it was written. A blob that holds the encoded text must still be read right.
 - **Acceptance:** A sealed value with a space or a quote is the same in the list of variables, in the API and in the `.env` file of a deploy.
 - **Verify:** `cargo test -p oxploy-api compose_env_seal`
+- **Size:** S
+
+### P15.S09 — Rotate every sealed value
+- **Features:** SEC-011
+- **Depends on:** P15.S07
+- **Do:** Make `oxploy migrate-secret` walk the database for every `enc:` value as `oxploy recover-secrets` does, over the columns that the 14 tables it names do not cover (`env_var`, `instance_variable`, `registry`, and each other table whose code seals with the data key). Keep the rotation one transaction that stops at the first value the old key cannot open.
+- **Acceptance:** After a rotation every sealed value opens under the new key and none under the old.
+- **Verify:** `cargo test -p oxploy-cli migrate_secret_`
 - **Size:** S

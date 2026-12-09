@@ -44,6 +44,10 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | migrate-secret | --new | OXPLOY_NEW_DATA_KEY | - | - | New hex data key. Prefer the OXPLOY_NEW_DATA_KEY env |
 | migrate-secret | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | migrate-secret | --help | - | - | - | Print help |
+| recover-secrets | --current-key | OXPLOY_DATA_KEY | - | - | The hex data key the panel uses now. Read from OXPLOY_DATA_KEY when omitted. |
+| recover-secrets | --old-key | OXPLOY_OLD_DATA_KEYS | - | - | An older hex data key, repeatable. OXPLOY_OLD_DATA_KEYS holds several, separated by commas. Prefer the env — argv is visible in `ps` output |
+| recover-secrets | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
+| recover-secrets | --help | - | - | - | Print help |
 | reset-password | --email | - | - | - | User email address (instance owner when omitted) |
 | reset-password | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | reset-password | --help | - | - | - | Print help |

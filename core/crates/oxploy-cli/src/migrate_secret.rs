@@ -98,7 +98,7 @@ pub fn reencrypt_json(
 }
 
 /// Parse and validate a hex-encoded 32-byte data key.
-fn parse_data_key(raw: &str) -> Result<Vec<u8>> {
+pub fn parse_data_key(raw: &str) -> Result<Vec<u8>> {
     let key = oxploy_auth::parse_key(raw)?;
     if key.len() != 32 {
         bail!("data key must decode to 32 bytes, got {}", key.len());

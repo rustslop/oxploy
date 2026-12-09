@@ -10,6 +10,7 @@ mod config_reference;
 mod login;
 mod migrate_secret;
 mod panel_port;
+mod recover_secrets;
 mod serve;
 mod setup;
 mod setup_token;
@@ -103,6 +104,26 @@ enum Commands {
         /// New hex data key. Prefer the OXPLOY_NEW_DATA_KEY env.
         #[arg(long, env = "OXPLOY_NEW_DATA_KEY", hide_env_values = true)]
         new: Option<String>,
+        /// Database URL.
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
+        database_url: String,
+    },
+    /// Seal again under the current data key what older keys open. For rows left
+    /// unreadable after the key changed (SEC-010): each older key is tried on
+    /// every `enc:` value, what one opens is sealed under OXPLOY_DATA_KEY, and
+    /// what none opens is listed and left as it is. Runs only when asked and
+    /// keeps no old key. Stop the server first.
+    RecoverSecrets {
+        /// The hex data key the panel uses now. Read from OXPLOY_DATA_KEY when omitted.
+        #[arg(long, env = "OXPLOY_DATA_KEY", hide_env_values = true)]
+        current_key: Option<String>,
+        /// An older hex data key, repeatable. OXPLOY_OLD_DATA_KEYS holds several, separated by commas. Prefer the env — argv is visible in `ps` output.
+        #[arg(long, env = "OXPLOY_OLD_DATA_KEYS", hide_env_values = true)]
+        old_key: Vec<String>,
         /// Database URL.
         #[arg(
             long,
@@ -273,6 +294,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::MigrateSecret { old, new, database_url } => {
             migrate_secret::run(old.as_deref(), new.as_deref(), &database_url).await
+        }
+        Commands::RecoverSecrets { current_key, old_key, database_url } => {
+            recover_secrets::run(current_key.as_deref(), &old_key, &database_url).await
         }
         Commands::WaitForDb { database_url, timeout_secs, interval_secs } => {
             cmd_wait_for_db(&database_url, timeout_secs, interval_secs).await

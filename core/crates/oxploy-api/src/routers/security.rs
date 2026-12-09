@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for security resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SecurityResponse {
     pub id: String,
     pub username: String,
@@ -39,7 +39,7 @@ impl From<oxploy_infra::db::entities::security::Model> for SecurityResponse {
 
 /// Scoping query for the security list (J-17, run 6): `application_id`
 /// scopes the list to one application; without it the behavior is unchanged.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListSecurityQuery {
     /// Scope to one application.
     pub application_id: Option<String>,
@@ -60,6 +60,14 @@ impl ListSecurityQuery {
 
 /// List security entries, optionally scoped by application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/security",
+    tag = "security",
+    params(ListSecurityQuery),
+    responses((status = OK, body = PaginatedResponse<SecurityResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_security(
     auth: AuthUser,
     Query(query): Query<ListSecurityQuery>,
@@ -88,6 +96,7 @@ pub async fn list_security(
 /// Request body for creating a security entry.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateSecurityRequest {
     #[garde(length(min = 1, max = 255))]
     pub username: String,
@@ -99,6 +108,14 @@ pub struct CreateSecurityRequest {
 
 /// Create a new security entry.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/security",
+    tag = "security",
+    request_body = CreateSecurityRequest,
+    responses((status = OK, body = SecurityResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -128,6 +145,7 @@ pub async fn create_security(
 /// Request body for updating a security entry.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateSecurityRequest {
     #[garde(length(min = 1, max = 255))]
     pub username: Option<String>,
@@ -138,6 +156,15 @@ pub struct UpdateSecurityRequest {
 /// Update a security entry by ID and apply the change to the live proxy
 /// config (proxy-domains task 7).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/security/{id}",
+    tag = "security",
+    params(("id" = String, Path)),
+    request_body = UpdateSecurityRequest,
+    responses((status = OK, body = SecurityResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -173,6 +200,14 @@ pub async fn update_security(
 
 /// Get a security entry by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/security/{id}",
+    tag = "security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = SecurityResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -187,6 +222,14 @@ pub async fn get_security(
 
 /// Delete a security entry by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/security/{id}",
+    tag = "security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -218,6 +261,14 @@ pub struct GenerateConfigResponse {
 /// Looks up the security entry by ID, fetches all sibling security entries
 /// for the same application, and produces a complete middleware config YAML.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/security/{id}/generate-config",
+    tag = "security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn generate_security_config(
     auth: AuthUser,
     State(state): State<AppState>,

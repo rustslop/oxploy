@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// One server's part of a deployment to several servers (RUN-025).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct DeploymentPartResponse {
     /// The part's own deployment, whose log and status are this server's.
     pub deployment_id: String,
@@ -30,7 +30,7 @@ pub struct DeploymentPartResponse {
     pub error_message: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DeploymentResponse {
     pub id: String,
     pub title: String,
@@ -139,7 +139,7 @@ pub(crate) async fn with_parts(
     Ok(responses)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListDeploymentsQuery {
     pub application_id: Option<String>,
     pub compose_id: Option<String>,
@@ -153,6 +153,14 @@ pub struct ListDeploymentsQuery {
 
 /// List deployments, optionally filtered by application or compose, with pagination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/deployments",
+    tag = "deployment",
+    params(ListDeploymentsQuery),
+    responses((status = OK, body = PaginatedResponse<DeploymentResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_deployments(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -202,6 +210,14 @@ pub async fn list_deployments(
 
 /// Get a deployment by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/deployments/{id}",
+    tag = "deployment",
+    params(("id" = String, Path)),
+    responses((status = OK, body = DeploymentResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -221,6 +237,14 @@ pub async fn get_deployment(
 
 /// List deployments for a specific application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/deployments/application/{id}",
+    tag = "deployment",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<DeploymentResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_by_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -236,6 +260,14 @@ pub async fn list_by_application(
 
 /// List deployments for a specific compose.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/deployments/compose/{id}",
+    tag = "deployment",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<DeploymentResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_by_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -253,6 +285,14 @@ pub async fn list_by_compose(
 
 /// List deployments for a specific server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/deployments/server/{id}",
+    tag = "deployment",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<DeploymentResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_by_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -270,6 +310,13 @@ pub async fn list_by_server(
 
 /// List all deployments across services (centralized view).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/deployments/centralized",
+    tag = "deployment",
+    responses((status = OK, body = PaginatedResponse<DeploymentResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_centralized(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -287,7 +334,7 @@ pub async fn list_centralized(
 }
 
 /// A query on the deployment queue listing.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct QueueQuery {
     /// Only jobs that run on this server.
     pub server_id: Option<String>,
@@ -302,7 +349,7 @@ pub struct QueueQuery {
 /// One job of the deployment queue, as [`queue_list`] lists it: what it is
 /// about and how far it got. Its payload is left out, because a payload can
 /// hold secrets.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct QueueJobResponse {
     pub id: String,
     pub kind: String,
@@ -492,6 +539,14 @@ pub(crate) async fn remove_record(
 /// List the deployment queue: the jobs waiting for a worker and the ones a
 /// worker is running, oldest first, filtered by server and application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/deployments/queue",
+    tag = "deployment",
+    params(QueueQuery),
+    responses((status = OK, body = PaginatedResponse<QueueJobResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn queue_list(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -518,6 +573,14 @@ pub async fn queue_list(
 /// The `type` path parameter accepts: `application`, `compose`, or `preview`.
 /// Anything else is a 400, not an empty list.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/deployments/type/{type}",
+    tag = "deployment",
+    params(("type" = String, Path)),
+    responses((status = OK, body = Vec<DeploymentResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_by_type(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -552,6 +615,14 @@ pub async fn list_by_type(
 /// running service is not touched. A deployment whose job has left the
 /// queue is a 409, not a success: there is nothing left to cancel.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/deployments/{id}/kill",
+    tag = "deployment",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn kill_process(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -593,6 +664,14 @@ pub async fn kill_process(
 /// whose job a worker holds is a 409, and nothing is deleted. Any other
 /// deployment is deleted at once.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/deployments/{id}",
+    tag = "deployment",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -608,6 +687,14 @@ pub async fn remove_deployment(
 
 /// Read deployment log file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/deployments/{id}/logs",
+    tag = "deployment",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,

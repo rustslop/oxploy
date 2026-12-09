@@ -68,6 +68,13 @@ const NOT_IMPLEMENTED: &str =
 ///
 /// `GET /api/v1/billing/subscription`
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/billing/subscription",
+    tag = "billing",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_subscription(
     _auth: AuthUser,
     State(_state): State<AppState>,
@@ -79,6 +86,13 @@ pub async fn get_subscription(
 ///
 /// `GET /api/v1/billing/plans`
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/billing/plans",
+    tag = "billing",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_plans(
     _auth: AuthUser,
     State(_state): State<AppState>,
@@ -90,6 +104,13 @@ pub async fn list_plans(
 ///
 /// `POST /api/v1/billing/checkout`
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/billing/checkout",
+    tag = "billing",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_checkout(
     _auth: AuthUser,
     State(_state): State<AppState>,
@@ -101,6 +122,13 @@ pub async fn create_checkout(
 ///
 /// `POST /api/v1/billing/portal`
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/billing/portal",
+    tag = "billing",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_portal(
     _auth: AuthUser,
     State(_state): State<AppState>,
@@ -112,6 +140,13 @@ pub async fn create_portal(
 ///
 /// `GET /api/v1/billing/invoices`
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/billing/invoices",
+    tag = "billing",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_invoices(
     _auth: AuthUser,
     State(_state): State<AppState>,
@@ -136,6 +171,12 @@ pub async fn list_invoices(
 /// signed event gets `501`, not an acknowledgment of work that did not
 /// happen.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/billing/webhook",
+    tag = "billing",
+    responses((status = OK, body = Object)),
+)]
 pub async fn handle_webhook(
     State(_state): State<AppState>,
     headers: axum::http::HeaderMap,

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{instrument, warn};
 
 /// Response for git provider resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GitProviderResponse {
     pub id: String,
     pub name: String,
@@ -155,6 +155,14 @@ pub(crate) async fn exchange_code(
 
 /// List git providers by organization ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/git-providers",
+    tag = "git_provider",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<GitProviderResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_git_providers(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -173,6 +181,7 @@ pub async fn list_git_providers(
 /// Request body for creating a git provider.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateGitProviderRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -186,6 +195,14 @@ pub struct CreateGitProviderRequest {
 
 /// Create a new git provider.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/git-providers",
+    tag = "git_provider",
+    request_body = CreateGitProviderRequest,
+    responses((status = OK, body = GitProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -217,6 +234,7 @@ pub async fn create_git_provider(
 /// absent fields keep their stored values).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateGitProviderRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,
@@ -257,6 +275,15 @@ fn kind_of(name: &str) -> Result<GitProviderType, ApiError> {
 /// leaves the kind out, or names the kind the provider has, changes the name
 /// and the sharing.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/git-providers/{id}",
+    tag = "git_provider",
+    params(("id" = String, Path)),
+    request_body = UpdateGitProviderRequest,
+    responses((status = OK, body = GitProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -305,6 +332,14 @@ pub async fn update_git_provider(
 
 /// Get a git provider by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/git-providers/{id}",
+    tag = "git_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = GitProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -327,6 +362,14 @@ pub async fn get_git_provider(
 /// `DELETE /{host}/{id}/account` leaves them. A provider of another
 /// organization answers `404`, as one that does not, as for its `PATCH`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/git-providers/{id}",
+    tag = "git_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -442,6 +485,7 @@ async fn set_shared(
 /// Request body of the share toggle.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ToggleShareRequest {
     /// Whether the other members of the organization may use the provider.
     ///
@@ -456,6 +500,15 @@ pub struct ToggleShareRequest {
 /// deploy from its repositories; its credentials are never answered to
 /// anyone, them included.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/git-providers/{id}/toggle-share",
+    tag = "git_provider",
+    params(("id" = String, Path)),
+    request_body = ToggleShareRequest,
+    responses((status = OK, body = GitProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn toggle_share(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -472,7 +525,7 @@ pub async fn toggle_share(
 /// The answer of `POST /git-providers/{id}/test`: what the Git host said
 /// when it was asked for its repositories with the credentials stored for
 /// the provider.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GitProviderTestResponse {
     /// Whether the host answered with the repositories.
     pub ok: bool,
@@ -618,6 +671,14 @@ pub(crate) fn detail_of(error: &ApiError) -> String {
 /// that expired, a scope that is missing and which one, a host that cannot
 /// be reached.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/git-providers/{id}/test",
+    tag = "git_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = GitProviderTestResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,

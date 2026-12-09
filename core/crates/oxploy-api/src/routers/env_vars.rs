@@ -133,6 +133,7 @@ pub enum Order {
 /// the preview overlay of an application.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ScopeQuery {
     /// The preview overlay of an application, instead of its production
     /// variables.
@@ -153,6 +154,7 @@ pub struct ListQuery {
 /// The body of `POST /{resource}/{id}/env-vars`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateVariableRequest {
     /// Variable name.
     pub key: String,
@@ -179,6 +181,7 @@ pub struct CreateVariableRequest {
 /// set replaces the stored one.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateVariableRequest {
     /// Variable name.
     pub key: Option<String>,
@@ -198,6 +201,7 @@ pub struct UpdateVariableRequest {
 /// of `key`, or else a new one.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BulkVariable {
     /// The record to change; unset to change the record of `key`, or to add
     /// one.
@@ -224,6 +228,7 @@ pub struct BulkVariable {
 /// The body of `POST /{resource}/{id}/env-vars/bulk`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BulkRequest {
     /// The variables to change, add or sort.
     pub variables: Vec<BulkVariable>,
@@ -917,6 +922,13 @@ pub async fn export_env(
 }
 
 /// `GET /applications/{id}/env-vars`.
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/env-vars",
+    tag = "env_vars",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_application(
     auth: AuthUser,
     state: State<AppState>,
@@ -927,6 +939,14 @@ pub async fn list_application(
 }
 
 /// `POST /applications/{id}/env-vars`.
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/env-vars",
+    tag = "env_vars",
+    request_body = CreateVariableRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_application(
     auth: AuthUser,
     state: State<AppState>,
@@ -937,6 +957,15 @@ pub async fn create_application(
 }
 
 /// `PATCH /applications/{id}/env-vars/{var_id}`.
+#[utoipa::path(
+    patch,
+    path = "/applications/{id}/env-vars/{var_id}",
+    tag = "env_vars",
+    params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
+    request_body = UpdateVariableRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_application_variable(
     auth: AuthUser,
     state: State<AppState>,
@@ -948,6 +977,14 @@ pub async fn update_application_variable(
 }
 
 /// `DELETE /applications/{id}/env-vars/{var_id}`.
+#[utoipa::path(
+    delete,
+    path = "/applications/{id}/env-vars/{var_id}",
+    tag = "env_vars",
+    params(("id" = String, Path), ("var_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_application_variable(
     auth: AuthUser,
     state: State<AppState>,
@@ -958,6 +995,14 @@ pub async fn delete_application_variable(
 }
 
 /// `POST /applications/{id}/env-vars/bulk`.
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/env-vars/bulk",
+    tag = "env_vars",
+    request_body = BulkRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn bulk_application(
     auth: AuthUser,
     state: State<AppState>,
@@ -968,6 +1013,14 @@ pub async fn bulk_application(
 }
 
 /// `POST /applications/{id}/env-vars/import`.
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/env-vars/import",
+    tag = "env_vars",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_application(
     auth: AuthUser,
     state: State<AppState>,
@@ -978,6 +1031,13 @@ pub async fn import_application(
 }
 
 /// `GET /applications/{id}/env-vars/export`.
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/env-vars/export",
+    tag = "env_vars",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn export_application(
     auth: AuthUser,
     state: State<AppState>,
@@ -988,6 +1048,13 @@ pub async fn export_application(
 }
 
 /// `GET /compose/{id}/env-vars`.
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/env-vars",
+    tag = "env_vars",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_compose(
     auth: AuthUser,
     state: State<AppState>,
@@ -998,6 +1065,14 @@ pub async fn list_compose(
 }
 
 /// `POST /compose/{id}/env-vars`.
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/env-vars",
+    tag = "env_vars",
+    request_body = CreateVariableRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_compose(
     auth: AuthUser,
     state: State<AppState>,
@@ -1008,6 +1083,15 @@ pub async fn create_compose(
 }
 
 /// `PATCH /compose/{id}/env-vars/{var_id}`.
+#[utoipa::path(
+    patch,
+    path = "/compose/{id}/env-vars/{var_id}",
+    tag = "env_vars",
+    params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
+    request_body = UpdateVariableRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_compose_variable(
     auth: AuthUser,
     state: State<AppState>,
@@ -1019,6 +1103,14 @@ pub async fn update_compose_variable(
 }
 
 /// `DELETE /compose/{id}/env-vars/{var_id}`.
+#[utoipa::path(
+    delete,
+    path = "/compose/{id}/env-vars/{var_id}",
+    tag = "env_vars",
+    params(("id" = String, Path), ("var_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_compose_variable(
     auth: AuthUser,
     state: State<AppState>,
@@ -1029,6 +1121,14 @@ pub async fn delete_compose_variable(
 }
 
 /// `POST /compose/{id}/env-vars/bulk`.
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/env-vars/bulk",
+    tag = "env_vars",
+    request_body = BulkRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn bulk_compose(
     auth: AuthUser,
     state: State<AppState>,
@@ -1039,6 +1139,14 @@ pub async fn bulk_compose(
 }
 
 /// `POST /compose/{id}/env-vars/import`.
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/env-vars/import",
+    tag = "env_vars",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_compose(
     auth: AuthUser,
     state: State<AppState>,
@@ -1049,6 +1157,13 @@ pub async fn import_compose(
 }
 
 /// `GET /compose/{id}/env-vars/export`.
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/env-vars/export",
+    tag = "env_vars",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn export_compose(
     auth: AuthUser,
     state: State<AppState>,
@@ -1059,6 +1174,13 @@ pub async fn export_compose(
 }
 
 /// `GET /organizations/{id}/env-vars`.
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/env-vars",
+    tag = "env_vars",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_organization(
     auth: AuthUser,
     state: State<AppState>,
@@ -1069,6 +1191,14 @@ pub async fn list_organization(
 }
 
 /// `POST /organizations/{id}/env-vars`.
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/env-vars",
+    tag = "env_vars",
+    request_body = CreateVariableRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_organization(
     auth: AuthUser,
     state: State<AppState>,
@@ -1079,6 +1209,15 @@ pub async fn create_organization(
 }
 
 /// `PATCH /organizations/{id}/env-vars/{var_id}`.
+#[utoipa::path(
+    patch,
+    path = "/organizations/{id}/env-vars/{var_id}",
+    tag = "env_vars",
+    params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
+    request_body = UpdateVariableRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_organization_variable(
     auth: AuthUser,
     state: State<AppState>,
@@ -1090,6 +1229,14 @@ pub async fn update_organization_variable(
 }
 
 /// `DELETE /organizations/{id}/env-vars/{var_id}`.
+#[utoipa::path(
+    delete,
+    path = "/organizations/{id}/env-vars/{var_id}",
+    tag = "env_vars",
+    params(("id" = String, Path), ("var_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_organization_variable(
     auth: AuthUser,
     state: State<AppState>,
@@ -1100,6 +1247,14 @@ pub async fn delete_organization_variable(
 }
 
 /// `POST /organizations/{id}/env-vars/bulk`.
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/env-vars/bulk",
+    tag = "env_vars",
+    request_body = BulkRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn bulk_organization(
     auth: AuthUser,
     state: State<AppState>,
@@ -1110,6 +1265,14 @@ pub async fn bulk_organization(
 }
 
 /// `POST /organizations/{id}/env-vars/import`.
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/env-vars/import",
+    tag = "env_vars",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_organization(
     auth: AuthUser,
     state: State<AppState>,
@@ -1120,6 +1283,13 @@ pub async fn import_organization(
 }
 
 /// `GET /organizations/{id}/env-vars/export`.
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/env-vars/export",
+    tag = "env_vars",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn export_organization(
     auth: AuthUser,
     state: State<AppState>,
@@ -1130,6 +1300,13 @@ pub async fn export_organization(
 }
 
 /// `GET /servers/{id}/env-vars`.
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/env-vars",
+    tag = "env_vars",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_server(
     auth: AuthUser,
     state: State<AppState>,
@@ -1140,6 +1317,14 @@ pub async fn list_server(
 }
 
 /// `POST /servers/{id}/env-vars`.
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/env-vars",
+    tag = "env_vars",
+    request_body = CreateVariableRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_server(
     auth: AuthUser,
     state: State<AppState>,
@@ -1150,6 +1335,15 @@ pub async fn create_server(
 }
 
 /// `PATCH /servers/{id}/env-vars/{var_id}`.
+#[utoipa::path(
+    patch,
+    path = "/servers/{id}/env-vars/{var_id}",
+    tag = "env_vars",
+    params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
+    request_body = UpdateVariableRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_server_variable(
     auth: AuthUser,
     state: State<AppState>,
@@ -1161,6 +1355,14 @@ pub async fn update_server_variable(
 }
 
 /// `DELETE /servers/{id}/env-vars/{var_id}`.
+#[utoipa::path(
+    delete,
+    path = "/servers/{id}/env-vars/{var_id}",
+    tag = "env_vars",
+    params(("id" = String, Path), ("var_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_server_variable(
     auth: AuthUser,
     state: State<AppState>,
@@ -1171,6 +1373,14 @@ pub async fn delete_server_variable(
 }
 
 /// `POST /servers/{id}/env-vars/bulk`.
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/env-vars/bulk",
+    tag = "env_vars",
+    request_body = BulkRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn bulk_server(
     auth: AuthUser,
     state: State<AppState>,
@@ -1181,6 +1391,14 @@ pub async fn bulk_server(
 }
 
 /// `POST /servers/{id}/env-vars/import`.
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/env-vars/import",
+    tag = "env_vars",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_server(
     auth: AuthUser,
     state: State<AppState>,
@@ -1191,6 +1409,13 @@ pub async fn import_server(
 }
 
 /// `GET /servers/{id}/env-vars/export`.
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/env-vars/export",
+    tag = "env_vars",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn export_server(
     auth: AuthUser,
     state: State<AppState>,

@@ -47,6 +47,7 @@ const DEFAULT_API_PORT: u16 = 8080;
 /// API on the container's own loopback.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct DiscoveryQuery {
     /// The Traefik container. The one Oxploy makes when not set.
     #[serde(default)]
@@ -76,7 +77,7 @@ impl DiscoveryQuery {
 
 /// One router of the Traefik API, with what a domain row would be made of
 /// it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DiscoveredRouter {
     /// Its name in the dynamic configuration.
     pub name: String,
@@ -114,7 +115,7 @@ pub struct DiscoveredRouter {
 }
 
 /// What `GET /servers/{id}/proxy/discovery` answers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DiscoveryResponse {
     /// The server that was asked; `null` for the local one.
     pub server_id: Option<String>,
@@ -264,6 +265,14 @@ async fn list_routers(
 /// `GET /servers/{id}/proxy/discovery`: the HTTP routers of a Traefik on a
 /// server.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/proxy/discovery",
+    tag = "proxy_discovery",
+    params(("id" = String, Path), DiscoveryQuery),
+    responses((status = OK, body = DiscoveryResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn discover_routers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -279,6 +288,7 @@ pub async fn discover_routers(
 /// One router to import.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ImportRouter {
     /// The router, by its name in the discovery listing.
     pub name: String,
@@ -289,6 +299,7 @@ pub struct ImportRouter {
 /// Request body for importing routers.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ImportRoutersRequest {
     /// The application the domains belong to.
     pub application_id: Option<String>,
@@ -368,6 +379,15 @@ fn reason_of(error: &ApiError) -> String {
 /// or whose host is a domain already is skipped, with the reason, and the
 /// others are imported.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/proxy/discovery/import",
+    tag = "proxy_discovery",
+    params(("id" = String, Path)),
+    request_body = ImportRoutersRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_routers(
     auth: AuthUser,
     State(state): State<AppState>,

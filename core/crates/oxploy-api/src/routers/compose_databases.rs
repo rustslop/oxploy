@@ -44,7 +44,7 @@ use crate::state::AppState;
 const DEFAULT_SCHEDULE: &str = "0 0 * * *";
 
 /// A database service of a compose.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ServiceDatabaseResponse {
     /// The id of the recorded database, which its scheduled backup names.
     pub id: String,
@@ -68,6 +68,7 @@ pub struct ServiceDatabaseResponse {
 /// The body of `POST /compose/{id}/databases/{service}/backup`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ScheduleServiceDatabaseBackupRequest {
     /// The S3 destination the backups go to.
     #[garde(length(min = 1, max = 255))]
@@ -220,6 +221,14 @@ fn not_a_database(
 
 /// List the database services of a compose (TPL-008), recording them.
 #[instrument(skip_all, fields(compose_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/databases",
+    tag = "compose_databases",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<ServiceDatabaseResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_service_databases(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -262,6 +271,15 @@ pub async fn list_service_databases(
 /// database that has a scheduled backup already answers that one, and makes
 /// no second.
 #[instrument(skip_all, fields(compose_id = %id, service = %service))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/databases/{service}/backup",
+    tag = "compose_databases",
+    params(("id" = String, Path), ("service" = String, Path)),
+    request_body = ScheduleServiceDatabaseBackupRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn schedule_service_database_backup(
     auth: AuthUser,
     State(state): State<AppState>,

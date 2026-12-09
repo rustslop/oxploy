@@ -97,6 +97,15 @@ pub struct AllContainersResponse {
 /// applied to failed, the answer is `502` naming them; where some did, the
 /// answer lists each with its reason.
 #[instrument(skip_all, fields(server = %id, action = body.action.as_str()))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/containers/actions",
+    tag = "server_host",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn act_on_all_containers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -202,7 +211,7 @@ const MAX_PROCESSES: usize = 1000;
 const DEFAULT_PROCESSES: usize = 200;
 
 /// Query parameters of the process list.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ProcessesQuery {
     /// How many processes to read, the ones that used the most CPU first:
     /// 200 where left out, 1000 at most.
@@ -212,6 +221,14 @@ pub struct ProcessesQuery {
 /// `GET /servers/{id}/processes`: the processes of a server, the ones that
 /// used the most CPU in the second the list was read for first.
 #[instrument(skip_all, fields(server = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/processes",
+    tag = "server_host",
+    params(("id" = String, Path), ProcessesQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn processes(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -231,6 +248,14 @@ pub async fn processes(
 /// `GET /servers/{id}/logs/units`: the units whose journal Oxploy reads on a
 /// server, each with what the server says of it.
 #[instrument(skip_all, fields(server = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/logs/units",
+    tag = "server_host",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn log_units(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -251,7 +276,7 @@ const MAX_LOG_LINES: usize = 1000;
 const DEFAULT_LOG_LINES: usize = 200;
 
 /// Query parameters of the journal of a unit.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct UnitLogsQuery {
     /// The unit, as `GET /servers/{id}/logs/units` names it: one of a fixed
     /// allow-list. Any other unit is a `422`.
@@ -268,6 +293,14 @@ pub struct UnitLogsQuery {
 /// A unit off it, or none given, is a `422` on `unit`; the name of a unit
 /// from the request never reaches the server, only the one of the list.
 #[instrument(skip_all, fields(server = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/logs",
+    tag = "server_host",
+    params(("id" = String, Path), UnitLogsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn unit_logs(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -478,6 +478,14 @@ impl From<webhook_delivery::Model> for WebhookDeliveryResponse {
 /// outcome or one repository. Who may read a git provider may read what its
 /// webhooks delivered.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/webhook-deliveries",
+    tag = "webhook_delivery",
+    params(PaginationParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_webhook_deliveries(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,

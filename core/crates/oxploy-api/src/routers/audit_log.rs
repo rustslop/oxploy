@@ -24,7 +24,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use tracing::instrument;
 
 /// Response for a single audit log entry.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AuditLogResponse {
     pub id: String,
     pub organization_id: Option<String>,
@@ -58,7 +58,7 @@ impl From<oxploy_infra::db::entities::audit_log::Model> for AuditLogResponse {
 }
 
 /// Query parameters for listing audit logs.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct AuditLogQuery {
     /// Page number (1-based).
     #[serde(default)]
@@ -80,6 +80,14 @@ pub struct AuditLogQuery {
 
 /// List audit logs with pagination and optional filters.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/audit-logs",
+    tag = "audit_log",
+    params(AuditLogQuery),
+    responses((status = OK, body = PaginatedResponse<AuditLogResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_audit_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -140,6 +148,14 @@ pub async fn list_audit_logs(
 
 /// Get a single audit log entry by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/audit-logs/{id}",
+    tag = "audit_log",
+    params(("id" = String, Path)),
+    responses((status = OK, body = AuditLogResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_audit_log(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -161,6 +177,14 @@ pub async fn get_audit_log(
 /// Admin only. No pagination -- all matching entries are returned.
 /// Respects the same filter parameters as [`list_audit_logs`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/audit-logs/export",
+    tag = "audit_log",
+    params(AuditLogQuery),
+    responses((status = OK, body = Vec<AuditLogResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn export_audit_logs(
     auth: AuthUser,
     State(state): State<AppState>,

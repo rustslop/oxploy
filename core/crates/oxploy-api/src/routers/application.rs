@@ -28,7 +28,7 @@ use tracing::instrument;
 use super::registry::PullCredentials;
 
 /// One server an application deploys to (RUN-025).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct ApplicationServerResponse {
     /// The server, or `None` for the one Oxploy itself runs on.
     pub server_id: Option<String>,
@@ -43,7 +43,7 @@ pub struct ApplicationServerResponse {
 }
 
 /// Response for application resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ApplicationResponse {
     pub id: String,
     pub name: String,
@@ -157,7 +157,7 @@ pub struct ApplicationResponse {
 }
 
 /// The preview deployment settings of an application (P05.S06).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct PreviewSettingsResponse {
     /// Whether pull requests get a preview.
     pub enabled: bool,
@@ -488,7 +488,7 @@ fn attach_servers(
 /// is given, the list is scoped to that project's environments;
 /// `environment_id` scopes to a single environment. Without filters the
 /// behavior is unchanged (whole-table pagination, domain.rs list pattern).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListApplicationsQuery {
     /// Scope to a project (resolved through its environments).
     pub project_id: Option<String>,
@@ -511,6 +511,14 @@ impl ListApplicationsQuery {
 
 /// List applications, optionally scoped by project/environment, with pagination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/applications",
+    tag = "application",
+    params(ListApplicationsQuery),
+    responses((status = OK, body = PaginatedResponse<ApplicationResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_applications(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1851,6 +1859,14 @@ fn apply_routing_options(
 
 /// Create a new application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications",
+    tag = "application",
+    request_body = Object,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2158,6 +2174,14 @@ pub async fn create_application(
 
 /// Get an application by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2697,6 +2721,15 @@ impl SourceColumns {
 /// (GIT-048), and a `repository` to its `custom_git_url` where that is not
 /// empty (GIT-056). A `repo_url` goes where a `repository` goes (GIT-039).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/applications/{id}",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3144,7 +3177,7 @@ pub async fn update_application(
 /// `?server_id=` on a request that stops, starts, reloads or deletes an
 /// application: the one server to act on. Without it the request acts on
 /// every server the application deploys to (RUN-025).
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ServerScope {
     /// The server, or `None` for every one of them.
     pub server_id: Option<String>,
@@ -3690,6 +3723,14 @@ async fn remove_proxy_configs(state: &AppState, app_name: &str, targets: &[Deplo
 /// application's, so that the request can be made again. The primary server,
 /// the one `server_id` names, is not removed this way.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/applications/{id}",
+    tag = "application",
+    params(("id" = String, Path), ServerScope),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3770,6 +3811,14 @@ pub async fn delete_application(
 /// An application that deploys to several servers (RUN-025) gets one job per
 /// server, grouped under the one deployment this answers with.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/deploy",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4184,6 +4233,13 @@ fn registry_push_refusal(
 /// `oxploy_providers::webhook::registry_push`); otherwise it answers
 /// `deployed: false` with the reason.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/deploy/{refresh_token}",
+    tag = "application",
+    params(("refresh_token" = String, Path)),
+    responses((status = OK, body = Object)),
+)]
 pub async fn deploy_by_token(
     State(state): State<AppState>,
     Path(refresh_token): Path<String>,
@@ -4417,6 +4473,14 @@ pub(crate) async fn list_standalone_app_containers(
 /// it deploys to. A server where stopping fails does not hide the others: the
 /// request fails, naming each server with what became of it there.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/stop",
+    tag = "application",
+    params(("id" = String, Path), ServerScope),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn stop(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4449,6 +4513,14 @@ pub async fn stop(
 /// The application is marked `running` once it is started on every server it
 /// deploys to. A server where starting fails does not hide the others.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/start",
+    tag = "application",
+    params(("id" = String, Path), ServerScope),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn start(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4482,6 +4554,14 @@ pub async fn start(
 /// every server it deploys to; a server where pausing fails does not hide the
 /// others.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/pause",
+    tag = "application",
+    params(("id" = String, Path), ServerScope),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn pause(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4513,6 +4593,14 @@ pub async fn pause(
 /// A Swarm server answers `422`, as it does to a pause. The application is
 /// marked `running` once it is unpaused on every server it deploys to.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/unpause",
+    tag = "application",
+    params(("id" = String, Path), ServerScope),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn unpause(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4541,6 +4629,14 @@ pub async fn unpause(
 
 /// Redeploy an application (trigger a new deploy).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/redeploy",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn redeploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4557,6 +4653,14 @@ pub async fn redeploy(
 /// `?server_id=` names (RUN-025). A server where the reload fails does not
 /// hide the others.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/reload",
+    tag = "application",
+    params(("id" = String, Path), ServerScope),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn reload(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4602,6 +4706,14 @@ pub struct SaveEnvironmentRequest {
 /// `write` tokens without `read:sensitive` receive masked values; `deploy`
 /// tokens are refused with `403` (IAM-012).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/environment",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4638,6 +4750,15 @@ pub async fn get_environment(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/save-environment",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4723,6 +4844,15 @@ pub struct SaveBuildTypeRequest {
 
 /// Save build type configuration for an application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/save-build-type",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_build_type(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4791,6 +4921,7 @@ pub async fn save_build_type(
 /// Request body for saving GitHub provider configuration.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SaveGithubProviderRequest {
     pub repository: Option<String>,
     pub branch: Option<String>,
@@ -4808,6 +4939,15 @@ pub struct SaveGithubProviderRequest {
 
 /// Save GitHub provider configuration for an application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/save-github-provider",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = SaveGithubProviderRequest,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_github_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4850,6 +4990,7 @@ pub async fn save_github_provider(
 /// Request body for saving GitLab provider configuration.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SaveGitlabProviderRequest {
     pub gitlab_repository: Option<String>,
     pub gitlab_owner: Option<String>,
@@ -4868,6 +5009,15 @@ pub struct SaveGitlabProviderRequest {
 
 /// Save GitLab provider configuration for an application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/save-gitlab-provider",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = SaveGitlabProviderRequest,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_gitlab_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4909,6 +5059,7 @@ pub async fn save_gitlab_provider(
 /// Request body for saving Bitbucket provider configuration.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SaveBitbucketProviderRequest {
     pub bitbucket_repository: Option<String>,
     pub bitbucket_repository_slug: Option<String>,
@@ -4926,6 +5077,15 @@ pub struct SaveBitbucketProviderRequest {
 
 /// Save Bitbucket provider configuration for an application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/save-bitbucket-provider",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = SaveBitbucketProviderRequest,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_bitbucket_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4966,6 +5126,7 @@ pub async fn save_bitbucket_provider(
 /// Request body for saving Gitea provider configuration.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SaveGiteaProviderRequest {
     pub gitea_repository: Option<String>,
     pub gitea_owner: Option<String>,
@@ -4982,6 +5143,15 @@ pub struct SaveGiteaProviderRequest {
 
 /// Save Gitea provider configuration for an application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/save-gitea-provider",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = SaveGiteaProviderRequest,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_gitea_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5021,6 +5191,7 @@ pub async fn save_gitea_provider(
 /// Request body for saving Docker provider configuration.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SaveDockerProviderRequest {
     pub docker_image: Option<String>,
     pub username: Option<String>,
@@ -5030,6 +5201,15 @@ pub struct SaveDockerProviderRequest {
 
 /// Save Docker provider configuration for an application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/save-docker-provider",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = SaveDockerProviderRequest,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_docker_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5056,6 +5236,7 @@ pub async fn save_docker_provider(
 /// Request body for saving raw Git provider configuration.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SaveGitProviderRequest {
     pub custom_git_url: Option<String>,
     pub custom_git_branch: Option<String>,
@@ -5071,6 +5252,15 @@ pub struct SaveGitProviderRequest {
 
 /// Save raw Git provider configuration for an application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/save-git-provider",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = SaveGitProviderRequest,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5109,6 +5299,7 @@ pub async fn save_git_provider(
 /// Request body for saving inline Dockerfile source configuration (SRC-005).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SaveDockerfileProviderRequest {
     pub dockerfile_content: String,
     pub inject_build_args_to_dockerfile: Option<bool>,
@@ -5117,6 +5308,15 @@ pub struct SaveDockerfileProviderRequest {
 /// Configure an application to build from an inline Dockerfile with no Git
 /// repository (SRC-005).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/save-dockerfile-provider",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = SaveDockerfileProviderRequest,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_dockerfile_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5153,6 +5353,14 @@ pub async fn save_dockerfile_provider(
 
 /// Disconnect git provider — reset all provider fields to defaults.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/disconnect-git-provider",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn disconnect_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5206,6 +5414,14 @@ pub async fn disconnect_git_provider(
 
 /// Mark an application as running (manual status override).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/mark-running",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn mark_running(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5229,6 +5445,14 @@ pub async fn mark_running(
 /// finish if it is already replacing the service. The running version of the
 /// application is not touched.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/cancel-deployment",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn cancel_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5254,6 +5478,14 @@ pub async fn cancel_deployment(
 /// Cancel every deployment of an application that is still queued. One a
 /// worker is running is left alone.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/clean-queues",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_queues(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5272,6 +5504,14 @@ pub async fn clean_queues(
 /// A queued deployment among them has its job cancelled first; one a worker
 /// is running is kept.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/clear-deployments",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clear_deployments(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5295,6 +5535,14 @@ pub async fn clear_deployments(
 /// running service. A deployment still queued is left alone;
 /// `cancel-deployment` is the route for those.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/kill-build",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn kill_build(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5362,6 +5610,14 @@ async fn legacy_token_match(
 /// The raw token is returned exactly once in the response; only its SHA-256
 /// hash is stored (same at-rest treatment as session tokens).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/refresh-token",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5385,6 +5641,14 @@ pub async fn refresh_token(
 
 /// Read the Traefik dynamic config for an application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/traefik-config",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5417,6 +5681,15 @@ pub struct UpdateTraefikConfigRequest {
 
 /// Update the Traefik dynamic config for an application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/applications/{id}/traefik-config",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5443,6 +5716,14 @@ pub async fn update_traefik_config(
 
 /// Read monitoring stats for an application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/monitoring",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_app_monitoring(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5472,6 +5753,14 @@ pub async fn read_app_monitoring(
 /// builds from that archive, and a deploy is queued as [`deploy`] queues one;
 /// its job extracts the archive into a directory of its own and builds it.
 #[instrument(skip_all, fields(application_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/upload",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn upload(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5661,6 +5950,7 @@ fn archive_rejection(error: upload::UploadError) -> ApiError {
 /// Request body for the nginx quickstart.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct NginxQuickstartRequest {
     #[garde(length(min = 1))]
     pub environment_id: String,
@@ -5676,6 +5966,14 @@ pub struct NginxQuickstartRequest {
 /// `{app}.{wildcard_domain}` under the wildcard domain of the server it is
 /// created on, or under `traefik.me` when the server has none (DOM-013).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/nginx-quickstart",
+    tag = "application",
+    request_body = NginxQuickstartRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deploy_nginx_quickstart(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5745,7 +6043,7 @@ pub async fn deploy_nginx_quickstart(
 // ---------------------------------------------------------------------------
 
 /// Query parameters for application search.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct SearchApplicationsParams {
     pub q: Option<String>,
     pub project_id: Option<String>,
@@ -5765,6 +6063,14 @@ fn default_per_page() -> i64 {
 
 /// Search applications by query string.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/applications/search",
+    tag = "application",
+    params(SearchApplicationsParams),
+    responses((status = OK, body = PaginatedResponse<ApplicationResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn search(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5818,6 +6124,14 @@ fn default_tail() -> u64 {
 ///
 /// Supports `tail` (number of lines), `since` (UNIX timestamp), and `search` (substring filter).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/logs",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5896,6 +6210,7 @@ pub async fn read_logs(
 /// Request body for adding a server an application deploys to.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AddApplicationServerRequest {
     /// A registered server. The one Oxploy itself runs on is the application's
     /// server when `server_id` is unset, and cannot be added as another one.
@@ -5908,6 +6223,14 @@ pub struct AddApplicationServerRequest {
 
 /// List the servers an application deploys to (RUN-025), its primary one first.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/servers",
+    tag = "application",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<ApplicationServerResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_servers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5929,6 +6252,15 @@ pub async fn list_servers(
 /// next deploy, which makes a job for every server, is not refused on this
 /// one. Nothing is deployed or removed by this request.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/servers",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = AddApplicationServerRequest,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn add_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -5996,12 +6328,22 @@ pub async fn add_server(
 /// Request body for moving an application to a different environment.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct MoveApplicationRequest {
     pub target_environment_id: String,
 }
 
 /// Move an application to a different environment.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/move",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = MoveApplicationRequest,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_application(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -46,6 +46,7 @@ const NOT_COPIED_LABEL_PREFIXES: [&str; 3] = ["traefik.", "caddy.", "com.docker.
 /// Request body for adopting a container.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AdoptContainerRequest {
     /// The server the container runs on: the local one when not set.
     #[garde(skip)]
@@ -89,6 +90,14 @@ pub struct AdoptedContainer {
 /// `POST /applications/adopt`: create an application from a container on a
 /// server. The container itself is not touched.
 #[instrument(skip_all, fields(container_id = %body.container_id))]
+#[utoipa::path(
+    post,
+    path = "/applications/adopt",
+    tag = "adopt",
+    request_body = AdoptContainerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn adopt_container(
     auth: AuthUser,
     State(state): State<AppState>,

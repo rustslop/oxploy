@@ -155,13 +155,14 @@ pub struct UpdateBuildRequest {
 /// The query of `GET /builds`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListBuildsQuery {
     /// Only the builds of this environment.
     pub environment_id: Option<String>,
 }
 
 /// The query of `GET /builds/{id}/stats`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct StatsQuery {
     /// The month, as `2026-12`; the current one when left out.
     pub month: Option<String>,
@@ -279,6 +280,14 @@ fn stored_platforms(platforms: &[String]) -> Result<Option<serde_json::Value>, A
 
 /// `GET /builds`: the builds, by name.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/builds",
+    tag = "build",
+    params(ListBuildsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_builds(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -295,6 +304,14 @@ pub async fn list_builds(
 
 /// `POST /builds`: make a build.
 #[instrument(skip_all, fields(name = %body.name))]
+#[utoipa::path(
+    post,
+    path = "/builds",
+    tag = "build",
+    request_body = Object,
+    responses((status = CREATED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_build(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -371,6 +388,14 @@ pub async fn create_build(
 
 /// `GET /builds/{id}`: one build.
 #[instrument(skip_all, fields(build_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/builds/{id}",
+    tag = "build",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_build(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -386,6 +411,15 @@ pub async fn get_build(
 /// rest field by field. What cannot run is refused as on creation. The name
 /// and the environment stay: applications follow the build by them.
 #[instrument(skip_all, fields(build_id = %id))]
+#[utoipa::path(
+    patch,
+    path = "/builds/{id}",
+    tag = "build",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_build(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -464,6 +498,14 @@ pub async fn update_build(
 /// application follows: unset `buildId` on those first. The images it pushed
 /// stay in their registry.
 #[instrument(skip_all, fields(build_id = %id))]
+#[utoipa::path(
+    delete,
+    path = "/builds/{id}",
+    tag = "build",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_build(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -495,6 +537,14 @@ pub async fn delete_build(
 /// Puts a job of kind `build` on the queue for the build's server, so it
 /// waits its turn under `builds_concurrency` like any other build there.
 #[instrument(skip_all, fields(build_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/builds/{id}/deploy",
+    tag = "build",
+    params(("id" = String, Path)),
+    responses((status = ACCEPTED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deploy_build(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -528,6 +578,14 @@ pub async fn deploy_build(
 
 /// `GET /builds/{id}/versions`: the versions of the build, newest first.
 #[instrument(skip_all, fields(build_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/builds/{id}/versions",
+    tag = "build",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_versions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -541,6 +599,14 @@ pub async fn list_versions(
 /// `GET /builds/{id}/stats?month=YYYY-MM`: the runs of one month, how many
 /// failed, and how long they took (BLD-023).
 #[instrument(skip_all, fields(build_id = %id, month = ?query.month))]
+#[utoipa::path(
+    get,
+    path = "/builds/{id}/stats",
+    tag = "build",
+    params(("id" = String, Path), StatsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn monthly_stats(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -572,6 +638,14 @@ fn month_bounds(month: &str) -> Result<(i32, u8), ApiError> {
 
 /// `GET /builds/{id}/runs/{job_id}/logs`: the log of one run of the build.
 #[instrument(skip_all, fields(build_id = %id, job_id = %job_id))]
+#[utoipa::path(
+    get,
+    path = "/builds/{id}/runs/{job_id}/logs",
+    tag = "build",
+    params(("id" = String, Path), ("job_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_run_logs(
     auth: AuthUser,
     State(state): State<AppState>,

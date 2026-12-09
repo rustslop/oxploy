@@ -228,6 +228,7 @@ pub struct GithubAccountRequest {
 /// `DELETE /{host}/{id}/account?confirm=true`.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct DeleteAccountQuery {
     /// That the account is to go, credentials and all. The applications and
     /// composes that name it clone without its credentials from then on.
@@ -953,6 +954,15 @@ fn read_body<T: DeserializeOwned>(host: Host, body: serde_json::Value) -> Result
 /// encrypted, and with no `OXPLOY_DATA_KEY` nothing is stored (`503`). The
 /// answer is the account with its secrets masked.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/github/{id}/account",
+    tag = "git_provider_account",
+    params(("id" = String, Path), ("id" = String, Path)),
+    request_body = Object,
+    responses((status = CREATED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1054,6 +1064,14 @@ pub async fn create(
 /// the answer everyone else gets: whether each secret is stored, never the
 /// secret.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/github/{id}/account",
+    tag = "git_provider_account",
+    params(("id" = String, Path), ("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1092,6 +1110,15 @@ async fn account_written<T>(
 /// request is judged against what the account holds as it was read under that
 /// lock, not against a value sea-orm leaves in the active model (GIT-037).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/github/{id}/account",
+    tag = "git_provider_account",
+    params(("id" = String, Path), ("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1156,6 +1183,14 @@ pub async fn update(
 /// credentials from then on. As the rule on destructive actions asks, the
 /// request says `confirm=true`, and without it nothing is taken away (`400`).
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/github/{id}/account",
+    tag = "git_provider_account",
+    params(("id" = String, Path), ("id" = String, Path), DeleteAccountQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete(
     auth: AuthUser,
     State(state): State<AppState>,

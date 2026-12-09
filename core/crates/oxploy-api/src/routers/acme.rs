@@ -80,6 +80,7 @@ fn map_acme_error(err: AcmeOpError) -> ApiError {
 /// Request body requiring explicit confirmation for destructive ACME actions.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ConfirmAcmeActionRequest {
     /// Must be `true` to perform the destructive operation.
     pub confirm: bool,
@@ -88,6 +89,7 @@ pub struct ConfirmAcmeActionRequest {
 /// Request body for batch-deleting issued ACME certificates in one rewrite.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DeleteAcmeCertificatesRequest {
     /// One or more certificate IDs returned by `GET /servers/{id}/proxy/acme/certificates`.
     pub certificate_ids: Vec<String>,
@@ -152,6 +154,14 @@ async fn resolve_traefik_server(state: &AppState, id: &str) -> Result<Option<Str
 /// `GET /servers/{id}/proxy/acme/certificates`: list issued ACME certificates
 /// and expiry metadata parsed from `acme.json` (DOM-010).
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/proxy/acme/certificates",
+    tag = "acme",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_acme_certificates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -175,6 +185,15 @@ pub async fn list_acme_certificates(
 /// `DELETE /servers/{id}/proxy/acme/certificates/{cert_id}`: snapshot `acme.json`,
 /// delete one certificate, atomically rewrite `acme.json`, and reload Traefik (DOM-010).
 #[instrument(skip_all, fields(server_id = %id, cert_id = %cert_id))]
+#[utoipa::path(
+    delete,
+    path = "/servers/{id}/proxy/acme/certificates/{cert_id}",
+    tag = "acme",
+    params(("id" = String, Path), ("cert_id" = String, Path)),
+    request_body = ConfirmAcmeActionRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_acme_certificate(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -210,6 +229,15 @@ pub async fn delete_acme_certificate(
 /// `POST /servers/{id}/proxy/acme/certificates/delete`: delete one or more
 /// issued ACME certificates in one snapshot + atomic rewrite + Traefik reload (DOM-010).
 #[instrument(skip_all, fields(server_id = %id, count = body.certificate_ids.len()))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/proxy/acme/certificates/delete",
+    tag = "acme",
+    params(("id" = String, Path)),
+    request_body = DeleteAcmeCertificatesRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_acme_certificates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -250,6 +278,14 @@ pub async fn delete_acme_certificates(
 /// `GET /servers/{id}/proxy/acme/snapshots`: list `acme.json` backup snapshots
 /// newest-first (DOM-011).
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/proxy/acme/snapshots",
+    tag = "acme",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_acme_snapshots(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -267,6 +303,14 @@ pub async fn list_acme_snapshots(
 /// `POST /servers/{id}/proxy/acme/snapshots`: create an explicit backup
 /// snapshot of the current `acme.json` (DOM-011).
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/proxy/acme/snapshots",
+    tag = "acme",
+    params(("id" = String, Path)),
+    responses((status = CREATED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_acme_snapshot(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -285,6 +329,15 @@ pub async fn create_acme_snapshot(
 /// snapshot over `acme.json`, snapshotting the current file first and
 /// restarting Traefik (DOM-011).
 #[instrument(skip_all, fields(server_id = %id, snapshot = %name))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/proxy/acme/snapshots/{name}/restore",
+    tag = "acme",
+    params(("id" = String, Path), ("name" = String, Path)),
+    request_body = ConfirmAcmeActionRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_acme_snapshot(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -317,6 +370,15 @@ pub async fn restore_acme_snapshot(
 /// `DELETE /servers/{id}/proxy/acme/snapshots/{name}`: delete a named
 /// `acme.json` snapshot (DOM-011).
 #[instrument(skip_all, fields(server_id = %id, snapshot = %name))]
+#[utoipa::path(
+    delete,
+    path = "/servers/{id}/proxy/acme/snapshots/{name}",
+    tag = "acme",
+    params(("id" = String, Path), ("name" = String, Path)),
+    request_body = ConfirmAcmeActionRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_acme_snapshot(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -341,6 +403,13 @@ pub async fn delete_acme_snapshot(
 /// `POST /settings/certificates/check-expiry`: run the 14-day certificate
 /// expiry alert pass immediately across all servers and stored certificates (DOM-012).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/certificates/check-expiry",
+    tag = "acme",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn check_certificate_expiry(
     auth: AuthUser,
     State(state): State<AppState>,

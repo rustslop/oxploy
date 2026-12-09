@@ -260,6 +260,13 @@ async fn no_live_instance(state: &AppState, id: &str) -> Result<(), ApiError> {
 
 /// `GET /builders`: the builders, by name.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/builders",
+    tag = "builder",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_builders(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -271,6 +278,14 @@ pub async fn list_builders(
 
 /// `POST /builders`: make a builder.
 #[instrument(skip_all, fields(name = %body.name))]
+#[utoipa::path(
+    post,
+    path = "/builders",
+    tag = "builder",
+    request_body = Object,
+    responses((status = CREATED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_builder(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -338,6 +353,14 @@ fn stored_credentials(
 
 /// `GET /builders/{id}`: one builder.
 #[instrument(skip_all, fields(builder_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/builders/{id}",
+    tag = "builder",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_builder(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -353,6 +376,15 @@ pub async fn get_builder(
 /// creation. A builder with a live cloud instance is a `409` until the run
 /// ends: one that changed its region or its keys could no longer end it.
 #[instrument(skip_all, fields(builder_id = %id))]
+#[utoipa::path(
+    patch,
+    path = "/builders/{id}",
+    tag = "builder",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_builder(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -410,6 +442,14 @@ pub async fn update_builder(
 /// A builder with a live cloud instance, or one that builds name, is a
 /// `409`: unset `builderId` on those first.
 #[instrument(skip_all, fields(builder_id = %id))]
+#[utoipa::path(
+    delete,
+    path = "/builders/{id}",
+    tag = "builder",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_builder(
     auth: AuthUser,
     State(state): State<AppState>,

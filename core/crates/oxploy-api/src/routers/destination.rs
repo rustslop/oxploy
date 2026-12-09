@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for destination resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DestinationResponse {
     pub id: String,
     pub name: String,
@@ -65,6 +65,14 @@ impl From<oxploy_infra::db::entities::destination::Model> for DestinationRespons
 
 /// List all destinations by organization ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/destinations",
+    tag = "destination",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<DestinationResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_destinations(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -83,6 +91,7 @@ pub async fn list_destinations(
 /// Request body for creating a destination.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateDestinationRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -129,6 +138,14 @@ fn check_bunny(provider: Option<&str>, region: &str, endpoint: &str) -> Result<(
 
 /// Create a new destination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/destinations",
+    tag = "destination",
+    request_body = CreateDestinationRequest,
+    responses((status = OK, body = DestinationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -172,6 +189,14 @@ pub async fn create_destination(
 
 /// Get a destination by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/destinations/{id}",
+    tag = "destination",
+    params(("id" = String, Path)),
+    responses((status = OK, body = DestinationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -188,6 +213,7 @@ pub async fn get_destination(
 /// upstream routers/destination.ts:150).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateDestinationRequest {
     pub name: Option<String>,
     /// Storage provider label (e.g. "aws", "r2", "minio").
@@ -206,6 +232,15 @@ pub struct UpdateDestinationRequest {
 
 /// Update a destination by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/destinations/{id}",
+    tag = "destination",
+    params(("id" = String, Path)),
+    request_body = UpdateDestinationRequest,
+    responses((status = OK, body = DestinationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -275,6 +310,7 @@ pub async fn update_destination(
 /// testConnection runs against the *request* credentials pre-save).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct TestDestinationRequest {
     #[garde(length(min = 1, max = 255))]
     pub access_key: String,
@@ -290,6 +326,14 @@ pub struct TestDestinationRequest {
 
 /// Test S3 connectivity with pre-save credentials (nothing is persisted).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/destinations/test",
+    tag = "destination",
+    request_body = TestDestinationRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_destination_unsaved(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -328,6 +372,14 @@ pub async fn test_destination_unsaved(
 
 /// Delete a destination by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/destinations/{id}",
+    tag = "destination",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -346,6 +398,14 @@ pub async fn delete_destination(
 /// Attempts to connect to the S3-compatible storage using the stored
 /// credentials and performs a list operation to verify connectivity.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/destinations/{id}/test",
+    tag = "destination",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_destination(
     auth: AuthUser,
     State(state): State<AppState>,

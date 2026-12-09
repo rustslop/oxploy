@@ -14,7 +14,7 @@ use oxploy_proxy::ProxyType;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct HostStatsResponse {
     pub cpu_percent: f64,
     pub memory_percent: f64,
@@ -36,6 +36,13 @@ pub struct ContainerStatsResponse {
 
 /// Get host system metrics.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/monitoring/host",
+    tag = "monitoring",
+    responses((status = OK, body = HostStatsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn host_stats(
     auth: AuthUser,
     State(_state): State<AppState>, // state unused — metrics come from OS
@@ -100,6 +107,13 @@ pub struct TestAlertResponse {
 
 /// Get the current alert thresholds.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/monitoring/alert-thresholds",
+    tag = "monitoring",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_alert_thresholds(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -116,6 +130,14 @@ pub async fn get_alert_thresholds(
 /// Accepts a partial update: fields set to `None` in the request body
 /// are left at their current value.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/monitoring/alert-thresholds",
+    tag = "monitoring",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_alert_thresholds(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -143,6 +165,13 @@ pub async fn update_alert_thresholds(
 /// dispatches a notification for any exceeded thresholds. If no thresholds
 /// are exceeded, sends a synthetic test alert anyway.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/monitoring/test-alert",
+    tag = "monitoring",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_alert(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -201,6 +230,7 @@ pub async fn test_alert(
 /// Query parameters for access log listing.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct AccessLogsQuery {
     /// Filter by status code ranges (e.g. `["success","client"]`).
     pub status: Option<Vec<String>>,
@@ -242,6 +272,14 @@ pub struct AccessLogsSummaryResponse {
 /// Reads the access log file (OBS-030), parses each line as JSON, and returns
 /// the matching entries with optional filtering, searching, and pagination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/monitoring/access-logs",
+    tag = "monitoring",
+    params(AccessLogsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_access_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -293,6 +331,14 @@ pub async fn get_access_logs(
 /// Parses all access log entries and returns aggregated statistics including
 /// status code distribution, top paths, top hosts, and timing metrics.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/monitoring/access-logs/summary",
+    tag = "monitoring",
+    params(AccessLogsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_access_logs_summary(
     auth: AuthUser,
     State(state): State<AppState>,

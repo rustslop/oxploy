@@ -28,7 +28,7 @@ use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// A certificate the CA of a server issued.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct IssuedCertificate {
     /// The row of the certificate.
     pub id: String,
@@ -68,7 +68,7 @@ impl IssuedCertificate {
 }
 
 /// The CA of a server.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CaResponse {
     /// The server.
     pub server_id: String,
@@ -118,6 +118,7 @@ pub(crate) fn rfc3339(at: TimeDateTimeWithTimeZone) -> String {
 /// Request body of `POST /servers/{id}/ca/rotate`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RotateCaRequest {
     /// Must be `true`: the CA is replaced by a new one with a key of its own,
     /// every certificate it signed is issued again, and the old CA cannot be
@@ -205,6 +206,14 @@ pub(crate) fn file_name(server_id: &str) -> String {
 /// `GET /servers/{id}/ca`: the CA of the server, its certificate in PEM, and
 /// the certificates it issued.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/ca",
+    tag = "server_ca",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CaResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -220,6 +229,14 @@ pub async fn status(
 /// `GET /servers/{id}/ca/download`: the certificate of the CA as a file, for
 /// a client to trust.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/ca/download",
+    tag = "server_ca",
+    params(("id" = String, Path)),
+    responses((status = OK)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn download(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -245,6 +262,14 @@ pub async fn download(
 /// Where the server has one already, nothing is made and the answer is `409`:
 /// `POST /servers/{id}/ca/rotate` is what replaces it.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/ca/generate",
+    tag = "server_ca",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CaResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn generate(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -273,6 +298,15 @@ pub async fn generate(
 /// reads its own in its turn; a client has to take the new CA to go on
 /// checking them.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/ca/rotate",
+    tag = "server_ca",
+    params(("id" = String, Path)),
+    request_body = RotateCaRequest,
+    responses((status = OK, body = CaResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn rotate(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -702,35 +702,11 @@ async fn cmd_wait_for_db(
 // openapi
 // ---------------------------------------------------------------------------
 
-/// Print the OpenAPI JSON spec to stdout.
-///
-/// Uses a placeholder if utoipa schemas have not been wired up yet.
+/// Print the OpenAPI document to stdout: the one the panel builds from the annotations on
+/// its handlers, as `GET /api/openapi.json` serves it.
 fn cmd_openapi() -> anyhow::Result<()> {
-    let spec = serde_json::json!({
-        "openapi": "3.1.0",
-        "info": {
-            "title": "Oxploy API",
-            "version": env!("CARGO_PKG_VERSION"),
-            "description": "Self-hosted PaaS platform API"
-        },
-        "paths": {},
-        "components": {
-            "schemas": {},
-            "securitySchemes": {
-                "sessionCookie": {
-                    "type": "apiKey",
-                    "in": "cookie",
-                    "name": "__Host-oxploy_session"
-                },
-                "bearerAuth": {
-                    "type": "http",
-                    "scheme": "bearer"
-                }
-            }
-        }
-    });
-
-    println!("{}", serde_json::to_string_pretty(&spec)?);
+    let document = oxploy_api::docs::openapi_json()?;
+    println!("{}", serde_json::to_string_pretty(&document)?);
     Ok(())
 }
 

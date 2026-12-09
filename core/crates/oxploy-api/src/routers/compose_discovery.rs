@@ -61,7 +61,7 @@ fn label<'a>(labels: Option<&'a HashMap<String, String>>, key: &str) -> Option<&
 }
 
 /// A compose project as the daemon holds it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DiscoveredProject {
     /// The project name, which is also the Docker project.
     pub name: String,
@@ -109,6 +109,7 @@ fn sort_services(projects: &mut BTreeMap<String, DiscoveredProject>) {
 /// Query parameters for `GET /compose/discover`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct DiscoverQuery {
     /// The server to look at: the local one when not set.
     #[serde(default)]
@@ -116,7 +117,7 @@ pub struct DiscoverQuery {
 }
 
 /// What `GET /compose/discover` answers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DiscoverResponse {
     /// The server that was asked; `null` for the local one.
     pub server_id: Option<String>,
@@ -193,6 +194,14 @@ fn add_stacks(
 
 /// `GET /compose/discover`: the compose projects and Swarm stacks of a server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/discover",
+    tag = "compose_discovery",
+    params(DiscoverQuery),
+    responses((status = OK, body = DiscoverResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn discover(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -233,6 +242,7 @@ pub async fn discover(
 /// Request body for adopting a compose project.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AdoptComposeProjectRequest {
     /// The server the project runs on: the local one when not set.
     #[garde(skip)]
@@ -643,6 +653,14 @@ pub struct AdoptedProject {
 /// A Swarm stack answers `501`: Docker keeps no stack file to adopt. A project
 /// Docker holds nothing of is a `404`, and one Oxploy has already is a `409`.
 #[instrument(skip_all, fields(project_name = %body.project_name))]
+#[utoipa::path(
+    post,
+    path = "/compose/adopt",
+    tag = "compose_discovery",
+    request_body = AdoptComposeProjectRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn adopt_project(
     auth: AuthUser,
     State(state): State<AppState>,

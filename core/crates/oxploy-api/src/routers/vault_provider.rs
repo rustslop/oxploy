@@ -29,7 +29,7 @@ use tracing::instrument;
 use oxploy_infra::db::entities::enums::VaultProviderType;
 use oxploy_infra::db::entities::vault_provider as entity;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct VaultProviderResponse {
     pub id: String,
     pub name: String,
@@ -137,6 +137,7 @@ fn decrypt_sensitive(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateVaultProviderRequest {
     pub name: String,
     pub provider_type: String,
@@ -145,6 +146,14 @@ pub struct CreateVaultProviderRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/vault-providers",
+    tag = "vault_provider",
+    request_body = CreateVaultProviderRequest,
+    responses((status = OK, body = VaultProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_vault_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -170,12 +179,20 @@ pub async fn create_vault_provider(
     Ok(Json(VaultProviderResponse::from(created)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListVaultProvidersQuery {
     pub organization_id: Option<String>,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/vault-providers",
+    tag = "vault_provider",
+    params(ListVaultProvidersQuery),
+    responses((status = OK, body = Vec<VaultProviderResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_vault_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -191,6 +208,14 @@ pub async fn list_vault_providers(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/vault-providers/{id}",
+    tag = "vault_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = VaultProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_vault_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -206,6 +231,7 @@ pub async fn get_vault_provider(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateVaultProviderRequest {
     pub name: Option<String>,
     pub config: Option<serde_json::Value>,
@@ -214,6 +240,15 @@ pub struct UpdateVaultProviderRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/vault-providers/{id}",
+    tag = "vault_provider",
+    params(("id" = String, Path)),
+    request_body = UpdateVaultProviderRequest,
+    responses((status = OK, body = VaultProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_vault_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -247,6 +282,14 @@ pub async fn update_vault_provider(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/vault-providers/{id}",
+    tag = "vault_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_vault_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -306,6 +349,14 @@ impl From<VaultError> for ApiError {
 /// Test that the provider accepts the credentials stored for it. Read access
 /// is enough for every manager: nothing is written to it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/vault-providers/{id}/test-connection",
+    tag = "vault_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_vault_provider_connection(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -318,12 +369,20 @@ pub async fn test_vault_provider_connection(
 
 /// The names of the secrets the credentials of a provider reach. Each is a
 /// reference a deploy can read. A value is never part of an answer.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SecretNames {
     pub names: Vec<String>,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/vault-providers/{id}/secrets",
+    tag = "vault_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = SecretNames)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_vault_secret_names(
     auth: AuthUser,
     State(state): State<AppState>,

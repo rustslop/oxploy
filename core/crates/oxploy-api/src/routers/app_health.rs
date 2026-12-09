@@ -43,7 +43,7 @@ const DEFAULT_LIMIT: u64 = 100;
 const MAX_LIMIT: u64 = 500;
 
 /// The policy of the monitor of an application, and what it counted.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct HealthMonitorResponse {
     /// Checks in a row that fail before the application is restarted.
     pub failure_threshold: i32,
@@ -83,7 +83,7 @@ impl From<application_health_monitor::Model> for HealthMonitorResponse {
 }
 
 /// One check, as `GET /applications/{id}/health-monitor/results` lists it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct HealthResultResponse {
     /// The id of the check.
     pub id: String,
@@ -126,6 +126,7 @@ impl From<application_health_result::Model> for HealthResultResponse {
 /// keeps what is saved, or takes the default where nothing is.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateHealthMonitorRequest {
     /// Checks in a row that fail before the application is restarted.
     pub failure_threshold: Option<i32>,
@@ -147,6 +148,7 @@ pub struct RemoveQuery {
 /// The query of the list of checks.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ResultsQuery {
     /// How many checks to answer, the newest first; 100 where none is asked.
     pub limit: Option<u64>,
@@ -173,6 +175,14 @@ async fn policy_of(
 /// `GET /applications/{id}/health-monitor`: the policy and what the monitor
 /// counted.
 #[instrument(skip_all, fields(application_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/health-monitor",
+    tag = "app_health",
+    params(("id" = String, Path)),
+    responses((status = OK, body = HealthMonitorResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -193,6 +203,15 @@ pub async fn status(
 /// What was counted is kept, and the limit is armed again, so that a policy
 /// which allows more restarts lets the monitor go on at once.
 #[instrument(skip_all, fields(application_id = %id))]
+#[utoipa::path(
+    put,
+    path = "/applications/{id}/health-monitor",
+    tag = "app_health",
+    params(("id" = String, Path)),
+    request_body = UpdateHealthMonitorRequest,
+    responses((status = OK, body = HealthMonitorResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -261,6 +280,14 @@ pub async fn update(
 /// `DELETE /applications/{id}/health-monitor`: take the application from the
 /// monitor, and forget its checks.
 #[instrument(skip_all, fields(application_id = %id))]
+#[utoipa::path(
+    delete,
+    path = "/applications/{id}/health-monitor",
+    tag = "app_health",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -283,6 +310,14 @@ pub async fn remove(
 /// `GET /applications/{id}/health-monitor/results`: the checks of the
 /// application, newest first.
 #[instrument(skip_all, fields(application_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/health-monitor/results",
+    tag = "app_health",
+    params(("id" = String, Path), ResultsQuery),
+    responses((status = OK, body = Vec<HealthResultResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn results(
     auth: AuthUser,
     State(state): State<AppState>,

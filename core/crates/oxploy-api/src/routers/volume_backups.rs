@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for volume backup resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct VolumeBackupResponse {
     pub id: String,
     pub name: String,
@@ -69,7 +69,7 @@ impl From<oxploy_infra::db::entities::volume_backup::Model> for VolumeBackupResp
 /// `application_id` and `compose_id` scope the list to one parent service,
 /// mirroring the domains list pattern; without filters the behavior is
 /// unchanged.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListVolumeBackupsQuery {
     /// Scope to one application.
     pub application_id: Option<String>,
@@ -92,6 +92,14 @@ impl ListVolumeBackupsQuery {
 
 /// List volume backups, optionally scoped by application/compose.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/volume-backups",
+    tag = "volume_backups",
+    params(ListVolumeBackupsQuery),
+    responses((status = OK, body = PaginatedResponse<VolumeBackupResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_volume_backups(
     auth: AuthUser,
     Query(query): Query<ListVolumeBackupsQuery>,
@@ -128,6 +136,7 @@ pub async fn list_volume_backups(
 /// Request body for creating a volume backup.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateVolumeBackupRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -174,6 +183,14 @@ fn service_type_of(name: &str) -> ServiceType {
 /// once (P08.S08): a cron the scheduler cannot read is refused here, as it is
 /// on an update, instead of being kept as one that would never fire.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/volume-backups",
+    tag = "volume_backups",
+    request_body = CreateVolumeBackupRequest,
+    responses((status = OK, body = VolumeBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_volume_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -230,6 +247,14 @@ pub async fn create_volume_backup(
 
 /// Get a volume backup by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/volume-backups/{id}",
+    tag = "volume_backups",
+    params(("id" = String, Path)),
+    responses((status = OK, body = VolumeBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_volume_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -246,6 +271,7 @@ pub async fn get_volume_backup(
 /// value.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateVolumeBackupRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -285,6 +311,15 @@ pub struct UpdateVolumeBackupRequest {
 /// ([`super::backup::update_backup`]). The scheduler is told of the row, so
 /// its cron follows the change at once (P08.S08).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/volume-backups/{id}",
+    tag = "volume_backups",
+    params(("id" = String, Path)),
+    request_body = UpdateVolumeBackupRequest,
+    responses((status = OK, body = VolumeBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_volume_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -399,7 +434,7 @@ async fn notify_scheduler_of_upsert(state: &AppState, record: &volume_backup::Mo
 }
 
 /// What `POST /api/v1/volume-backups/{id}/run` answers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RunVolumeBackupResponse {
     pub ok: bool,
     pub message: String,
@@ -429,6 +464,14 @@ pub struct RunVolumeBackupResponse {
 /// job on the queue through the same function
 /// ([`oxploy_jobs::backup::queue_volume_backup`], P08.S08).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/volume-backups/{id}/run",
+    tag = "volume_backups",
+    params(("id" = String, Path)),
+    responses((status = ACCEPTED, body = RunVolumeBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn run_volume_backup_manually(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -467,6 +510,7 @@ pub async fn run_volume_backup_manually(
 /// Request body for restoring a volume backup with logs.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RestoreVolumeBackupWithLogsRequest {
     /// The file to restore: the key of an archive of this volume in its
     /// destination. If empty, the newest one is restored.
@@ -474,7 +518,7 @@ pub struct RestoreVolumeBackupWithLogsRequest {
 }
 
 /// What `POST /api/v1/volume-backups/{id}/restore-with-logs` answers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RestoreVolumeBackupWithLogsResponse {
     pub ok: bool,
     pub message: String,
@@ -502,6 +546,15 @@ pub struct RestoreVolumeBackupWithLogsResponse {
 /// writes are written in one transaction, as a database restore's are
 /// ([`super::backup::queue_restore`]).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/volume-backups/{id}/restore-with-logs",
+    tag = "volume_backups",
+    params(("id" = String, Path)),
+    request_body = RestoreVolumeBackupWithLogsRequest,
+    responses((status = ACCEPTED, body = RestoreVolumeBackupWithLogsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_volume_backup_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -656,6 +709,14 @@ async fn newest_archive(
 ///
 /// Its cron is removed from the scheduler with the row (P08.S08).
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/volume-backups/{id}",
+    tag = "volume_backups",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_volume_backup(
     auth: AuthUser,
     State(state): State<AppState>,

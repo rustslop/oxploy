@@ -293,6 +293,7 @@ fn app_stored_nowhere(id: &str) -> ApiError {
 /// Request body of `POST /github/{id}/manifest`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct StartManifestRequest {
     /// Name of the GitHub App as GitHub shows it. The provider's name when absent.
     #[garde(length(min = 1, max = 30))]
@@ -305,7 +306,7 @@ pub struct StartManifestRequest {
 }
 
 /// The answer of `POST /github/{id}/manifest`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ManifestStart {
     /// Where the browser posts `manifest` in a form: GitHub's page that makes
     /// an App of it, with the state in its query.
@@ -328,6 +329,15 @@ pub struct ManifestStart {
 /// transaction that locks the provider's row first (GIT-032). A provider
 /// deleted by then answers `404`, and nothing is written.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/github/{id}/manifest",
+    tag = "github_manifest",
+    params(("id" = String, Path)),
+    request_body = StartManifestRequest,
+    responses((status = OK, body = ManifestStart)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn start_manifest(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -388,7 +398,7 @@ pub async fn start_manifest(
 }
 
 /// Query parameters of the callback that makes the App.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ManifestCallbackQuery {
     /// The code GitHub sends in place of the App it made of the manifest.
     pub code: String,
@@ -397,7 +407,7 @@ pub struct ManifestCallbackQuery {
 }
 
 /// The answer of the callback that makes the App.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ManifestMade {
     /// Whether the App is made and stored.
     pub ok: bool,
@@ -430,6 +440,14 @@ pub struct ManifestMade {
 /// accounts it held, and nothing is written, so the App is made on GitHub
 /// and stored nowhere.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/github/manifest/{id}/callback",
+    tag = "github_manifest",
+    params(("id" = String, Path), ManifestCallbackQuery),
+    responses((status = OK, body = ManifestMade)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manifest_callback(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -508,7 +526,7 @@ pub async fn manifest_callback(
 }
 
 /// The answer that leads to the installation page.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ManifestInstall {
     /// Where the App is installed: the page of GitHub that asks on which
     /// account. GitHub sends the browser back with the installation.
@@ -524,6 +542,14 @@ pub struct ManifestInstall {
 /// member who left it without installing, or whose installation has to be
 /// made again.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/github/{id}/manifest/install",
+    tag = "github_manifest",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManifestInstall)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn install_url(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -554,7 +580,7 @@ pub async fn install_url(
 }
 
 /// Query parameters of the callback that tells of the installation.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ManifestInstalledQuery {
     /// The installation, as GitHub numbers it.
     pub installation_id: String,
@@ -569,7 +595,7 @@ pub struct ManifestInstalledQuery {
 }
 
 /// The answer of the callback that tells of the installation.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ManifestInstalled {
     /// Whether the installation is on the provider's GitHub App.
     pub ok: bool,
@@ -599,6 +625,14 @@ pub struct ManifestInstalled {
 /// the provider's row: one gone, or holding another App, by then writes
 /// nothing, and a provider gone answers `404` (GIT-036).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/github/manifest/{id}/installed",
+    tag = "github_manifest",
+    params(("id" = String, Path), ManifestInstalledQuery),
+    responses((status = OK, body = ManifestInstalled)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manifest_installed(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -733,7 +767,7 @@ fn installation_stored_nowhere(id: &str) -> ApiError {
 }
 
 /// The answer of `GET /github/{id}/permissions`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GitHubAppPermissions {
     /// The provider whose App this is about.
     pub provider_id: String,
@@ -765,6 +799,14 @@ pub struct GitHubAppPermissions {
 /// Oxploy needs that it lacks; nothing is asked of GitHub by this route.
 /// The caller may ask only for a provider they may use, as for its branches.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/github/{id}/permissions",
+    tag = "github_manifest",
+    params(("id" = String, Path)),
+    responses((status = OK, body = GitHubAppPermissions)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn app_permissions(
     auth: AuthUser,
     State(state): State<AppState>,

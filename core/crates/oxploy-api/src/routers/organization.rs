@@ -32,7 +32,7 @@ fn validate_role(role: &str) -> Result<(), ApiError> {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct OrganizationResponse {
     pub id: String,
     pub name: String,
@@ -58,6 +58,7 @@ impl From<oxploy_infra::db::entities::organization::Model> for OrganizationRespo
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateOrganizationRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -66,6 +67,14 @@ pub struct CreateOrganizationRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/organizations",
+    tag = "organization",
+    request_body = CreateOrganizationRequest,
+    responses((status = OK, body = OrganizationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -80,6 +89,14 @@ pub async fn create_organization(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = OrganizationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -95,6 +112,7 @@ pub async fn get_organization(
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateOrganizationRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -106,6 +124,15 @@ pub struct UpdateOrganizationRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/organizations/{id}",
+    tag = "organization",
+    params(("id" = String, Path)),
+    request_body = UpdateOrganizationRequest,
+    responses((status = OK, body = OrganizationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -130,6 +157,14 @@ pub async fn update_organization(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations",
+    tag = "organization",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<OrganizationResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_organizations(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -150,7 +185,7 @@ pub async fn list_organizations(
 // ---------------------------------------------------------------------------
 
 /// A organization membership row.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct MemberResponse {
     pub id: String,
     pub organization_id: String,
@@ -171,6 +206,14 @@ async fn member_email(db: &sea_orm::DatabaseConnection, user_id: &str) -> Option
 
 /// List the members of an organization.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/members",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<MemberResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_members(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -199,7 +242,7 @@ pub async fn list_members(
 }
 
 /// An organization invitation.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct InvitationResponse {
     pub id: String,
     pub organization_id: String,
@@ -225,6 +268,7 @@ impl From<oxploy_infra::db::entities::invitation::Model> for InvitationResponse 
 /// Request body for inviting a member.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct InviteMemberRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -241,6 +285,15 @@ pub struct InviteMemberRequest {
 /// also returned to the (owner/admin) caller so onboarding is possible
 /// without email.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/invitations",
+    tag = "organization",
+    params(("id" = String, Path)),
+    request_body = InviteMemberRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn invite_member(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -332,6 +385,14 @@ pub async fn invite_member(
 
 /// List pending/accepted invitations for an organization.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/invitations",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<InvitationResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_invitations(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -348,6 +409,14 @@ pub async fn list_invitations(
 
 /// Revoke (cancel or reject) an invitation.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/organizations/{id}/invitations/{invitation_id}",
+    tag = "organization",
+    params(("id" = String, Path), ("invitation_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_invitation(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -371,6 +440,7 @@ pub async fn remove_invitation(
 /// Request body for accepting an invitation (public route).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AcceptInvitationRequest {
     #[garde(length(min = 1, max = 128))]
     pub token: String,
@@ -401,6 +471,13 @@ pub struct AcceptInvitationRequest {
 /// user and credentials account are created atomically alongside the
 /// membership row.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/accept-invitation",
+    tag = "organization",
+    request_body = AcceptInvitationRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn accept_invitation(
     State(state): State<AppState>,
     Json(body): Json<AcceptInvitationRequest>,
@@ -502,6 +579,7 @@ pub async fn accept_invitation(
 /// Request body for changing a member's role.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateMemberRoleRequest {
     #[garde(length(min = 1, max = 64))]
     pub role: String,
@@ -509,6 +587,15 @@ pub struct UpdateMemberRoleRequest {
 
 /// Change a member's role. The organization owner cannot be demoted.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/organizations/{id}/members/{member_id}/role",
+    tag = "organization",
+    params(("id" = String, Path), ("member_id" = String, Path)),
+    request_body = UpdateMemberRoleRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_member_role(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -560,6 +647,14 @@ pub async fn update_member_role(
 
 /// Remove a member from an organization. The owner cannot be removed.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/organizations/{id}/members/{member_id}",
+    tag = "organization",
+    params(("id" = String, Path), ("member_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_member(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -729,6 +824,15 @@ fn ids_json(ids: &[String]) -> sea_orm::prelude::Json {
 
 /// Update a member's granular permission flags and resource scopes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/organizations/{id}/members/{member_id}/permissions",
+    tag = "organization",
+    params(("id" = String, Path), ("member_id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_member_permissions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -812,6 +916,7 @@ pub async fn update_member_permissions(
 /// Request body for transferring organization ownership to another member (IAM-022).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct TransferOwnershipRequest {
     /// User ID of the existing organization member who will become the owner.
     #[garde(length(min = 1, max = 128))]
@@ -826,6 +931,15 @@ pub struct TransferOwnershipRequest {
 /// owner's membership row to `"admin"` so the former owner can subsequently
 /// leave or delete their account.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/transfer-ownership",
+    tag = "organization",
+    params(("id" = String, Path)),
+    request_body = TransferOwnershipRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn transfer_ownership(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -918,14 +1032,14 @@ pub async fn transfer_ownership(
 }
 
 /// Summary of one resource that will be removed when an organization is deleted.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct ResourceSummary {
     pub id: String,
     pub name: String,
 }
 
 /// Breakdown of every resource owned by an organization (IAM-030).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct OrganizationDeletionResources {
     pub projects: Vec<ResourceSummary>,
     pub environments_count: usize,
@@ -956,7 +1070,7 @@ pub struct OrganizationDeletionResources {
 }
 
 /// Preview response listing every resource that organization deletion removes (IAM-030).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct OrganizationDeletionPreview {
     pub organization_id: String,
     pub organization_name: String,
@@ -970,6 +1084,7 @@ pub struct OrganizationDeletionPreview {
 /// Request body for deleting an organization with typed confirmation (IAM-030).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DeleteOrganizationRequest {
     /// Typed confirmation matching the organization's exact name.
     #[garde(length(min = 1, max = 255))]
@@ -2015,6 +2130,14 @@ async fn purge_org_infra_and_channels(
 
 /// Preview every resource that will be removed if the organization is deleted (IAM-030).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/delete-preview",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = OrganizationDeletionPreview)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn preview_organization_deletion(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2041,6 +2164,15 @@ pub async fn preview_organization_deletion(
 /// schedules, memberships, and invitations owned by the organization are
 /// removed from Oxploy.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/organizations/{id}",
+    tag = "organization",
+    params(("id" = String, Path)),
+    request_body = DeleteOrganizationRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2122,6 +2254,14 @@ pub async fn delete_organization(
 
 /// Set the caller's default (active on login) organization.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/set-default",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_default_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2151,6 +2291,13 @@ pub async fn set_default_organization(
 
 /// List every organization the current user belongs to.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations/mine",
+    tag = "organization",
+    responses((status = OK, body = Vec<OrganizationResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_my_organizations(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2173,6 +2320,14 @@ pub async fn list_my_organizations(
 /// Updates `active_organization_id` on every non-revoked session of the
 /// caller (the session-level active org drives request scoping).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/activate",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn activate_organization(
     auth: AuthUser,
     State(state): State<AppState>,

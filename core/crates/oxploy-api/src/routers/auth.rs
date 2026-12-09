@@ -27,6 +27,7 @@ use tracing::instrument;
 /// Login request body.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct LoginRequest {
     /// User email.
     #[garde(email, length(min = 1, max = 255))]
@@ -37,7 +38,7 @@ pub struct LoginRequest {
 }
 
 /// Login response body.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct LoginResponse {
     /// Whether 2FA is required.
     pub mfa_required: bool,
@@ -49,6 +50,13 @@ pub struct LoginResponse {
 
 /// Login handler.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/login",
+    tag = "auth",
+    request_body = LoginRequest,
+    responses((status = OK, body = LoginResponse)),
+)]
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -190,6 +198,7 @@ pub(crate) fn ensure_not_banned(user: &user::Model) -> Result<(), ApiError> {
 /// Registration request body.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RegisterRequest {
     /// User email.
     #[garde(email, length(min = 1, max = 255))]
@@ -217,6 +226,13 @@ pub struct RegisterRequest {
 
 /// Register a new user and create a session.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/register",
+    tag = "auth",
+    request_body = RegisterRequest,
+    responses((status = OK, body = LoginResponse)),
+)]
 pub async fn register(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -395,6 +411,13 @@ async fn register_first_admin(
 
 /// Logout handler: revoke the session carried by the cookie, then clear it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/logout",
+    tag = "auth",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -436,6 +459,7 @@ pub async fn logout(
 /// 2FA enrollment request.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct Enroll2faRequest {
     /// User password for verification.
     #[garde(length(min = 1))]
@@ -443,7 +467,7 @@ pub struct Enroll2faRequest {
 }
 
 /// 2FA enrollment response.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct Enroll2faResponse {
     /// Base32 TOTP secret.
     pub secret: String,
@@ -455,6 +479,14 @@ pub struct Enroll2faResponse {
 
 /// Start 2FA enrollment.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/2fa/enroll",
+    tag = "auth",
+    request_body = Enroll2faRequest,
+    responses((status = OK, body = Enroll2faResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn enroll_2fa(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -501,6 +533,7 @@ pub async fn enroll_2fa(
 /// Verify 2FA code and enable TOTP.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct Verify2faRequest {
     /// TOTP code.
     #[garde(length(min = 6, max = 8))]
@@ -509,6 +542,14 @@ pub struct Verify2faRequest {
 
 /// Verify and enable 2FA.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/2fa/verify",
+    tag = "auth",
+    request_body = Verify2faRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn verify_2fa(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -538,6 +579,7 @@ pub async fn verify_2fa(
 /// 2FA challenge (during login).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct Challenge2faRequest {
     /// TOTP code or recovery code.
     #[garde(length(min = 1))]
@@ -549,6 +591,13 @@ pub struct Challenge2faRequest {
 
 /// Respond to 2FA challenge.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/2fa/challenge",
+    tag = "auth",
+    request_body = Challenge2faRequest,
+    responses((status = OK, body = LoginResponse)),
+)]
 pub async fn challenge_2fa(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -630,6 +679,7 @@ pub async fn challenge_2fa(
 /// Disable 2FA request.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct Disable2faRequest {
     /// User password for verification.
     #[garde(length(min = 1))]
@@ -638,6 +688,14 @@ pub struct Disable2faRequest {
 
 /// Disable 2FA for current user.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/2fa/disable",
+    tag = "auth",
+    request_body = Disable2faRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn disable_2fa(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -745,6 +803,7 @@ mod recovery_code_tests {
 /// Request password reset (forgot password).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ForgotPasswordRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -757,6 +816,13 @@ pub struct ForgotPasswordRequest {
 /// HTTP response to prevent leakage through logs, browser history, or
 /// refer(r)er headers.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/forgot-password",
+    tag = "auth",
+    request_body = ForgotPasswordRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn forgot_password(
     State(state): State<AppState>,
     Json(body): Json<ForgotPasswordRequest>,
@@ -796,6 +862,7 @@ pub async fn forgot_password(
 /// Reset password with token.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ResetPasswordRequest {
     #[garde(length(min = 1))]
     pub token: String,
@@ -807,6 +874,13 @@ pub struct ResetPasswordRequest {
 ///
 /// Verifies the reset token and updates the user's password.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/reset-password",
+    tag = "auth",
+    request_body = ResetPasswordRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn reset_password(
     State(state): State<AppState>,
     Json(body): Json<ResetPasswordRequest>,
@@ -864,6 +938,7 @@ pub async fn reset_password(
 /// Request email verification.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SendVerificationRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -875,6 +950,13 @@ pub struct SendVerificationRequest {
 /// sends the verification URL via email. Always returns the same generic
 /// response to prevent user enumeration.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/send-verification",
+    tag = "auth",
+    request_body = SendVerificationRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn send_verification(
     State(state): State<AppState>,
     Json(body): Json<SendVerificationRequest>,
@@ -916,6 +998,7 @@ pub async fn send_verification(
 /// Verify email address with token.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct VerifyEmailRequest {
     #[garde(length(min = 1))]
     pub token: String,
@@ -923,6 +1006,13 @@ pub struct VerifyEmailRequest {
 
 /// Confirm email verification.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/verify-email",
+    tag = "auth",
+    request_body = VerifyEmailRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn verify_email(
     State(state): State<AppState>,
     Json(body): Json<VerifyEmailRequest>,
@@ -966,6 +1056,7 @@ pub async fn verify_email(
 /// Generate backup codes for 2FA.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BackupCodesRequest {
     #[garde(length(min = 1))]
     pub password: String,
@@ -973,6 +1064,14 @@ pub struct BackupCodesRequest {
 
 /// Regenerate backup codes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/2fa/backup-codes",
+    tag = "auth",
+    request_body = BackupCodesRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn generate_backup_codes(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1021,7 +1120,7 @@ fn parse_expiry(s: &str) -> Result<time::OffsetDateTime, ApiError> {
 // ---------------------------------------------------------------------------
 
 /// Query params for starting an OAuth flow.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct OAuthAuthorizeQuery {
     /// Initiated from an authenticated session: link instead of sign-in.
     pub link: Option<bool>,
@@ -1034,6 +1133,13 @@ pub struct OAuthAuthorizeQuery {
 /// public callback cannot be redirected to another provider or used to link an
 /// arbitrary account.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/auth/oauth/{provider}",
+    tag = "auth",
+    params(("provider" = String, Path), OAuthAuthorizeQuery),
+    responses((status = OK, body = Object)),
+)]
 pub async fn oauth_authorize(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1081,7 +1187,7 @@ pub async fn oauth_authorize(
 }
 
 /// Query params for the OAuth callback.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct OAuthCallbackQuery {
     pub code: String,
     pub state: String,
@@ -1182,6 +1288,13 @@ async fn find_user_by_email_ci(
 /// Handle the OAuth callback: exchange the code, verify the provider-attested
 /// email, find-or-create/link the account, and issue a session cookie.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/auth/oauth/{provider}/callback",
+    tag = "auth",
+    params(("provider" = String, Path), OAuthCallbackQuery),
+    responses((status = OK, body = Object)),
+)]
 pub async fn oauth_callback(
     State(state): State<AppState>,
     headers: HeaderMap,

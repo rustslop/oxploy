@@ -23,7 +23,7 @@ use std::fmt::Write as _;
 use tracing::instrument;
 
 /// Response returned for individual user resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct UserResponse {
     pub id: String,
     pub email: String,
@@ -59,6 +59,13 @@ impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
 
 /// Get the currently authenticated user.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/me",
+    tag = "user",
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_current_user(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -89,6 +96,14 @@ pub async fn get_current_user(
 
 /// List all users.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users",
+    tag = "user",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<UserResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_users(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -124,6 +139,14 @@ pub struct CreateUserRequest {
 // the register path (argon2id credentials account), instead of removing the
 // field for a future invite-token flow.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/users",
+    tag = "user",
+    request_body = Object,
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -172,6 +195,7 @@ pub async fn create_user(
 /// Request body for creating a user with explicit credentials (admin-only, IAM-026).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateUserWithCredentialsRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -196,6 +220,14 @@ pub struct CreateUserWithCredentialsRequest {
 /// provision accounts with an explicit password, optional admin flag, and
 /// optional `force_password_reset` flag.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/users/with-credentials",
+    tag = "user",
+    request_body = CreateUserWithCredentialsRequest,
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_user_with_credentials(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -265,6 +297,14 @@ pub async fn create_user_with_credentials(
 
 /// Get a user by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/{id}",
+    tag = "user",
+    params(("id" = String, Path)),
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -280,6 +320,7 @@ pub async fn get_user(
 /// Request body for updating a user.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateUserRequest {
     #[garde(email)]
     pub email: Option<String>,
@@ -301,6 +342,15 @@ pub struct UpdateUserRequest {
 // credentials account, or creates one when the user had none (e.g. users
 // created before this fix or OAuth-only accounts).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/users/{id}",
+    tag = "user",
+    params(("id" = String, Path)),
+    request_body = UpdateUserRequest,
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -381,6 +431,14 @@ pub async fn update_user(
 /// organization, and cleans up all sessions, API keys, accounts, 2FA records,
 /// passkeys, memberships, and pending deletion codes in one transaction.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/users/{id}",
+    tag = "user",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -415,6 +473,7 @@ pub async fn delete_user(
 /// Request body for updating the current user's profile.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateProfileRequest {
     #[garde(length(max = 100))]
     pub first_name: Option<String>,
@@ -426,6 +485,14 @@ pub struct UpdateProfileRequest {
 
 /// Update the current user's own profile.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/users/profile",
+    tag = "user",
+    request_body = UpdateProfileRequest,
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_profile(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -467,6 +534,14 @@ pub struct ChangePasswordRequest {
 /// Any authenticated user may change their own password (including while
 /// `force_password_reset` is set; completing the change clears the flag).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/force-password-reset",
+    tag = "user",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn change_password(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -573,7 +648,7 @@ fn normalize_deletion_code(code: &str) -> String {
 }
 
 /// One organization blocking a user from deleting their account.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AccountDeletionBlocker {
     pub organization_id: String,
     pub organization_name: String,
@@ -581,7 +656,7 @@ pub struct AccountDeletionBlocker {
 }
 
 /// Result of checking whether the current user may delete their account.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AccountDeletionCheckResponse {
     pub can_delete: bool,
     pub blockers: Vec<AccountDeletionBlocker>,
@@ -590,6 +665,7 @@ pub struct AccountDeletionCheckResponse {
 /// Request body to confirm self-service account deletion with the emailed code.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ConfirmAccountDeletionRequest {
     #[garde(length(min = 1, max = 128))]
     pub code: String,
@@ -757,6 +833,13 @@ async fn delete_user_account_in_txn(
 
 /// Check whether the current user can delete their account (IAM-022).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/me/delete-account/check",
+    tag = "user",
+    responses((status = OK, body = AccountDeletionCheckResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn check_account_deletion(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -770,6 +853,13 @@ pub async fn check_account_deletion(
 /// Blocked with `409 Conflict` when the user is the sole owner of any
 /// organization. Stores only the SHA-256 hash of the code in `verification`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/users/me/delete-account/request",
+    tag = "user",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn request_account_deletion(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -843,6 +933,14 @@ pub async fn request_account_deletion(
 /// the user along with every session and API token, and clears the session
 /// cookie.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/users/me",
+    tag = "user",
+    request_body = ConfirmAccountDeletionRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_own_account(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -997,7 +1095,7 @@ async fn current_session_id(
 // ---------------------------------------------------------------------------
 
 /// A live session of the current user.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SessionResponse {
     pub id: String,
     pub ip_address: Option<String>,
@@ -1012,6 +1110,13 @@ pub struct SessionResponse {
 
 /// List the current user's live sessions (the device manager view).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/me/sessions",
+    tag = "user",
+    responses((status = OK, body = Vec<SessionResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_sessions(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1047,6 +1152,14 @@ pub async fn list_sessions(
 
 /// Revoke one of the current user's sessions.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/users/me/sessions/{id}",
+    tag = "user",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn revoke_session(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1085,6 +1198,13 @@ pub async fn revoke_session(
 
 /// List the current user's bookmarked template ids.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/me/bookmarks",
+    tag = "user",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_bookmarks(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1099,6 +1219,14 @@ pub async fn list_bookmarks(
 
 /// Toggle a template bookmark; returns the new state.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/users/me/bookmarks/{template_id}",
+    tag = "user",
+    params(("template_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn toggle_bookmark(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1141,6 +1269,13 @@ pub async fn toggle_bookmark(
 /// user's default-organization membership (auth-org task 6: the resolver
 /// reads `member.can_*` / `accessed_*`).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/me/permissions",
+    tag = "user",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_permissions(
     State(state): State<AppState>,
     auth: crate::extractors::AuthUser,

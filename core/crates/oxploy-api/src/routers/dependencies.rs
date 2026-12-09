@@ -45,7 +45,7 @@ use crate::routers::field_validation_error;
 use crate::state::AppState;
 
 /// One edge as the API shows it, with the name of each service.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DependencyResponse {
     pub id: String,
     pub project_id: String,
@@ -188,6 +188,14 @@ async fn responses(
 
 /// `GET /projects/{id}/dependencies`: every edge of the project.
 #[instrument(skip_all, fields(project_id = %project_id))]
+#[utoipa::path(
+    get,
+    path = "/projects/{id}/dependencies",
+    tag = "dependencies",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<DependencyResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -202,6 +210,14 @@ pub async fn list_project(
 /// `GET /applications/{id}/dependencies`: every edge of the project the
 /// application is in.
 #[instrument(skip_all, fields(application_id = %application_id))]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/dependencies",
+    tag = "dependencies",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<DependencyResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -217,6 +233,14 @@ pub async fn list_application(
 /// `GET /compose/{id}/dependencies`: every edge of the project the compose
 /// is in.
 #[instrument(skip_all, fields(compose_id = %compose_id))]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/dependencies",
+    tag = "dependencies",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<DependencyResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -328,6 +352,15 @@ async fn add_edge(
 /// or a service outside the project is a `422`; an edge that stands already
 /// is a `409`.
 #[instrument(skip_all, fields(project_id = %project_id))]
+#[utoipa::path(
+    post,
+    path = "/projects/{id}/dependencies",
+    tag = "dependencies",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = DependencyResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn add(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -344,6 +377,15 @@ pub async fn add(
 /// `POST /applications/{id}/dependencies`: declare that this application
 /// depends on another service in the same project.
 #[instrument(skip_all, fields(application_id = %application_id))]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/dependencies",
+    tag = "dependencies",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = DependencyResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn add_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -360,6 +402,14 @@ pub async fn add_application(
 /// `DELETE /applications/{id}/dependencies/{dependency_id}`: remove a
 /// dependency edge owned by this application.
 #[instrument(skip_all, fields(application_id = %application_id, dependency_id = %dependency_id))]
+#[utoipa::path(
+    delete,
+    path = "/applications/{id}/dependencies/{dependency_id}",
+    tag = "dependencies",
+    params(("id" = String, Path), ("dependency_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -378,6 +428,15 @@ pub async fn remove_application(
 /// `POST /compose/{id}/dependencies`: declare that this compose stack depends
 /// on another service in the same project.
 #[instrument(skip_all, fields(compose_id = %compose_id))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/dependencies",
+    tag = "dependencies",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = DependencyResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn add_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -394,6 +453,14 @@ pub async fn add_compose(
 /// `DELETE /compose/{id}/dependencies/{dependency_id}`: remove a dependency
 /// edge owned by this compose stack.
 #[instrument(skip_all, fields(compose_id = %compose_id, dependency_id = %dependency_id))]
+#[utoipa::path(
+    delete,
+    path = "/compose/{id}/dependencies/{dependency_id}",
+    tag = "dependencies",
+    params(("id" = String, Path), ("dependency_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -412,6 +479,14 @@ pub async fn remove_compose(
 /// `DELETE /projects/{id}/dependencies/{dependency_id}`: remove an edge. An
 /// edge of another project is as good as not there.
 #[instrument(skip_all, fields(project_id = %project_id, dependency_id = %dependency_id))]
+#[utoipa::path(
+    delete,
+    path = "/projects/{id}/dependencies/{dependency_id}",
+    tag = "dependencies",
+    params(("id" = String, Path), ("dependency_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove(
     auth: AuthUser,
     State(state): State<AppState>,

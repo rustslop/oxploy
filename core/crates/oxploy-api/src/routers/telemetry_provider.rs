@@ -109,7 +109,7 @@ pub struct ServerStatus {
 }
 
 /// What a connection test came to.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TestResponse {
     /// Whether the backend answered as it should.
     pub success: bool,
@@ -173,6 +173,7 @@ pub struct TestSavedRequest {
 /// Request body of `PUT /servers/{id}/telemetry`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DeployRequest {
     /// The providers the server sends to; at least one.
     pub provider_ids: Vec<String>,
@@ -502,6 +503,13 @@ async fn status_of(state: &AppState, server: &server::Model) -> ServerStatus {
 /// `GET /telemetry/providers/types`: the kinds of backend, and what each
 /// takes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/telemetry/providers/types",
+    tag = "telemetry_provider",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn types(auth: AuthUser) -> Result<Json<Vec<TypeResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
     Ok(Json(
@@ -520,6 +528,13 @@ pub async fn types(auth: AuthUser) -> Result<Json<Vec<TypeResponse>>, ApiError> 
 
 /// `GET /telemetry/providers`: the providers of the organization.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/telemetry/providers",
+    tag = "telemetry_provider",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -536,6 +551,14 @@ pub async fn list(
 /// `POST /telemetry/providers`: keep a provider. Nothing is sent until a
 /// server is told to send to it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/telemetry/providers",
+    tag = "telemetry_provider",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -565,6 +588,14 @@ pub async fn create(
 
 /// `GET /telemetry/providers/{id}`.
 #[instrument(skip_all, fields(provider_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/telemetry/providers/{id}",
+    tag = "telemetry_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn one(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -578,6 +609,15 @@ pub async fn one(
 /// `PATCH /telemetry/providers/{id}`: change a provider. Where what it ships
 /// changes, the collectors of the servers that send to it are started again.
 #[instrument(skip_all, fields(provider_id = %id))]
+#[utoipa::path(
+    patch,
+    path = "/telemetry/providers/{id}",
+    tag = "telemetry_provider",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -652,6 +692,14 @@ pub async fn update(
 /// `DELETE /telemetry/providers/{id}`: forget a provider, with its keys. The
 /// servers that sent to it send to the rest, or to none.
 #[instrument(skip_all, fields(provider_id = %id))]
+#[utoipa::path(
+    delete,
+    path = "/telemetry/providers/{id}",
+    tag = "telemetry_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -685,6 +733,13 @@ pub async fn remove(
 /// `GET /telemetry/providers/servers`: every server of the organization and
 /// how its collector is.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/telemetry/providers/servers",
+    tag = "telemetry_provider",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn server_status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -703,6 +758,14 @@ pub async fn server_status(
 /// would be sent to it, before the provider is saved. A test sends a real
 /// point, or a real log line, to the backend.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/telemetry/providers/test",
+    tag = "telemetry_provider",
+    request_body = Object,
+    responses((status = OK, body = TestResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test(
     auth: AuthUser,
     Json(body): Json<TestProviderRequest>,
@@ -716,6 +779,14 @@ pub async fn test(
 
 /// `POST /telemetry/providers/{id}/test`: the same, from what is saved.
 #[instrument(skip_all, fields(provider_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/telemetry/providers/{id}/test",
+    tag = "telemetry_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = TestResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_saved(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -743,6 +814,15 @@ pub async fn test_saved(
 /// The choice is saved first; where the server then cannot be reached, or
 /// the collector cannot run, the answer says so.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/telemetry",
+    tag = "telemetry_provider",
+    params(("id" = String, Path)),
+    request_body = DeployRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -789,6 +869,14 @@ pub async fn deploy(
 /// `DELETE /servers/{id}/telemetry`: stop sending from a server: its
 /// collector is removed, and its choice forgotten.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    delete,
+    path = "/servers/{id}/telemetry",
+    tag = "telemetry_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_on_server(
     auth: AuthUser,
     State(state): State<AppState>,

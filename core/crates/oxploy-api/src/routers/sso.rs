@@ -200,6 +200,13 @@ fn build_saml_sp(
 
 /// List all configured SSO providers.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/providers",
+    tag = "sso",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -213,6 +220,14 @@ pub async fn list_providers(
 
 /// Add a new SSO provider (OIDC or SAML 2.0, persisted — survives restarts).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/sso/providers",
+    tag = "sso",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -264,6 +279,14 @@ pub async fn create_provider(
 
 /// Get details of a specific SSO provider.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/providers/{provider_id}",
+    tag = "sso",
+    params(("provider_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -278,6 +301,15 @@ pub async fn get_provider(
 
 /// Update an existing SSO provider.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/sso/providers/{provider_id}",
+    tag = "sso",
+    params(("provider_id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -329,6 +361,14 @@ pub async fn update_provider(
 
 /// Delete an SSO provider (along with any pending SAML requests and replay entries).
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/sso/providers/{provider_id}",
+    tag = "sso",
+    params(("provider_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -359,7 +399,7 @@ pub async fn delete_provider(
 // ---------------------------------------------------------------------------
 
 /// Query parameters for the SSO login start.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct SsoLoginQuery {
     /// When set, the flow links the provider account to the *authenticated*
     /// caller instead of signing in. The linking user id never comes from
@@ -370,6 +410,13 @@ pub struct SsoLoginQuery {
 
 /// Publish the SAML 2.0 Service Provider `<md:EntityDescriptor>` metadata XML.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/{provider_id}/metadata",
+    tag = "sso",
+    params(("provider_id" = String, Path)),
+    responses((status = OK, content_type = "text/plain")),
+)]
 pub async fn saml_metadata(
     State(state): State<AppState>,
     Path(provider_id): Path<String>,
@@ -397,6 +444,13 @@ pub async fn saml_metadata(
 
 /// Start SSO login: return the IdP authorization URL / POST form + correlation state.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/{provider_id}/login",
+    tag = "sso",
+    params(("provider_id" = String, Path), SsoLoginQuery),
+    responses((status = OK, body = Object)),
+)]
 pub async fn sso_login(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -520,7 +574,7 @@ async fn start_saml_login(
 }
 
 /// Form payload posted to the SAML 2.0 Assertion Consumer Service (HTTP-POST binding).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct SamlAcsForm {
     /// Base64-encoded SAML 2.0 `<samlp:Response>` XML.
     #[serde(rename = "SAMLResponse")]
@@ -538,6 +592,14 @@ pub struct SamlAcsForm {
 /// consumption of the pending `AuthnRequest`, and atomic durable replay
 /// rejection in PostgreSQL before issuing a session cookie.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/sso/{provider_id}/acs",
+    tag = "sso",
+    params(("provider_id" = String, Path)),
+    request_body(content = SamlAcsForm, content_type = "application/x-www-form-urlencoded"),
+    responses((status = OK, body = Object)),
+)]
 pub async fn saml_acs(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -822,7 +884,7 @@ async fn find_user_by_email_ci(
 }
 
 /// Query parameters for the SSO callback.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct SsoCallbackQuery {
     pub code: String,
     pub state: String,
@@ -830,6 +892,13 @@ pub struct SsoCallbackQuery {
 
 /// Handle the IdP callback: exchange the code, resolve the user, issue a session.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/{provider_id}/callback",
+    tag = "sso",
+    params(("provider_id" = String, Path), SsoCallbackQuery),
+    responses((status = OK, body = Object)),
+)]
 pub async fn sso_callback(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1125,6 +1194,7 @@ async fn auto_join_organization(
 /// Request body for the enforce-SSO toggle.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct EnforceSsoRequest {
     #[garde(skip)]
     pub enabled: bool,
@@ -1132,6 +1202,13 @@ pub struct EnforceSsoRequest {
 
 /// Get the current enforce-SSO flag.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/enforce",
+    tag = "sso",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_enforce_sso(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1148,6 +1225,14 @@ pub async fn get_enforce_sso(
 /// (self-hosted, not cloud-gated): once every real account authenticates
 /// through a provider, local credentials must not be a bypass.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/sso/enforce",
+    tag = "sso",
+    request_body = EnforceSsoRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_enforce_sso(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1190,6 +1275,7 @@ pub async fn set_enforce_sso(
 /// Request body for replacing the trusted-origins list.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct TrustedOriginsRequest {
     #[garde(length(min = 1, max = 100))]
     pub origins: Vec<String>,
@@ -1218,6 +1304,13 @@ async fn default_origins(state: &AppState) -> Vec<String> {
 
 /// List trusted origins (defaults + stored extras).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/trusted-origins",
+    tag = "sso",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_trusted_origins(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1240,6 +1333,14 @@ pub async fn get_trusted_origins(
 
 /// Replace the stored trusted-origins extras.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/sso/trusted-origins",
+    tag = "sso",
+    request_body = TrustedOriginsRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_trusted_origins(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1278,6 +1379,13 @@ pub async fn set_trusted_origins(
 /// `GET /sso/forward-auth`: how the auth service of the local host stands.
 /// `/servers/{id}/forward-auth` answers it for any server (P09.S04).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/forward-auth",
+    tag = "sso",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_forward_auth(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -19,7 +19,7 @@ use oxploy_infra::server::ServerContext;
 use tracing::instrument;
 
 /// Optional target server selector for Docker tool routes.
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ServerQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
@@ -27,7 +27,7 @@ pub struct ServerQuery {
 }
 
 /// Paginated query parameters with an optional target `server_id`.
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListDockerQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
@@ -51,6 +51,14 @@ impl ListDockerQuery {
 
 /// List all Docker containers (including stopped).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/containers",
+    tag = "docker",
+    params(ListDockerQuery),
+    responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_containers(
     auth: AuthUser,
     Query(query): Query<ListDockerQuery>,
@@ -73,6 +81,14 @@ pub async fn list_containers(
 
 /// Inspect a Docker container by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/container/{id}",
+    tag = "docker",
+    params(("id" = String, Path), ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn inspect_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -110,6 +126,14 @@ pub async fn inspect_container(
 
 /// Start a stopped container.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/docker/containers/{id}/start",
+    tag = "docker",
+    params(("id" = String, Path), ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn start_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -129,6 +153,14 @@ pub async fn start_container(
 
 /// Stop a running container.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/docker/containers/{id}/stop",
+    tag = "docker",
+    params(("id" = String, Path), ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn stop_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -148,6 +180,14 @@ pub async fn stop_container(
 
 /// Restart a container.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/docker/containers/{id}/restart",
+    tag = "docker",
+    params(("id" = String, Path), ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restart_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -174,6 +214,14 @@ pub async fn restart_container(
 ///
 /// A Swarm server answers `422`, because a Swarm service has no paused state.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/docker/containers/{id}/pause",
+    tag = "docker",
+    params(("id" = String, Path), ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn pause_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -191,6 +239,14 @@ pub async fn pause_container(
 ///
 /// A Swarm server answers `422`, as it does to a pause.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/docker/containers/{id}/unpause",
+    tag = "docker",
+    params(("id" = String, Path), ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn unpause_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -237,6 +293,14 @@ async fn switch_container(
 
 /// List all Docker images.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/images",
+    tag = "docker",
+    params(ListDockerQuery),
+    responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_images(
     auth: AuthUser,
     Query(query): Query<ListDockerQuery>,
@@ -258,6 +322,14 @@ pub async fn list_images(
 
 /// List all Docker networks.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/networks",
+    tag = "docker",
+    params(ListDockerQuery),
+    responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_networks(
     auth: AuthUser,
     Query(query): Query<ListDockerQuery>,
@@ -280,6 +352,14 @@ pub async fn list_networks(
 
 /// List all Docker volumes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/volumes",
+    tag = "docker",
+    params(ListDockerQuery),
+    responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_volumes(
     auth: AuthUser,
     Query(query): Query<ListDockerQuery>,
@@ -303,6 +383,14 @@ pub async fn list_volumes(
 
 /// Kill a container (immediate SIGKILL).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/docker/containers/{id}/kill",
+    tag = "docker",
+    params(("id" = String, Path), ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn kill_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -319,6 +407,14 @@ pub async fn kill_container(
 
 /// Remove a container.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/docker/containers/{id}",
+    tag = "docker",
+    params(("id" = String, Path), RemoveContainerParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -334,7 +430,7 @@ pub async fn remove_container(
 }
 
 /// Query parameters for container removal.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct RemoveContainerParams {
     #[serde(default)]
     pub force: bool,
@@ -344,6 +440,14 @@ pub struct RemoveContainerParams {
 
 /// Get full container configuration (inspect).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/containers/{id}",
+    tag = "docker",
+    params(("id" = String, Path), ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -373,6 +477,14 @@ pub async fn get_config(
 /// directory without `..`, a null byte or a backslash, or the answer is `400`
 /// (DCK-014).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/docker/containers/{id}/upload",
+    tag = "docker",
+    params(("id" = String, Path), UploadParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn upload_file_to_container(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -421,7 +533,7 @@ fn is_upload_directory(path: &str) -> bool {
 }
 
 /// Query parameters for file upload and container file explorer.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct UploadParams {
     /// Destination path inside the container.
     pub path: Option<String>,
@@ -445,7 +557,7 @@ const APP_NAME_LABEL: &str = "com.oxploy.app-name";
 const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
 
 /// Query parameters for finding containers by app name.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ContainersByAppNameQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
@@ -455,7 +567,7 @@ pub struct ContainersByAppNameQuery {
 }
 
 /// Query parameters for finding containers by label.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ContainersByAppLabelQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
@@ -468,6 +580,14 @@ pub struct ContainersByAppLabelQuery {
 
 /// The containers of a server whose names hold `app_name`, stopped ones too.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/containers/by-app-name",
+    tag = "docker",
+    params(ContainersByAppNameQuery),
+    responses((status = OK, body = Vec<Value>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_containers_by_app_name(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -491,6 +611,14 @@ pub async fn get_containers_by_app_name(
 
 /// The containers of a server that carry the label `label_key` with the value `label_value`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/containers/by-app-label",
+    tag = "docker",
+    params(ContainersByAppLabelQuery),
+    responses((status = OK, body = Vec<Value>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_containers_by_app_label(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -515,6 +643,14 @@ pub async fn get_containers_by_app_label(
 
 /// The containers of the compose stack `app_name` on a server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/containers/stack/{app_name}",
+    tag = "docker",
+    params(("app_name" = String, Path), ServerQuery),
+    responses((status = OK, body = Vec<Value>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_stack_containers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -528,6 +664,14 @@ pub async fn get_stack_containers(
 
 /// The containers of the application `app_name` on a server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/containers/service/{app_name}",
+    tag = "docker",
+    params(("app_name" = String, Path), ServerQuery),
+    responses((status = OK, body = Vec<Value>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_service_containers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -558,7 +702,7 @@ async fn containers_with_label(
 // ---------------------------------------------------------------------------
 
 /// Query parameters for the events endpoint.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct EventsParams {
     /// Look-back window in seconds (default 300, capped at 3600).
     pub since: Option<u64>,
@@ -574,6 +718,14 @@ pub struct EventsParams {
 /// Upstream exposes this as a tRPC subscription; oxploy's WebSocket surface
 /// is fixed at six endpoints (CLAUDE.md invariant), so events are polled.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/events",
+    tag = "docker",
+    params(EventsParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_events(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -596,6 +748,14 @@ pub async fn get_events(
 
 /// Docker server health: ping + daemon version.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/health",
+    tag = "docker",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn server_health(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -644,6 +804,14 @@ fn sh_quote(value: &str) -> String {
 
 /// List files in a directory inside a running container.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/containers/{id}/files",
+    tag = "docker",
+    params(("id" = String, Path), UploadParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn explore_container_list(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -668,6 +836,14 @@ pub async fn explore_container_list(
 
 /// Read a file inside a running container.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/containers/{id}/file",
+    tag = "docker",
+    params(("id" = String, Path), UploadParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn explore_container_read(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -695,6 +871,7 @@ pub async fn explore_container_read(
 /// Request body for writing a file inside a container.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct WriteFileRequest {
     /// File content (plain text).
     pub content: String,
@@ -708,6 +885,15 @@ pub struct WriteFileRequest {
 /// Content travels base64-encoded so arbitrary bytes never pass through
 /// shell interpolation; only the (quoted) destination path does.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/docker/containers/{id}/file",
+    tag = "docker",
+    params(("id" = String, Path), UploadParams),
+    request_body = WriteFileRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn explore_container_write(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -749,6 +935,14 @@ pub async fn explore_container_write(
 
 /// Delete a file inside a running container.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/docker/containers/{id}/file",
+    tag = "docker",
+    params(("id" = String, Path), UploadParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn explore_container_delete(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -779,6 +973,14 @@ pub async fn explore_container_delete(
 
 /// Get a volume's full configuration (driver, options, labels, mountpoint).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/volumes/{name}/config",
+    tag = "docker",
+    params(("name" = String, Path), ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_volume_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -801,6 +1003,14 @@ pub async fn get_volume_config(
 /// on a remote server the command runs through the server's SSH executor with
 /// POSIX single-quote escaping.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/volumes/{name}/size",
+    tag = "docker",
+    params(("name" = String, Path), ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_volume_size(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -856,7 +1066,7 @@ pub async fn get_volume_size(
 }
 
 /// Query parameters for volume removal.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct RemoveVolumeParams {
     #[serde(default)]
     pub force: bool,
@@ -868,6 +1078,14 @@ pub struct RemoveVolumeParams {
 // Delete-consistency (run-6 round 5): a missing volume is a 404 like every
 // other delete handler, not an upstream 502.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/docker/volumes/{name}",
+    tag = "docker",
+    params(("name" = String, Path), RemoveVolumeParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_volume(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -898,7 +1116,7 @@ pub async fn delete_volume(
 // ---------------------------------------------------------------------------
 
 /// Query parameters of the volume file browser.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct VolumeFileParams {
     /// Path inside the volume, from its root (`/`).
     pub path: Option<String>,
@@ -913,6 +1131,7 @@ pub struct VolumeFileParams {
 /// Request body for writing a file inside a volume.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct WriteVolumeFileRequest {
     /// File content: plain text, or base64 where `base64` is `true`.
     pub content: String,
@@ -955,6 +1174,14 @@ fn volume_path(name: &str, params: &VolumeFileParams) -> Result<String, ApiError
 
 /// List a directory of a Docker volume.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/volumes/{name}/files",
+    tag = "docker",
+    params(("name" = String, Path), VolumeFileParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn explore_volume_list(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -972,6 +1199,14 @@ pub async fn explore_volume_list(
 
 /// Read a file of a Docker volume: its first 512 KiB, base64-encoded.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/volumes/{name}/file",
+    tag = "docker",
+    params(("name" = String, Path), VolumeFileParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn explore_volume_read(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -989,6 +1224,15 @@ pub async fn explore_volume_read(
 
 /// Write (create or truncate) a file of a Docker volume, at most 512 KiB.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/docker/volumes/{name}/file",
+    tag = "docker",
+    params(("name" = String, Path), VolumeFileParams),
+    request_body = WriteVolumeFileRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn explore_volume_write(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1027,6 +1271,14 @@ pub async fn explore_volume_write(
 /// Delete a file or a directory of a Docker volume. The request needs `confirm: true`;
 /// the root of the volume is refused.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/docker/volumes/{name}/file",
+    tag = "docker",
+    params(("name" = String, Path), VolumeFileParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn explore_volume_delete(
     auth: AuthUser,
     State(state): State<AppState>,

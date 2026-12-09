@@ -13,7 +13,7 @@ use serde::Serialize;
 use tracing::instrument;
 
 /// Paginated query parameters with an optional target `server_id`.
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct SwarmListQuery {
     #[serde(default)]
     pub server_id: Option<String>,
@@ -33,7 +33,7 @@ impl SwarmListQuery {
 }
 
 /// Swarm service summary.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SwarmServiceSummary {
     pub id: String,
     pub name: String,
@@ -44,7 +44,7 @@ pub struct SwarmServiceSummary {
 }
 
 /// Swarm node summary.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SwarmNodeSummary {
     pub id: String,
     pub hostname: Option<String>,
@@ -55,6 +55,14 @@ pub struct SwarmNodeSummary {
 
 /// List Docker Swarm services.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/services",
+    tag = "swarm",
+    params(SwarmListQuery),
+    responses((status = OK, body = PaginatedResponse<SwarmServiceSummary>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_swarm_services(
     auth: AuthUser,
     Query(query): Query<SwarmListQuery>,
@@ -114,6 +122,14 @@ pub async fn list_swarm_services(
 
 /// List Docker Swarm nodes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/nodes",
+    tag = "swarm",
+    params(SwarmListQuery),
+    responses((status = OK, body = PaginatedResponse<SwarmNodeSummary>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_swarm_nodes(
     auth: AuthUser,
     Query(query): Query<SwarmListQuery>,
@@ -161,6 +177,7 @@ pub async fn list_swarm_nodes(
 /// Request body for deploying a Swarm service.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DeploySwarmRequest {
     pub service_name: String,
     pub image: String,
@@ -168,6 +185,15 @@ pub struct DeploySwarmRequest {
 
 /// Deploy a Docker Swarm service.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/swarm/deploy",
+    tag = "swarm",
+    params(ServerQuery),
+    request_body = DeploySwarmRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deploy_swarm_service(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -220,6 +246,14 @@ pub async fn deploy_swarm_service(
 
 /// Inspect a single Swarm node (status, role, resources, labels).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/nodes/{node_id}",
+    tag = "swarm",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_node_info(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -236,6 +270,14 @@ pub async fn get_node_info(
 
 /// List the Swarm services currently running on a node (via its tasks).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/nodes/{node_id}/apps",
+    tag = "swarm",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_node_apps(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -288,6 +330,14 @@ pub async fn get_node_apps(
 
 /// Inspect a Swarm application (service): spec + task states + slots.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/apps/{service_id}",
+    tag = "swarm",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_app_info(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -338,6 +388,14 @@ pub async fn get_app_info(
 
 /// Get container stats for a Swarm application's running tasks.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/apps/{service_id}/stats",
+    tag = "swarm",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_app_stats(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,

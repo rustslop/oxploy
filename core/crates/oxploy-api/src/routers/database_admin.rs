@@ -481,7 +481,7 @@ impl Admin {
 }
 
 /// A logical database of the server.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct LogicalDatabase {
     pub name: String,
     /// The user that owns it, where the server has owners.
@@ -489,7 +489,7 @@ pub struct LogicalDatabase {
 }
 
 /// A user of the server.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct LogicalUser {
     pub name: String,
 }
@@ -533,6 +533,7 @@ pub struct GrantRequest {
 /// The body of a drop. It cannot be undone, so the request has to say it means it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DropRequest {
     #[serde(default)]
     pub confirm_drop: bool,
@@ -559,6 +560,14 @@ fn highest(privileges: &[PrivilegeLevel]) -> PrivilegeLevel {
 
 /// `GET /{engine}/{id}/databases`: the logical databases of the server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/postgres/{id}/databases",
+    tag = "database_admin",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<LogicalDatabase>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_databases<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -571,6 +580,15 @@ pub async fn list_databases<S: EngineStore>(
 
 /// `POST /{engine}/{id}/databases`: make a logical database, owned by the user of the row.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/databases",
+    tag = "database_admin",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = LogicalDatabase)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_database<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -607,6 +625,15 @@ pub async fn create_database<S: EngineStore>(
 /// `POST /{engine}/{id}/databases/{name}/drop`: drop a logical database, once the request says
 /// it means it. The database of the row is not dropped here: it goes with the service.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/databases/{name}/drop",
+    tag = "database_admin",
+    params(("id" = String, Path), ("name" = String, Path)),
+    request_body = DropRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn drop_database<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -636,6 +663,14 @@ pub async fn drop_database<S: EngineStore>(
 
 /// `GET /{engine}/{id}/users`: the users of the server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/postgres/{id}/users",
+    tag = "database_admin",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<LogicalUser>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_users<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -657,6 +692,15 @@ async fn user_exists(admin: &Admin, name: &str) -> Result<(), ApiError> {
 /// `POST /{engine}/{id}/users`: make a user, and let it into one database when the request
 /// names one. Nothing else in the server is open to it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/users",
+    tag = "database_admin",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = LogicalUser)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_user<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -714,6 +758,15 @@ pub async fn create_user<S: EngineStore>(
 /// `POST /{engine}/{id}/users/{name}/privileges`: let the user into the database, with what the
 /// request says it may do there. No other database of the server is open to it afterwards.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/users/{name}/privileges",
+    tag = "database_admin",
+    params(("id" = String, Path), ("name" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn grant<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -753,6 +806,15 @@ pub async fn grant<S: EngineStore>(
 /// `POST /{engine}/{id}/users/{name}/drop`: drop a user, once the request says it means it. The
 /// user of the row is not dropped here.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/users/{name}/drop",
+    tag = "database_admin",
+    params(("id" = String, Path), ("name" = String, Path)),
+    request_body = DropRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn drop_user<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -821,7 +883,7 @@ pub struct QueryStatsParams {
 }
 
 /// The answer of `GET /{engine}/{id}/query-stats`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct QueryStats {
     /// Whether `pg_stat_statements` is installed in the database of the row.
     pub enabled: bool,
@@ -836,6 +898,14 @@ pub struct QueryStats {
 /// `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from
 /// `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/postgres/{id}/query-stats",
+    tag = "database_admin",
+    params(("id" = String, Path)),
+    responses((status = OK, body = QueryStats)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn query_stats<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,

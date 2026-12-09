@@ -16,7 +16,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SshKeyResponse {
     pub id: String,
     pub name: String,
@@ -39,7 +39,7 @@ impl From<oxploy_infra::db::entities::ssh_key::Model> for SshKeyResponse {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListSshKeysQuery {
     pub organization_id: Option<String>,
     #[serde(default)]
@@ -58,6 +58,14 @@ impl ListSshKeysQuery {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/ssh-keys",
+    tag = "ssh_key",
+    params(ListSshKeysQuery),
+    responses((status = OK, body = PaginatedResponse<SshKeyResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_ssh_keys(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -84,6 +92,14 @@ pub async fn list_ssh_keys(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/ssh-keys/{id}",
+    tag = "ssh_key",
+    params(("id" = String, Path)),
+    responses((status = OK, body = SshKeyResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_ssh_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -97,6 +113,14 @@ pub async fn get_ssh_key(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/ssh-keys/{id}",
+    tag = "ssh_key",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_ssh_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -112,6 +136,7 @@ pub async fn delete_ssh_key(
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateSshKeyRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -126,6 +151,14 @@ pub struct CreateSshKeyRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/ssh-keys",
+    tag = "ssh_key",
+    request_body = CreateSshKeyRequest,
+    responses((status = OK, body = SshKeyResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_ssh_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -157,6 +190,7 @@ pub async fn create_ssh_key(
 /// Request body for generating an SSH keypair server-side.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GenerateSshKeyRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -172,6 +206,14 @@ pub struct GenerateSshKeyRequest {
 /// appears in responses; the public key is returned. `ssh-keygen` is invoked
 /// with `Command::arg` only — no shell.
 #[instrument(skip_all, fields(key_name = %body.name))]
+#[utoipa::path(
+    post,
+    path = "/ssh-keys/generate",
+    tag = "ssh_key",
+    request_body = GenerateSshKeyRequest,
+    responses((status = OK, body = SshKeyResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn generate_ssh_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -229,6 +271,7 @@ pub async fn generate_ssh_key(
 /// Request body for updating an SSH key entry.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateSshKeyRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,
@@ -238,6 +281,15 @@ pub struct UpdateSshKeyRequest {
 
 /// Update an SSH key's name/description by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/ssh-keys/{id}",
+    tag = "ssh_key",
+    params(("id" = String, Path)),
+    request_body = UpdateSshKeyRequest,
+    responses((status = OK, body = SshKeyResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_ssh_key(
     auth: AuthUser,
     State(state): State<AppState>,

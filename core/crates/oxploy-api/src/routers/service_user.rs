@@ -31,7 +31,7 @@ const MAX_NAME_CHARS: usize = 48;
 const MAX_DESCRIPTION_CHARS: usize = 255;
 
 /// A service user.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ServiceUserResponse {
     /// The user id, which its keys are owned by.
     pub id: String,
@@ -54,6 +54,7 @@ pub struct ServiceUserResponse {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// Body of `POST /organizations/{id}/service-users`.
+#[derive(utoipa::ToSchema)]
 pub struct CreateServiceUserRequest {
     /// The name: letters, digits, dots, underscores and hyphens.
     pub name: String,
@@ -66,6 +67,7 @@ pub struct CreateServiceUserRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// Body of `PATCH /organizations/{id}/service-users/{user_id}`.
+#[derive(utoipa::ToSchema)]
 pub struct UpdateServiceUserRequest {
     /// A new description.
     pub description: Option<String>,
@@ -200,6 +202,14 @@ async fn set_groups(
 
 /// `GET /organizations/{org_id}/service-users`: the service users of the organization.
 #[instrument(skip_all, fields(org_id = %org_id))]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/service-users",
+    tag = "service_user",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<ServiceUserResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_service_users(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -220,6 +230,15 @@ pub async fn list_service_users(
 /// `POST /organizations/{org_id}/service-users`: create a service user.
 /// It has no password, and nothing can give it one.
 #[instrument(skip_all, fields(org_id = %org_id))]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/service-users",
+    tag = "service_user",
+    params(("id" = String, Path)),
+    request_body = CreateServiceUserRequest,
+    responses((status = CREATED, body = ServiceUserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_service_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -297,6 +316,14 @@ pub async fn create_service_user(
 
 /// `GET /organizations/{org_id}/service-users/{id}`: one service user.
 #[instrument(skip_all, fields(org_id = %org_id, service_user_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/service-users/{user_id}",
+    tag = "service_user",
+    params(("id" = String, Path), ("user_id" = String, Path)),
+    responses((status = OK, body = ServiceUserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_service_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -310,6 +337,15 @@ pub async fn get_service_user(
 /// `PATCH /organizations/{org_id}/service-users/{id}`: change its
 /// description or the groups it is in.
 #[instrument(skip_all, fields(org_id = %org_id, service_user_id = %id))]
+#[utoipa::path(
+    patch,
+    path = "/organizations/{id}/service-users/{user_id}",
+    tag = "service_user",
+    params(("id" = String, Path), ("user_id" = String, Path)),
+    request_body = UpdateServiceUserRequest,
+    responses((status = OK, body = ServiceUserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_service_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -343,6 +379,14 @@ pub async fn update_service_user(
 /// `DELETE /organizations/{org_id}/service-users/{id}`: delete it with its
 /// keys, its groups and its membership, in one transaction.
 #[instrument(skip_all, fields(org_id = %org_id, service_user_id = %id))]
+#[utoipa::path(
+    delete,
+    path = "/organizations/{id}/service-users/{user_id}",
+    tag = "service_user",
+    params(("id" = String, Path), ("user_id" = String, Path)),
+    responses((status = OK)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_service_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -381,6 +425,14 @@ pub async fn delete_service_user(
 
 /// `GET /organizations/{org_id}/service-users/{id}/api-keys`: its keys.
 #[instrument(skip_all, fields(org_id = %org_id, service_user_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/service-users/{user_id}/api-keys",
+    tag = "service_user",
+    params(("id" = String, Path), ("user_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_service_user_keys(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -396,6 +448,15 @@ pub async fn list_service_user_keys(
 /// `POST /organizations/{org_id}/service-users/{id}/api-keys`: issue a key
 /// to a service user. The key is shown this once.
 #[instrument(skip_all, fields(org_id = %org_id, service_user_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/service-users/{user_id}/api-keys",
+    tag = "service_user",
+    params(("id" = String, Path), ("user_id" = String, Path)),
+    request_body = Object,
+    responses((status = CREATED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_service_user_key(
     auth: AuthUser,
     State(state): State<AppState>,

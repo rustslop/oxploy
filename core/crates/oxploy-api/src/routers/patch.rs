@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, instrument, warn};
 
 /// Response for patch resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PatchResponse {
     pub id: String,
     pub patch_type: String,
@@ -59,6 +59,14 @@ impl From<oxploy_infra::db::entities::patch::Model> for PatchResponse {
 
 /// List patches.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/patches",
+    tag = "patch",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<PatchResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_patches(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -76,6 +84,7 @@ pub async fn list_patches(
 /// Request body for creating a patch.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreatePatchRequest {
     #[garde(length(min = 1, max = 255))]
     pub patch_type: String,
@@ -105,6 +114,14 @@ fn validate_patch_file_path(file_path: &str) -> Result<String, ApiError> {
 
 /// Create a new patch.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/patches",
+    tag = "patch",
+    request_body = CreatePatchRequest,
+    responses((status = OK, body = PatchResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_patch(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -136,6 +153,14 @@ pub async fn create_patch(
 
 /// Get a patch by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/patches/{id}",
+    tag = "patch",
+    params(("id" = String, Path)),
+    responses((status = OK, body = PatchResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_patch(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -150,6 +175,14 @@ pub async fn get_patch(
 
 /// Delete a patch by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/patches/{id}",
+    tag = "patch",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_patch(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -166,6 +199,7 @@ pub async fn delete_patch(
 /// Request body for updating a patch.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdatePatchRequest {
     #[garde(length(min = 1))]
     pub content: Option<String>,
@@ -177,6 +211,15 @@ pub struct UpdatePatchRequest {
 
 /// Update a patch by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/patches/{id}",
+    tag = "patch",
+    params(("id" = String, Path)),
+    request_body = UpdatePatchRequest,
+    responses((status = OK, body = PatchResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_patch(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -211,7 +254,7 @@ pub async fn update_patch(
 }
 
 /// Response for a single-patch apply operation.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ApplyPatchResponse {
     /// The patch ID that was applied.
     pub patch_id: String,
@@ -232,6 +275,14 @@ pub struct ApplyPatchResponse {
 /// This is an administrative/debug endpoint -- patches are normally applied
 /// automatically during the deploy pipeline.
 #[instrument(skip(auth, state), fields(patch_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/patches/{id}/apply",
+    tag = "patch",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ApplyPatchResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn apply_single_patch(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1045,6 +1096,14 @@ async fn clone_working_copy(
 
 /// List all patches belonging to an application.
 #[instrument(skip(auth, state), fields(application_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/patches",
+    tag = "patch",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<PatchResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_application_patches(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1059,6 +1118,14 @@ pub async fn list_application_patches(
 
 /// List all patches belonging to a compose service.
 #[instrument(skip(auth, state), fields(compose_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/patches",
+    tag = "patch",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<PatchResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_compose_patches(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1081,6 +1148,14 @@ pub struct TogglePatchRequest {
 
 /// Toggle (or explicitly set) a patch's `enabled` state.
 #[instrument(skip(auth, state, body), fields(patch_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/patches/{id}/toggle",
+    tag = "patch",
+    params(("id" = String, Path)),
+    responses((status = OK, body = PatchResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn toggle_patch_enabled(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1111,7 +1186,7 @@ pub async fn toggle_patch_enabled(
 }
 
 /// Response returned after cloning or refreshing a patch working copy.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct EnsureRepoResponse {
     pub ok: bool,
     pub entity_id: String,
@@ -1156,6 +1231,14 @@ async fn ensure_repo_for_target(
 
 /// Clone or refresh the working copy for an application's patch editor.
 #[instrument(skip(auth, state), fields(application_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/patches/ensure-repo",
+    tag = "patch",
+    params(("id" = String, Path)),
+    responses((status = OK, body = EnsureRepoResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn ensure_application_repo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1168,6 +1251,14 @@ pub async fn ensure_application_repo(
 
 /// Clone or refresh the working copy for a compose service's patch editor.
 #[instrument(skip(auth, state), fields(compose_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/patches/ensure-repo",
+    tag = "patch",
+    params(("id" = String, Path)),
+    responses((status = OK, body = EnsureRepoResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn ensure_compose_repo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1180,6 +1271,14 @@ pub async fn ensure_compose_repo(
 
 /// Clone or refresh the working copy addressed by patch, application, or compose ID.
 #[instrument(skip(auth, state), fields(id = %id))]
+#[utoipa::path(
+    post,
+    path = "/patches/{id}/ensure-repo",
+    tag = "patch",
+    params(("id" = String, Path)),
+    responses((status = OK, body = EnsureRepoResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn ensure_repo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1191,7 +1290,7 @@ pub async fn ensure_repo(
 }
 
 /// Query parameters for browsing directories in a patch working copy.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct RepoDirectoriesQuery {
     pub path: Option<String>,
     pub recursive: Option<bool>,
@@ -1244,6 +1343,14 @@ async fn read_repo_directories_for_target(
 
 /// Browse directories in an application's patch working copy.
 #[instrument(skip(auth, state), fields(application_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/patches/repo-directories",
+    tag = "patch",
+    params(("id" = String, Path), RepoDirectoriesQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_application_repo_directories(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1257,6 +1364,14 @@ pub async fn read_application_repo_directories(
 
 /// Browse directories in a compose service's patch working copy.
 #[instrument(skip(auth, state), fields(compose_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/patches/repo-directories",
+    tag = "patch",
+    params(("id" = String, Path), RepoDirectoriesQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_compose_repo_directories(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1270,6 +1385,14 @@ pub async fn read_compose_repo_directories(
 
 /// Browse directories in a patch working copy addressed by patch, application, or compose ID.
 #[instrument(skip(auth, state), fields(id = %id))]
+#[utoipa::path(
+    get,
+    path = "/patches/{id}/repo-directories",
+    tag = "patch",
+    params(("id" = String, Path), RepoDirectoriesQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_repo_directories(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1282,14 +1405,14 @@ pub async fn read_repo_directories(
 }
 
 /// Query parameters for reading a file from a patch working copy.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct RepoFileQuery {
     pub path: String,
     pub raw: Option<bool>,
 }
 
 /// Response for reading a file from a patch working copy.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RepoFileResponse {
     pub path: String,
     pub content: String,
@@ -1384,6 +1507,14 @@ async fn read_repo_file_for_target(
 
 /// Read a file from an application's patch working copy.
 #[instrument(skip(auth, state), fields(application_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/patches/repo-file",
+    tag = "patch",
+    params(("id" = String, Path), RepoFileQuery),
+    responses((status = OK, body = RepoFileResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_application_repo_file(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1397,6 +1528,14 @@ pub async fn read_application_repo_file(
 
 /// Read a file from a compose service's patch working copy.
 #[instrument(skip(auth, state), fields(compose_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/patches/repo-file",
+    tag = "patch",
+    params(("id" = String, Path), RepoFileQuery),
+    responses((status = OK, body = RepoFileResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_compose_repo_file(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1410,6 +1549,14 @@ pub async fn read_compose_repo_file(
 
 /// Read a file from a patch working copy addressed by patch, application, or compose ID.
 #[instrument(skip(auth, state), fields(id = %id))]
+#[utoipa::path(
+    get,
+    path = "/patches/{id}/repo-file",
+    tag = "patch",
+    params(("id" = String, Path), RepoFileQuery),
+    responses((status = OK, body = RepoFileResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_repo_file(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1424,6 +1571,7 @@ pub async fn read_repo_file(
 /// Request body for saving an edited file as a patch.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SaveFileAsPatchRequest {
     #[garde(length(min = 1, max = 500))]
     pub file_path: String,
@@ -1517,6 +1665,15 @@ async fn save_file_as_patch_for_target(
 
 /// Save an edited file as a patch on an application.
 #[instrument(skip(auth, state, body), fields(application_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/patches/save-file",
+    tag = "patch",
+    params(("id" = String, Path)),
+    request_body = SaveFileAsPatchRequest,
+    responses((status = OK, body = PatchResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_application_file_as_patch(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1530,6 +1687,15 @@ pub async fn save_application_file_as_patch(
 
 /// Save an edited file as a patch on a compose service.
 #[instrument(skip(auth, state, body), fields(compose_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/patches/save-file",
+    tag = "patch",
+    params(("id" = String, Path)),
+    request_body = SaveFileAsPatchRequest,
+    responses((status = OK, body = PatchResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_compose_file_as_patch(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1543,6 +1709,15 @@ pub async fn save_compose_file_as_patch(
 
 /// Save an edited file as a patch addressed by patch, application, or compose ID.
 #[instrument(skip(auth, state, body), fields(id = %id))]
+#[utoipa::path(
+    post,
+    path = "/patches/{id}/save-file",
+    tag = "patch",
+    params(("id" = String, Path)),
+    request_body = SaveFileAsPatchRequest,
+    responses((status = OK, body = PatchResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_file_as_patch(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1557,6 +1732,7 @@ pub async fn save_file_as_patch(
 /// Request body for marking a file for deletion as a patch.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct MarkFileForDeletionRequest {
     #[garde(length(min = 1, max = 500))]
     pub file_path: String,
@@ -1617,6 +1793,15 @@ async fn mark_file_for_deletion_for_target(
 
 /// Mark a file for deletion on an application.
 #[instrument(skip(auth, state, body), fields(application_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/patches/mark-deletion",
+    tag = "patch",
+    params(("id" = String, Path)),
+    request_body = MarkFileForDeletionRequest,
+    responses((status = OK, body = PatchResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn mark_application_file_for_deletion(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1630,6 +1815,15 @@ pub async fn mark_application_file_for_deletion(
 
 /// Mark a file for deletion on a compose service.
 #[instrument(skip(auth, state, body), fields(compose_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/patches/mark-deletion",
+    tag = "patch",
+    params(("id" = String, Path)),
+    request_body = MarkFileForDeletionRequest,
+    responses((status = OK, body = PatchResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn mark_compose_file_for_deletion(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1643,6 +1837,15 @@ pub async fn mark_compose_file_for_deletion(
 
 /// Mark a file for deletion addressed by patch, application, or compose ID.
 #[instrument(skip(auth, state, body), fields(id = %id))]
+#[utoipa::path(
+    post,
+    path = "/patches/{id}/mark-deletion",
+    tag = "patch",
+    params(("id" = String, Path)),
+    request_body = MarkFileForDeletionRequest,
+    responses((status = OK, body = PatchResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn mark_file_for_deletion(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1668,7 +1871,7 @@ pub struct CleanPatchReposRequest {
 }
 
 /// Response for cleaning patch working copies.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CleanPatchReposResponse {
     pub ok: bool,
     pub cleaned: usize,
@@ -1721,6 +1924,13 @@ async fn clean_kind_dir(
 /// Database patch records are preserved; the next `ensure-repo` call will
 /// re-clone fresh working copies on demand.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/patches/clean-repos",
+    tag = "patch",
+    responses((status = OK, body = CleanPatchReposResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_patch_repos(
     auth: AuthUser,
     State(state): State<AppState>,

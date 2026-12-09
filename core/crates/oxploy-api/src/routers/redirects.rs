@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for redirect resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RedirectResponse {
     pub id: String,
     pub regex: String,
@@ -45,6 +45,14 @@ impl From<oxploy_infra::db::entities::redirect::Model> for RedirectResponse {
 
 /// List all redirects.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/redirects",
+    tag = "redirects",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<RedirectResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_redirects(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -63,6 +71,7 @@ pub async fn list_redirects(
 /// Request body for creating a redirect.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateRedirectRequest {
     #[garde(length(min = 1, max = 1000))]
     pub regex: String,
@@ -76,6 +85,14 @@ pub struct CreateRedirectRequest {
 
 /// Create a new redirect.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/redirects",
+    tag = "redirects",
+    request_body = CreateRedirectRequest,
+    responses((status = OK, body = RedirectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_redirect(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -105,6 +122,7 @@ pub async fn create_redirect(
 /// Request body for updating a redirect.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateRedirectRequest {
     #[garde(length(min = 1, max = 1000))]
     pub regex: Option<String>,
@@ -117,6 +135,15 @@ pub struct UpdateRedirectRequest {
 /// Update a redirect by ID and apply the change to the live proxy config
 /// (proxy-domains task 7).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/redirects/{id}",
+    tag = "redirects",
+    params(("id" = String, Path)),
+    request_body = UpdateRedirectRequest,
+    responses((status = OK, body = RedirectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_redirect(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -155,6 +182,14 @@ pub async fn update_redirect(
 
 /// Get a redirect by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/redirects/{id}",
+    tag = "redirects",
+    params(("id" = String, Path)),
+    responses((status = OK, body = RedirectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_redirect(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -169,6 +204,14 @@ pub async fn get_redirect(
 
 /// Delete a redirect by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/redirects/{id}",
+    tag = "redirects",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_redirect(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -200,6 +243,14 @@ pub struct GenerateConfigResponse {
 /// Looks up the redirect entry by ID, fetches all sibling redirect entries
 /// for the same application, and produces a complete middleware config YAML.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/redirects/{id}/generate-config",
+    tag = "redirects",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn generate_redirect_config(
     auth: AuthUser,
     State(state): State<AppState>,

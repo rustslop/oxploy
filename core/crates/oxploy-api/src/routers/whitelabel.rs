@@ -58,7 +58,7 @@ pub const FAVICON_URL_PATH: &str = "/api/v1/whitelabel/favicon";
 
 /// Current whitelabel settings — the public shape served to both the admin
 /// UI and (without a session) the login page.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
 pub struct WhitelabelSettings {
     /// Custom application name shown in the UI.
     pub app_name: String,
@@ -142,6 +142,7 @@ impl From<StoredWhitelabel> for WhitelabelSettings {
 /// Request body for updating whitelabel settings.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateWhitelabelRequest {
     #[garde(length(min = 1, max = 64))]
     pub app_name: Option<String>,
@@ -597,6 +598,13 @@ async fn store_image(
 
 /// Get current whitelabel settings.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/whitelabel",
+    tag = "whitelabel",
+    responses((status = OK, body = WhitelabelSettings)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_whitelabel(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -611,6 +619,14 @@ pub async fn get_whitelabel(
 /// Only the fields present in the request body are updated; omitted fields
 /// retain their current values.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/whitelabel",
+    tag = "whitelabel",
+    request_body = UpdateWhitelabelRequest,
+    responses((status = OK, body = WhitelabelSettings)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_whitelabel(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -658,6 +674,14 @@ pub async fn update_whitelabel(
 
 /// Upload a custom logo (multipart, one file part; PNG, SVG or ICO).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/whitelabel/logo",
+    tag = "whitelabel",
+    request_body(content_type = "multipart/form-data"),
+    responses((status = OK, body = WhitelabelSettings)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn upload_logo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -673,6 +697,14 @@ pub async fn upload_logo(
 
 /// Upload a custom favicon (multipart, one file part; PNG, SVG or ICO).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/whitelabel/favicon",
+    tag = "whitelabel",
+    request_body(content_type = "multipart/form-data"),
+    responses((status = OK, body = WhitelabelSettings)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn upload_favicon(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -693,6 +725,12 @@ pub async fn upload_favicon(
 /// Public branding read for the login page: no session required, same shape
 /// as the admin read.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/whitelabel/public",
+    tag = "whitelabel",
+    responses((status = OK, body = WhitelabelSettings)),
+)]
 pub async fn public_whitelabel(
     State(state): State<AppState>,
 ) -> Result<Json<WhitelabelSettings>, ApiError> {
@@ -702,12 +740,24 @@ pub async fn public_whitelabel(
 
 /// Serve the stored logo bytes (public: the login page loads it by URL).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/whitelabel/logo",
+    tag = "whitelabel",
+    responses((status = OK)),
+)]
 pub async fn serve_logo(State(state): State<AppState>) -> Result<Response, ApiError> {
     serve_image(&state, Slot::Logo).await
 }
 
 /// Serve the stored favicon bytes (public).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/whitelabel/favicon",
+    tag = "whitelabel",
+    responses((status = OK)),
+)]
 pub async fn serve_favicon(State(state): State<AppState>) -> Result<Response, ApiError> {
     serve_image(&state, Slot::Favicon).await
 }

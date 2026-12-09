@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for schedule resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ScheduleResponse {
     pub id: String,
     pub name: String,
@@ -75,6 +75,14 @@ impl ScheduleResponse {
 
 /// List all schedules.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/schedules",
+    tag = "schedule",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<ScheduleResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_schedules(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -94,6 +102,7 @@ pub async fn list_schedules(
 /// Request body for creating a schedule.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateScheduleRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -155,6 +164,14 @@ fn map_schedule_type(
 // `map_schedule_type` helper above, leaving this public async handler
 // (CLAUDE.md rule 8) untraced.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/schedules",
+    tag = "schedule",
+    request_body = CreateScheduleRequest,
+    responses((status = OK, body = ScheduleResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -223,6 +240,14 @@ pub async fn create_schedule(
 
 /// Get a schedule by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/schedules/{id}",
+    tag = "schedule",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ScheduleResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -239,6 +264,7 @@ pub async fn get_schedule(
 /// Request body for updating a schedule.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateScheduleRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -252,6 +278,15 @@ pub struct UpdateScheduleRequest {
 
 /// Update a schedule by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/schedules/{id}",
+    tag = "schedule",
+    params(("id" = String, Path)),
+    request_body = UpdateScheduleRequest,
+    responses((status = OK, body = ScheduleResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -290,6 +325,14 @@ pub async fn update_schedule(
 
 /// Delete a schedule by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/schedules/{id}",
+    tag = "schedule",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -308,7 +351,7 @@ pub async fn delete_schedule(
 }
 
 /// One run of a schedule, as `GET /schedules/{id}/executions` lists it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ScheduleExecutionResponse {
     pub id: String,
     pub deployment_id: Option<String>,
@@ -343,6 +386,14 @@ impl ScheduleExecutionResponse {
 
 /// List the runs of a schedule, newest first (OBS-022).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/schedules/{id}/executions",
+    tag = "schedule",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<ScheduleExecutionResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_executions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -395,6 +446,14 @@ async fn notify_scheduler_remove(state: &AppState, schedule_id: &str) {
 /// cron scheduler uses, which is not exposed to routers — those return 503
 /// with an honest message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/schedules/{id}/run",
+    tag = "schedule",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn run_schedule_manually(
     auth: AuthUser,
     State(state): State<AppState>,

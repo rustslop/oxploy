@@ -310,7 +310,7 @@ impl Cloudflare {
 // ---------------------------------------------------------------------------
 
 /// One stored zone.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct StoredZone {
     pub zone_id: String,
     pub provider_zone_id: String,
@@ -332,7 +332,7 @@ impl From<dns_provider_zone::Model> for StoredZone {
 }
 
 /// One tracked record.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct StoredRecord {
     pub record_id: String,
     pub zone_id: String,
@@ -347,7 +347,7 @@ pub struct StoredRecord {
 }
 
 /// The stored zones and tracked records of a provider.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ManagedDnsOverview {
     pub zones_synced_at: Option<String>,
     pub zones: Vec<StoredZone>,
@@ -406,6 +406,14 @@ pub(crate) async fn tracked_record_count(
 /// added or brought up to date, and one the token no longer reaches is
 /// dropped unless a tracked record is in it.
 #[instrument(skip_all, fields(provider_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/dns-providers/{id}/sync-zones",
+    tag = "managed_dns",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn sync_dns_zones(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -484,6 +492,14 @@ pub async fn sync_dns_zones(
 
 /// The zones a zone sync stored and the records Oxploy tracks for a provider.
 #[instrument(skip_all, fields(provider_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/dns-providers/{id}/managed-dns",
+    tag = "managed_dns",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManagedDnsOverview)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_managed_dns(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -528,6 +544,7 @@ pub(crate) fn require_cloudflare_api(
 /// The fields of a record to change; every one is optional.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateRecordRequest {
     /// The zone the record is in, as the provider names it.
     pub zone_id: String,
@@ -545,6 +562,15 @@ pub struct UpdateRecordRequest {
 /// with the answer, and stops being its own when its comment no longer names
 /// the tracked row.
 #[instrument(skip_all, fields(provider_id = %id, record_id = %record_id))]
+#[utoipa::path(
+    patch,
+    path = "/dns-providers/{id}/records/{record_id}",
+    tag = "managed_dns",
+    params(("id" = String, Path), ("record_id" = String, Path)),
+    request_body = UpdateRecordRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_dns_record(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1596,7 +1622,7 @@ pub fn move_followup(state: AppState) -> Arc<dyn MoveFollowup> {
 // ---------------------------------------------------------------------------
 
 /// Where a Domain Connect apply URL sends a domain's host.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DomainConnectResponse {
     /// Whether an apply URL could be made.
     pub available: bool,
@@ -1687,6 +1713,14 @@ fn sign_query(private_key: &str, query: &str) -> Result<String, String> {
 /// `{key id}._domainconnect.{provider id}`, and applies the template
 /// `OXPLOY_DOMAIN_CONNECT_SERVICE_ID` registered for `OXPLOY_DOMAIN_CONNECT_PROVIDER_ID`.
 #[instrument(skip_all, fields(domain_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/domains/{id}/domain-connect",
+    tag = "managed_dns",
+    params(("id" = String, Path)),
+    responses((status = OK, body = DomainConnectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn domain_connect_url(
     auth: AuthUser,
     State(state): State<AppState>,

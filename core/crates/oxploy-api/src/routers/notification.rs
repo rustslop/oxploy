@@ -126,6 +126,14 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
 
 /// List all notifications.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications",
+    tag = "notification",
+    params(PaginationParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_notifications(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -282,6 +290,7 @@ const fn default_event_flag() -> bool {
 /// Event choices when creating a channel. A field left out stays on.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct EventFlags {
     /// Deploy succeeded.
     pub app_deploy: Option<bool>,
@@ -452,6 +461,14 @@ fn parse_notification_type(raw: &str) -> Result<NotificationType, ApiError> {
 
 /// Create a new notification.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications",
+    tag = "notification",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -524,6 +541,14 @@ pub async fn create_notification(
 
 /// Get a notification by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -539,6 +564,7 @@ pub async fn get_notification(
 /// Request body for updating a notification.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateNotificationRequest {
     pub name: Option<String>,
     #[serde(default)]
@@ -588,6 +614,15 @@ pub struct UpdateNotificationRequest {
 
 /// Update a notification by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = UpdateNotificationRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -688,6 +723,14 @@ pub async fn update_notification(
 
 /// Delete a notification by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/notifications/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -705,6 +748,14 @@ pub async fn delete_notification(
 ///
 /// Test a notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -748,6 +799,13 @@ async fn send_test_message(
 /// Send a test notification to every configured channel
 /// (notifications-git task 10; master-plan B17 test-all).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/test-all",
+    tag = "notification",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_all_notifications(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -870,6 +928,12 @@ fn require_receiver_token(
 /// the token env is unset/empty. Also rate-limited per IP (CLAUDE.md hard
 /// rule 13) and body-size limited at the router. Payloads contain no secrets.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/receiver/threshold",
+    tag = "notification",
+    responses((status = OK, body = Object)),
+)]
 pub async fn receive_threshold_alert(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -944,6 +1008,13 @@ pub async fn receive_threshold_alert(
 
 /// List available notification channel types.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/channels",
+    tag = "notification",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_channels(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
     Ok(Json(serde_json::json!({
@@ -960,6 +1031,13 @@ pub async fn list_channels(auth: AuthUser) -> Result<Json<serde_json::Value>, Ap
 /// The catalog itself answers: every event a channel can turn on, by the name
 /// `NotificationEvent::as_str` gives it, which is the name of its flag.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/events",
+    tag = "notification",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
     let events: Vec<String> = oxploy_notifications::NotificationEvent::ALL
@@ -970,7 +1048,7 @@ pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiE
 }
 
 /// Non-secret summary of an email-capable notification provider (SMTP or Resend, NTF-023).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct EmailProviderResponse {
     pub id: String,
     pub name: String,
@@ -993,6 +1071,13 @@ pub struct EmailProviderResponse {
 /// with non-secret display metadata (`from_address`, SMTP host/port) and never
 /// exposing passwords, SMTP usernames, or Resend API keys.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/email-providers",
+    tag = "notification",
+    responses((status = OK, body = Vec<EmailProviderResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_email_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1078,6 +1163,7 @@ pub async fn get_email_providers(
 /// Request body for creating/updating a Slack notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SlackChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1092,7 +1178,7 @@ pub struct SlackChannelRequest {
 }
 
 /// Response returned after creating a channel config.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ChannelCreateResponse {
     pub notification_id: String,
     pub channel_id: String,
@@ -1103,6 +1189,7 @@ pub struct ChannelCreateResponse {
 /// Request body for creating/updating a Discord notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DiscordChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1121,6 +1208,7 @@ pub struct DiscordChannelRequest {
 /// Request body for creating/updating a Telegram notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct TelegramChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1142,7 +1230,7 @@ pub struct TelegramChannelRequest {
 }
 
 /// Non-secret Telegram channel configuration (never exposes `bot_token`, NTF-026).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TelegramConfigResponse {
     pub notification_id: String,
     pub channel_id: String,
@@ -1188,6 +1276,7 @@ fn validate_telegram_event_thread_ids(
 /// Request body for creating/updating an Email notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct EmailChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1214,6 +1303,7 @@ pub struct EmailChannelRequest {
 /// Request body for creating/updating a Resend notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ResendChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1234,6 +1324,7 @@ pub struct ResendChannelRequest {
 /// Request body for creating/updating a Gotify notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GotifyChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1256,6 +1347,7 @@ pub struct GotifyChannelRequest {
 /// Request body for creating/updating an Ntfy notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct NtfyChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1278,6 +1370,7 @@ pub struct NtfyChannelRequest {
 /// Request body for creating/updating a Mattermost notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct MattermostChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1298,6 +1391,7 @@ pub struct MattermostChannelRequest {
 /// Request body for creating/updating a Custom (webhook) notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CustomChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1316,6 +1410,7 @@ pub struct CustomChannelRequest {
 /// Request body for creating/updating a Lark notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct LarkChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1332,6 +1427,7 @@ pub struct LarkChannelRequest {
 /// Request body for creating/updating a Teams notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct TeamsChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1348,6 +1444,7 @@ pub struct TeamsChannelRequest {
 /// Request body for creating/updating a Pushover notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct PushoverChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -1373,6 +1470,14 @@ pub struct PushoverChannelRequest {
 
 /// Create a Slack notification (creates Slack entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/slack",
+    tag = "notification",
+    request_body = SlackChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_slack(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1408,6 +1513,14 @@ pub async fn create_slack(
 
 /// Create a Discord notification (creates Discord entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/discord",
+    tag = "notification",
+    request_body = DiscordChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_discord(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1446,6 +1559,14 @@ pub async fn create_discord(
 
 /// Create a Telegram notification (creates Telegram entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/telegram",
+    tag = "notification",
+    request_body = TelegramChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_telegram(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1501,6 +1622,14 @@ pub async fn create_telegram(
 
 /// Read the non-secret Telegram channel configuration by notification ID (NTF-026).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/telegram/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = TelegramConfigResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_telegram(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1535,6 +1664,14 @@ pub async fn get_telegram(
 
 /// Create an Email notification (creates Email entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/email",
+    tag = "notification",
+    request_body = EmailChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_email(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1580,6 +1717,14 @@ pub async fn create_email(
 
 /// Create a Resend notification (creates Resend entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/resend",
+    tag = "notification",
+    request_body = ResendChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_resend(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1622,6 +1767,14 @@ pub async fn create_resend(
 
 /// Create a Gotify notification (creates Gotify entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/gotify",
+    tag = "notification",
+    request_body = GotifyChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_gotify(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1662,6 +1815,14 @@ pub async fn create_gotify(
 
 /// Create an Ntfy notification (creates Ntfy entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/ntfy",
+    tag = "notification",
+    request_body = NtfyChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_ntfy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1702,6 +1863,14 @@ pub async fn create_ntfy(
 
 /// Create a Mattermost notification (creates Mattermost entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/mattermost",
+    tag = "notification",
+    request_body = MattermostChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_mattermost(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1741,6 +1910,14 @@ pub async fn create_mattermost(
 
 /// Create a Custom (webhook) notification (creates Custom entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/custom",
+    tag = "notification",
+    request_body = CustomChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_custom(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1779,6 +1956,14 @@ pub async fn create_custom(
 
 /// Create a Lark notification (creates Lark entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/lark",
+    tag = "notification",
+    request_body = LarkChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_lark(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1812,6 +1997,14 @@ pub async fn create_lark(
 
 /// Create a Teams notification (creates Teams entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/teams",
+    tag = "notification",
+    request_body = TeamsChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_teams(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1846,6 +2039,14 @@ pub async fn create_teams(
 
 /// Create a Pushover notification (creates Pushover entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/pushover",
+    tag = "notification",
+    request_body = PushoverChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_pushover(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1891,6 +2092,15 @@ pub async fn create_pushover(
 
 /// Update a Slack channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/slack/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = SlackChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_slack(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1915,6 +2125,15 @@ pub async fn update_slack(
 
 /// Update a Discord channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/discord/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = DiscordChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_discord(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1944,6 +2163,15 @@ pub async fn update_discord(
 
 /// Update a Telegram channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/telegram/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = TelegramChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_telegram(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1988,6 +2216,15 @@ pub async fn update_telegram(
 
 /// Update an Email channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/email/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = EmailChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_email(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2024,6 +2261,15 @@ pub async fn update_email(
 
 /// Update a Resend channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/resend/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = ResendChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_resend(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2057,6 +2303,15 @@ pub async fn update_resend(
 
 /// Update a Gotify channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/gotify/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = GotifyChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_gotify(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2088,6 +2343,15 @@ pub async fn update_gotify(
 
 /// Update an Ntfy channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/ntfy/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = NtfyChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_ntfy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2119,6 +2383,15 @@ pub async fn update_ntfy(
 
 /// Update a Mattermost channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/mattermost/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = MattermostChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_mattermost(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2149,6 +2422,15 @@ pub async fn update_mattermost(
 
 /// Update a Custom (webhook) channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/custom/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = CustomChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_custom(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2178,6 +2460,15 @@ pub async fn update_custom(
 
 /// Update a Lark channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/lark/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = LarkChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_lark(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2201,6 +2492,15 @@ pub async fn update_lark(
 
 /// Update a Teams channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/teams/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = TeamsChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_teams(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2224,6 +2524,15 @@ pub async fn update_teams(
 
 /// Update a Pushover channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/pushover/{id}",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = PushoverChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_pushover(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2260,6 +2569,14 @@ pub async fn update_pushover(
 
 /// Test a Slack notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/slack/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_slack(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2299,6 +2616,14 @@ pub async fn test_slack(
 
 /// Test a Discord notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/discord/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_discord(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2338,6 +2663,14 @@ pub async fn test_discord(
 
 /// Test a Telegram notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/telegram/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_telegram(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2386,6 +2719,14 @@ pub async fn test_telegram(
 
 /// Test an Email notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/email/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_email(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2439,6 +2780,14 @@ pub async fn test_email(
 
 /// Test a Resend notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/resend/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_resend(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2480,6 +2829,14 @@ pub async fn test_resend(
 
 /// Test a Gotify notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/gotify/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_gotify(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2519,6 +2876,14 @@ pub async fn test_gotify(
 
 /// Test an Ntfy notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/ntfy/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_ntfy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2564,6 +2929,14 @@ pub async fn test_ntfy(
 
 /// Test a Mattermost notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/mattermost/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_mattermost(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2608,6 +2981,14 @@ pub async fn test_mattermost(
 
 /// Test a Custom (webhook) notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/custom/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_custom(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2655,6 +3036,14 @@ pub async fn test_custom(
 
 /// Test a Lark notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/lark/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_lark(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2694,6 +3083,14 @@ pub async fn test_lark(
 
 /// Test a Teams notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/teams/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_teams(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2733,6 +3130,14 @@ pub async fn test_teams(
 
 /// Test a Pushover notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/pushover/{id}/test",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_pushover(
     auth: AuthUser,
     State(state): State<AppState>,

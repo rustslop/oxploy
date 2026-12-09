@@ -51,6 +51,14 @@ pub struct DetectPresetRequest {
 /// detected: an application that runs an image or an uploaded archive has
 /// no repository to read, which is a `400`.
 #[instrument(skip_all, fields(application_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/detect-preset",
+    tag = "preset",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn detect_preset(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -103,7 +111,7 @@ async fn detect_in(
 }
 
 /// One variable of the example environment, as the prefill answers it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PrefillEnvVariable {
     /// Variable name.
     pub key: String,
@@ -117,7 +125,7 @@ pub struct PrefillEnvVariable {
 }
 
 /// The answer of the prefill routes.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PrefillEnvResponse {
     /// The file the names were read from, relative to the root of the
     /// repository; `null` when the directory has none.
@@ -189,6 +197,14 @@ fn checkout() -> Result<tempfile::TempDir, ApiError> {
 /// one answers no file and no variable. The clone is removed whatever
 /// happens, and nothing is stored.
 #[instrument(skip_all, fields(application_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/env-vars/prefill",
+    tag = "preset",
+    params(("id" = String, Path)),
+    responses((status = OK, body = PrefillEnvResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn prefill_application_env(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -230,6 +246,14 @@ async fn variables_of(
 /// The file is the one directly inside the directory of the compose file, or
 /// of the root of the repository when the compose file is there.
 #[instrument(skip_all, fields(compose_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/env-vars/prefill",
+    tag = "preset",
+    params(("id" = String, Path)),
+    responses((status = OK, body = PrefillEnvResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn prefill_compose_env(
     auth: AuthUser,
     State(state): State<AppState>,

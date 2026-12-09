@@ -48,7 +48,7 @@ const CONCURRENCY: usize = 4;
 static CHECK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// What one check made of one application.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ApplicationUpdateCheck {
     /// The application.
     pub application_id: String,
@@ -71,7 +71,7 @@ pub struct ApplicationUpdateCheck {
 }
 
 /// What one run of the check found.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ImageUpdateReport {
     /// Applications checked.
     pub checked: usize,
@@ -88,6 +88,13 @@ pub struct ImageUpdateReport {
 /// `POST /applications/image-update/run`: check every application that has a
 /// mode other than `off` now, and say what became of each.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/image-update/run",
+    tag = "image_update",
+    responses((status = OK, body = ImageUpdateReport)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn run_now(
     auth: AuthUser,
     State(state): State<AppState>,

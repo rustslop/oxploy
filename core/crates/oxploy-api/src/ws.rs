@@ -332,7 +332,7 @@ mod ws_reauth_tests {
 // ---------------------------------------------------------------------------
 
 /// Query parameters for `/ws/terminal`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct TerminalQuery {
     /// Server ID to SSH into.
     pub server_id: String,
@@ -345,7 +345,7 @@ pub struct TerminalQuery {
 }
 
 /// Query parameters for `/ws/drawer-logs`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct DrawerLogsQuery {
     /// Path to the log file relative to DATA_DIR.
     pub path: String,
@@ -359,7 +359,7 @@ pub struct DeploymentLogsQuery {
 }
 
 /// Query parameters for `/ws/docker-container-logs/{id}`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ContainerLogsQuery {
     /// Target server ID (optional; resolved from the container's owning resource when omitted).
     #[serde(default)]
@@ -371,7 +371,7 @@ pub struct ContainerLogsQuery {
 }
 
 /// Query parameters for `/ws/compose-service-logs/{id}`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ComposeServiceLogsQuery {
     /// Service name as Docker knows it: the key in the deployed compose file (CMP-015).
     pub service: String,
@@ -409,7 +409,7 @@ pub enum ContainerTerminalMode {
 }
 
 /// Query parameters for `/ws/listen-docker-stats-monitoring/{id}`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ContainerStatsQuery {
     /// Target server ID (optional; resolved from the container's owning resource when omitted).
     #[serde(default)]
@@ -648,6 +648,15 @@ pub(crate) async fn resolve_container_server(
 /// address of the connection is on its allow-list. Otherwise the upgrade is
 /// refused with a `403` and nothing is opened (SRV-020).
 #[instrument(skip(ws, state, auth, headers))]
+#[utoipa::path(
+    get,
+    path = "/ws/terminal",
+    tag = "ws",
+    servers((url = "/")),
+    params(TerminalQuery),
+    responses((status = SWITCHING_PROTOCOLS, description = "The connection upgrades to the Oxploy WebSocket protocol.")),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn terminal_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
@@ -1046,6 +1055,15 @@ async fn handle_docker_exec_terminal(
 
 /// Upgrade HTTP to WebSocket for container log streaming.
 #[instrument(skip(ws, state, auth, headers))]
+#[utoipa::path(
+    get,
+    path = "/ws/docker-container-logs/{id}",
+    tag = "ws",
+    servers((url = "/")),
+    params(("id" = String, Path), ContainerLogsQuery),
+    responses((status = SWITCHING_PROTOCOLS, description = "The connection upgrades to the Oxploy WebSocket protocol.")),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn container_logs_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
@@ -1200,6 +1218,15 @@ async fn pump_logs(
 /// fails the handshake with a `404` that names the services the stack does
 /// have.
 #[instrument(skip(ws, state, auth, headers))]
+#[utoipa::path(
+    get,
+    path = "/ws/compose-service-logs/{id}",
+    tag = "ws",
+    servers((url = "/")),
+    params(("id" = String, Path), ComposeServiceLogsQuery),
+    responses((status = SWITCHING_PROTOCOLS, description = "The connection upgrades to the Oxploy WebSocket protocol.")),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn compose_service_logs_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
@@ -1231,6 +1258,15 @@ pub async fn compose_service_logs_ws(
 /// is checked once its server is found, and the connection then ends with a
 /// close frame. A refusal before the upgrade answers `403` (SRV-020).
 #[instrument(skip(ws, state, auth, headers))]
+#[utoipa::path(
+    get,
+    path = "/ws/docker-container-terminal/{id}",
+    tag = "ws",
+    servers((url = "/")),
+    params(("id" = String, Path)),
+    responses((status = SWITCHING_PROTOCOLS, description = "The connection upgrades to the Oxploy WebSocket protocol.")),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn container_terminal_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
@@ -1428,6 +1464,15 @@ async fn replay(socket: &mut WebSocket, lead: &[u8], scrollback: &[u8]) -> bool 
 /// the session, and the server must let the terminal open, as for any
 /// terminal: a refusal before the upgrade answers `403` (SRV-020).
 #[instrument(skip(ws, state, auth, headers))]
+#[utoipa::path(
+    get,
+    path = "/ws/terminals/{id}",
+    tag = "ws",
+    servers((url = "/")),
+    params(("id" = String, Path)),
+    responses((status = SWITCHING_PROTOCOLS, description = "The connection upgrades to the Oxploy WebSocket protocol.")),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn terminal_session_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
@@ -1572,6 +1617,15 @@ async fn relay_session(
 
 /// Upgrade HTTP to WebSocket for deployment log streaming.
 #[instrument(skip(ws, state, auth, headers))]
+#[utoipa::path(
+    get,
+    path = "/ws/listen-deployment/{id}",
+    tag = "ws",
+    servers((url = "/")),
+    params(("id" = String, Path)),
+    responses((status = SWITCHING_PROTOCOLS, description = "The connection upgrades to the Oxploy WebSocket protocol.")),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deployment_logs_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
@@ -1685,6 +1739,15 @@ async fn stream_deployment_logs(
 
 /// Upgrade HTTP to WebSocket for container stats monitoring.
 #[instrument(skip(ws, state, auth, headers))]
+#[utoipa::path(
+    get,
+    path = "/ws/listen-docker-stats-monitoring/{id}",
+    tag = "ws",
+    servers((url = "/")),
+    params(("id" = String, Path), ContainerStatsQuery),
+    responses((status = SWITCHING_PROTOCOLS, description = "The connection upgrades to the Oxploy WebSocket protocol.")),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn container_stats_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,
@@ -1787,6 +1850,15 @@ async fn stream_container_stats(
 /// Streams the contents of a log file under the data directory, tracking
 /// file offset so only new lines are sent.
 #[instrument(skip(ws, state, auth, headers))]
+#[utoipa::path(
+    get,
+    path = "/ws/drawer-logs",
+    tag = "ws",
+    servers((url = "/")),
+    params(DrawerLogsQuery),
+    responses((status = SWITCHING_PROTOCOLS, description = "The connection upgrades to the Oxploy WebSocket protocol.")),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn drawer_logs_ws(
     auth: AuthUser,
     ws: WebSocketUpgrade,

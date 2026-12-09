@@ -47,6 +47,11 @@ hmac = { workspace = true }
 sha2 = { workspace = true }
 url = { workspace = true }
 tempfile = { workspace = true }
+# The OpenAPI document, built from the annotations on the handlers (P16.S01).
+utoipa = { version = "6", features = ["preserve_order"] }
+# Swagger UI at `/api/docs` over that document. `vendored` serves the UI from the
+# crate: the build downloads nothing.
+utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }
 
 [dev-dependencies]
 oxploy-test-support = { path = "../oxploy-test-support" }

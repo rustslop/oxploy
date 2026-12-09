@@ -26,6 +26,14 @@ const TEXT_FORMAT: &str = "text/plain; version=0.0.4; charset=utf-8";
 /// scrape, so a database that cannot answer fails the scrape (`500`) rather
 /// than letting it read a depth that is old.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/metrics",
+    tag = "prometheus",
+    servers((url = "/")),
+    responses((status = OK)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn metrics(auth: AuthUser, State(state): State<AppState>) -> Result<Response, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
 

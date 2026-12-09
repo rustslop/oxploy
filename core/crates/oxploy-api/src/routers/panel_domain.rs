@@ -147,6 +147,13 @@ pub(crate) async fn sync_panel_routes(state: &AppState) -> Result<(), ApiError> 
 /// `GET /settings/panel-domain`: where the panel answers, and the nip.io name
 /// it is offered at while it has no domain (DOM-015).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/panel-domain",
+    tag = "panel_domain",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_panel_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -158,6 +165,7 @@ pub async fn get_panel_domain(
 /// Request body for moving the panel to a domain.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct MovePanelDomainRequest {
     /// The domain the panel is moved to: a hostname, without a scheme, a
     /// port or a wildcard.
@@ -356,6 +364,14 @@ pub(crate) fn reason(error: &ApiError) -> String {
 
 /// `POST /settings/panel-domain`: move the panel to a domain.
 #[instrument(skip_all, fields(host = %body.host))]
+#[utoipa::path(
+    post,
+    path = "/settings/panel-domain",
+    tag = "panel_domain",
+    request_body = MovePanelDomainRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_panel_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -371,6 +387,14 @@ pub async fn set_panel_domain(
 /// The panel's own domain cannot be removed, only moved from. A DNS record
 /// Oxploy made for the address goes when nothing else uses it.
 #[instrument(skip_all, fields(host = %host))]
+#[utoipa::path(
+    delete,
+    path = "/settings/panel-domain/{host}",
+    tag = "panel_domain",
+    params(("host" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_panel_address(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -412,7 +436,7 @@ pub async fn remove_panel_address(
 // ---------------------------------------------------------------------------
 
 /// Query of the ask endpoint.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct TlsAskQuery {
     /// The host a proxy is asked to get a certificate for.
     pub domain: String,
@@ -451,6 +475,13 @@ async fn known_hosts(db: &sea_orm::DatabaseConnection) -> Result<Vec<String>, Ap
 /// The proxy asks without a session, so this route is on the public
 /// allow-list; it says only whether a name is known.
 #[instrument(skip_all, fields(domain = %query.domain))]
+#[utoipa::path(
+    get,
+    path = "/tls/ask",
+    tag = "panel_domain",
+    params(TlsAskQuery),
+    responses((status = OK)),
+)]
 pub async fn tls_ask(
     State(state): State<AppState>,
     Query(query): Query<TlsAskQuery>,

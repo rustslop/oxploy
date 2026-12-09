@@ -60,7 +60,7 @@ fn sanitize_template_name(file_name: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// Summary of a template shown in list views.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TemplateSummary {
     /// Template identifier (filename stem, e.g. `"plausible-analytics"`).
     pub name: String,
@@ -77,7 +77,7 @@ pub struct TemplateSummary {
 }
 
 /// Full detail of a single template.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TemplateDetail {
     /// Template identifier.
     pub name: String,
@@ -104,7 +104,7 @@ pub struct TemplateDetail {
 }
 
 /// Definition of a single template variable.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TemplateVariableDef {
     /// Default value for the variable.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -127,6 +127,7 @@ pub struct TemplateVariableDef {
 /// Request body for deploying a template.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DeployTemplateBody {
     /// Target project ID.
     pub project_id: String,
@@ -140,6 +141,7 @@ pub struct DeployTemplateBody {
 /// Request body for previewing a template.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct PreviewTemplateBody {
     /// Variable overrides keyed by variable name.
     #[serde(default)]
@@ -156,6 +158,13 @@ pub struct PreviewTemplateBody {
 
 /// List all available templates from the templates directory.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/templates",
+    tag = "templates",
+    responses((status = OK, body = Vec<TemplateSummary>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_templates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -232,6 +241,14 @@ pub async fn list_templates(
 
 /// Get the full details of a single template by name.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/templates/{name}",
+    tag = "templates",
+    params(("name" = String, Path)),
+    responses((status = OK, body = TemplateDetail)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -383,6 +400,15 @@ fn parse_variable_definitions(raw: &serde_json::Value) -> HashMap<String, Templa
 
 /// Preview the compose/config that a template would generate without deploying.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/templates/{name}/preview",
+    tag = "templates",
+    params(("name" = String, Path)),
+    request_body = PreviewTemplateBody,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn preview_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -560,7 +586,7 @@ fn build_complete_template(
 // ---------------------------------------------------------------------------
 
 /// Response from template deployment.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DeployTemplateResponse {
     /// The ID of the created application.
     pub application_id: String,
@@ -574,6 +600,15 @@ pub struct DeployTemplateResponse {
 
 /// Deploy a template as a new application (compose-based).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/templates/{name}/deploy",
+    tag = "templates",
+    params(("name" = String, Path)),
+    request_body = DeployTemplateBody,
+    responses((status = OK, body = DeployTemplateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deploy_template(
     auth: AuthUser,
     State(state): State<AppState>,

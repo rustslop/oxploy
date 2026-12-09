@@ -37,6 +37,7 @@ use crate::state::AppState;
 /// The body of `POST /settings/instance-variables`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateInstanceVariableRequest {
     /// Variable name.
     pub name: String,
@@ -52,6 +53,7 @@ pub struct CreateInstanceVariableRequest {
 /// set replaces the stored one.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateInstanceVariableRequest {
     /// A new name, which no other instance variable may have.
     pub name: Option<String>,
@@ -70,7 +72,7 @@ pub struct DeleteQuery {
 }
 
 /// One instance variable of an answer.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct InstanceVariableResponse {
     /// The variable.
     pub id: String,
@@ -135,6 +137,13 @@ async fn unique(state: &AppState, name: &str, own: Option<&str>) -> Result<Strin
 
 /// `GET /settings/instance-variables`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/instance-variables",
+    tag = "instance_variable",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -146,6 +155,14 @@ pub async fn list(
 
 /// `POST /settings/instance-variables`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/instance-variables",
+    tag = "instance_variable",
+    request_body = CreateInstanceVariableRequest,
+    responses((status = CREATED, body = InstanceVariableResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -166,6 +183,15 @@ pub async fn create(
 
 /// `PATCH /settings/instance-variables/{id}`.
 #[instrument(skip_all, fields(variable_id = %id))]
+#[utoipa::path(
+    patch,
+    path = "/settings/instance-variables/{id}",
+    tag = "instance_variable",
+    params(("id" = String, Path)),
+    request_body = UpdateInstanceVariableRequest,
+    responses((status = OK, body = InstanceVariableResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -198,6 +224,14 @@ pub async fn update(
 
 /// `DELETE /settings/instance-variables/{id}`.
 #[instrument(skip_all, fields(variable_id = %id))]
+#[utoipa::path(
+    delete,
+    path = "/settings/instance-variables/{id}",
+    tag = "instance_variable",
+    params(("id" = String, Path)),
+    responses((status = OK)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete(
     auth: AuthUser,
     State(state): State<AppState>,

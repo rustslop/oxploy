@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for backup resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BackupResponse {
     pub id: String,
     pub app_name: String,
@@ -79,7 +79,7 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
 /// `app_name` and `destination_id` scope the list to one
 /// service/destination instead of always returning every backup row;
 /// without filters the behavior is unchanged.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListBackupsQuery {
     /// Scope to one service by its app name.
     pub app_name: Option<String>,
@@ -102,6 +102,14 @@ impl ListBackupsQuery {
 
 /// List backups, optionally scoped by app/destination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/backups",
+    tag = "backup",
+    params(ListBackupsQuery),
+    responses((status = OK, body = PaginatedResponse<BackupResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_backups(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -246,6 +254,14 @@ pub struct CreateBackupRequest {
 
 /// Create a new backup.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups",
+    tag = "backup",
+    request_body = Object,
+    responses((status = OK, body = BackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -581,6 +597,15 @@ pub struct UpdateBackupRequest {
 /// Update a backup configuration (schedule/enabled/retention/destination)
 /// and reschedule the live cron (databases-backups task 4).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/backups/{id}",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = BackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -700,6 +725,14 @@ pub(crate) async fn notify_scheduler_backup_upsert(
 
 /// Get a backup by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/backups/{id}",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = BackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -714,6 +747,14 @@ pub async fn get_backup(
 
 /// Delete a backup by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/backups/{id}",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -735,6 +776,7 @@ pub async fn delete_backup(
 /// Request body for triggering a restore.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RestoreBackupRequest {
     /// Specific S3 key to restore. If empty, restores the latest backup.
     pub s3_key: Option<String>,
@@ -746,7 +788,7 @@ pub struct RestoreBackupRequest {
 }
 
 /// Response for a restore operation.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RestoreResponse {
     /// Queued job ID.
     pub job_id: String,
@@ -909,6 +951,15 @@ async fn queue_restore(
 /// credentials, constructs an S3Service from the destination, and puts a
 /// restore job on the queue, with the deployment whose log the job writes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = RestoreBackupRequest,
+    responses((status = OK, body = RestoreResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -937,6 +988,7 @@ pub async fn restore_backup(
 /// Request body for a compose volume restore.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ComposeRestoreRequest {
     /// Specific S3 key to restore. If empty, restores the latest backup.
     pub s3_key: Option<String>,
@@ -952,6 +1004,15 @@ pub struct ComposeRestoreRequest {
 /// Docker volume using a helper container. Requires that no containers
 /// are currently using the target volume.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore/compose",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = ComposeRestoreRequest,
+    responses((status = OK, body = RestoreResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_compose_volume(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1185,7 +1246,7 @@ async fn resolve_database_credentials(
 // ---------------------------------------------------------------------------
 
 /// Response returned after triggering a manual backup.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ManualBackupResponse {
     /// Whether the backup job was accepted.
     pub ok: bool,
@@ -1217,6 +1278,14 @@ fn manual_backup_response(
 /// the postgres entity for the service name and database, builds an S3
 /// client from the destination, and spawns a backup job via `tokio::spawn`.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/postgres",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1252,6 +1321,14 @@ pub async fn manual_backup_postgres(
 ///
 /// Trigger a manual MySQL backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/mysql",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1287,6 +1364,14 @@ pub async fn manual_backup_mysql(
 ///
 /// Trigger a manual MariaDB backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/mariadb",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1322,6 +1407,14 @@ pub async fn manual_backup_mariadb(
 ///
 /// Trigger a manual MongoDB backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/mongo",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1358,6 +1451,14 @@ pub async fn manual_backup_mongo(
 ///
 /// Trigger a manual LibSQL backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/libsql",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1394,6 +1495,14 @@ pub async fn manual_backup_libsql(
 ///
 /// Trigger a manual ClickHouse backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/clickhouse",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_clickhouse(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1406,6 +1515,14 @@ pub async fn manual_backup_clickhouse(
 ///
 /// Trigger a manual PostGIS backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/postgis",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_postgis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1418,6 +1535,14 @@ pub async fn manual_backup_postgis(
 ///
 /// Trigger a manual TimescaleDB backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/timescaledb",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_timescaledb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1430,6 +1555,14 @@ pub async fn manual_backup_timescaledb(
 ///
 /// Trigger a manual SQLite backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/sqlite",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_sqlite(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1474,6 +1607,14 @@ async fn manual_backup_shared(
 /// Trigger a manual compose backup. Backs up all volumes from a compose
 /// stack by archiving them and uploading to S3.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/compose",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1510,6 +1651,14 @@ pub async fn manual_backup_compose(
 /// Trigger by hand the backup of a database service of a compose (P06.S05):
 /// the job its schedule starts, started now.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/service-database",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_service_database(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1548,6 +1697,14 @@ pub async fn manual_backup_service_database(
 /// Trigger a manual web-server backup. Backs up the Traefik config, ACME
 /// certificates, and any other web-server settings to S3.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/webserver",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_webserver(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1575,6 +1732,7 @@ pub async fn manual_backup_webserver(
 /// Request body for a web-server restore.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct WebServerRestoreRequest {
     /// Specific S3 key to restore. If empty, restores the latest backup.
     pub s3_key: Option<String>,
@@ -1596,6 +1754,15 @@ pub struct WebServerRestoreRequest {
 /// name made for this one run: an archive holds every file that directory had
 /// when it was taken, and would write over a log whose name it knows.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore/webserver",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = WebServerRestoreRequest,
+    responses((status = OK, body = RestoreWithLogsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_webserver(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1682,7 +1849,7 @@ pub async fn restore_webserver(
 // ---------------------------------------------------------------------------
 
 /// Query parameters for listing backup files on a destination.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListBackupFilesParams {
     /// S3 prefix or search path to filter files under.
     pub search: Option<String>,
@@ -1691,7 +1858,7 @@ pub struct ListBackupFilesParams {
 }
 
 /// A single file entry returned from the S3 bucket listing.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BackupFileEntry {
     /// Full S3 key (path).
     pub path: String,
@@ -1704,7 +1871,7 @@ pub struct BackupFileEntry {
 }
 
 /// Response for listing backup files.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ListBackupFilesResponse {
     /// List of matching files (max 100).
     pub files: Vec<BackupFileEntry>,
@@ -1718,6 +1885,14 @@ pub struct ListBackupFilesResponse {
 /// destination. Supports an optional `search` query parameter to filter
 /// results by path substring.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    get,
+    path = "/backups/{id}/files",
+    tag = "backup",
+    params(("id" = String, Path), ListBackupFilesParams),
+    responses((status = OK, body = ListBackupFilesResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_backup_files(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1807,6 +1982,7 @@ const DOWNLOAD_LINK_MAX_SECS: u64 = 3_600;
 /// Query parameters of the download link of a backup.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct DownloadLinkParams {
     /// The file to link to, as `GET /backups/{id}/files` names it. When empty,
     /// the newest file of the backup.
@@ -1816,7 +1992,7 @@ pub struct DownloadLinkParams {
 }
 
 /// Response of `GET /api/v1/backups/{id}/download-url`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DownloadLinkResponse {
     /// A URL that downloads the file with no account, until `expires_at`.
     pub url: String,
@@ -1838,6 +2014,14 @@ pub struct DownloadLinkResponse {
 /// Only a file of this backup can be linked to: one under the application's
 /// own folder, which is all the backup ever writes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/backups/{id}/download-url",
+    tag = "backup",
+    params(("id" = String, Path), DownloadLinkParams),
+    responses((status = OK, body = DownloadLinkResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn download_url(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1929,7 +2113,7 @@ pub async fn download_url(
 // ---------------------------------------------------------------------------
 
 /// Response of `POST /api/v1/backups/{id}/restore-with-logs`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RestoreWithLogsResponse {
     /// Queued job ID.
     pub job_id: String,
@@ -1952,6 +2136,15 @@ pub struct RestoreWithLogsResponse {
 /// it runs, and `log_stream`, the WebSocket of deployments, which sends each
 /// line of that log as it is written.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore-with-logs",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = RestoreBackupRequest,
+    responses((status = OK, body = RestoreWithLogsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1991,6 +2184,7 @@ pub async fn restore_with_logs(
 /// Request body for the restore of a ClickHouse or a SQLite backup.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct EngineRestoreRequest {
     /// Specific S3 key to restore. If empty, restores the latest backup.
     pub s3_key: Option<String>,
@@ -2063,6 +2257,15 @@ async fn restore_engine(
 /// that is not empty is refused before anything changes unless the request
 /// says `overwrite`, which drops its tables first.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore/clickhouse",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = EngineRestoreRequest,
+    responses((status = OK, body = RestoreWithLogsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_clickhouse(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2080,6 +2283,15 @@ pub async fn restore_clickhouse(
 /// anything changes unless the request says `overwrite`, which drops its
 /// tables first.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore/sqlite",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = EngineRestoreRequest,
+    responses((status = OK, body = RestoreWithLogsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_sqlite(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2096,6 +2308,7 @@ pub async fn restore_sqlite(
 /// Query parameters of the plan of a restore.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct RestorePlanParams {
     /// The file a restore of a dump would read, as `GET /backups/{id}/files`
     /// names it. When empty, the newest file of the backup.
@@ -2147,6 +2360,14 @@ fn api_error_of(e: oxploy_jobs::JobError) -> ApiError {
 /// restore runs. `errors` says why the restore would be refused, and the job
 /// of the restore refuses the same before it touches anything.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/backups/{id}/restore-plan",
+    tag = "backup",
+    params(("id" = String, Path), RestorePlanParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_plan(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2201,6 +2422,7 @@ pub async fn restore_plan(
 /// Query parameters for listing the runs of one backup.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListExecutionsQuery {
     /// Page number (1-based).
     pub page: Option<usize>,
@@ -2218,7 +2440,7 @@ impl ListExecutionsQuery {
 }
 
 /// One run of a backup, as `backup_execution` keeps it (P08.S01).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BackupExecutionResponse {
     /// The job that ran the backup.
     pub job_id: String,
@@ -2281,6 +2503,14 @@ impl From<oxploy_infra::db::entities::backup_execution::Model> for BackupExecuti
 /// waiting. A run that failed says why in `error`, and one that ended says
 /// how large a file it wrote.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    get,
+    path = "/backups/{id}/executions",
+    tag = "backup",
+    params(("id" = String, Path), ListExecutionsQuery),
+    responses((status = OK, body = PaginatedResponse<BackupExecutionResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_backup_executions(
     auth: AuthUser,
     State(state): State<AppState>,

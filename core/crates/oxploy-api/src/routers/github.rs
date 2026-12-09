@@ -58,7 +58,7 @@ fn verify_github_signature(
 }
 
 /// GitHub provider response item.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GithubProviderResponse {
     pub id: String,
     pub name: String,
@@ -68,6 +68,14 @@ pub struct GithubProviderResponse {
 
 /// List GitHub App installations.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/github/installations",
+    tag = "github",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<GithubProviderResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_github_installations(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -131,6 +139,12 @@ pub struct GithubWebhookRequest {
 /// The delivery is recorded with what this answered
 /// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/github/webhook",
+    tag = "github",
+    responses((status = OK, body = Object)),
+)]
 pub async fn github_webhook(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -1213,7 +1227,7 @@ async fn load_github_webhook_secrets(state: &AppState) -> Result<Vec<String>, Ap
 }
 
 /// Query parameters for listing GitHub repositories.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListGithubReposParams {
     /// Items per page.
     #[serde(default = "default_github_per_page")]
@@ -1228,6 +1242,14 @@ fn default_github_per_page() -> i64 {
 /// installation (notifications-git task 4 — parity with the other three
 /// providers' repo pickers; dokploy utils/providers/github.ts:240).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/github/repositories",
+    tag = "github",
+    params(ListGithubReposParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(params): Query<ListGithubReposParams>,
@@ -1661,7 +1683,7 @@ pub(crate) fn installation_client(
 }
 
 /// Query parameters for listing the branches of a GitHub repository.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListGithubBranchesParams {
     /// Repository in `owner/repo` form.
     pub repo: String,
@@ -1702,6 +1724,14 @@ pub(crate) fn split_repo(repo: &str) -> Result<(&str, &str), ApiError> {
 /// may ask only for a provider they may use: one they made, or one shared
 /// with their organization.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/github/{id}/branches",
+    tag = "github",
+    params(("id" = String, Path), ListGithubBranchesParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_branches(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -1747,6 +1777,14 @@ pub async fn list_branches(
 /// not there is `404`; the caller may ask only for a provider they may use,
 /// as for [`list_branches`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/github/{id}/file",
+    tag = "github",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_file(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -1812,6 +1850,13 @@ pub(crate) async fn test_connection(
 /// git_provider entity yet (P10). Answering `acknowledged` while refreshing
 /// nothing would be a fake success, so this says `501` until then.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/github/refresh-token",
+    tag = "github",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn refresh_github_token(
     auth: AuthUser,
     State(_state): State<AppState>,

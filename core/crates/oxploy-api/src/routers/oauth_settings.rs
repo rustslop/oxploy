@@ -40,7 +40,7 @@ pub(crate) struct ActiveOAuthProvider {
 }
 
 /// Admin API response for one social OAuth provider (secrets never returned).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct OAuthProviderSettingResponse {
     pub provider: &'static str,
     pub display_name: &'static str,
@@ -63,7 +63,7 @@ pub struct OAuthProviderSettingResponse {
 }
 
 /// Public login-screen entry for an enabled social OAuth provider.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct PublicOAuthProviderResponse {
     pub provider: &'static str,
     pub display_name: String,
@@ -76,6 +76,7 @@ pub struct PublicOAuthProviderResponse {
 /// an optional string field (including `client_secret`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpsertOAuthProviderRequest {
     pub enabled: Option<bool>,
     pub client_id: Option<String>,
@@ -309,6 +310,13 @@ pub(crate) async fn resolve_active_provider(
 
 /// List all built-in OAuth providers and their current configuration status.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/oauth",
+    tag = "oauth_settings",
+    responses((status = OK, body = Vec<OAuthProviderSettingResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -326,6 +334,14 @@ pub async fn list_providers(
 
 /// Get settings for one built-in OAuth provider.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/oauth/{provider}",
+    tag = "oauth_settings",
+    params(("provider" = String, Path)),
+    responses((status = OK, body = OAuthProviderSettingResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -344,6 +360,15 @@ pub async fn get_provider(
 
 /// Create or update encrypted settings for one built-in OAuth provider.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/settings/oauth/{provider}",
+    tag = "oauth_settings",
+    params(("provider" = String, Path)),
+    request_body = UpsertOAuthProviderRequest,
+    responses((status = OK, body = OAuthProviderSettingResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn upsert_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -438,6 +463,14 @@ pub async fn upsert_provider(
 
 /// Delete stored encrypted settings for one built-in OAuth provider.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/settings/oauth/{provider}",
+    tag = "oauth_settings",
+    params(("provider" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -475,6 +508,12 @@ pub async fn delete_provider(
 
 /// Public list of enabled and configured social OAuth providers for the login page.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/auth/oauth/providers",
+    tag = "oauth_settings",
+    responses((status = OK, body = Vec<PublicOAuthProviderResponse>)),
+)]
 pub async fn list_public_providers(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<PublicOAuthProviderResponse>>, ApiError> {

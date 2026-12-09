@@ -37,13 +37,13 @@ const KIND_REGISTER: &str = "register";
 const KIND_AUTH: &str = "authenticate";
 
 /// Public passkey status response for the login page.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PasskeyStatusResponse {
     pub enabled: bool,
 }
 
 /// Passkey metadata returned by list, register, and rename endpoints.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PasskeyResponse {
     pub id: String,
     pub name: Option<String>,
@@ -89,6 +89,7 @@ pub struct RegisterFinishRequest {
 /// Request body for `POST /auth/passkey/login/start`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct LoginStartRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -112,6 +113,7 @@ pub struct LoginFinishRequest {
 /// Request body for `PATCH /users/me/passkeys/{id}`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RenamePasskeyRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -187,6 +189,12 @@ async fn passkeys_of(
 
 /// Public check whether passkeys are enabled on this instance.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/auth/passkey/status",
+    tag = "passkey",
+    responses((status = OK, body = PasskeyStatusResponse)),
+)]
 pub async fn passkey_status(
     State(state): State<AppState>,
 ) -> Result<Json<PasskeyStatusResponse>, ApiError> {
@@ -196,6 +204,13 @@ pub async fn passkey_status(
 
 /// Begin WebAuthn passkey registration for the authenticated user.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/passkey/register/start",
+    tag = "passkey",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn register_start(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -239,6 +254,14 @@ pub async fn register_start(
 
 /// Finish WebAuthn passkey registration and persist the new credential.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/passkey/register/finish",
+    tag = "passkey",
+    request_body = Object,
+    responses((status = CREATED, body = PasskeyResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn register_finish(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -318,6 +341,13 @@ pub async fn register_finish(
 /// get the same challenge as each other, one that lists no credential and can
 /// never be finished, so the answer does not say which emails are registered.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/passkey/login/start",
+    tag = "passkey",
+    request_body = LoginStartRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn login_start(
     State(state): State<AppState>,
     Json(body): Json<LoginStartRequest>,
@@ -351,6 +381,13 @@ pub async fn login_start(
 
 /// Finish WebAuthn passkey sign-in and issue a session cookie.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/passkey/login/finish",
+    tag = "passkey",
+    request_body = Object,
+    responses((status = OK, body = LoginResponse)),
+)]
 pub async fn login_finish(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -418,6 +455,13 @@ pub async fn login_finish(
 
 /// List the passkeys registered to the authenticated user.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/me/passkeys",
+    tag = "passkey",
+    responses((status = OK, body = Vec<PasskeyResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_passkeys(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -433,6 +477,15 @@ pub async fn list_passkeys(
 
 /// Rename one of the authenticated user's passkeys.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/users/me/passkeys/{id}",
+    tag = "passkey",
+    params(("id" = String, Path)),
+    request_body = RenamePasskeyRequest,
+    responses((status = OK, body = PasskeyResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn rename_passkey(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -465,6 +518,14 @@ pub async fn rename_passkey(
 /// Refused with `409 Conflict` while the passkey is the user's last way in:
 /// no other passkey, no account with a password, and no linked provider.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/users/me/passkeys/{id}",
+    tag = "passkey",
+    params(("id" = String, Path)),
+    responses((status = OK)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_passkey(
     auth: AuthUser,
     State(state): State<AppState>,

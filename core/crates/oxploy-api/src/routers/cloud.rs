@@ -56,7 +56,7 @@ const NAMED_AT_MOST: usize = 30;
 const SCRIPT_MAX_BYTES: usize = 32 * 1024;
 
 /// A token, as an answer sends it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TokenResponse {
     pub id: String,
     pub name: String,
@@ -82,7 +82,7 @@ impl From<token::Model> for TokenResponse {
 }
 
 /// A cloud-init script, as a list sends it: without the script.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ScriptSummary {
     pub id: String,
     pub name: String,
@@ -91,7 +91,7 @@ pub struct ScriptSummary {
 }
 
 /// A cloud-init script, as it is read alone: with the script.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ScriptResponse {
     pub id: String,
     pub name: String,
@@ -210,6 +210,7 @@ async fn mark_validated(state: &AppState, id: &str) -> Result<(), ApiError> {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateTokenRequest {
     pub name: String,
     pub provider: String,
@@ -220,6 +221,14 @@ pub struct CreateTokenRequest {
 /// `POST /cloud-providers/tokens`: store a token, after its provider said it
 /// reaches an account.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/cloud-providers/tokens",
+    tag = "cloud",
+    request_body = CreateTokenRequest,
+    responses((status = OK, body = TokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -248,13 +257,21 @@ pub async fn create_token(
     Ok(Json(TokenResponse::from(created)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListTokensQuery {
     pub organization_id: Option<String>,
 }
 
 /// `GET /cloud-providers/tokens`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/cloud-providers/tokens",
+    tag = "cloud",
+    params(ListTokensQuery),
+    responses((status = OK, body = Vec<TokenResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_tokens(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -275,6 +292,14 @@ pub async fn list_tokens(
 
 /// `GET /cloud-providers/tokens/{id}`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/cloud-providers/tokens/{id}",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    responses((status = OK, body = TokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -290,6 +315,7 @@ pub async fn get_token(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateTokenRequest {
     pub name: Option<String>,
     /// A new token, replacing the one stored. Its provider is asked of it
@@ -299,6 +325,15 @@ pub struct UpdateTokenRequest {
 
 /// `PATCH /cloud-providers/tokens/{id}`: the name, the token, or both.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/cloud-providers/tokens/{id}",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    request_body = UpdateTokenRequest,
+    responses((status = OK, body = TokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -334,6 +369,14 @@ pub async fn update_token(
 /// A token that made a server is kept: that server is deleted at its
 /// provider through it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/cloud-providers/tokens/{id}",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -362,6 +405,14 @@ pub async fn delete_token(
 /// `POST /cloud-providers/tokens/{id}/validate`: ask the provider whether
 /// the token still reaches the account.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/cloud-providers/tokens/{id}/validate",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn validate_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -380,6 +431,14 @@ pub async fn validate_token(
 
 /// `GET /cloud-providers/tokens/{id}/regions`: where a server can be made.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/cloud-providers/tokens/{id}/regions",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_regions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -390,7 +449,7 @@ pub async fn list_regions(
     Ok(Json(client.regions().await.map_err(cloud_error)?))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct SizesQuery {
     /// Keep the sizes that can be ordered in this region alone.
     pub region: Option<String>,
@@ -398,6 +457,14 @@ pub struct SizesQuery {
 
 /// `GET /cloud-providers/tokens/{id}/sizes`: the sizes that can be ordered.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/cloud-providers/tokens/{id}/sizes",
+    tag = "cloud",
+    params(("id" = String, Path), SizesQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_sizes(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -412,6 +479,14 @@ pub async fn list_sizes(
 
 /// `GET /cloud-providers/tokens/{id}/images`: the systems a server starts from.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/cloud-providers/tokens/{id}/images",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_images(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -424,6 +499,14 @@ pub async fn list_images(
 
 /// `GET /cloud-providers/tokens/{id}/ssh-keys`: the keys of the account.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/cloud-providers/tokens/{id}/ssh-keys",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_ssh_keys(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -461,6 +544,7 @@ pub(crate) fn cloud_init_fault(script: &str) -> Option<String> {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateInitScriptRequest {
     pub name: String,
     /// The script: `#cloud-config` with YAML under it, or a script that
@@ -471,6 +555,14 @@ pub struct CreateInitScriptRequest {
 
 /// `POST /cloud-init-scripts`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/cloud-init-scripts",
+    tag = "cloud",
+    request_body = CreateInitScriptRequest,
+    responses((status = OK, body = ScriptResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_init_script(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -512,13 +604,21 @@ fn script_of(row: &script::Model, state: &AppState) -> Result<ScriptResponse, Ap
     })
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListScriptsQuery {
     pub organization_id: Option<String>,
 }
 
 /// `GET /cloud-init-scripts`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/cloud-init-scripts",
+    tag = "cloud",
+    params(ListScriptsQuery),
+    responses((status = OK, body = Vec<ScriptSummary>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_init_scripts(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -550,6 +650,14 @@ pub async fn list_init_scripts(
 /// `GET /cloud-init-scripts/{id}`: with the script, for the form that
 /// edits it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/cloud-init-scripts/{id}",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ScriptResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_init_script(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -578,6 +686,7 @@ async fn script_by_id(state: &AppState, id: &str) -> Result<script::Model, ApiEr
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateInitScriptRequest {
     pub name: Option<String>,
     pub script: Option<String>,
@@ -585,6 +694,15 @@ pub struct UpdateInitScriptRequest {
 
 /// `PATCH /cloud-init-scripts/{id}`: the name, the script, or both.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/cloud-init-scripts/{id}",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    request_body = UpdateInitScriptRequest,
+    responses((status = OK, body = ScriptResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_init_script(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -609,6 +727,14 @@ pub async fn update_init_script(
 /// The servers that were made with the script keep what it did: their row
 /// only stops naming it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/cloud-init-scripts/{id}",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_init_script(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -624,6 +750,7 @@ pub async fn delete_init_script(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateCloudServerRequest {
     /// The name of the server, at Oxploy and at the provider: a hostname.
     pub name: String,
@@ -729,6 +856,14 @@ fn server_type_of(raw: Option<&str>) -> Result<ServerTypeEnum, ApiError> {
 /// as P11.S02 does; `GET /servers/{id}/cloud` and
 /// `GET /servers/{id}/cloud/jobs/{job_id}/logs` say how it goes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/cloud-providers/servers",
+    tag = "cloud",
+    request_body = CreateCloudServerRequest,
+    responses((status = ACCEPTED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_cloud_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -848,6 +983,14 @@ async fn cloud_server_by_id(state: &AppState, id: &str) -> Result<server::Model,
 /// `GET /servers/{id}/cloud`: what the provider says of the server, asked
 /// now where it gave an id for it, and how making it one of Oxploy's goes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/cloud",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn server_cloud(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -936,6 +1079,14 @@ async fn ask_now(state: &AppState, server: &server::Model) -> Asked {
 /// The server the provider made is used again: none is asked for. A server
 /// that is ready, or one whose making is still going, is refused.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/cloud/provision",
+    tag = "cloud",
+    params(("id" = String, Path)),
+    responses((status = ACCEPTED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn retry_provision(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -973,6 +1124,14 @@ pub async fn retry_provision(
 /// `GET /servers/{id}/cloud/jobs/{job_id}/logs`: the log of the job that
 /// makes the server one of Oxploy's.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/cloud/jobs/{job_id}/logs",
+    tag = "cloud",
+    params(("id" = String, Path), ("job_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_provision_logs(
     auth: AuthUser,
     State(state): State<AppState>,

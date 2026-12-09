@@ -176,6 +176,14 @@ async fn latest_release() -> Option<ProxyVersion> {
 /// `GET /servers/{id}/proxy/version`: what version the proxy of a server
 /// runs, against the version to upgrade to.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/proxy/version",
+    tag = "proxy_ops",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server_proxy_version(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -197,6 +205,7 @@ pub async fn get_server_proxy_version(
 /// Request body for upgrading the proxy of a server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpgradeProxyRequest {
     /// The Traefik version to upgrade to, such as `3.7.16` or `v3.7.16`.
     /// Left out: the recommended version.
@@ -231,6 +240,15 @@ pub(crate) async fn proxy_job_in_flight(
 /// goes back to the old container when the new one is not up in time; the
 /// task history holds how it ended.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/proxy/upgrade",
+    tag = "proxy_ops",
+    params(("id" = String, Path)),
+    request_body = UpgradeProxyRequest,
+    responses((status = ACCEPTED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn upgrade_server_proxy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -289,7 +307,7 @@ pub async fn upgrade_server_proxy(
 }
 
 /// What the daily check found.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, utoipa::ToSchema)]
 pub struct VersionCheckReport {
     /// The servers whose proxy was compared with the recommended version.
     pub checked: usize,
@@ -403,6 +421,13 @@ pub async fn run_version_check(state: &AppState) -> Result<VersionCheckReport, A
 /// `POST /settings/proxy-version/check`: run the daily check now, and answer
 /// with what it compared and how many servers it told the channels of.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/proxy-version/check",
+    tag = "proxy_ops",
+    responses((status = OK, body = VersionCheckReport)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn check_proxy_versions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -423,6 +448,14 @@ pub async fn check_proxy_versions(
 /// removes nothing. The same job runs for every server when the daemon
 /// starts; the task history holds what it did.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/proxy/reconcile",
+    tag = "proxy_ops",
+    params(("id" = String, Path)),
+    responses((status = ACCEPTED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn reconcile_server_proxy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -464,6 +497,14 @@ pub async fn reconcile_server_proxy(
 /// `GET /servers/{id}/proxy/overview`: the routers and services the proxy of
 /// a server holds, read from its API.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/proxy/overview",
+    tag = "proxy_ops",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server_proxy_overview(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -580,7 +621,7 @@ async fn own_container(state: &AppState) -> Result<ContainerInspectResponse, Api
 
 /// Whether the panel's port is published, and whether this request came in
 /// through the domain saved for it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PanelPortStatus {
     /// Whether the panel's port is published on the host.
     pub enabled: bool,
@@ -604,6 +645,13 @@ pub struct PanelPortStatus {
 
 /// `GET /settings/panel-port`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/panel-port",
+    tag = "proxy_ops",
+    responses((status = OK, body = PanelPortStatus)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_panel_port(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -674,13 +722,14 @@ fn recovery_command(inspect: &ContainerInspectResponse, port: u16) -> String {
 /// Request body for publishing, or stop publishing, the panel's port.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct PanelPortRequest {
     /// `true` publishes the port, `false` closes it.
     pub enabled: bool,
 }
 
 /// What toggling the panel's port did.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PanelPortChange {
     /// Whether the panel's port is published from now on.
     pub enabled: bool,
@@ -701,6 +750,14 @@ pub struct PanelPortChange {
 /// once this request is answered, and puts the previous container back when
 /// the new one does not come up.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/panel-port",
+    tag = "proxy_ops",
+    request_body = PanelPortRequest,
+    responses((status = OK, body = PanelPortChange)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_panel_port(
     auth: AuthUser,
     State(state): State<AppState>,

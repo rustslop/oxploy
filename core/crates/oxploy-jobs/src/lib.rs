@@ -26,6 +26,7 @@ pub mod digest;
 pub mod dns_check;
 pub mod git_token;
 pub mod github_app;
+mod instance;
 pub mod job;
 pub mod monitoring;
 pub mod preset;

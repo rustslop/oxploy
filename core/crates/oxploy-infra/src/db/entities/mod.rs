@@ -46,6 +46,7 @@ pub mod github;
 pub mod gitlab;
 pub mod gotify;
 pub mod instance_signing_key;
+pub mod instance_variable;
 pub mod invitation;
 pub mod job;
 pub mod lark;

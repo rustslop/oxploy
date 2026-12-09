@@ -24,6 +24,9 @@
 //! - `${{VAR}}` — the first scope of the five that has the name
 //! - `${{vault.provider/name}}` — a secret of a vault provider (P15.S05,
 //!   SEC-006): see [`VaultReference`]
+//! - `[[VAR]]` — an instance variable, put in before anything else is read
+//!   (P15.S06, ENV-011): see [`interpolate_instance`]. A name that is not one
+//!   is an error, never an empty value.
 //!
 //! Legacy `$VAR` and `${VAR}` patterns are also supported (resolved from the
 //! merged flat scope).
@@ -313,6 +316,66 @@ pub fn resolve_vault_only<S: std::hash::BuildHasher>(
         let value = values
             .get(&reference.key())
             .ok_or_else(|| DomainError::VaultSecretUnresolved { reference: reference.key() })?;
+        out.push_str(value);
+        at = whole.end();
+    }
+    out.push_str(&text[at..]);
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Instance variables (P15.S06, ENV-011)
+// ---------------------------------------------------------------------------
+
+/// A reference to an instance variable: `[[`, a variable name and `]]`.
+#[allow(clippy::expect_used)]
+static INSTANCE_REFERENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[\[([A-Za-z_][A-Za-z0-9_.-]*)\]\]")
+        .expect("the instance reference regex is a valid constant")
+});
+
+/// The instance variables that `text` refers to as `[[NAME]]`: their names,
+/// each once, in the order they come. Brackets around anything else, such as
+/// `[[1, 2]]`, are no reference.
+#[must_use]
+pub fn instance_references_in(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in INSTANCE_REFERENCE_RE.captures_iter(text).map(|cap| cap[1].to_owned()) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// `text` with every `[[NAME]]` replaced by the value of that instance
+/// variable, and every other character as it was written (P15.S06).
+///
+/// A value is put in as it is: nothing in it is read as a reference here.
+/// Where what reads the text later would, as [`EnvResolver`] does a `$`, the
+/// caller escapes that character in the values it hands on.
+///
+/// # Errors
+///
+/// [`DomainError::UnknownInstanceVariable`] for a name that `variables` does
+/// not have, and [`DomainError::EmptyInstanceVariable`] for one whose value is
+/// empty: a deployment never gets an empty value in place of a reference.
+pub fn interpolate_instance<S: std::hash::BuildHasher>(
+    text: &str,
+    variables: &HashMap<String, String, S>,
+) -> Result<String, DomainError> {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for cap in INSTANCE_REFERENCE_RE.captures_iter(text) {
+        let Some(whole) = cap.get(0) else { continue };
+        let name = cap.get(1).map_or("", |m| m.as_str());
+        let value = variables
+            .get(name)
+            .ok_or_else(|| DomainError::UnknownInstanceVariable { name: name.to_owned() })?;
+        if value.is_empty() {
+            return Err(DomainError::EmptyInstanceVariable { name: name.to_owned() });
+        }
+        out.push_str(&text[at..whole.start()]);
         out.push_str(value);
         at = whole.end();
     }

@@ -221,8 +221,9 @@ pub async fn resolve_recorded(
 }
 
 /// The environment of a compose as its `.env` file is written from: the
-/// stored text with every sealed value in the clear, and every reference to a
-/// secret of a vault provider in a value resolved (P15.S05).
+/// stored text with every sealed value in the clear, every `[[NAME]]` in a
+/// value replaced by the value of that instance variable (P15.S06), and every
+/// reference to a secret of a vault provider in a value resolved (P15.S05).
 ///
 /// Every other line stays as it was written. A value in single quotes is left
 /// as it is, as elsewhere, with one exception: a value the stored text seals
@@ -247,6 +248,14 @@ pub async fn compose_env(
     let plain = crate::compose_builder::decrypt_env_values(Some(stored))?.ok_or_else(|| {
         JobError::DeployFailed("the environment of the compose vanished".to_owned())
     })?;
+    // An instance variable goes in first, before any other reference is read
+    // (P15.S06). A name that is not one stops the deploy here.
+    let instance = crate::instance::referenced(db, &[plain.as_str()]).await?;
+    let plain = if instance.is_empty() {
+        plain
+    } else {
+        crate::instance::in_env_text(&plain, &sealed, &instance)?
+    };
     if !plain.contains("{{vault.") {
         return Ok(plain);
     }

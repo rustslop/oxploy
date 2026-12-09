@@ -21,6 +21,7 @@
 //! - [`id`] - ULID-based strongly-typed ID newtypes
 //! - [`env`] - Environment variable types and resolver
 //! - [`error`] - Domain error types
+//! - [`env_example`] - The `.env.example` files of a repository, read to prefill variables
 //! - [`path`] - Safe filesystem path types
 //! - [`permissions`] - RBAC permission types
 //! - [`groups`] - Groups, and the capabilities a member holds per kind of resource
@@ -59,6 +60,7 @@ pub mod deploy_hooks;
 pub mod dns_check;
 pub mod entity;
 pub mod env;
+pub mod env_example;
 pub mod error;
 pub mod git_branch;
 pub mod groups;

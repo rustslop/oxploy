@@ -116,7 +116,7 @@
 ### P17.S09 — Identity and variable pages
 - **Features:** UI-018, UI-019, UI-023, UI-027
 - **Depends on:** P17.S01, P14.S04, P14.S08, P15.S05
-- **Do:** Add token scopes, OAuth and SSO settings, SCIM tokens and passkeys. Add the page that approves or denies a CLI sign-in, the prompt that confirms a destructive action, and the switch of that setting. Add a per-variable table with flags, plus paste-as-`.env`, shared variables and secret manager links.
+- **Do:** Add token scopes, OAuth and SSO settings, SCIM tokens and passkeys. Add the page that approves or denies a CLI sign-in, the prompt that confirms a destructive action, and the switch of that setting. Add a per-variable table with flags, plus paste-as-`.env`, shared variables and secret manager links, and a button that fills the table from the repository's `.env.example` (`POST …/env-vars/prefill`, ENV-012).
 - **Acceptance:** Create a scoped token, and it is limited as expected. Paste a `.env` and see correct rows. Reopen the page, and saved variables are still there.
 - **Verify:** `cd admin && bunx playwright test identity variables`
 - **Size:** M

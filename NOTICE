@@ -62,6 +62,13 @@ Contributors, licensed under the MIT or the Apache License, Version 2.0: the
 checks of a privileged container, of host networking and of a bind mount. No
 code was taken; the checks were written for Oxploy.
 
+The reading of a repository's `.env.example`
+(core/crates/oxploy-domain/src/env_example.rs) is adapted from Temps
+(https://github.com/gotempsh/temps, crates/temps-presets/src/env_example.rs),
+Copyright Temps Contributors, licensed under the MIT or the Apache License,
+Version 2.0: the file names looked for, the comment above a variable as its
+description, and the reading of the directory of a resource alone.
+
 The operations on the proxy container (core/crates/oxploy-traefik/src/version.rs,
 core/crates/oxploy-api/src/routers/proxy_ops.rs and
 core/crates/oxploy-cli/src/panel_port.rs) follow the behaviour of Dokploy

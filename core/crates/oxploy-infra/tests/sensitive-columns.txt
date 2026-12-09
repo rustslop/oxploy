@@ -87,6 +87,8 @@ gitlab.refresh_token	unconfirmed	read routers/git_provider_account.rs
 gitlab.secret	unconfirmed	read routers/git_provider_account.rs
 gotify.app_token	unconfirmed	read where it is written: oxploy-infra/src/db/services/infra.rs:2857 and :2879
 instance_signing_key.privateKey	unconfirmed	read where it is written
+instance_variable.is_secret	public	a flag that says the value is a secret, not the value
+instance_variable.value	encrypted	sealed with the data key before it is stored by oxploy-infra/src/db/services/instance_variable.rs, and a secret is refused where there is no key; a value that is not a secret is stored as it is where there is none
 libsql.database_password	unconfirmed	the engines share routers/database.rs; read the create call of this one
 libsql.env	unconfirmed	read where it is written
 mariadb.database_password	unconfirmed	the engines share routers/database.rs; read the create call of this one

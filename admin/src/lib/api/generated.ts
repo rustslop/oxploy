@@ -316,6 +316,24 @@ export interface components {
 			"user_id"?: string | null;
 			"user_role": string;
 		};
+		"AutoUpdateRequest": {
+			/** Whether the database is dumped before an update. */
+			"backup_before_update"?: boolean | null;
+			/** Whether the panel updates itself inside the window. */
+			"enabled"?: boolean | null;
+			/** The window, `HH:MM-HH:MM`, in the instance timezone. An empty string is the default window. */
+			"window"?: string | null;
+		};
+		"AutoUpdateSettings": {
+			/** Whether the database is dumped before an update. */
+			"backupBeforeUpdate": boolean;
+			/** Whether the panel updates itself inside the window. */
+			"enabled": boolean;
+			/** The timezone the window is read in. */
+			"timezone": string;
+			/** The window, `HH:MM-HH:MM`, in the instance timezone. */
+			"window": string;
+		};
 		"BackupCodesRequest": {
 			"password": string;
 		};
@@ -468,6 +486,12 @@ export interface components {
 		"ChangeStatusRequest": {
 			/** `idle`, `running`, `done` or `error`. */
 			"application_status": string;
+		};
+		"Changelog": {
+			/** The version the panel runs. */
+			"currentVersion": string;
+			/** The releases, the newest first. */
+			"entries": components["schemas"]["ReleaseView"][];
 		};
 		"ChannelCreateResponse": {
 			"channel_id": string;
@@ -2885,6 +2909,10 @@ export interface components {
 			/** The host port the panel is published on again when it is opened. */
 			"reopen_port": number;
 		};
+		"PanelUpdateRequest": {
+			/** The image to update to. Left out: the latest release. */
+			"image"?: string | null;
+		};
 		"PasskeyResponse": {
 			"aaguid"?: string | null;
 			"backed_up": boolean;
@@ -3138,6 +3166,18 @@ export interface components {
 			"registry_type": string;
 			"registry_url": string;
 			"username": string;
+		};
+		"ReleaseView": {
+			/** Its notes, as Markdown. */
+			"body"?: string | null;
+			/** Its title. */
+			"name"?: string | null;
+			/** Whether it is a pre-release. */
+			"prerelease": boolean;
+			/** When it was published. */
+			"published_at"?: string | null;
+			/** The tag of the release. */
+			"tag_name": string;
 		};
 		"RemoveForwardAuthRequest": {
 			/** Must be `true`: every domain the service protected on this server is open to everyone from then on. */
@@ -3989,6 +4029,16 @@ export interface components {
 			/** The labels of the config from now on; a label left out is removed. */
 			"labels"?: { [key: string]: string };
 		};
+		"UpdateData": {
+			/** The version the panel runs. */
+			"currentVersion": string;
+			/** The image an update would pull. */
+			"image": string;
+			/** The version of the latest release. */
+			"latestVersion": string;
+			/** Whether that release is later than the one running. */
+			"updateAvailable": boolean;
+		};
 		"UpdateDeploymentQueueLimitRequest": {
 			"deployment_queue_limit": number;
 		};
@@ -4273,6 +4323,27 @@ export interface components {
 			"description"?: string | null;
 			"name"?: string | null;
 		};
+		"UpdateStarted": {
+			/** Whether the database is dumped first. */
+			"backup": boolean;
+			/** The image the panel is updated to. */
+			"image": string;
+			/** `started`. */
+			"status": string;
+			/** Where to read what comes of it. */
+			"statusUrl": string;
+			/** The id of the container the update runs in. */
+			"updaterId": string;
+		};
+		"UpdateStatusResponse": {
+			/** Why the daemon could not be asked, when it could not. */
+			"error"?: string | null;
+			"last"?: components["schemas"]["UpdateView"] | null;
+			/** The last lines the updater wrote. */
+			"log": string;
+			/** Whether the container an update runs in is up. */
+			"running": boolean;
+		};
 		"UpdateTagRequest": {
 			"color"?: string | null;
 			"name"?: string | null;
@@ -4330,6 +4401,30 @@ export interface components {
 			"assignments"?: unknown;
 			"config"?: unknown;
 			"name"?: string | null;
+		};
+		"UpdateView": {
+			/** Whether the panel started it on its own. */
+			"automatic": boolean;
+			/** The dump taken before the update, when one was taken. */
+			"backup"?: string | null;
+			/** What went wrong, when something did. */
+			"error"?: string | null;
+			/** When it ended, as a Unix timestamp, when it ended. */
+			"finishedAt"?: number | null;
+			/** The image the panel ran. */
+			"fromImage": string;
+			/** The id of the update. */
+			"id": string;
+			/** How it ended, when it ended: `done`, `rolled_back` or `failed`. */
+			"outcome"?: string | null;
+			/** The step it is at, or the last one it reached: `backing_up`, `pulling`, `migrating`, `health_check` or `restoring`. */
+			"stage": string;
+			/** When it started, as a Unix timestamp. */
+			"startedAt": number;
+			/** The image asked for. */
+			"toImage": string;
+			/** That image by its digest, once it was pulled. */
+			"toImagePinned"?: string | null;
 		};
 		"UpdateVolumeBackupRequest": {
 			"app_name"?: string | null;
@@ -5652,10 +5747,13 @@ export const operations: Record<string, Operation> = {
 	"get /settings/api-ip-allowlist": { request: null, response: null },
 	"put /settings/api-ip-allowlist": { request: "ApiIpAllowlistRequest", response: null },
 	"post /settings/assign-domain": { request: "AssignDomainRequest", response: null },
+	"get /settings/auto-update": { request: null, response: "AutoUpdateSettings" },
+	"put /settings/auto-update": { request: "AutoUpdateRequest", response: "AutoUpdateSettings" },
 	"get /settings/build-types": { request: null, response: "BuildTypesResponse" },
 	"get /settings/builds-concurrency": { request: null, response: null },
 	"post /settings/builds-concurrency": { request: "UpdateGlobalBuildsConcurrencyRequest", response: null },
 	"post /settings/certificates/check-expiry": { request: null, response: null },
+	"get /settings/changelog": { request: null, response: "Changelog" },
 	"post /settings/clean-all": { request: null, response: null },
 	"post /settings/clean-deployment-queue": { request: null, response: null },
 	"post /settings/clean-docker-builder": { request: null, response: null },
@@ -5723,9 +5821,10 @@ export const operations: Record<string, Operation> = {
 	"post /settings/traefik-file": { request: "UpdateTraefikFileRequest", response: null },
 	"get /settings/traefik-ports": { request: null, response: null },
 	"post /settings/traefik-ports": { request: "UpdateTraefikPortsRequest", response: null },
-	"post /settings/update-data": { request: null, response: null },
+	"post /settings/update-data": { request: null, response: "UpdateData" },
 	"post /settings/update-docker-cleanup": { request: "UpdateCleanupRequest", response: null },
-	"post /settings/update-server": { request: null, response: null },
+	"post /settings/update-server": { request: "PanelUpdateRequest", response: "UpdateStarted" },
+	"get /settings/update-status": { request: null, response: "UpdateStatusResponse" },
 	"get /settings/version": { request: null, response: null },
 	"get /settings/webserver-traefik-config": { request: null, response: null },
 	"post /settings/webserver-traefik-config": { request: null, response: null },

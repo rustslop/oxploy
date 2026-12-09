@@ -307,6 +307,8 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     // the same check `POST /applications/image-update/run` starts now.
     oxploy_api::routers::image_update::spawn_poller(state.clone());
     oxploy_api::routers::proxy_ops::spawn_version_check(state.clone());
+    // The panel updates itself inside the window its settings name (P16.S04).
+    oxploy_api::routers::update::spawn_auto_update(state.clone());
 
     let app = oxploy_api::app(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
 

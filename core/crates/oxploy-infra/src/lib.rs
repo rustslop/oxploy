@@ -22,4 +22,5 @@ pub mod s3;
 pub mod server;
 pub mod setup;
 pub mod ssh;
+pub mod update;
 pub mod upload;

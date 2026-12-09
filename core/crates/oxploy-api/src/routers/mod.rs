@@ -102,6 +102,7 @@ pub mod templates;
 pub mod terminals;
 pub mod traffic;
 pub mod transfer;
+pub mod update;
 pub mod user;
 pub mod vault_provider;
 pub mod volume_backups;
@@ -1330,8 +1331,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/settings/version", get(settings::get_oxploy_version))
         .route("/settings/proxy-version/check", post(proxy_ops::check_proxy_versions))
         .route("/settings/certificates/check-expiry", post(acme::check_certificate_expiry))
-        .route("/settings/update-data", post(settings::get_update_data))
-        .route("/settings/update-server", post(settings::update_server))
+        .route("/settings/update-data", post(update::get_update_data))
+        .route("/settings/update-server", post(update::update_server))
+        .route("/settings/update-status", get(update::get_update_status))
+        .route("/settings/changelog", get(update::get_changelog))
+        .route(
+            "/settings/auto-update",
+            get(update::get_auto_update).put(update::update_auto_update),
+        )
         // J-37 probe exemption (reasoned): GET-only, performs a single DB
         // ping and returns no state or secrets — same probe convention as
         // /health. Left without its own governor because it shares the

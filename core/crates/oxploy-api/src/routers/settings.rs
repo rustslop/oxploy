@@ -1541,46 +1541,6 @@ pub async fn get_oxploy_version(
     })))
 }
 
-/// Check for available Oxploy updates.
-#[instrument(skip_all)]
-#[utoipa::path(
-    post,
-    path = "/settings/update-data",
-    tag = "settings",
-    responses((status = OK, body = Object)),
-    security(("sessionCookie" = []), ("bearerAuth" = [])),
-)]
-pub async fn get_update_data(
-    auth: AuthUser,
-    State(_state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
-    Ok(Json(serde_json::json!({
-        "currentVersion": env!("CARGO_PKG_VERSION"),
-        "updateAvailable": false
-    })))
-}
-
-/// Initiate a server update.
-#[instrument(skip_all)]
-#[utoipa::path(
-    post,
-    path = "/settings/update-server",
-    tag = "settings",
-    responses((status = OK, body = Object)),
-    security(("sessionCookie" = []), ("bearerAuth" = [])),
-)]
-pub async fn update_server(
-    auth: AuthUser,
-    State(_state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "message": "Update check initiated"
-    })))
-}
-
 // ---------------------------------------------------------------------------
 // Health check endpoints
 // ---------------------------------------------------------------------------

@@ -1496,6 +1496,9 @@ pub async fn create_web_server_settings(
         is_passkey_enabled: Set(true),
         api_allowed_ips: Set(None),
         is_step_up_required: Set(false),
+        is_auto_update_enabled: Set(false),
+        auto_update_window: Set(None),
+        is_backup_before_update_enabled: Set(true),
     };
     model.insert(db).await
 }

@@ -14,6 +14,7 @@ mod recover_secrets;
 mod serve;
 mod setup;
 mod setup_token;
+mod update;
 
 /// Oxploy - Self-hosted PaaS
 #[derive(Parser)]
@@ -197,6 +198,10 @@ enum Commands {
     /// Make a container again as it is, with one host port published or no
     /// longer published (the port of the panel, PRX-013).
     PanelPort(panel_port::PanelPortArgs),
+    /// Update the panel: the panel starts this in a container of its own,
+    /// which puts the previous panel back when the new one does not answer
+    /// its health check (P16.S04).
+    Update(update::UpdateArgs),
     /// Run health checks against the Oxploy infrastructure.
     Doctor {
         /// Data directory for Oxploy state.
@@ -226,6 +231,7 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Commands::Serve(args) => serve::run(args).await,
         Commands::PanelPort(args) => Box::pin(panel_port::run(args)).await,
+        Commands::Update(args) => Box::pin(update::run(args)).await,
         Commands::Migrate { database_url } => {
             use oxploy_infra::db::migrations::MigratorTrait;
             use sea_orm::Database;

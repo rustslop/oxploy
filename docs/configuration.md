@@ -68,6 +68,12 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | panel-port | --container-port | - | 3000 | - | The port the container listens on |
 | panel-port | --delay-secs | - | 2 | - | Seconds to wait before starting, so that the server that started this can answer first |
 | panel-port | --help | - | - | - | Print help |
+| update | --container | - | - | required | The container of the panel, by its id |
+| update | --image | - | - | required | The image to update to |
+| update | --no-backup | - | false | - | Do not dump the database first, and so put nothing back when the update fails |
+| update | --data-dir | - |  | - | The panel's data dir, when this container shares it with the panel |
+| update | --automatic | - | false | - | The panel started this on its own |
+| update | --help | - | - | - | Print help |
 | doctor | --data-dir | - | /etc/oxploy | - | Data directory for Oxploy state |
 | doctor | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | doctor | --help | - | - | - | Print help |

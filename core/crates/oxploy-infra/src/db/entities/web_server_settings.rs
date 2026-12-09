@@ -80,6 +80,15 @@ pub struct Model {
     /// Whether a session must confirm with its password or a 2FA code again
     /// before a destructive request (IAM-035, P14.S11).
     pub is_step_up_required: bool,
+    /// Whether the panel updates itself when a release is newer than the one
+    /// running, inside the window `auto_update_window` names (PLT-004).
+    pub is_auto_update_enabled: bool,
+    /// The local clock window an update may start in, `HH:MM-HH:MM` in the
+    /// instance timezone. `None` is `04:00-05:00` (PLT-004).
+    pub auto_update_window: Option<String>,
+    /// Whether the database is dumped before an update and put back when the
+    /// update fails (BAK-018).
+    pub is_backup_before_update_enabled: bool,
 }
 
 /// This table relates to no other entity.

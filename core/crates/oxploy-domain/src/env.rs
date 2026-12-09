@@ -494,26 +494,241 @@ fn env_line(name: &str, value: &serde_json::Value) -> Result<String, EnvFormatEr
     Ok(format!("{name}={text}"))
 }
 
-fn is_valid_env_name(name: &str) -> bool {
+/// Whether `name` can be a variable name: a letter or `_`, then letters,
+/// digits, `_`, `.` and `-`.
+#[must_use]
+pub fn is_valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 /// Read a stored env column into pairs, including older JSON-shaped rows.
+///
+/// A JSON object holds a value with line breaks as it is, which a `KEY=VALUE`
+/// line cannot (P15.S02).
 #[must_use]
 pub fn parse_stored_env(stored: &str) -> Vec<(String, String)> {
     let trimmed = stored.trim();
     if trimmed.starts_with(['{', '[', '"'])
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
     {
-        if let Ok(lines) = normalize_env_input(&value) {
-            return lines.lines().filter_map(EnvResolver::parse_env_line).collect();
-        }
-        // JSON, but not a shape that holds variables.
-        return Vec::new();
+        return json_pairs(&value);
+    }
+    // Text that reads as `.env` throughout is read whole, a value with line
+    // breaks included. Any other text is read line by line, as it always was.
+    if let Ok(vars) = parse_env_text(stored) {
+        return vars.into_iter().map(|var| (var.key, var.value)).collect();
     }
     stored.lines().filter_map(EnvResolver::parse_env_line).collect()
+}
+
+/// The variables of a JSON-shaped env column: an object, a `.env` string, or an
+/// array of `KEY=VALUE` strings or of `{name, value}` objects. A name that is
+/// not a variable name, and a value that is not a scalar, are left out.
+fn json_pairs(value: &serde_json::Value) -> Vec<(String, String)> {
+    use serde_json::Value;
+    let scalar = |value: &Value| match value {
+        Value::Null => Some(String::new()),
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .filter(|(name, _)| is_valid_env_name(name))
+            .filter_map(|(name, value)| scalar(value).map(|value| (name.clone(), value)))
+            .collect(),
+        Value::String(text) => text.lines().filter_map(EnvResolver::parse_env_line).collect(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| match item {
+                Value::String(line) => EnvResolver::parse_env_line(line),
+                Value::Object(row) => {
+                    let name = row.get("name")?.as_str()?;
+                    if !is_valid_env_name(name) {
+                        return None;
+                    }
+                    Some((name.to_owned(), scalar(row.get("value")?)?))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `.env` text of per-variable records (P15.S02)
+// ---------------------------------------------------------------------------
+
+/// One variable of a pasted or exported `.env` text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvTextVar {
+    /// Variable name.
+    pub key: String,
+    /// The value as a container receives it.
+    pub value: String,
+    /// The text held the value in single quotes, so nothing in it is to be
+    /// interpolated.
+    pub is_literal: bool,
+}
+
+/// Read `.env` text into variables, to store one record per variable.
+///
+/// Accepts what [`normalize_env_text`] accepts, and also a value in double
+/// quotes that runs over several lines (a key or a certificate), and a value in
+/// single quotes. Inside double quotes, `\n`, `\r`, `\t`, `\"`, `\\` and
+/// `\$` are escapes and anything else stands for itself; inside single quotes
+/// every character stands for itself. A quote that never closes, text after a
+/// closing quote and a line that is not `KEY=VALUE` are errors.
+///
+/// # Errors
+///
+/// Returns an error naming the line for text that does not fit these rules.
+pub fn parse_env_text(text: &str) -> Result<Vec<EnvTextVar>, EnvFormatError> {
+    let text = text.replace("\r\n", "\n");
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut vars = Vec::new();
+    let mut position = 0;
+    while let Some(raw) = lines.get(position) {
+        position += 1;
+        let bare = raw.trim_start();
+        if bare.is_empty() || bare.starts_with('#') {
+            continue;
+        }
+        let bare = bare.strip_prefix("export ").map_or(bare, str::trim_start);
+        let Some((name, rest)) = bare.split_once('=') else {
+            return Err(EnvFormatError(format!("not a KEY=VALUE line: {raw}")));
+        };
+        let name = name.trim();
+        if !is_valid_env_name(name) {
+            return Err(EnvFormatError(format!("invalid variable name: {name:?}")));
+        }
+        let rest = rest.trim_start();
+        let (value, is_literal, tail) = match rest.chars().next() {
+            Some('"') => {
+                let (quoted, tail) = take_quoted(&lines, &mut position, &rest[1..], '"', true)?;
+                (unescape(&quoted), false, tail)
+            }
+            Some('\'') => {
+                let (quoted, tail) = take_quoted(&lines, &mut position, &rest[1..], '\'', false)?;
+                (quoted, true, tail)
+            }
+            _ => (rest.trim_end().to_owned(), false, String::new()),
+        };
+        let after = tail.trim_start();
+        if !after.is_empty() && !after.starts_with('#') {
+            return Err(EnvFormatError(format!("{name}: text after the closing quote: {after}")));
+        }
+        vars.push(EnvTextVar { key: name.to_owned(), value, is_literal });
+    }
+    Ok(vars)
+}
+
+/// Read the value of a quoted variable, which starts in `first` and may run on
+/// over the lines after it. Returns the value between the quotes and what comes
+/// after the closing quote on its line. A backslash escapes the next character
+/// only when `honours_backslash` is set.
+///
+/// # Errors
+///
+/// Returns an error when the closing quote never comes.
+fn take_quoted(
+    lines: &[&str],
+    position: &mut usize,
+    first: &str,
+    quote: char,
+    honours_backslash: bool,
+) -> Result<(String, String), EnvFormatError> {
+    let mut buffer = first.to_owned();
+    let mut from = 0;
+    loop {
+        let mut after_backslash = false;
+        for (at, ch) in buffer[from..].char_indices() {
+            if after_backslash {
+                after_backslash = false;
+            } else if honours_backslash && ch == '\\' {
+                after_backslash = true;
+            } else if ch == quote {
+                return Ok((buffer[..from + at].to_owned(), buffer[from + at + 1..].to_owned()));
+            }
+        }
+        match lines.get(*position) {
+            Some(next) => {
+                *position += 1;
+                from = buffer.len();
+                buffer.push('\n');
+                buffer.push_str(next);
+            }
+            None => return Err(EnvFormatError("a quoted value is never closed".to_owned())),
+        }
+    }
+}
+
+/// The escapes of a double-quoted value.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some(escaped @ ('"' | '\\' | '$')) => out.push(escaped),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Write variables as `.env` text that [`parse_env_text`] reads back with the
+/// same values. A literal value goes in single quotes; a value with a line
+/// break goes in double quotes over several lines.
+#[must_use]
+pub fn format_env_text(vars: &[EnvTextVar]) -> String {
+    vars.iter()
+        .map(|var| format!("{}={}", var.key, encode_env_value(&var.value, var.is_literal)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One `.env` value: as it is when nothing would read a character of it, else
+/// quoted so that nothing is.
+fn encode_env_value(value: &str, is_literal: bool) -> String {
+    if is_literal && !value.contains('\'') {
+        return format!("'{value}'");
+    }
+    let plain = value.trim() == value
+        && !value.starts_with(['\'', '"', '#'])
+        && !value.contains(['\'', '"', '\\', '$', '`', '\n', '\r', '\t'])
+        && !value.contains(" #");
+    if plain {
+        return value.to_owned();
+    }
+    let mut out = String::from("\"");
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '$' => out.push_str("\\$"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
 }
 
 // ---------------------------------------------------------------------------

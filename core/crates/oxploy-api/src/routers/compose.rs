@@ -1672,7 +1672,7 @@ pub(crate) async fn materialize_magic_variables(
 
 /// A stored env blob with its encrypted values in the clear. Lines that hold
 /// no encrypted value stay as they are.
-fn reveal_env(state: &AppState, env: Option<&str>) -> Result<Option<String>, ApiError> {
+pub(crate) fn reveal_env(state: &AppState, env: Option<&str>) -> Result<Option<String>, ApiError> {
     let Some(env) = env else {
         return Ok(None);
     };
@@ -1693,7 +1693,7 @@ fn reveal_env(state: &AppState, env: Option<&str>) -> Result<Option<String>, Api
 /// Encrypt again, in a saved env blob, every value that the stored blob held
 /// encrypted. A reader sees those values in the clear; saving what was read
 /// must not store them so.
-fn keep_env_encryption(
+pub(crate) fn keep_env_encryption(
     state: &AppState,
     stored: Option<&str>,
     saved: String,
@@ -3724,18 +3724,12 @@ pub async fn save_environment(
     Json(body): Json<SaveEnvironmentRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Compose)?;
-    let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    let stored_env = existing.env.clone();
-    let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
-    active.env = Set(Some(keep_env_encryption(
-        &state,
-        stored_env.as_deref(),
-        super::normalized_env(&body.env_vars)?,
-    )?));
-    oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
+    // The pasted text becomes the per-variable records, and the blob is
+    // written back from them, with the values it held sealed sealed again
+    // (P15.S02). A compose that does not exist is a 404 from there.
+    let text = super::normalized_env(&body.env_vars)?;
+    super::env_vars::import_lines(&state, super::env_vars::Resource::Compose, &id, &text).await?;
 
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -3769,11 +3763,17 @@ pub async fn get_environment(
         let env = reveal_env(&state, existing.env.as_deref())?;
         Ok(Json(serde_json::json!({"env": env.unwrap_or_default()})))
     } else {
-        let raw = existing.env.unwrap_or_default();
-        Ok(Json(serde_json::json!({
-            "env": oxploy_domain::permissions::mask_env_text(&raw),
-            "masked": true,
-        })))
+        // Masked variable by variable (P15.S02): a value with line breaks is
+        // one variable, where masking the text line by line would show every
+        // line of it but the first.
+        let masked = super::env_vars::masked_text(
+            &state,
+            super::env_vars::Resource::Compose,
+            &id,
+            existing.env.as_deref(),
+        )
+        .await?;
+        Ok(Json(serde_json::json!({ "env": masked, "masked": true })))
     }
 }
 

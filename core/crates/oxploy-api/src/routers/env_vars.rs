@@ -1,0 +1,900 @@
+//! Environment variables one by one, for an application and for a compose
+//! (P15.S02, ENV-005 to ENV-009).
+//!
+//! A variable is a record of the `env_var` table: a name, a value sealed with
+//! the data key, and the flags a deploy reads (built with the application,
+//! given to its container, kept as written), its place in the list, and
+//! whether it belongs to the preview overlay of an application.
+//!
+//! - `GET /{resource}/{id}/env-vars` lists them: in the order they were given,
+//!   or by name with `?order=alpha`.
+//! - `POST /{resource}/{id}/env-vars` adds one; the name must be new.
+//! - `PATCH /{resource}/{id}/env-vars/{var_id}` changes what the body sets.
+//! - `DELETE /{resource}/{id}/env-vars/{var_id}?confirm=true` removes one.
+//! - `POST /{resource}/{id}/env-vars/bulk` changes, adds and sorts many at
+//!   once.
+//! - `POST /{resource}/{id}/env-vars/import` replaces them with a pasted
+//!   `.env` text.
+//! - `GET /{resource}/{id}/env-vars/export` answers them as `.env` text.
+//!
+//! Every write stores the records and writes the `env` blob of the resource
+//! back from them, in one transaction, so that what a deploy reads and what
+//! the older `environment` route answers agree. Reading follows that route: a
+//! caller whose token cannot read sensitive values gets every value masked.
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use oxploy_domain::env::is_valid_env_name;
+use oxploy_domain::permissions::{Action, ResourceType, SECRET_MASK};
+use oxploy_infra::db::entities::{application, compose};
+use oxploy_infra::db::services::core::{
+    find_application_by_id, find_compose_by_id, update_application, update_compose,
+};
+use oxploy_infra::db::services::env_var::{self, APPLICATION, COMPOSE, EnvVarInput, EnvVarRecord};
+use sea_orm::{EntityTrait, Set, TransactionTrait};
+use serde::{Deserialize, Serialize};
+use tracing::instrument;
+
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::state::AppState;
+
+/// The resources that have per-variable records.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Resource {
+    /// `/applications/{id}`.
+    Application,
+    /// `/compose/{id}`.
+    Compose,
+}
+
+impl Resource {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Application => APPLICATION,
+            Self::Compose => COMPOSE,
+        }
+    }
+
+    fn resource_type(self) -> ResourceType {
+        match self {
+            Self::Application => ResourceType::Application,
+            Self::Compose => ResourceType::Compose,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Application => "application",
+            Self::Compose => "compose",
+        }
+    }
+
+    /// A compose has no preview overlay.
+    fn allows_preview(self, preview: bool) -> Result<(), ApiError> {
+        if self == Self::Compose && preview {
+            return Err(ApiError::BadRequest(
+                "a compose has no preview overlay: preview must be false".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The order of a list: the one it was given, or by name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    /// The order of the list, as it was saved.
+    #[default]
+    Saved,
+    /// By name.
+    Alpha,
+}
+
+/// The scope a route works on: the production variables of the resource, or
+/// the preview overlay of an application.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ScopeQuery {
+    /// The preview overlay of an application, instead of its production
+    /// variables.
+    pub preview: bool,
+}
+
+/// The query of the list and the export routes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ListQuery {
+    /// The preview overlay of an application, instead of its production
+    /// variables.
+    pub preview: bool,
+    /// The order of the answer.
+    pub order: Order,
+}
+
+/// The body of `POST /{resource}/{id}/env-vars`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateVariableRequest {
+    /// Variable name.
+    pub key: String,
+    /// The value.
+    pub value: String,
+    /// The build of the application gets the variable. On unless `false`.
+    #[serde(default = "default_true")]
+    pub build_time: bool,
+    /// The container of the application gets the variable. On unless `false`.
+    #[serde(default = "default_true")]
+    pub runtime: bool,
+    /// A deploy leaves the value as it is.
+    #[serde(default)]
+    pub literal: bool,
+    /// The variable belongs to the preview overlay of an application.
+    #[serde(default)]
+    pub preview: bool,
+    /// Where the variable stands in the list; the end when unset.
+    #[serde(default)]
+    pub sort_order: Option<i32>,
+}
+
+/// The body of `PATCH /{resource}/{id}/env-vars/{var_id}`: each field that is
+/// set replaces the stored one.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct UpdateVariableRequest {
+    /// Variable name.
+    pub key: Option<String>,
+    /// The value.
+    pub value: Option<String>,
+    /// The build of the application gets the variable.
+    pub build_time: Option<bool>,
+    /// The container of the application gets the variable.
+    pub runtime: Option<bool>,
+    /// A deploy leaves the value as it is.
+    pub literal: Option<bool>,
+    /// Where the variable stands in the list.
+    pub sort_order: Option<i32>,
+}
+
+/// One variable of a bulk update: the record `id` names, or else the record
+/// of `key`, or else a new one.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BulkVariable {
+    /// The record to change; unset to change the record of `key`, or to add
+    /// one.
+    pub id: Option<String>,
+    /// Variable name.
+    pub key: String,
+    /// The value.
+    pub value: String,
+    /// The build of the application gets the variable.
+    #[serde(default)]
+    pub build_time: Option<bool>,
+    /// The container of the application gets the variable.
+    #[serde(default)]
+    pub runtime: Option<bool>,
+    /// A deploy leaves the value as it is.
+    #[serde(default)]
+    pub literal: Option<bool>,
+    /// Where the variable stands in the list; its place does not change when
+    /// unset.
+    #[serde(default)]
+    pub sort_order: Option<i32>,
+}
+
+/// The body of `POST /{resource}/{id}/env-vars/bulk`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BulkRequest {
+    /// The variables to change, add or sort.
+    pub variables: Vec<BulkVariable>,
+    /// The preview overlay of an application, instead of its production
+    /// variables.
+    #[serde(default)]
+    pub preview: bool,
+}
+
+/// The body of `POST /{resource}/{id}/env-vars/import`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportRequest {
+    /// The `.env` text, which stands for the whole set of variables.
+    pub env: String,
+    /// The preview overlay of an application, instead of its production
+    /// variables.
+    #[serde(default)]
+    pub preview: bool,
+}
+
+/// The query of `DELETE /{resource}/{id}/env-vars/{var_id}`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DeleteQuery {
+    /// Must be `true`: the variable is forgotten.
+    pub confirm: Option<bool>,
+    /// The preview overlay of an application, instead of its production
+    /// variables.
+    pub preview: bool,
+}
+
+/// One variable of an answer.
+#[derive(Debug, Serialize)]
+pub struct VariableResponse {
+    /// `null` for a line of the older blob that has no record yet.
+    pub id: Option<String>,
+    /// Variable name.
+    pub key: String,
+    /// The value, or `********` for a caller whose token cannot read it.
+    pub value: String,
+    /// The build of the application gets the variable.
+    pub build_time: bool,
+    /// The container of the application gets the variable.
+    pub runtime: bool,
+    /// The value has a line break.
+    pub multiline: bool,
+    /// A deploy leaves the value as it is.
+    pub literal: bool,
+    /// The variable belongs to the preview overlay of an application.
+    pub preview: bool,
+    /// Where the variable stands in the list.
+    pub sort_order: i32,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn missing(resource: Resource, id: &str) -> ApiError {
+    ApiError::NotFound(format!("{} {id} not found", resource.label()))
+}
+
+fn no_variable(resource: Resource, var_id: &str) -> ApiError {
+    ApiError::NotFound(format!("variable {var_id} not found on this {}", resource.label()))
+}
+
+fn label(resource: Resource, id: &str) -> String {
+    format!("{} {id}", resource.label())
+}
+
+fn bad_name(key: &str) -> ApiError {
+    super::field_validation_error("key", format!("not a variable name: {key:?}"))
+}
+
+fn bad_text(error: oxploy_domain::env::EnvFormatError) -> ApiError {
+    super::field_validation_error("env", error.to_string())
+}
+
+fn response(record: &EnvVarRecord, unmasked: bool, preview: bool) -> VariableResponse {
+    let value = match (!unmasked, record.value.is_empty()) {
+        (true, false) => SECRET_MASK.to_owned(),
+        _ => record.value.clone(),
+    };
+    VariableResponse {
+        id: record.id.clone(),
+        key: record.key.clone(),
+        value,
+        build_time: record.is_build_time,
+        runtime: record.is_runtime,
+        multiline: record.is_multiline,
+        literal: record.is_literal,
+        preview,
+        sort_order: record.sort_order,
+    }
+}
+
+fn inputs(records: &[EnvVarRecord]) -> Vec<EnvVarInput> {
+    records
+        .iter()
+        .map(|record| EnvVarInput {
+            id: record.id.clone(),
+            key: record.key.clone(),
+            value: record.value.clone(),
+            is_build_time: record.is_build_time,
+            is_runtime: record.is_runtime,
+            is_literal: record.is_literal,
+        })
+        .collect()
+}
+
+/// The environment of the resource, and the `env` blob it stores.
+async fn load(
+    state: &AppState,
+    resource: Resource,
+    id: &str,
+) -> Result<(String, Option<String>), ApiError> {
+    match resource {
+        Resource::Application => {
+            let app = find_application_by_id(&state.db, id)
+                .await?
+                .ok_or_else(|| missing(resource, id))?;
+            Ok((app.environment_id, app.env))
+        }
+        Resource::Compose => {
+            let row =
+                find_compose_by_id(&state.db, id).await?.ok_or_else(|| missing(resource, id))?;
+            Ok((row.environment_id, row.env))
+        }
+    }
+}
+
+/// The variables of the scope as they are now: the records over the lines of
+/// the blob.
+async fn current(
+    state: &AppState,
+    resource: Resource,
+    id: &str,
+    preview: bool,
+    blob: Option<&str>,
+) -> Result<Vec<EnvVarRecord>, ApiError> {
+    let key = state.encryption_key.as_deref().map(Vec::as_slice);
+    let records = env_var::variables(&state.db, key, resource.kind(), id, preview, blob).await?;
+    Ok(records)
+}
+
+/// Store `inputs` as the records of the scope, and the blob of the resource
+/// as their `.env` text, in one transaction.
+async fn store(
+    state: &AppState,
+    resource: Resource,
+    id: &str,
+    preview: bool,
+    inputs: &[EnvVarInput],
+) -> Result<Vec<EnvVarRecord>, ApiError> {
+    let key = state.encryption_key.as_deref().map(Vec::as_slice);
+    let tx = state.db.begin().await?;
+    let records = env_var::replace_all(&tx, key, resource.kind(), id, preview, inputs).await?;
+    let text = env_var::export_text(&records);
+    match resource {
+        Resource::Application => {
+            let existing = application::Entity::find_by_id(id.to_owned())
+                .one(&tx)
+                .await?
+                .ok_or_else(|| missing(resource, id))?;
+            let mut active: application::ActiveModel = existing.into();
+            if preview {
+                active.preview_env = Set(Some(text));
+            } else {
+                active.env = Set(Some(text));
+            }
+            update_application(&tx, active).await?;
+        }
+        Resource::Compose => {
+            let existing = compose::Entity::find_by_id(id.to_owned())
+                .one(&tx)
+                .await?
+                .ok_or_else(|| missing(resource, id))?;
+            let text = super::compose::keep_env_encryption(state, existing.env.as_deref(), text)?;
+            let mut active: compose::ActiveModel = existing.into();
+            active.env = Set(Some(text));
+            update_compose(&tx, active).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(records)
+}
+
+/// Check that the caller may change the variables of the resource, and return
+/// its environment and its blob.
+async fn write_access(
+    auth: &AuthUser,
+    state: &AppState,
+    resource: Resource,
+    id: &str,
+) -> Result<(String, Option<String>), ApiError> {
+    auth.require_permission(Action::Update, resource.resource_type())?;
+    let (environment_id, blob) = load(state, resource, id).await?;
+    auth.require_env_and_service_access(
+        &state.db,
+        &environment_id,
+        id,
+        Action::Update,
+        &label(resource, id),
+    )
+    .await?;
+    Ok((environment_id, blob))
+}
+
+/// Check that the caller may read the variables of the resource. Returns
+/// whether it may read the values, with the blob.
+async fn read_access(
+    auth: &AuthUser,
+    state: &AppState,
+    resource: Resource,
+    id: &str,
+) -> Result<(bool, Option<String>), ApiError> {
+    let unmasked = auth.require_env_read_access(resource.resource_type())?;
+    let (environment_id, blob) = load(state, resource, id).await?;
+    let action = if unmasked { Action::Update } else { Action::Read };
+    auth.require_env_and_service_access(
+        &state.db,
+        &environment_id,
+        id,
+        action,
+        &label(resource, id),
+    )
+    .await?;
+    Ok((unmasked, blob))
+}
+
+/// The place in a list of `len` for an order that may be out of range.
+fn place(order: i32, len: usize) -> usize {
+    usize::try_from(order.max(0)).unwrap_or(len).min(len)
+}
+
+/// Refuse a name that another variable of the list has.
+fn unique(
+    list: &[EnvVarInput],
+    name: &str,
+    own: Option<usize>,
+    resource: Resource,
+) -> Result<(), ApiError> {
+    if list.iter().enumerate().any(|(index, other)| Some(index) != own && other.key == name) {
+        return Err(ApiError::Conflict(format!(
+            "a variable named {name} already exists on this {}",
+            resource.label()
+        )));
+    }
+    Ok(())
+}
+
+/// Store a pasted `.env` text, which stands for the whole set of the
+/// production variables of the resource. A key that has a record keeps the
+/// flags the text cannot carry.
+pub async fn import_lines(
+    state: &AppState,
+    resource: Resource,
+    id: &str,
+    text: &str,
+) -> Result<Vec<EnvVarRecord>, ApiError> {
+    let (_, blob) = load(state, resource, id).await?;
+    let records = current(state, resource, id, false, blob.as_deref()).await?;
+    let inputs = env_var::import_inputs(text, &records).map_err(bad_text)?;
+    store(state, resource, id, false, &inputs).await
+}
+
+/// The production variables of the resource with every value masked, as
+/// `KEY=VALUE` lines, for a caller whose token cannot read them.
+///
+/// A value with line breaks is masked as a whole: masking the blob line by
+/// line would show every line of it but the first.
+pub async fn masked_text(
+    state: &AppState,
+    resource: Resource,
+    id: &str,
+    blob: Option<&str>,
+) -> Result<String, ApiError> {
+    let records = current(state, resource, id, false, blob).await?;
+    Ok(masked_lines(&records))
+}
+
+/// A list with every value masked, as `KEY=VALUE` lines.
+fn masked_lines(records: &[EnvVarRecord]) -> String {
+    records
+        .iter()
+        .map(|record| {
+            if record.value.is_empty() {
+                format!("{}=", record.key)
+            } else {
+                format!("{}={SECRET_MASK}", record.key)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `GET /{resource}/{id}/env-vars`.
+#[instrument(skip_all, fields(resource = ?resource, resource_id = %id))]
+pub async fn list(
+    resource: Resource,
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    resource.allows_preview(query.preview)?;
+    let (unmasked, blob) = read_access(&auth, &state, resource, &id).await?;
+    let mut records = current(&state, resource, &id, query.preview, blob.as_deref()).await?;
+    if query.order == Order::Alpha {
+        records.sort_by(|a, b| a.key.cmp(&b.key));
+    }
+    let variables =
+        records.iter().map(|record| response(record, unmasked, query.preview)).collect::<Vec<_>>();
+    Ok(Json(serde_json::json!({
+        "variables": variables,
+        "preview": query.preview,
+        "masked": !unmasked,
+    })))
+}
+
+/// `POST /{resource}/{id}/env-vars`.
+#[instrument(skip_all, fields(resource = ?resource, resource_id = %id))]
+pub async fn create(
+    resource: Resource,
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<CreateVariableRequest>,
+) -> Result<(StatusCode, Json<VariableResponse>), ApiError> {
+    let (_, blob) = write_access(&auth, &state, resource, &id).await?;
+    resource.allows_preview(body.preview)?;
+    let name = body.key.trim();
+    if !is_valid_env_name(name) {
+        return Err(bad_name(&body.key));
+    }
+    let records = current(&state, resource, &id, body.preview, blob.as_deref()).await?;
+    let mut list = inputs(&records);
+    unique(&list, name, None, resource)?;
+    let at = body.sort_order.map_or(list.len(), |order| place(order, list.len()));
+    list.insert(
+        at,
+        EnvVarInput {
+            id: None,
+            key: name.to_owned(),
+            value: body.value,
+            is_build_time: body.build_time,
+            is_runtime: body.runtime,
+            is_literal: body.literal,
+        },
+    );
+    let stored = store(&state, resource, &id, body.preview, &list).await?;
+    let record = stored
+        .get(at)
+        .ok_or_else(|| ApiError::Internal("the stored variables came back short".to_owned()))?;
+    Ok((StatusCode::CREATED, Json(response(record, true, body.preview))))
+}
+
+/// `PATCH /{resource}/{id}/env-vars/{var_id}`.
+#[instrument(skip_all, fields(resource = ?resource, resource_id = %id, variable_id = %var_id))]
+pub async fn update(
+    resource: Resource,
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, var_id)): Path<(String, String)>,
+    Query(query): Query<ScopeQuery>,
+    Json(body): Json<UpdateVariableRequest>,
+) -> Result<Json<VariableResponse>, ApiError> {
+    let (_, blob) = write_access(&auth, &state, resource, &id).await?;
+    resource.allows_preview(query.preview)?;
+    let preview = query.preview;
+    let records = current(&state, resource, &id, preview, blob.as_deref()).await?;
+    let at = records
+        .iter()
+        .position(|record| record.id.as_deref() == Some(var_id.as_str()))
+        .ok_or_else(|| no_variable(resource, &var_id))?;
+    let mut list = inputs(&records);
+    {
+        let target = &mut list[at];
+        if let Some(value) = body.value {
+            target.value = value;
+        }
+        if let Some(flag) = body.build_time {
+            target.is_build_time = flag;
+        }
+        if let Some(flag) = body.runtime {
+            target.is_runtime = flag;
+        }
+        if let Some(flag) = body.literal {
+            target.is_literal = flag;
+        }
+    }
+    if let Some(key) = body.key {
+        let name = key.trim();
+        if !is_valid_env_name(name) {
+            return Err(bad_name(&key));
+        }
+        unique(&list, name, Some(at), resource)?;
+        name.clone_into(&mut list[at].key);
+    }
+    if let Some(order) = body.sort_order {
+        let moved = list.remove(at);
+        list.insert(place(order, list.len()), moved);
+    }
+    let stored = store(&state, resource, &id, preview, &list).await?;
+    let record = stored
+        .iter()
+        .find(|record| record.id.as_deref() == Some(var_id.as_str()))
+        .ok_or_else(|| ApiError::Internal("the stored variables came back short".to_owned()))?;
+    Ok(Json(response(record, true, preview)))
+}
+
+/// `DELETE /{resource}/{id}/env-vars/{var_id}`.
+#[instrument(skip_all, fields(resource = ?resource, resource_id = %id, variable_id = %var_id))]
+pub async fn delete(
+    resource: Resource,
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, var_id)): Path<(String, String)>,
+    Query(query): Query<DeleteQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if query.confirm != Some(true) {
+        return Err(super::field_validation_error(
+            "confirm",
+            "must be true: the variable is forgotten, and a deploy after it no longer passes it"
+                .to_owned(),
+        ));
+    }
+    let (_, blob) = write_access(&auth, &state, resource, &id).await?;
+    resource.allows_preview(query.preview)?;
+    let records = current(&state, resource, &id, query.preview, blob.as_deref()).await?;
+    let at = records
+        .iter()
+        .position(|record| record.id.as_deref() == Some(var_id.as_str()))
+        .ok_or_else(|| no_variable(resource, &var_id))?;
+    let mut list = inputs(&records);
+    list.remove(at);
+    store(&state, resource, &id, query.preview, &list).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "removed": var_id })))
+}
+
+/// `POST /{resource}/{id}/env-vars/bulk`: every variable is changed where the
+/// scope has its record or its name, and added where it has neither.
+///
+/// Then the variables that give `sort_order` stand at that place, the others
+/// around them as they were.
+#[instrument(skip_all, fields(resource = ?resource, resource_id = %id))]
+pub async fn bulk(
+    resource: Resource,
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<BulkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (_, blob) = write_access(&auth, &state, resource, &id).await?;
+    resource.allows_preview(body.preview)?;
+    let records = current(&state, resource, &id, body.preview, blob.as_deref()).await?;
+    let mut list = inputs(&records);
+    let mut touched: Vec<usize> = Vec::with_capacity(body.variables.len());
+    let mut moves: Vec<(usize, i32)> = Vec::new();
+    for item in body.variables {
+        let name = item.key.trim();
+        if !is_valid_env_name(name) {
+            return Err(bad_name(&item.key));
+        }
+        let is_untouched = |index: usize| !touched.contains(&index);
+        let at = if let Some(var_id) = item.id.as_deref() {
+            let at = list
+                .iter()
+                .enumerate()
+                .find(|(index, _)| {
+                    records[*index].id.as_deref() == Some(var_id) && is_untouched(*index)
+                })
+                .map(|(index, _)| index)
+                .ok_or_else(|| no_variable(resource, var_id))?;
+            unique(&list, name, Some(at), resource)?;
+            let target = &mut list[at];
+            name.clone_into(&mut target.key);
+            target.value = item.value;
+            at
+        } else {
+            let found = list
+                .iter()
+                .enumerate()
+                .find(|(index, other)| other.key == name && is_untouched(*index))
+                .map(|(index, _)| index);
+            if let Some(at) = found {
+                list[at].value = item.value;
+                at
+            } else {
+                unique(&list, name, None, resource)?;
+                list.push(EnvVarInput {
+                    id: None,
+                    key: name.to_owned(),
+                    value: item.value,
+                    is_build_time: true,
+                    is_runtime: true,
+                    is_literal: false,
+                });
+                list.len() - 1
+            }
+        };
+        let target = &mut list[at];
+        if let Some(flag) = item.build_time {
+            target.is_build_time = flag;
+        }
+        if let Some(flag) = item.runtime {
+            target.is_runtime = flag;
+        }
+        if let Some(flag) = item.literal {
+            target.is_literal = flag;
+        }
+        if let Some(order) = item.sort_order {
+            moves.push((at, order));
+        }
+        touched.push(at);
+    }
+    // The places are those of the list before any move, so the moved ones come
+    // out from the end first.
+    moves.sort_unstable_by(|(one, _), (other, _)| other.cmp(one));
+    let mut moved = Vec::with_capacity(moves.len());
+    for (at, order) in moves {
+        moved.push((list.remove(at), order));
+    }
+    moved.sort_unstable_by_key(|(_, order)| *order);
+    for (input, order) in moved {
+        list.insert(place(order, list.len()), input);
+    }
+    let stored = store(&state, resource, &id, body.preview, &list).await?;
+    let variables =
+        stored.iter().map(|record| response(record, true, body.preview)).collect::<Vec<_>>();
+    Ok(Json(serde_json::json!({ "variables": variables, "preview": body.preview })))
+}
+
+/// `POST /{resource}/{id}/env-vars/import`.
+#[instrument(skip_all, fields(resource = ?resource, resource_id = %id))]
+pub async fn import_env(
+    resource: Resource,
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ImportRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (_, blob) = write_access(&auth, &state, resource, &id).await?;
+    resource.allows_preview(body.preview)?;
+    let records = current(&state, resource, &id, body.preview, blob.as_deref()).await?;
+    let inputs = env_var::import_inputs(&body.env, &records).map_err(bad_text)?;
+    let stored = store(&state, resource, &id, body.preview, &inputs).await?;
+    let variables =
+        stored.iter().map(|record| response(record, true, body.preview)).collect::<Vec<_>>();
+    Ok(Json(serde_json::json!({ "variables": variables, "preview": body.preview })))
+}
+
+/// `GET /{resource}/{id}/env-vars/export`.
+#[instrument(skip_all, fields(resource = ?resource, resource_id = %id))]
+pub async fn export_env(
+    resource: Resource,
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    resource.allows_preview(query.preview)?;
+    let (unmasked, blob) = read_access(&auth, &state, resource, &id).await?;
+    let records = current(&state, resource, &id, query.preview, blob.as_deref()).await?;
+    let text = if unmasked { env_var::export_text(&records) } else { masked_lines(&records) };
+    Ok(Json(serde_json::json!({ "env": text, "preview": query.preview, "masked": !unmasked })))
+}
+
+/// `GET /applications/{id}/env-vars`.
+pub async fn list_application(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    query: Query<ListQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    list(Resource::Application, auth, state, path, query).await
+}
+
+/// `POST /applications/{id}/env-vars`.
+pub async fn create_application(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<CreateVariableRequest>,
+) -> Result<(StatusCode, Json<VariableResponse>), ApiError> {
+    create(Resource::Application, auth, state, path, body).await
+}
+
+/// `PATCH /applications/{id}/env-vars/{var_id}`.
+pub async fn update_application_variable(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    query: Query<ScopeQuery>,
+    body: Json<UpdateVariableRequest>,
+) -> Result<Json<VariableResponse>, ApiError> {
+    update(Resource::Application, auth, state, path, query, body).await
+}
+
+/// `DELETE /applications/{id}/env-vars/{var_id}`.
+pub async fn delete_application_variable(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    query: Query<DeleteQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    delete(Resource::Application, auth, state, path, query).await
+}
+
+/// `POST /applications/{id}/env-vars/bulk`.
+pub async fn bulk_application(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<BulkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    bulk(Resource::Application, auth, state, path, body).await
+}
+
+/// `POST /applications/{id}/env-vars/import`.
+pub async fn import_application(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<ImportRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    import_env(Resource::Application, auth, state, path, body).await
+}
+
+/// `GET /applications/{id}/env-vars/export`.
+pub async fn export_application(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    query: Query<ListQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    export_env(Resource::Application, auth, state, path, query).await
+}
+
+/// `GET /compose/{id}/env-vars`.
+pub async fn list_compose(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    query: Query<ListQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    list(Resource::Compose, auth, state, path, query).await
+}
+
+/// `POST /compose/{id}/env-vars`.
+pub async fn create_compose(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<CreateVariableRequest>,
+) -> Result<(StatusCode, Json<VariableResponse>), ApiError> {
+    create(Resource::Compose, auth, state, path, body).await
+}
+
+/// `PATCH /compose/{id}/env-vars/{var_id}`.
+pub async fn update_compose_variable(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    query: Query<ScopeQuery>,
+    body: Json<UpdateVariableRequest>,
+) -> Result<Json<VariableResponse>, ApiError> {
+    update(Resource::Compose, auth, state, path, query, body).await
+}
+
+/// `DELETE /compose/{id}/env-vars/{var_id}`.
+pub async fn delete_compose_variable(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    query: Query<DeleteQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    delete(Resource::Compose, auth, state, path, query).await
+}
+
+/// `POST /compose/{id}/env-vars/bulk`.
+pub async fn bulk_compose(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<BulkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    bulk(Resource::Compose, auth, state, path, body).await
+}
+
+/// `POST /compose/{id}/env-vars/import`.
+pub async fn import_compose(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    body: Json<ImportRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    import_env(Resource::Compose, auth, state, path, body).await
+}
+
+/// `GET /compose/{id}/env-vars/export`.
+pub async fn export_compose(
+    auth: AuthUser,
+    state: State<AppState>,
+    path: Path<String>,
+    query: Query<ListQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    export_env(Resource::Compose, auth, state, path, query).await
+}

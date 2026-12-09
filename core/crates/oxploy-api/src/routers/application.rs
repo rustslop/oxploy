@@ -4620,14 +4620,20 @@ pub async fn get_environment(
         &format!("application {id}"),
     )
     .await?;
-    let raw = existing.env.unwrap_or_default();
     if unmasked {
-        Ok(Json(serde_json::json!({"env": raw})))
+        Ok(Json(serde_json::json!({"env": existing.env.unwrap_or_default()})))
     } else {
-        Ok(Json(serde_json::json!({
-            "env": oxploy_domain::permissions::mask_env_text(&raw),
-            "masked": true,
-        })))
+        // Masked variable by variable (P15.S02): a value with line breaks is
+        // one variable, where masking the text line by line would show every
+        // line of it but the first.
+        let masked = super::env_vars::masked_text(
+            &state,
+            super::env_vars::Resource::Application,
+            &id,
+            existing.env.as_deref(),
+        )
+        .await?;
+        Ok(Json(serde_json::json!({ "env": masked, "masked": true })))
     }
 }
 
@@ -4643,8 +4649,13 @@ pub async fn save_environment(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    // The pasted text becomes the per-variable records, and the blob is
+    // written back from them (P15.S02).
+    let text = super::normalized_env(&body.env_vars)?;
+    super::env_vars::import_lines(&state, super::env_vars::Resource::Application, &id, &text)
+        .await?;
+
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
-    active.env = Set(Some(super::normalized_env(&body.env_vars)?));
     if let Some(v) = body.build_args {
         active.build_args = Set(Some(v));
     }

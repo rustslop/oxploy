@@ -38,6 +38,7 @@ pub mod dns_provider;
 pub mod docker;
 pub mod docker_image;
 pub mod domain;
+pub mod env_vars;
 pub mod environment;
 pub mod export;
 pub mod forward_auth;
@@ -718,6 +719,20 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/applications/{id}/environment", get(application::get_environment))
         .route("/applications/{id}/save-environment", post(application::save_environment))
+        // The variables of an application one by one (P15.S02): list, add,
+        // change, remove, bulk, paste as `.env` and export as `.env`.
+        .route(
+            "/applications/{id}/env-vars",
+            get(env_vars::list_application).post(env_vars::create_application),
+        )
+        .route("/applications/{id}/env-vars/bulk", post(env_vars::bulk_application))
+        .route("/applications/{id}/env-vars/import", post(env_vars::import_application))
+        .route("/applications/{id}/env-vars/export", get(env_vars::export_application))
+        .route(
+            "/applications/{id}/env-vars/{var_id}",
+            patch(env_vars::update_application_variable)
+                .delete(env_vars::delete_application_variable),
+        )
         .route("/applications/{id}/save-build-type", post(application::save_build_type))
         .route("/applications/{id}/save-github-provider", post(application::save_github_provider))
         .route("/applications/{id}/save-gitlab-provider", post(application::save_gitlab_provider))
@@ -844,6 +859,15 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/default-command", get(compose::get_default_command))
         .route("/compose/{id}/environment", get(compose::get_environment))
         .route("/compose/{id}/save-environment", post(compose::save_environment))
+        // The variables of a compose one by one (P15.S02).
+        .route("/compose/{id}/env-vars", get(env_vars::list_compose).post(env_vars::create_compose))
+        .route("/compose/{id}/env-vars/bulk", post(env_vars::bulk_compose))
+        .route("/compose/{id}/env-vars/import", post(env_vars::import_compose))
+        .route("/compose/{id}/env-vars/export", get(env_vars::export_compose))
+        .route(
+            "/compose/{id}/env-vars/{var_id}",
+            patch(env_vars::update_compose_variable).delete(env_vars::delete_compose_variable),
+        )
         .route("/compose/{id}/patches", get(patch::list_compose_patches))
         .route("/compose/{id}/patches/ensure-repo", post(patch::ensure_compose_repo))
         .route("/compose/{id}/patches/repo-directories", get(patch::read_compose_repo_directories))

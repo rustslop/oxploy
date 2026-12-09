@@ -37,6 +37,7 @@ pub mod docker_cleanup_execution;
 pub mod domain;
 pub mod email_notification;
 pub mod engine_database;
+pub mod env_var;
 pub mod environment;
 pub mod forward_auth_settings;
 pub mod git_provider;

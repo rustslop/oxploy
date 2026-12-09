@@ -39,6 +39,18 @@ pub fn decrypt_stored(value: &str) -> Result<String, oxploy_auth::AuthError> {
     decrypt_stored_with(&key, value)
 }
 
+/// The data key of the process, when `OXPLOY_DATA_KEY` holds a usable one:
+/// 32 bytes in hex. `None` when it is unset or malformed, as the API then
+/// stores its secrets unsealed.
+#[must_use]
+pub fn data_key() -> Option<Vec<u8>> {
+    let hex = std::env::var(DATA_KEY_ENV).unwrap_or_default();
+    if hex.is_empty() {
+        return None;
+    }
+    oxploy_auth::parse_key(&hex).ok().filter(|key| key.len() == 32)
+}
+
 /// Decrypt a stored field value with the key given, where the caller holds
 /// the data key itself instead of reading it from `OXPLOY_DATA_KEY`: the API
 /// keeps the key of its state.

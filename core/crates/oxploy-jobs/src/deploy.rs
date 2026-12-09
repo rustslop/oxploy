@@ -550,21 +550,15 @@ async fn run_application_deploy_inner(
     // snapshotted runtime env; preview deploys apply the `previewEnv` overlay.
     // A preview of a pull request whose author is no collaborator runs code of
     // anyone's: it gets the overlay alone, and no production value (PRV-015).
-    let env_vars = if let Some(snapshot_env) = restored_env {
-        snapshot_env
-    } else if job.is_preview && job.is_public_pull_request {
-        let overlay =
-            parse_env_string(app.preview_env.as_deref().unwrap_or_default()).into_iter().collect();
-        resolve_env_references(&overlay)
-    } else if job.is_preview && app.preview_env.is_some() {
-        let mut base = resolve_app_env_vars(db, &app).await?;
-        for (k, v) in parse_env_string(app.preview_env.as_deref().unwrap_or_default()) {
-            base.insert(k, v);
-        }
-        base
-    } else {
-        resolve_app_env_vars(db, &app).await?
-    };
+    // The variables a record marks as built with the application and not
+    // given to its container are in the build's environment alone (P15.S02).
+    let AppEnv { build: build_env_vars, runtime: env_vars } =
+        if let Some(snapshot_env) = restored_env {
+            // A rollback restores what its snapshot recorded, and builds nothing.
+            AppEnv { build: snapshot_env.clone(), runtime: snapshot_env }
+        } else {
+            resolve_app_env(db, &app, job.is_preview, job.is_public_pull_request).await?
+        };
     append_log(
         &Some(job.log_path.clone()),
         &format!("Resolved {} environment variables", env_vars.len()),
@@ -695,6 +689,7 @@ async fn run_application_deploy_inner(
         &attached_registries,
         &image_tag,
         &env_vars,
+        &build_env_vars,
         internal_port,
         ssh_key_path.as_deref(),
         rollback_restore,
@@ -723,6 +718,7 @@ async fn run_application_deploy_with_contexts(
     attached_registries: &[RegistryAuth],
     image_tag: &str,
     env_vars: &HashMap<String, String>,
+    build_env_vars: &HashMap<String, String>,
     internal_port: Option<i32>,
     ssh_key_path: Option<&str>,
     rollback_restore: Option<RollbackRestorePlan>,
@@ -945,7 +941,7 @@ async fn run_application_deploy_with_contexts(
                     docker_build_stage: job.docker_build_stage.clone(),
                     build_args: job.build_args.clone(),
                     build_secrets: job.build_secrets.clone(),
-                    env_vars: env_vars.clone(),
+                    env_vars: build_env_vars.clone(),
                     publish_directory: app.publish_directory.clone(),
                     log_path: Some(job.log_path.clone()),
                     registry_auth: registry_auth.cloned(),
@@ -2540,79 +2536,155 @@ pub async fn write_application_proxy_config(
 // Environment variable resolution
 // ---------------------------------------------------------------------------
 
-/// Resolve environment variables for an application using three-level merging.
+/// The environment of an application as a deploy hands it out: what the build
+/// gets, and what the container gets.
+#[derive(Debug, Default)]
+struct AppEnv {
+    build: HashMap<String, String>,
+    runtime: HashMap<String, String>,
+}
+
+/// One variable of the merged environment, with where a deploy passes it.
+struct ScopedVar {
+    value: String,
+    build: bool,
+    runtime: bool,
+    literal: bool,
+}
+
+/// Resolve the environment of an application using three-level merging.
 ///
 /// Resolution order (later overrides earlier):
 /// 1. Project-level env vars
 /// 2. Environment-level env vars
-/// 3. Application/service-level env vars
+/// 3. The application's own variables: its per-variable records over the
+///    lines of its `env` blob (P15.S02), and for a preview the records of its
+///    preview overlay over those.
+///
+/// A variable of the project or of the environment is built with the
+/// application and given to its container. A record of the application says
+/// of itself which of the two it is, and whether a deploy leaves its value as
+/// written. So a variable that is built with the application alone never
+/// reaches the container.
 ///
 /// References are resolved using `${{project.VAR}}`, `${{environment.VAR}}`,
-/// and `${{VAR}}` syntax via [`EnvResolver`].
+/// and `${{VAR}}` syntax via [`EnvResolver`], in every value that is not kept
+/// as written.
+///
+/// `overlay_only` is the environment of a preview of a pull request from a
+/// fork (PRV-015): the preview overlay alone.
 #[instrument(skip(db))]
-async fn resolve_app_env_vars(
+async fn resolve_app_env(
     db: &DatabaseConnection,
     app: &oxploy_infra::db::entities::application::Model,
-) -> JobResult<HashMap<String, String>> {
-    let mut merged = HashMap::new();
+    preview: bool,
+    overlay_only: bool,
+) -> JobResult<AppEnv> {
+    let mut scoped: HashMap<String, ScopedVar> = HashMap::new();
+    let always = |value: String| ScopedVar { value, build: true, runtime: true, literal: false };
 
-    // 1. Project-level env vars
-    // Load project via the environment -> project chain
-    if let Ok(Some(environment)) =
-        EnvironmentEntity::find_by_id(app.environment_id.clone()).one(db).await
-    {
-        // Environment env vars
-        for (k, v) in parse_env_string(&environment.env) {
-            merged.insert(k, v);
-        }
-
-        // Project env vars (from project record)
-        if let Ok(Some(project)) =
-            ProjectEntity::find_by_id(environment.project_id.clone()).one(db).await
+    if !overlay_only {
+        // 1. Project-level env vars, through the environment -> project chain
+        if let Ok(Some(environment)) =
+            EnvironmentEntity::find_by_id(app.environment_id.clone()).one(db).await
         {
-            for (k, v) in parse_env_string(&project.env) {
-                // Only insert if not already set (environment overrides project)
-                merged.entry(k).or_insert(v);
+            for (k, v) in parse_env_string(&environment.env) {
+                scoped.insert(k, always(v));
             }
+            // Only insert if not already set (environment overrides project)
+            if let Ok(Some(project)) =
+                ProjectEntity::find_by_id(environment.project_id.clone()).one(db).await
+            {
+                for (k, v) in parse_env_string(&project.env) {
+                    scoped.entry(k).or_insert_with(|| always(v));
+                }
+            }
+        }
+
+        // 2. The application's own variables (highest priority)
+        let key = crate::secrets::data_key();
+        let kind = oxploy_infra::db::services::env_var::APPLICATION;
+        let own = oxploy_infra::db::services::env_var::variables(
+            db,
+            key.as_deref(),
+            kind,
+            &app.application_id,
+            false,
+            app.env.as_deref(),
+        )
+        .await
+        .map_err(JobError::Database)?;
+        for record in own {
+            scoped.insert(
+                record.key,
+                ScopedVar {
+                    value: record.value,
+                    build: record.is_build_time,
+                    runtime: record.is_runtime,
+                    literal: record.is_literal,
+                },
+            );
         }
     }
 
-    // 2. Application-level env vars (highest priority)
-    if let Some(env_str) = &app.env {
-        for (k, v) in parse_env_string(env_str) {
-            merged.insert(k, v);
+    if preview {
+        let key = crate::secrets::data_key();
+        let overlay = oxploy_infra::db::services::env_var::variables(
+            db,
+            key.as_deref(),
+            oxploy_infra::db::services::env_var::APPLICATION,
+            &app.application_id,
+            true,
+            app.preview_env.as_deref(),
+        )
+        .await
+        .map_err(JobError::Database)?;
+        for record in overlay {
+            scoped.insert(
+                record.key,
+                ScopedVar {
+                    value: record.value,
+                    build: record.is_build_time,
+                    runtime: record.is_runtime,
+                    literal: record.is_literal,
+                },
+            );
         }
     }
 
-    // 3. Resolve references in all values
-    let resolved = resolve_env_references(&merged);
-
-    debug!(var_count = resolved.len(), "resolved environment variables");
-
-    Ok(resolved)
-}
-
-/// Resolve the references one environment value makes to another
-/// (`${{VAR}}`, `${VAR}`).
-///
-/// A value whose reference cannot be resolved keeps its raw text: it is
-/// logged and does not fail the deploy.
-fn resolve_env_references(merged: &HashMap<String, String>) -> HashMap<String, String> {
-    let resolver = EnvResolver::new(merged);
-    let mut resolved = HashMap::new();
-    for (key, value) in merged {
-        match resolver.resolve(value) {
-            Ok(resolved_value) => {
-                resolved.insert(key.clone(), resolved_value);
+    // 3. Resolve references in every value that is not kept as written
+    let merged: HashMap<String, String> =
+        scoped.iter().map(|(k, v)| (k.clone(), v.value.clone())).collect();
+    let resolver = EnvResolver::new(&merged);
+    let mut env = AppEnv::default();
+    for (key, variable) in scoped {
+        let value = if variable.literal {
+            variable.value
+        } else {
+            match resolver.resolve(&variable.value) {
+                Ok(resolved_value) => resolved_value,
+                Err(e) => {
+                    // Log but don't fail -- unresolved vars keep raw value
+                    warn!(key = %key, error = %e, "failed to resolve env var, using raw value");
+                    variable.value
+                }
             }
-            Err(e) => {
-                // Log but don't fail -- unresolved vars keep raw value
-                warn!(key = %key, error = %e, "failed to resolve env var, using raw value");
-                resolved.insert(key.clone(), value.clone());
-            }
+        };
+        if variable.build {
+            env.build.insert(key.clone(), value.clone());
+        }
+        if variable.runtime {
+            env.runtime.insert(key, value);
         }
     }
-    resolved
+
+    debug!(
+        build_count = env.build.len(),
+        runtime_count = env.runtime.len(),
+        "resolved environment variables"
+    );
+
+    Ok(env)
 }
 
 /// Resolve registry authentication from a registry ID.

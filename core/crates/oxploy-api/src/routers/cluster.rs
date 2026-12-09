@@ -315,7 +315,7 @@ pub struct RemoveNodeParams {
     path = "/cluster/nodes/{node_id}",
     operation_id = "cluster_remove_node",
     tag = "cluster",
-    params(RemoveNodeParams),
+    params(("node_id" = String, Path), RemoveNodeParams),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

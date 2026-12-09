@@ -28,6 +28,7 @@ pub mod docs;
 pub mod error;
 pub mod extractors;
 pub mod middleware;
+pub mod openapi_typescript;
 pub mod pagination;
 pub mod routers;
 pub mod state;

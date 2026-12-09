@@ -59,6 +59,19 @@ test-core:
 test-admin:
     cd admin && bun run test
 
+# The TypeScript types of the admin, from the OpenAPI document the panel builds
+# from its handlers (P16.S02). CI runs this and fails the admin build when the
+# file changes, so commit what it prints with the change that caused it. The
+# file is replaced only when the command succeeded.
+gen-api:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out=admin/src/lib/api/generated.ts
+    tmp="$(mktemp)"
+    trap 'rm -f "$tmp"' EXIT
+    (cd core && {{cargo}} run -q -p oxploy-cli -- openapi --typescript) > "$tmp"
+    mv "$tmp" "$out"
+
 # End-to-end scenarios on a throwaway Docker-in-Docker host (P01.S02).
 #   just e2e              every scenario
 #   just e2e smoke        only the named ones

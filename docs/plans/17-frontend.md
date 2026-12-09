@@ -45,6 +45,7 @@
 | UI-024 | The built admin SPA renders in a browser | O | 🟡 | Until P01.S05 the production build was a blank page: `manualChunks` in `admin/vite.config.ts` split the vendors into four chunks that import each other in a cycle, and Chromium stopped on `Cannot access 'Es' before initialization`. Nothing had loaded the built SPA in a browser: the old Playwright config used the dev server, and no scenario opens one. The split is gone, and Rollup's own chunking stands in. Measured in headless Chromium with the built files from a static server: the first page pulls 12 scripts, 688 KiB uncompressed, and shows the sign-in page; with the split it pulled 5 scripts, 1,405 KiB, and showed nothing. The suite's sign-in then passed against the product. Not done: on a clean install, which is the browser suite on the E2E stack, in P01.S10 | P01.S10 |
 | UI-025 | Deployment queue page and its clean buttons | D | ❌ | No page calls `GET /deployments/queue` (P02.S04), and nothing under `admin/src` calls `clean-queues`, `clear-deployments` or `clean-deployment-queue`. No other P17 step names them | P17.S12 |
 | UI-026 | The Requests page lists the requests of the access log | O | ❌ | `fetchLogs` (`admin/src/lib/pages/Requests.svelte`) takes the answer of `GET /monitoring/access-logs` for an array, but it is `{ data, total_count }` (`AccessLogsResponse`, `core/crates/oxploy-api/src/routers/monitoring.rs`), so the page that holds the switch of the access log lists nothing, the switch on or not; the Access Logs page reads it through the client. Found while P12.S10 was implemented | P17.S13 |
+| UI-028 | The client reads fields the API does not send | O | ❌ | Found by the contract check of P16.S02: 11 types of `admin/src/lib/api/client.ts` declare a field that no typed answer has (`Application.build_secrets`, `Compose.project_id`, `Deployment.is_preview_deployment` where the API says `is_preview`, ten fields of `Server`, `created_at` of `Registry` and of `Invitation`, `description` of `Schedule`, three of `Backup`, three of `Certificate`, `deploymentId` for `deployment_id`, `nodes` of `/cluster/status`). They are the `KNOWN_FIELDS` list of `admin/scripts/check-api.ts` | P17.S14 |
 | UI-027 | Approve a CLI sign-in in the browser, and confirm before a destructive action | PT | ❌ | `POST /auth/cli/approve` (IAM-036) is reachable only through the `/cli-login` page that `oxploy login` links to, and that page does not exist. The `403` of the step-up confirmation (IAM-035) has no prompt for the password or the code, and the toggle `/settings/step-up` has no switch | P17.S09 |
 
 ## Steps
@@ -151,4 +152,12 @@
 - **Do:** Make the Requests page read `GET /monitoring/access-logs` through the client as the Access Logs page does (the `data` of the answer), from the shared table, with the method and status filters the endpoint takes.
 - **Acceptance:** With the access log on, a request to an application is listed on the Requests page.
 - **Verify:** `cd admin && bunx playwright test requests`
+- **Size:** S
+
+### P17.S14 — The client reads only fields the API sends
+- **Features:** UI-028
+- **Depends on:** P16.S02
+- **Do:** For every entry of `KNOWN_FIELDS` in `admin/scripts/check-api.ts`, send the field from the API where the page needs it, or stop the client declaring it, and delete the entry, until the list is empty.
+- **Acceptance:** `KNOWN_FIELDS` is empty and `cd admin && bun run build` passes.
+- **Verify:** `cd admin && bun run build`
 - **Size:** S

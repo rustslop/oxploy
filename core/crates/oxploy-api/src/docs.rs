@@ -108,6 +108,7 @@ use crate::state::AppState;
         (name = "swarm", description = "Docker Swarm service management endpoints."),
         (name = "swarm_resources", description = "The secrets, configs and stacks of a Swarm, and what is read and removed"),
         (name = "tag", description = "Tag management endpoints."),
+        (name = "resources", description = "The resource-agnostic API (PLT-009, PLT-010, PLT-013): one deploy by resource id or by tag, the list of what it takes, and one search across projects, applications, compose, databases and servers."),
         (name = "git_provider", description = "Git provider configuration endpoints."),
         (name = "webhook_delivery", description = "The webhook delivery history (GIT-019, P10.S05)."),
         (name = "github", description = "GitHub-specific webhook and token endpoints."),
@@ -1329,6 +1330,10 @@ use crate::state::AppState;
         crate::routers::whitelabel::serve_favicon,
 
         crate::routers::agent::ingest,
+
+        crate::routers::resources::deploy,
+        crate::routers::resources::list_resources,
+        crate::routers::resources::search,
 
         crate::ws::terminal_ws,
         crate::ws::deployment_logs_ws,

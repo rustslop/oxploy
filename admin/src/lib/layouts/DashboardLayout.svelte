@@ -4,6 +4,8 @@
 	import Logo from "$lib/components/shared/Logo.svelte";
 	import SearchCommand from "$lib/components/SearchCommand.svelte";
 	import SidebarNav from "$lib/components/shared/SidebarNav.svelte";
+	import MaturityLabel from "$lib/components/shared/MaturityLabel.svelte";
+	import type { FeatureMaturity } from "$lib/api/feature-maturity";
 	import {
 		SidebarProvider,
 		Sidebar,
@@ -62,42 +64,44 @@
 
 	// ── Navigation ───────────────────────────────────────────────────────
 
-	const allNavItems = [
+	type NavItem = { title: string; url: string; feature?: FeatureMaturity["key"] };
+
+	const allNavItems: NavItem[] = [
 		{ title: "Home", url: "/dashboard" },
 		{ title: "Overview", url: "/dashboard/overview" },
 		{ title: "Projects", url: "/dashboard/projects" },
-		{ title: "Deployments", url: "/dashboard/deployments" },
+		{ title: "Deployments", url: "/dashboard/deployments", feature: "job-queue" },
 		{ title: "Docker", url: "/dashboard/docker" },
-		{ title: "Monitoring", url: "/dashboard/monitoring" },
-		{ title: "Schedules", url: "/dashboard/schedules" },
+		{ title: "Monitoring", url: "/dashboard/monitoring", feature: "monitoring" },
+		{ title: "Schedules", url: "/dashboard/schedules", feature: "schedules" },
 		{ title: "Swarm", url: "/dashboard/swarm" },
 		{ title: "Requests", url: "/dashboard/requests" },
-		{ title: "Traefik", url: "/dashboard/traefik" },
+		{ title: "Traefik", url: "/dashboard/traefik", feature: "proxy-and-domains" },
 		{ title: "Access Logs", url: "/dashboard/access-logs" },
-		{ title: "Web Server", url: "/dashboard/settings/server" },
+		{ title: "Web Server", url: "/dashboard/settings/server", feature: "proxy-and-domains" },
 		{ title: "Profile", url: "/dashboard/settings/profile" },
 		// Round-6 vision/judge fix: these four existed in SidebarNav but not
 		// here, so title + breadcrumb fell back to "Home — Oxploy" on them.
 		{ title: "Two-Factor Auth", url: "/dashboard/settings/2fa" },
 		{ title: "Audit Logs", url: "/dashboard/settings/audit-logs" },
 		{ title: "Servers", url: "/dashboard/settings/servers" },
-		{ title: "Users", url: "/dashboard/settings/users" },
+		{ title: "Users", url: "/dashboard/settings/users", feature: "roles-and-permissions" },
 		{ title: "SSH Keys", url: "/dashboard/settings/ssh-keys" },
-		{ title: "AI", url: "/dashboard/settings/ai" },
+		{ title: "AI", url: "/dashboard/settings/ai", feature: "ai" },
 		{ title: "Tags", url: "/dashboard/settings/tags" },
-		{ title: "Git Providers", url: "/dashboard/settings/git-providers" },
+		{ title: "Git Providers", url: "/dashboard/settings/git-providers", feature: "git-providers" },
 		{ title: "Registry", url: "/dashboard/settings/registry" },
 		{ title: "S3 Destinations", url: "/dashboard/settings/destinations" },
-		{ title: "Certificates", url: "/dashboard/settings/certificates" },
+		{ title: "Certificates", url: "/dashboard/settings/certificates", feature: "proxy-and-domains" },
 		{ title: "Cluster", url: "/dashboard/settings/cluster" },
 		{ title: "Notifications", url: "/dashboard/settings/notifications" },
 		{ title: "Sessions", url: "/dashboard/settings/sessions" },
-		{ title: "API Keys", url: "/dashboard/settings/api-keys" },
-		{ title: "Deployments", url: "/dashboard/settings/deployments" },
-		{ title: "DNS Providers", url: "/dashboard/settings/dns" },
-		{ title: "Secrets", url: "/dashboard/settings/secrets" },
+		{ title: "API Keys", url: "/dashboard/settings/api-keys", feature: "roles-and-permissions" },
+		{ title: "Deployments", url: "/dashboard/settings/deployments", feature: "builds" },
+		{ title: "DNS Providers", url: "/dashboard/settings/dns", feature: "proxy-and-domains" },
+		{ title: "Secrets", url: "/dashboard/settings/secrets", feature: "secrets-and-variables" },
 		{ title: "Networks", url: "/dashboard/settings/networks" },
-		{ title: "Redirects", url: "/dashboard/settings/redirects" },
+		{ title: "Redirects", url: "/dashboard/settings/redirects", feature: "proxy-and-domains" },
 	];
 
 	function findActiveLabel(path: string): string {
@@ -130,6 +134,8 @@
 	function handleLogout() {
 		push("/");
 	}
+
+	const activeFeature = $derived(allNavItems.find((item) => router.location === item.url)?.feature);
 
 	// J-54: keep the browser tab title in sync with the current dashboard
 	// page (previously stuck on the login title for the whole session).
@@ -347,7 +353,7 @@
 		{/if}
 		<header class="flex h-16 shrink-0 items-center gap-2 transition-[width,height] ease-linear group-has-[[data-collapsible=icon]]/sidebar-wrapper:h-12">
 			<div class="flex items-center justify-between w-full px-4">
-				<div class="flex items-center gap-2">
+				<div class="flex min-w-0 items-center gap-2">
 					<SidebarTrigger class="-ml-1" />
 					<Separator orientation="vertical" class="mr-2 h-4" />
 					<Breadcrumb>
@@ -383,8 +389,9 @@
 							{/if}
 						</BreadcrumbList>
 					</Breadcrumb>
+					<MaturityLabel feature={activeFeature} />
 				</div>
-				<div class="flex items-center gap-2">
+				<div class="flex shrink-0 items-center gap-2">
 					{#if drawerSubscriptions.size > 0}
 						<Button
 							variant="outline"

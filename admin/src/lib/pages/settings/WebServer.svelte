@@ -8,6 +8,7 @@
 	import { Label } from "$lib/components/ui/label";
 	import { Textarea } from "$lib/components/ui/textarea";
 	import { serverSettingsApi, backupApi, type Backup } from "$lib/api/client";
+	import MaturityLabel from "$lib/components/shared/MaturityLabel.svelte";
 
 	let traefikConfig = $state("");
 	let toast: { ok: boolean; message: string } | null = $state(null);
@@ -206,6 +207,7 @@
 				>
 					API Docs (OpenAPI)
 				</a>
+				<MaturityLabel feature="openapi" class="sm:max-w-md" />
 			</div>
 
 			{#if settings.isLoading}

@@ -384,13 +384,13 @@ async fn store(
     let key = state.encryption_key.as_deref().map(Vec::as_slice);
     let tx = state.db.begin().await?;
     let records = env_var::replace_all(&tx, key, resource.kind(), id, preview, inputs).await?;
-    let text = env_var::export_text(&records);
     match resource {
         Resource::Application => {
             let existing = application::Entity::find_by_id(id.to_owned())
                 .one(&tx)
                 .await?
                 .ok_or_else(|| missing(resource, id))?;
+            let text = env_var::export_text(&records);
             let mut active: application::ActiveModel = existing.into();
             if preview {
                 active.preview_env = Set(Some(text));
@@ -404,7 +404,7 @@ async fn store(
                 .one(&tx)
                 .await?
                 .ok_or_else(|| missing(resource, id))?;
-            let text = super::compose::keep_env_encryption(state, existing.env.as_deref(), text)?;
+            let text = super::compose::sealed_env_text(state, existing.env.as_deref(), &records)?;
             let mut active: compose::ActiveModel = existing.into();
             active.env = Set(Some(text));
             update_compose(&tx, active).await?;

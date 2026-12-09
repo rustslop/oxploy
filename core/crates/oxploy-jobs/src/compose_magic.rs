@@ -340,11 +340,18 @@ pub(crate) async fn materialize_magic_variables(
     for (key, value) in
         oxploy_domain::env::parse_stored_env(current.env.as_deref().unwrap_or_default())
     {
+        let plain = crate::secrets::decrypt_stored(&value).map_err(|e| {
+            JobError::Other(format!("a stored env value of the compose cannot be read: {e}"))
+        })?;
+        // A sealed line is the value itself, or the text that encoded it in a
+        // blob written before P15.S08. An unsealed line is already parsed.
         existing.insert(
             key,
-            crate::secrets::decrypt_stored(&value).map_err(|e| {
-                JobError::Other(format!("a stored env value of the compose cannot be read: {e}"))
-            })?,
+            if value.starts_with("enc:") {
+                oxploy_domain::env::sealed_env_value(&plain)
+            } else {
+                plain
+            },
         );
     }
     let server_ip = magic_server_ip(db, current.server_id.as_deref()).await?;
@@ -361,9 +368,12 @@ pub(crate) async fn materialize_magic_variables(
     let mut env_changed = false;
     for row in resolution.env.iter().filter(|row| row.generated) {
         let value = if row.secret {
-            crate::secrets::encrypt_stored(&row.value).map_err(|e| {
-                JobError::Other(format!("a magic variable of the compose cannot be stored: {e}"))
-            })?
+            crate::secrets::encrypt_stored(&oxploy_domain::env::sealable_env_value(&row.value))
+                .map_err(|e| {
+                    JobError::Other(format!(
+                        "a magic variable of the compose cannot be stored: {e}"
+                    ))
+                })?
         } else {
             row.value.clone()
         };

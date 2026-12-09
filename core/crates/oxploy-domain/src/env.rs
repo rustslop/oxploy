@@ -1084,9 +1084,55 @@ fn unescape(text: &str) -> String {
 #[must_use]
 pub fn format_env_text(vars: &[EnvTextVar]) -> String {
     vars.iter()
-        .map(|var| format!("{}={}", var.key, encode_env_value(&var.value, var.is_literal)))
+        .map(|var| format_env_line(&var.key, &var.value, var.is_literal))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// One line of `.env` text: the name, and the value as [`format_env_text`]
+/// writes it.
+///
+/// A line whose value runs over several lines holds those line breaks inside
+/// its quotes.
+#[must_use]
+pub fn format_env_line(key: &str, value: &str, is_literal: bool) -> String {
+    format!("{key}={}", encode_env_value(value, is_literal))
+}
+
+/// The value in the sealed text of a line of a stored environment (P15.S08).
+///
+/// The text is the value itself. A blob written before P15.S08 holds the `.env`
+/// text of the value in its place, quotes included, so a text that is a quoted
+/// value from end to end is read as one: that is the only form in which the two
+/// differ, since a value nothing would read is written as it is.
+#[must_use]
+pub fn sealed_env_value(sealed: &str) -> String {
+    quoted_value(sealed).unwrap_or_else(|| sealed.to_owned())
+}
+
+/// The text to seal in a stored environment for `value` (P15.S08).
+///
+/// It is the value itself, or, for a value that [`sealed_env_value`] would read
+/// as a quoted line, the `.env` text of it, which reads back as the value. A
+/// reader of the blob cannot tell one from the other, so this is what keeps
+/// every value whole.
+#[must_use]
+pub fn sealable_env_value(value: &str) -> String {
+    if quoted_value(value).is_some() { encode_env_value(value, false) } else { value.to_owned() }
+}
+
+/// The value of `text` when all of it is one quoted `.env` value, with nothing
+/// after the closing quote but a comment.
+fn quoted_value(text: &str) -> Option<String> {
+    let quote @ ('"' | '\'') = text.chars().next()? else {
+        return None;
+    };
+    let (inner, tail) = take_quoted(&[], &mut 0, &text[1..], quote, quote == '"').ok()?;
+    let after = tail.trim_start();
+    if !after.is_empty() && !after.starts_with('#') {
+        return None;
+    }
+    Some(if quote == '"' { unescape(&inner) } else { inner })
 }
 
 /// One `.env` value: as it is when nothing would read a character of it, else

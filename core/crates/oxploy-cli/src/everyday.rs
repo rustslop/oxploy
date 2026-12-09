@@ -596,7 +596,7 @@ pub struct ExecArgs {
     command: Vec<String>,
     /// Run it on this server, in a shell there, by its id or its name, and in no container.
     #[arg(long = "on-server", value_name = "SERVER")]
-    server: Option<String>,
+    on_server: Option<String>,
     /// How long to wait for it: 30 seconds by default, 300 at most.
     #[arg(long)]
     timeout: Option<u64>,
@@ -608,7 +608,7 @@ pub struct ExecArgs {
 /// `oxploy exec`: run one command in the container of a resource, or on a server.
 pub async fn exec(args: ExecArgs) -> Result<()> {
     let client = Client::signed_in(&args.panel)?;
-    let (server_id, container_id) = match &args.server {
+    let (server_id, container_id) = match &args.on_server {
         Some(name) => (Some(server_id(&client, name).await?), None),
         None => (None, container_of(&client, &args.resource).await?),
     };
@@ -659,13 +659,13 @@ pub struct SshArgs {
     panel: PanelArgs,
     /// Where to open the shell: a resource, by its id or by its name, whose container it opens
     /// in; or the name of a container.
-    #[arg(required_unless_present = "server", value_name = "TARGET")]
+    #[arg(required_unless_present = "on_server", value_name = "TARGET")]
     target: Option<String>,
     /// Open the shell on this server instead, in a shell there and in no container.
     ///
     /// The server is named by its id or its name.
     #[arg(long = "on-server", value_name = "SERVER", conflicts_with = "target")]
-    server: Option<String>,
+    on_server: Option<String>,
     /// Print why the shell ended as one JSON object, after what the shell wrote.
     #[arg(long)]
     json: bool,
@@ -729,7 +729,7 @@ pub async fn ssh(args: SshArgs) -> Result<()> {
     #[cfg(unix)]
     let raw = Raw::enter()?;
     let (cols, rows) = terminal_size(interactive);
-    let socket = if let Some(name) = &args.server {
+    let socket = if let Some(name) = &args.on_server {
         let id = server_id(&client, name).await?;
         client
             .open(
@@ -824,7 +824,7 @@ pub async fn ssh(args: SshArgs) -> Result<()> {
     #[cfg(unix)]
     drop(raw);
     if args.json {
-        let target = args.server.as_deref().or(args.target.as_deref()).unwrap_or_default();
+        let target = args.on_server.as_deref().or(args.target.as_deref()).unwrap_or_default();
         print_json(&json!({ "target": target, "reason": reason, "refused": refused }))?;
     } else {
         eprintln!("{reason}.");

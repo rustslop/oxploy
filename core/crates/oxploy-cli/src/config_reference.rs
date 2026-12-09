@@ -7,7 +7,8 @@
 //! (`config_reference_matches_committed_file`). The runtime-variable table
 //! is curated here and machine-checked against the sources: every env var
 //! read with a literal name in the workspace must have an entry
-//! (`config_reference_covers_every_env_var_read_in_code`).
+//! (`config_reference_covers_every_env_var_read_in_code`). The prose sections
+//! are held here too, so nothing is added to the committed file by hand.
 //!
 //! Regenerate with `cargo run -p oxploy-cli -- config --markdown >
 //! docs/configuration.md` from the repository root.
@@ -113,6 +114,37 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "Inherited by child processes for their own formatting. The \
                               instance-level timezone for cron and display is the \
                               `instance_timezone` setting (P16.S03), not this variable",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_RUNTIME_TARGET",
+                default: "swarm",
+                description: "What the local server runs on, `swarm` or `standalone`; anything \
+                              else is the default (server/context.rs)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_SSH_POOL_IDLE_SECS",
+                default: "300",
+                description: "Seconds a connection of the SSH pool no one uses stays open, a \
+                              whole number above 0 (ssh/pool.rs)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_FORWARD_AUTH_IMAGE",
+                default: "quay.io/oauth2-proxy/oauth2-proxy:v7.15.6",
+                description: "Image the forward-auth service of a proxy is made from \
+                              (oxploy-proxy lib.rs)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_DNS_API_BASE",
+                default: "https://api.cloudflare.com/client/v4",
+                description: "Base URL of the Cloudflare API for DNS records and tunnels, or of \
+                              a stand-in in tests (state.rs; managed_dns router)",
+            },
+            RuntimeEnvVar {
+                name: "HOSTNAME",
+                default: "unset (the hostname is read from /etc/hostname)",
+                description: "Hostname of the container the server runs in, read where \
+                              /etc/hostname cannot be; 12 hex digits name that container to the \
+                              daemon (proxy_ops router)",
             },
         ],
     ),
@@ -319,6 +351,125 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
     ),
 ];
 
+/// One section of prose: what the database holds and the API sets, which no
+/// flag and no environment variable carries.
+pub struct ProseSection {
+    /// Heading of the section, after `##`.
+    pub heading: &'static str,
+    /// Paragraphs and tables in order; a blank line goes between two.
+    pub blocks: &'static [&'static str],
+}
+
+/// Prose sections, printed after the tables in this order (P15.S05, P15.S06).
+pub const PROSE_SECTIONS: &[ProseSection] = &[
+    ProseSection {
+        heading: "Instance variables (database, set through `/settings/instance-variables`)",
+        blocks: &[
+            "An instance variable is a name, a value and a `secret` flag, and it belongs to no \
+            team: every application and every compose of the instance reads the same ones. Where a \
+            value is to go, write the name in double brackets: \
+            `DATABASE_URL=postgres://[[DB_USER]]:[[DB_PASSWORD]]@db:5432/app`. `GET \
+            /settings/instance-variables` lists them, `POST` adds one, `PATCH \
+            /settings/instance-variables/{id}` changes the fields the body sets and `DELETE \
+            /settings/instance-variables/{id}?confirm=true` removes one. Only an admin of the \
+            instance reads and writes them. The value of a secret is never answered, not to an \
+            admin (`********` stands in its place), and it is stored sealed: with no \
+            `OXPLOY_DATA_KEY` a secret is refused.",
+            "A deploy puts the values in before anything is built, written or started, and before \
+            it reads any other reference, so an instance variable can be part of a \
+            `${{project.VAR}}` value. They go into the environment of an application (in every \
+            value that is not in single quotes), into the compose file and the compose files \
+            listed after it, and into the `.env` file a compose writes from its environment. A \
+            name that is not an instance variable, and one whose value is empty, fail the deploy \
+            with a message that names the variable, so a container never gets `[[NAME]]` as text \
+            or an empty value. A value is data: no `$`, `${{…}}` or `[[…]]` inside it is read, and \
+            in the environment of an application and in a compose file a `$` of it is written \
+            `$$`, which the resolver and Docker Compose each give back as `$`.",
+            "The value of a variable marked secret is kept out of the deploy log from its first \
+            byte, and a rollback snapshot records `[[NAME]]` where the value was, so the value is \
+            never stored with a deployment. A rollback puts the variable in again, and fails like \
+            a deploy when the name is gone. A preview of a public pull request gets no instance \
+            variable, secret or not (PRV-015). In raw mode a compose file listed after the main \
+            one cannot refer to one: raw mode hands those files to Docker as they are in the \
+            compose directory.",
+            "Nothing is deployed when an instance variable changes or is removed: deploy the \
+            resources that refer to it again.",
+            "To prefill the variables of a resource from its repository, `POST \
+            /applications/{id}/env-vars/prefill` (with an optional `buildPath`) and `POST \
+            /compose/{id}/env-vars/prefill` clone the repository and read the first of \
+            `.env.example`, `.env.sample`, `.env.dist`, `.env.template`, `.env.defaults`, \
+            `env.example`, `env.sample`, `example.env` and `sample.env` that is directly inside \
+            the directory of the resource: the build path of an application, or the directory of \
+            the compose file. The answer names the file, and each variable with the value the file \
+            holds, the comment written above it and whether the resource already has a variable of \
+            that name. Nothing is stored: the names fill the form until the variables are saved.",
+        ],
+    },
+    ProseSection {
+        heading: "Secret managers (database, set through `/vault-providers`)",
+        blocks: &[
+            "Oxploy only reads from a secret manager: `POST /vault-providers/{id}/test-connection` \
+            asks whether the stored credentials are accepted, `GET /vault-providers/{id}/secrets` \
+            lists the names of the secrets they reach, and a deploy reads a value when a variable \
+            refers to one. Nothing is created, changed or deleted there, so a credential that may \
+            **read alone is enough**: give each manager the least access below, and never one that \
+            may write. The fields are the keys of a provider's `config`; every value of it is \
+            encrypted at rest and masked in every answer.",
+            "| Type | Fields | Read access that is enough |\n\
+            |---|---|---|\n\
+            | `hashicorp` | `url`, `token`, `mount` (`secret` by default), `namespace` (optional) \
+            | A token whose policy allows reading `auth/token/lookup-self`, `<mount>/data/<path>`, \
+            and listing `<mount>/metadata/` for the names to be listed |\n\
+            | `infisical` | `site_url` (`https://app.infisical.com` by default), `client_id`, \
+            `client_secret`, `project_id`, `environment_slug`, `secret_path` (`/` by default) | A \
+            machine identity (universal auth) that may read the secrets of that project and \
+            environment |\n\
+            | `aws` | `region`, `access_key_id`, `secret_access_key`, `endpoint` (optional: the \
+            region's own address by default) | `secretsmanager:ListSecrets` and \
+            `secretsmanager:GetSecretValue` |\n\
+            | `doppler` | `service_token`, `project` and `config` (optional) | A service token \
+            with read access to the config |\n\
+            | `azure` | `vault_uri`, `tenant_id`, `client_id`, `client_secret`, `login_url` \
+            (optional: `https://login.microsoftonline.com` by default) | A service principal with \
+            `get` and `list` on the secrets of the vault |\n\
+            | `scaleway` | `project_id`, `secret_key`, `region` (`fr-par` by default), `api_url` \
+            (optional) | An API key that may read the secrets of the project |\n\
+            | `phase` | `token`, `app_id`, `env`, `path` (`/` by default), `api_url` (optional) | \
+            A service account token of the app, on an app that has Server-side Encryption on, \
+            which the REST secrets API needs |",
+            "A listed name is a reference a deploy reads. Where one secret holds several values, \
+            the name ends in `:field`: `path:field` for Vault, `name:field` for AWS Secrets \
+            Manager and `folder/name:field` for Scaleway. Infisical, Doppler and Phase list a key, \
+            Azure Key Vault a name.",
+            "A variable refers to a secret as `${{vault.<provider>/<name>}}`. `<provider>` is the \
+            `id` of a vault provider of the organization of the application or of the compose, or \
+            its `name` when no other provider of that organization bears the same one. `<name>` is \
+            a listed name; a `#` may be written for its `:`, so \
+            `${{vault.prod/myapp/prod#DB_PASSWORD}}` reads `myapp/prod:DB_PASSWORD`. The reference \
+            is all that is stored. A deploy of an application or of a compose reads every secret \
+            it needs before it builds or starts anything, and from the providers of that \
+            organization alone: a secret that is missing, a reference that names no provider \
+            there, and a manager that cannot be asked fail the deploy, and the version that runs \
+            keeps running. The value lives in the memory of the deploy alone. It is kept out of \
+            the log, and a rollback snapshot records the reference. A variable in single quotes is \
+            left as written, as it is for every other reference, except in a compose: a value its \
+            stored environment keeps sealed comes back in single quotes, so a reference in it is \
+            resolved.",
+            "`PUT /applications/{id}/secret-manager` and `PUT /compose/{id}/secret-manager` with \
+            `{\"vault_provider_id\": \"…\"}` link the resource to a provider of its organization. \
+            `GET` on the same path says which provider is linked, and `DELETE` removes the link. \
+            `GET …/secret-manager/secrets` lists the names of its secrets, and `POST \
+            …/secret-manager/import` adds a variable for each of them that no variable of the \
+            resource has a name for, with a reference to the secret as its value. The variable \
+            takes the name of the field of a secret that holds several values, and else of the \
+            last part of the secret's name; a name that is not a variable name is skipped. The \
+            import writes the id of the provider, which a rename cannot break. The link is for the \
+            page and the import alone: a deploy reads every reference that names a provider of the \
+            organization, linked or not.",
+        ],
+    },
+];
+
 /// Render the full configuration reference.
 #[must_use]
 pub fn generate() -> String {
@@ -413,6 +564,14 @@ pub fn generate() -> String {
         "Not implemented (upstream-only): PORT (use OXPLOY_HOST), BETTER_AUTH_SECRET \
          (use OXPLOY_SECRET)."
     );
+    for section in PROSE_SECTIONS {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "## {}", section.heading);
+        for block in section.blocks {
+            let _ = writeln!(out);
+            let _ = writeln!(out, "{block}");
+        }
+    }
     out
 }
 

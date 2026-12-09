@@ -89,6 +89,7 @@ services:
       - OXPLOY_SECRET=${SECRET}
     volumes:
       - oxploy-data:/var/lib/oxploy
+      - oxploy-config:/etc/oxploy
       - /var/run/docker.sock:/var/run/docker.sock
     ports:
       - "${PORT}:3000"
@@ -115,6 +116,7 @@ services:
 
 volumes:
   oxploy-data:
+  oxploy-config:
   oxploy-pgdata:
 
 networks:

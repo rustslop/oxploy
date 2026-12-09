@@ -42,7 +42,7 @@ use oxploy_domain::compose::{
     serialize_compose,
 };
 use oxploy_domain::deploy_hooks::{DeployHook, HookKind};
-use oxploy_domain::env::EnvResolver;
+use oxploy_domain::env::{EnvResolver, EnvScopes};
 use oxploy_domain::types::{BuildType, RuntimeTarget};
 use oxploy_infra::db::entities::enums::DeploymentStatus;
 use oxploy_infra::db::entities::environment::Entity as EnvironmentEntity;
@@ -317,6 +317,7 @@ pub async fn run_application_deploy(
     let log_path = job.log_path.clone();
     let app_name = job.app_name.clone();
     let is_preview = job.is_preview;
+    let is_rollback = job.rollback_id.is_some();
 
     // A job that is one server's part of a deploy to several servers
     // (RUN-025) says in the log they share what became of it here.
@@ -364,6 +365,19 @@ pub async fn run_application_deploy(
         }
         append_log(&Some(log_path), "Deployment cancelled").await;
         return result;
+    }
+
+    // A deploy that resolved the environment applied what a change to a
+    // shared variable marked (ENV-004). A preview leaves the production
+    // service alone, and a rollback restores what its snapshot recorded, so
+    // neither clears the mark.
+    if result.is_ok()
+        && !is_preview
+        && !is_rollback
+        && let Err(e) =
+            oxploy_infra::db::services::env_var::clear_redeploy_mark(db, &application_id).await
+    {
+        warn!(application_id = %application_id, error = %e, "failed to clear the redeploy mark");
     }
 
     // Notification fan-out (notifications-git task 1): success → app deploy,
@@ -557,7 +571,14 @@ async fn run_application_deploy_inner(
             // A rollback restores what its snapshot recorded, and builds nothing.
             AppEnv { build: snapshot_env.clone(), runtime: snapshot_env }
         } else {
-            resolve_app_env(db, &app, job.is_preview, job.is_public_pull_request).await?
+            resolve_app_env(
+                db,
+                &app,
+                job.server_id.as_deref().or(app.server_id.as_deref()),
+                job.is_preview,
+                job.is_public_pull_request,
+            )
+            .await?
         };
     append_log(
         &Some(job.log_path.clone()),
@@ -2552,110 +2573,140 @@ struct ScopedVar {
     literal: bool,
 }
 
-/// Resolve the environment of an application using three-level merging.
+/// The variables of a shared scope: the team or the server (ENV-004).
+async fn shared_vars(
+    db: &DatabaseConnection,
+    kind: &str,
+    owner_id: &str,
+) -> JobResult<HashMap<String, String>> {
+    let key = crate::secrets::data_key();
+    let records = oxploy_infra::db::services::env_var::variables(
+        db,
+        key.as_deref(),
+        kind,
+        owner_id,
+        false,
+        None,
+    )
+    .await
+    .map_err(JobError::Database)?;
+    Ok(records.into_iter().map(|record| (record.key, record.value)).collect())
+}
+
+/// Resolve the environment of an application over five scopes.
 ///
-/// Resolution order (later overrides earlier):
-/// 1. Project-level env vars
-/// 2. Environment-level env vars
-/// 3. The application's own variables: its per-variable records over the
+/// A bare name takes the value of the first scope that has it:
+///
+/// 1. The application's own variables: its per-variable records over the
 ///    lines of its `env` blob (P15.S02), and for a preview the records of its
 ///    preview overlay over those.
+/// 2. The variables of its environment.
+/// 3. The variables of its project.
+/// 4. The variables of the server this deploy runs on (ENV-004).
+/// 5. The variables of the team, the organization of the project (ENV-004).
 ///
-/// A variable of the project or of the environment is built with the
-/// application and given to its container. A record of the application says
-/// of itself which of the two it is, and whether a deploy leaves its value as
-/// written. So a variable that is built with the application alone never
-/// reaches the container.
+/// A variable of the team, of the server, of the project or of the
+/// environment is built with the application and given to its container. A
+/// record of the application says of itself which of the two it is, and
+/// whether a deploy leaves its value as written. So a variable that is built
+/// with the application alone never reaches the container.
 ///
-/// References are resolved using `${{project.VAR}}`, `${{environment.VAR}}`,
-/// and `${{VAR}}` syntax via [`EnvResolver`], in every value that is not kept
-/// as written.
+/// References are resolved with [`EnvResolver`] over the five scopes:
+/// `${{team.VAR}}`, `${{server.VAR}}`, `${{project.VAR}}`,
+/// `${{environment.VAR}}` and `${{VAR}}`, in every value that is not kept as
+/// written.
 ///
 /// `overlay_only` is the environment of a preview of a pull request from a
-/// fork (PRV-015): the preview overlay alone.
+/// fork (PRV-015): the preview overlay alone, and no variable of any other
+/// scope.
 #[instrument(skip(db))]
 async fn resolve_app_env(
     db: &DatabaseConnection,
     app: &oxploy_infra::db::entities::application::Model,
+    server_id: Option<&str>,
     preview: bool,
     overlay_only: bool,
 ) -> JobResult<AppEnv> {
-    let mut scoped: HashMap<String, ScopedVar> = HashMap::new();
-    let always = |value: String| ScopedVar { value, build: true, runtime: true, literal: false };
+    use oxploy_infra::db::services::env_var;
+
+    let mut team = HashMap::new();
+    let mut server = HashMap::new();
+    let mut project = HashMap::new();
+    let mut environment = HashMap::new();
+    let mut own = Vec::new();
+    let data_key = crate::secrets::data_key();
 
     if !overlay_only {
-        // 1. Project-level env vars, through the environment -> project chain
-        if let Ok(Some(environment)) =
+        if let Ok(Some(row)) =
             EnvironmentEntity::find_by_id(app.environment_id.clone()).one(db).await
         {
-            for (k, v) in parse_env_string(&environment.env) {
-                scoped.insert(k, always(v));
-            }
-            // Only insert if not already set (environment overrides project)
-            if let Ok(Some(project)) =
-                ProjectEntity::find_by_id(environment.project_id.clone()).one(db).await
-            {
-                for (k, v) in parse_env_string(&project.env) {
-                    scoped.entry(k).or_insert_with(|| always(v));
-                }
+            environment = parse_env_string(&row.env).into_iter().collect();
+            if let Ok(Some(row)) = ProjectEntity::find_by_id(row.project_id).one(db).await {
+                project = parse_env_string(&row.env).into_iter().collect();
+                team = shared_vars(db, env_var::ORGANIZATION, &row.organization_id).await?;
             }
         }
-
-        // 2. The application's own variables (highest priority)
-        let key = crate::secrets::data_key();
-        let kind = oxploy_infra::db::services::env_var::APPLICATION;
-        let own = oxploy_infra::db::services::env_var::variables(
+        // The local host is no server row, so it has no variables.
+        if let Some(id) = server_id.filter(|id| !id.is_empty() && *id != "local") {
+            server = shared_vars(db, env_var::SERVER, id).await?;
+        }
+        own = env_var::variables(
             db,
-            key.as_deref(),
-            kind,
+            data_key.as_deref(),
+            env_var::APPLICATION,
             &app.application_id,
             false,
             app.env.as_deref(),
         )
         .await
         .map_err(JobError::Database)?;
-        for record in own {
-            scoped.insert(
-                record.key,
-                ScopedVar {
-                    value: record.value,
-                    build: record.is_build_time,
-                    runtime: record.is_runtime,
-                    literal: record.is_literal,
-                },
-            );
-        }
     }
 
     if preview {
-        let key = crate::secrets::data_key();
-        let overlay = oxploy_infra::db::services::env_var::variables(
-            db,
-            key.as_deref(),
-            oxploy_infra::db::services::env_var::APPLICATION,
-            &app.application_id,
-            true,
-            app.preview_env.as_deref(),
-        )
-        .await
-        .map_err(JobError::Database)?;
-        for record in overlay {
-            scoped.insert(
-                record.key,
-                ScopedVar {
-                    value: record.value,
-                    build: record.is_build_time,
-                    runtime: record.is_runtime,
-                    literal: record.is_literal,
-                },
-            );
-        }
+        own.extend(
+            env_var::variables(
+                db,
+                data_key.as_deref(),
+                env_var::APPLICATION,
+                &app.application_id,
+                true,
+                app.preview_env.as_deref(),
+            )
+            .await
+            .map_err(JobError::Database)?,
+        );
     }
 
-    // 3. Resolve references in every value that is not kept as written
-    let merged: HashMap<String, String> =
-        scoped.iter().map(|(k, v)| (k.clone(), v.value.clone())).collect();
-    let resolver = EnvResolver::new(&merged);
+    let mut service: HashMap<String, ScopedVar> = HashMap::new();
+    for record in own {
+        service.insert(
+            record.key,
+            ScopedVar {
+                value: record.value,
+                build: record.is_build_time,
+                runtime: record.is_runtime,
+                literal: record.is_literal,
+            },
+        );
+    }
+    let scopes = EnvScopes {
+        team,
+        server,
+        project,
+        environment,
+        service: service.iter().map(|(key, var)| (key.clone(), var.value.clone())).collect(),
+    };
+    let resolver = EnvResolver::with_scopes(scopes.clone());
+
+    // What the build and the container get: a variable of a scope under the
+    // application goes to both.
+    let always = |value: String| ScopedVar { value, build: true, runtime: true, literal: false };
+    let mut scoped: HashMap<String, ScopedVar> = HashMap::new();
+    for level in [&scopes.team, &scopes.server, &scopes.project, &scopes.environment] {
+        scoped.extend(level.iter().map(|(key, value)| (key.clone(), always(value.clone()))));
+    }
+    scoped.extend(service);
+
     let mut env = AppEnv::default();
     for (key, variable) in scoped {
         let value = if variable.literal {

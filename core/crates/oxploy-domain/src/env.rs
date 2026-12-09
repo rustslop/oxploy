@@ -1,22 +1,27 @@
-//! Environment variable types and three-level scoped resolver.
+//! Environment variable types and the scoped resolver.
 //!
 //! Provides types for representing environment variable values (plain, secret,
 //! reference) and a resolver that substitutes variable references in strings.
 //!
-//! ## Three-level resolution hierarchy
+//! ## Five scopes
 //!
-//! Variables are resolved from three scopes:
+//! A bare name takes the value of the scope that comes first here:
 //!
-//! 1. **Project** scope — broadest, shared across all environments
+//! 1. **Service** scope — the variables of the application (highest priority)
 //! 2. **Environment** scope — per-environment overrides
-//! 3. **Service** scope — per-application overrides (highest priority)
+//! 3. **Project** scope — shared across the environments of a project
+//! 4. **Server** scope — the variables of the server the application deploys
+//!    on (ENV-004)
+//! 5. **Team** scope — the variables of the team, the organization the project
+//!    belongs to (lowest priority, ENV-004)
 //!
 //! ## Reference syntax
 //!
 //! - `${{project.VAR}}` — resolve from project-level variables
 //! - `${{environment.VAR}}` — resolve from environment-level variables
-//! - `${{VAR}}` — resolve from service scope, falling back to environment,
-//!   then project
+//! - `${{server.VAR}}` — resolve from the variables of the server
+//! - `${{team.VAR}}` — resolve from the variables of the team
+//! - `${{VAR}}` — the first scope of the five that has the name
 //!
 //! Legacy `$VAR` and `${VAR}` patterns are also supported (resolved from the
 //! merged flat scope).
@@ -90,18 +95,24 @@ pub struct EnvPair {
 // EnvScopes
 // ---------------------------------------------------------------------------
 
-/// Three-level variable scopes for environment resolution.
+/// The variable scopes for environment resolution.
 ///
 /// Variables at lower priority scopes are overridden by higher priority scopes
-/// when performing bare `${{VAR}}` lookups.
+/// when performing bare `${{VAR}}` lookups: service, environment, project,
+/// server, team.
 #[derive(Debug, Clone, Default)]
 pub struct EnvScopes {
-    /// Project-level variables (lowest priority).
+    /// Project-level variables, over the server and the team.
     pub project: HashMap<String, String>,
-    /// Environment-level variables (medium priority).
+    /// Environment-level variables, over the project.
     pub environment: HashMap<String, String>,
     /// Service-level variables (highest priority).
     pub service: HashMap<String, String>,
+    /// The variables of the server the application deploys on, over the team.
+    pub server: HashMap<String, String>,
+    /// The variables of the team, the organization of the project (lowest
+    /// priority).
+    pub team: HashMap<String, String>,
 }
 
 impl EnvScopes {
@@ -118,13 +129,33 @@ impl EnvScopes {
         environment: HashMap<String, String>,
         service: HashMap<String, String>,
     ) -> Self {
-        Self { project, environment, service }
+        Self { project, environment, service, ..Self::default() }
     }
 
-    /// Build a flat merged map (project → environment → service override).
+    /// The same scopes with the variables of the server the application
+    /// deploys on and of its team (ENV-004).
+    #[must_use]
+    pub fn with_shared(
+        mut self,
+        server: HashMap<String, String>,
+        team: HashMap<String, String>,
+    ) -> Self {
+        self.server = server;
+        self.team = team;
+        self
+    }
+
+    /// Build a flat merged map (team → server → project → environment →
+    /// service override).
     #[must_use]
     pub fn merged(&self) -> HashMap<String, String> {
-        let mut out = self.project.clone();
+        let mut out = self.team.clone();
+        for (k, v) in &self.server {
+            out.insert(k.clone(), v.clone());
+        }
+        for (k, v) in &self.project {
+            out.insert(k.clone(), v.clone());
+        }
         for (k, v) in &self.environment {
             out.insert(k.clone(), v.clone());
         }
@@ -139,11 +170,14 @@ impl EnvScopes {
         match scope {
             "project" => self.project.get(name).cloned(),
             "environment" => self.environment.get(name).cloned(),
+            "server" => self.server.get(name).cloned(),
+            "team" => self.team.get(name).cloned(),
             _ => None,
         }
     }
 
-    /// Look up a variable with fallback: service → environment → project.
+    /// Look up a variable with fallback: service → environment → project →
+    /// server → team.
     fn fallback_lookup(&self, name: &str) -> Option<String> {
         if let Some(v) = self.service.get(name) {
             return Some(v.clone());
@@ -151,7 +185,13 @@ impl EnvScopes {
         if let Some(v) = self.environment.get(name) {
             return Some(v.clone());
         }
-        self.project.get(name).cloned()
+        if let Some(v) = self.project.get(name) {
+            return Some(v.clone());
+        }
+        if let Some(v) = self.server.get(name) {
+            return Some(v.clone());
+        }
+        self.team.get(name).cloned()
     }
 }
 
@@ -192,7 +232,10 @@ fn apply_replacements(
 ///
 /// - `${{project.VAR}}` — resolve from project scope
 /// - `${{environment.VAR}}` — resolve from environment scope
-/// - `${{VAR}}` — resolve from service scope with fallback to environment/project
+/// - `${{server.VAR}}` — resolve from the variables of the server
+/// - `${{team.VAR}}` — resolve from the variables of the team
+/// - `${{VAR}}` — the first of service, environment, project, server and team
+///   that has the name
 /// - `$VAR` / `${VAR}` — legacy pattern, resolved from merged flat scope
 /// - `$$` — escaped literal `$` (produces a single `$`)
 #[derive(Debug)]
@@ -224,10 +267,11 @@ impl<'a> EnvResolver<'a> {
         }
     }
 
-    /// Create a new resolver with three-level scopes.
+    /// Create a new resolver with every scope.
     ///
-    /// Supports `${{project.VAR}}`, `${{environment.VAR}}`, `${{VAR}}`,
-    /// plus legacy `$VAR` / `${VAR}` resolved from the merged scope.
+    /// Supports `${{project.VAR}}`, `${{environment.VAR}}`, `${{server.VAR}}`,
+    /// `${{team.VAR}}`, `${{VAR}}`, plus legacy `$VAR` / `${VAR}` resolved from
+    /// the merged scope.
     #[must_use]
     #[allow(clippy::similar_names, clippy::expect_used)]
     pub fn with_scopes(scopes: EnvScopes) -> Self {

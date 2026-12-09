@@ -105,6 +105,9 @@ pub struct Model {
     pub ulimits_swarm: Option<Json>,
     pub replicas: i32,
     pub application_status: ApplicationStatus,
+    /// A shared variable of the team or of the server changed under this
+    /// application, and no deploy since has applied it (ENV-004).
+    pub needs_redeploy: bool,
     pub build_type: BuildType,
     pub railpack_version: Option<String>,
     pub heroku_version: Option<String>,

@@ -18,6 +18,12 @@ pub fn router() -> Router<AppState> {
 /// The response body carries the server version so install.sh update flows
 /// and container orchestrators can verify which build is running
 /// (cli-install plan task 4).
+#[utoipa::path(
+    get,
+    path = "/health",
+    tag = "health",
+    responses((status = OK, body = Object)),
+)]
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "status": "ok",
@@ -30,6 +36,12 @@ async fn health() -> Json<serde_json::Value> {
 /// J-58 (run 6): the failure half used to be a bare 503 status with an empty
 /// text/plain body; it now carries the same RFC 9457 problem shape as every
 /// other handler (status code unchanged, probes are unaffected).
+#[utoipa::path(
+    get,
+    path = "/ready",
+    tag = "health",
+    responses((status = OK, content_type = "text/plain")),
+)]
 async fn ready(State(state): State<AppState>) -> Result<&'static str, ApiError> {
     if state.db.ping().await.is_ok() {
         Ok("ok")

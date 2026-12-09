@@ -43,7 +43,7 @@ fn fmt_ts(ts: OffsetDateTime) -> String {
 // ===========================================================================
 
 /// Query parameters for `GET /notifications/alerts`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct AlertListQuery {
     pub state: Option<String>,
     pub event: Option<String>,
@@ -55,7 +55,7 @@ pub struct AlertListQuery {
 }
 
 /// Wire representation of one alert history record.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AlertHistoryResponse {
     pub id: String,
     pub event: String,
@@ -114,6 +114,14 @@ pub struct CloseAlertRequest {
 
 /// List persisted alerts, newest first, with optional filters (NTF-029).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/alerts",
+    tag = "notification_alerts",
+    params(AlertListQuery),
+    responses((status = OK, body = PaginatedResponse<AlertHistoryResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_alerts(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -175,6 +183,14 @@ pub async fn list_alerts(
 
 /// Inspect a single alert history entry by ID (NTF-029).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/alerts/{id}",
+    tag = "notification_alerts",
+    params(("id" = String, Path)),
+    responses((status = OK, body = AlertHistoryResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_alert(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -190,6 +206,14 @@ pub async fn get_alert(
 
 /// Close an alert in history (NTF-029).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/alerts/{id}/close",
+    tag = "notification_alerts",
+    params(("id" = String, Path)),
+    responses((status = OK, body = AlertHistoryResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn close_alert(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -211,7 +235,7 @@ pub async fn close_alert(
 // ===========================================================================
 
 /// Wire representation of a notification routing rule.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct NotificationRouteResponse {
     pub id: String,
     pub name: String,
@@ -245,6 +269,7 @@ impl From<NotificationRouteRecord> for NotificationRouteResponse {
 /// Request body for `POST /notifications/routes`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateNotificationRouteRequest {
     pub name: String,
     #[serde(default = "default_true")]
@@ -263,6 +288,7 @@ pub struct CreateNotificationRouteRequest {
 /// Request body for `PATCH /notifications/routes/{id}`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateNotificationRouteRequest {
     pub name: Option<String>,
     pub enabled: Option<bool>,
@@ -285,6 +311,13 @@ fn parse_severity_field(field: &str, raw: &str) -> Result<Severity, ApiError> {
 
 /// List all event routing rules (NTF-031).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/routes",
+    tag = "notification_alerts",
+    responses((status = OK, body = Vec<NotificationRouteResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_routes(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -296,6 +329,14 @@ pub async fn list_routes(
 
 /// Create an event routing rule (NTF-031).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/routes",
+    tag = "notification_alerts",
+    request_body = CreateNotificationRouteRequest,
+    responses((status = OK, body = NotificationRouteResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_route(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -329,6 +370,14 @@ pub async fn create_route(
 
 /// Get one event routing rule by ID (NTF-031).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/routes/{id}",
+    tag = "notification_alerts",
+    params(("id" = String, Path)),
+    responses((status = OK, body = NotificationRouteResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_route(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -344,6 +393,15 @@ pub async fn get_route(
 
 /// Update one event routing rule by ID (NTF-031).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/routes/{id}",
+    tag = "notification_alerts",
+    params(("id" = String, Path)),
+    request_body = UpdateNotificationRouteRequest,
+    responses((status = OK, body = NotificationRouteResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_route(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -382,6 +440,14 @@ pub async fn update_route(
 
 /// Delete an event routing rule by ID (NTF-031).
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/notifications/routes/{id}",
+    tag = "notification_alerts",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_route(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -398,6 +464,13 @@ pub async fn delete_route(
 /// Routing coverage report listing every catalog event and any event that
 /// reaches no configured channel (NTF-031).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/routing/coverage",
+    tag = "notification_alerts",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn routing_coverage(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -412,7 +485,7 @@ pub async fn routing_coverage(
 // ===========================================================================
 
 /// Wire representation of weekly digest settings.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DigestSettingsResponse {
     pub id: String,
     pub enabled: bool,
@@ -440,6 +513,7 @@ impl From<DigestSettings> for DigestSettingsResponse {
 /// Request body for `PATCH /notifications/digest/settings`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateDigestSettingsRequest {
     pub enabled: Option<bool>,
     pub cron_expression: Option<String>,
@@ -480,6 +554,13 @@ pub struct DigestSendResponse {
 
 /// Read weekly digest schedule settings (NTF-030).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/digest/settings",
+    tag = "notification_alerts",
+    responses((status = OK, body = DigestSettingsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_digest_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -492,6 +573,14 @@ pub async fn get_digest_settings(
 /// Update weekly digest schedule settings and reschedule the live cron job
 /// when the scheduler is running (NTF-030).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/digest/settings",
+    tag = "notification_alerts",
+    request_body = UpdateDigestSettingsRequest,
+    responses((status = OK, body = DigestSettingsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_digest_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -513,6 +602,13 @@ pub async fn update_digest_settings(
 
 /// Preview the trailing 7-day weekly digest without dispatching it (NTF-030).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/digest/preview",
+    tag = "notification_alerts",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn preview_weekly_digest(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -528,6 +624,13 @@ pub async fn preview_weekly_digest(
 /// Build and dispatch the weekly digest immediately to subscribed/routed
 /// channels (NTF-030).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/digest/send",
+    tag = "notification_alerts",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn send_weekly_digest_now(
     auth: AuthUser,
     State(state): State<AppState>,

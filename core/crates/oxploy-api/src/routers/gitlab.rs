@@ -25,7 +25,7 @@ use tracing::{instrument, warn};
 // ---------------------------------------------------------------------------
 
 /// Query parameters for listing GitLab repositories.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListGitlabReposParams {
     /// Page number (1-based).
     #[serde(default = "default_page")]
@@ -45,7 +45,7 @@ fn default_per_page() -> i64 {
 }
 
 /// Query parameters for listing GitLab branches.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListGitlabBranchesParams {
     /// GitLab project path (namespace/project), each segment of letters,
     /// digits, `.`, `-` and `_`.
@@ -55,6 +55,7 @@ pub struct ListGitlabBranchesParams {
 /// Request body for exchanging an OAuth authorization code for a GitLab access token.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GitlabTokenExchangeRequest {
     /// The authorization code received from GitLab OAuth callback.
     pub code: String,
@@ -65,6 +66,7 @@ pub struct GitlabTokenExchangeRequest {
 /// Request body for refreshing a GitLab access token.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GitlabTokenRefreshRequest {
     /// The refresh token.
     pub refresh_token: String,
@@ -101,7 +103,7 @@ pub struct GitlabBranchItem {
 }
 
 /// GitLab token exchange / refresh response.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GitlabTokenResponse {
     /// Status of the operation.
     pub status: String,
@@ -119,6 +121,14 @@ pub struct GitlabTokenResponse {
 /// sub-table for credentials, then calls the GitLab API via
 /// [`oxploy_providers::GitLabClient::list_repositories`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/gitlab/repositories",
+    tag = "gitlab",
+    params(ListGitlabReposParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(params): Query<ListGitlabReposParams>,
@@ -227,6 +237,14 @@ pub async fn list_repositories(
 /// its segments letters, digits, `.`, `-` and `_`: anything else is `400`
 /// before the account's token is read, so GitLab is asked nothing (GIT-027).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/gitlab/{id}/branches",
+    tag = "gitlab",
+    params(("id" = String, Path), ListGitlabBranchesParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_branches(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -295,6 +313,14 @@ pub async fn list_branches(
 /// `404`; the caller may ask only for a provider they may use, as for
 /// [`list_branches`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/gitlab/{id}/file",
+    tag = "gitlab",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_file(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -324,6 +350,14 @@ pub async fn read_file(
 /// (GIT-045), the answer is `409` saying that they were not stored and why,
 /// and not that GitLab refused the code.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/gitlab/access-token",
+    tag = "gitlab",
+    request_body = GitlabTokenExchangeRequest,
+    responses((status = OK, body = GitlabTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_access_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -363,6 +397,14 @@ pub async fn get_access_token(
 /// good for one use is not spent twice. When GitLab gives no new token the
 /// provider is marked broken and the members are told once.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/gitlab/refresh-token",
+    tag = "gitlab",
+    request_body = GitlabTokenRefreshRequest,
+    responses((status = OK, body = GitlabTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -464,6 +506,12 @@ pub(crate) async fn test_connection(
 /// The delivery is recorded with what this answered
 /// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/gitlab/webhook",
+    tag = "gitlab",
+    responses((status = OK, body = Object)),
+)]
 pub async fn gitlab_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,

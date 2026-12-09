@@ -70,6 +70,7 @@ async fn context_of(state: &AppState, id: &str) -> Result<ServerContext, ApiErro
 /// Request body for saving the configuration of fail2ban.
 #[derive(Debug, Deserialize, garde::Validate)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(utoipa::ToSchema)]
 pub struct ConfigureFail2banRequest {
     /// Seconds a ban lasts; -1 until it is lifted by hand.
     #[garde(skip)]
@@ -88,6 +89,7 @@ pub struct ConfigureFail2banRequest {
 /// Request body for turning fail2ban on or off.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(utoipa::ToSchema)]
 pub struct SetFail2banEnabledRequest {
     /// Whether fail2ban should run, and start at boot.
     pub enabled: bool,
@@ -96,6 +98,7 @@ pub struct SetFail2banEnabledRequest {
 /// Request body for banning an address by hand.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(utoipa::ToSchema)]
 pub struct BanIpRequest {
     /// The address to ban.
     pub ip: String,
@@ -104,6 +107,7 @@ pub struct BanIpRequest {
 /// Request body for lifting the ban of an address.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(utoipa::ToSchema)]
 pub struct UnbanIpRequest {
     /// The jail that banned the address.
     pub jail: String,
@@ -138,6 +142,7 @@ pub struct DisconnectSessionRequest {
 /// Request body for updating one package.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(utoipa::ToSchema)]
 pub struct UpdatePackageRequest {
     /// The package to update, by the name the check lists it under.
     pub package: String,
@@ -146,6 +151,7 @@ pub struct UpdatePackageRequest {
 /// Request body for rebooting a server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(utoipa::ToSchema)]
 pub struct RebootServerRequest {
     /// Must be `true`: a reboot stops every container on the server.
     pub confirm: bool,
@@ -154,6 +160,7 @@ pub struct RebootServerRequest {
 /// Request body for turning automatic security updates on or off.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(utoipa::ToSchema)]
 pub struct ConfigureAutomaticUpdatesRequest {
     /// Whether the server installs its security updates on its own.
     pub enabled: bool,
@@ -183,6 +190,14 @@ fn accepted(job_id: String, server_id: Option<String>) -> (StatusCode, Json<serd
 /// banned and the configuration saved from Oxploy. A server without fail2ban
 /// answers `installed: false` and a message, not an error.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/security/fail2ban",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn fail2ban_status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -198,6 +213,15 @@ pub async fn fail2ban_status(
 /// Save the configuration of fail2ban on a server, installing fail2ban where
 /// it is missing.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/security/fail2ban",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    request_body = ConfigureFail2banRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn configure_fail2ban(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -227,6 +251,15 @@ pub async fn configure_fail2ban(
 
 /// Turn fail2ban on or off on a server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/security/fail2ban/enabled",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    request_body = SetFail2banEnabledRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_fail2ban_enabled(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -243,6 +276,15 @@ pub async fn set_fail2ban_enabled(
 
 /// Ban an address on a server by hand: on every port, until it is unbanned.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/security/fail2ban/ban",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    request_body = BanIpRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn ban_ip(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -262,6 +304,15 @@ pub async fn ban_ip(
 
 /// Lift the ban of an address in a jail of a server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/security/fail2ban/unban",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    request_body = UnbanIpRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn unban_ip(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -285,6 +336,14 @@ pub async fn unban_ip(
 /// Read the ports a server listens on for the network, the riskiest first,
 /// and its firewall.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/security/exposed-ports",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn exposed_ports(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -300,6 +359,14 @@ pub async fn exposed_ports(
 /// Read the settings of `sshd` on a server and the keys allowed to log in
 /// as the user Oxploy reaches it with.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/security/ssh",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn ssh_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -317,6 +384,15 @@ pub async fn ssh_security(
 /// The change is committed only by a session opened after it that reaches
 /// the server again; the server reverts it by itself otherwise.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/security/ssh/settings",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_ssh_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -340,6 +416,14 @@ pub async fn update_ssh_settings(
 /// Remove a key from the keys allowed to log in to a server. The key Oxploy
 /// itself reaches the server with is refused.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/servers/{id}/security/ssh/authorized-keys/{fingerprint}",
+    tag = "server_security",
+    params(("id" = String, Path), ("fingerprint" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_authorized_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -365,6 +449,14 @@ pub async fn remove_authorized_key(
 /// of packages are refreshed. What was found is kept on the row of a remote
 /// server, as the daily check keeps it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/security/updates",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn pending_updates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -393,6 +485,15 @@ pub async fn pending_updates(
 /// afterwards. Arch supports no partial upgrade: there every package is
 /// updated together or none.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/security/updates/package",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    request_body = UpdatePackageRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_package(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -422,6 +523,14 @@ pub async fn update_package(
 /// `POST /servers/{id}/security/updates/all`: update every package on a
 /// server, as a job.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/security/updates/all",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_all_packages(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -450,6 +559,15 @@ pub async fn update_all_packages(
 /// each. The request needs `confirm: true`, and the local host is refused:
 /// its reboot would end the job that waits for it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/security/reboot",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    request_body = RebootServerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn reboot_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -488,6 +606,14 @@ pub async fn reboot_server(
 /// `GET /servers/{id}/security/jobs/{job_id}/logs`: the log of the update or
 /// the reboot a job ran on a server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/security/jobs/{job_id}/logs",
+    tag = "server_security",
+    params(("id" = String, Path), ("job_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_job_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -512,6 +638,14 @@ pub async fn read_job_logs(
 
 /// Read what a server does about security updates on its own.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/security/updates/automatic",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn automatic_security_updates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -531,6 +665,15 @@ pub async fn automatic_security_updates(
 /// that allows the security origins alone; on Fedora and the RHEL family it
 /// is `dnf-automatic`. Another distribution is refused.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/security/updates/automatic",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    request_body = ConfigureAutomaticUpdatesRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn configure_automatic_security_updates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -570,6 +713,14 @@ fn in_flight(what: &str) -> ApiError {
 /// End a session logged in on a server, banning an address first where one
 /// is given.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/security/sessions/{terminal}/disconnect",
+    tag = "server_security",
+    params(("id" = String, Path), ("terminal" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn disconnect_session(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -593,6 +744,14 @@ pub async fn disconnect_session(
 /// Read the sessions logged in on a server, the last logins and the
 /// addresses that failed to log in.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/security/activity",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn server_activity(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -607,7 +766,7 @@ pub async fn server_activity(
 
 /// The terminal controls of a server (SRV-020): whether its terminal is on,
 /// and the addresses a terminal may connect from.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct TerminalControls {
     /// Whether a terminal of the panel may open a shell on the server.
     pub enabled: bool,
@@ -619,6 +778,7 @@ pub struct TerminalControls {
 /// Request body for changing the terminal controls of a server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateTerminalControlsRequest {
     /// Whether a terminal of the panel may open a shell on the server.
     pub enabled: Option<bool>,
@@ -632,6 +792,14 @@ const MAX_TERMINAL_ALLOWED_IPS: usize = 100;
 
 /// Read the terminal controls of a server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/security/terminal",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = TerminalControls)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn terminal_controls(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -651,6 +819,15 @@ pub async fn terminal_controls(
 /// connection on: it says whether a terminal opens, not whether one already
 /// open closes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/security/terminal",
+    tag = "server_security",
+    params(("id" = String, Path)),
+    request_body = UpdateTerminalControlsRequest,
+    responses((status = OK, body = TerminalControls)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_terminal_controls(
     auth: AuthUser,
     State(state): State<AppState>,

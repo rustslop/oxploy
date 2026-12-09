@@ -79,6 +79,7 @@ pub struct CreateTerminalRequest {
 /// Query parameters for `GET /terminals`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListTerminalsQuery {
     /// Only the sessions on this server: shells on it, and containers in it.
     pub server_id: Option<String>,
@@ -89,6 +90,7 @@ pub struct ListTerminalsQuery {
 /// Request body for `DELETE /terminals/{id}`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DeleteTerminalRequest {
     /// Must be `true`: ending a session ends what runs in it.
     pub confirm: bool,
@@ -97,6 +99,7 @@ pub struct DeleteTerminalRequest {
 /// Request body for `POST /terminals/execute`: run one command.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ExecuteRequest {
     /// The server the command runs on, in a shell there. The local host is
     /// not one.
@@ -111,7 +114,7 @@ pub struct ExecuteRequest {
 }
 
 /// The answer of `POST /terminals/execute`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ExecuteResponse {
     /// How the command ended. Nothing where the API stopped waiting first.
     pub exit_code: Option<i32>,
@@ -208,6 +211,14 @@ impl From<StartError> for ApiError {
 /// with `execute` on servers, and container terminals with `execute` on
 /// Docker. With neither, `403`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/terminals",
+    tag = "terminals",
+    params(ListTerminalsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_terminals(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -259,6 +270,14 @@ pub async fn list_terminals(
 /// session goes on when the browser that asked for it goes; a browser joins
 /// it at `/ws/terminals/{id}`.
 #[instrument(skip_all, fields(name = %body.name))]
+#[utoipa::path(
+    post,
+    path = "/terminals",
+    tag = "terminals",
+    request_body = Object,
+    responses((status = CREATED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_terminal(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -356,6 +375,14 @@ pub async fn create_terminal(
 /// `GET /terminals/{id}`: one session, and whether its process is still
 /// there.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/terminals/{id}",
+    tag = "terminals",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_terminal(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -376,6 +403,15 @@ pub async fn get_terminal(
 /// What runs in it ends, the browsers attached to it are told, and what it
 /// kept of the past is gone. The request needs `confirm: true`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/terminals/{id}",
+    tag = "terminals",
+    params(("id" = String, Path)),
+    request_body = DeleteTerminalRequest,
+    responses((status = OK)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_terminal(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -525,6 +561,14 @@ impl Run {
 /// code and how long it took; where that row cannot be written the answer is
 /// an error, never a result the audit log does not know of.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/terminals/execute",
+    tag = "terminals",
+    request_body = ExecuteRequest,
+    responses((status = OK, body = ExecuteResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn execute(
     auth: AuthUser,
     State(state): State<AppState>,

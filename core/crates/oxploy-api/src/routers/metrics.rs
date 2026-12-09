@@ -38,6 +38,7 @@ const MIN_STALE_SECS: u64 = 30;
 /// The query of `GET /servers/{id}/containers/{container}/metrics`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct HistoryQuery {
     /// The first reading answered, in milliseconds since the epoch.
     pub from: Option<i64>,
@@ -70,7 +71,7 @@ pub struct ContainerHistoryOfResponse {
 }
 
 /// One server of the fleet.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct FleetServer {
     /// The server; `local` is the host the panel runs on.
     pub server_id: String,
@@ -108,7 +109,7 @@ pub struct FleetServer {
 }
 
 /// The fleet taken together, over the servers that report.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct FleetTotals {
     /// Every server of the fleet, the local one included.
     pub servers: usize,
@@ -134,7 +135,7 @@ pub struct FleetTotals {
 }
 
 /// What `GET /monitoring/fleet` answers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct FleetResponse {
     /// Every server, the local one first and the rest by name.
     pub servers: Vec<FleetServer>,
@@ -176,6 +177,14 @@ fn no_history_message(server_id: &str) -> String {
 /// `GET /servers/{id}/containers/metrics`: the containers of the server
 /// the panel keeps readings of, with how many each holds.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/containers/metrics",
+    tag = "metrics",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn container_histories(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -197,6 +206,14 @@ pub async fn container_histories(
 /// container of the server, by its short id or by its name, oldest first.
 /// `from` and `to` bound them in milliseconds since the epoch.
 #[instrument(skip_all, fields(server_id = %id, container = %container))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/containers/{container}/metrics",
+    tag = "metrics",
+    params(("id" = String, Path), ("container" = String, Path), HistoryQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn container_history(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -227,6 +244,13 @@ pub async fn container_history(
 /// now: its containers from its daemon, the rest as `GET /monitoring/host`
 /// reads it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/monitoring/fleet",
+    tag = "metrics",
+    responses((status = OK, body = FleetResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn fleet(
     auth: AuthUser,
     State(state): State<AppState>,

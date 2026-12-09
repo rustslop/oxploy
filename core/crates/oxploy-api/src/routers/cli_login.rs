@@ -65,7 +65,7 @@ pub struct CliStartRequest {
 }
 
 /// What `POST /auth/cli/start` answers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CliStartResponse {
     /// The secret the CLI polls with.
     pub device_code: String,
@@ -82,6 +82,7 @@ pub struct CliStartResponse {
 /// What `POST /auth/cli/poll` is sent.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CliPollRequest {
     /// The device code the start answered.
     #[garde(length(min = 1, max = 512))]
@@ -112,6 +113,7 @@ pub enum CliPollResponse {
 /// The user code of the request to read, approve or deny.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct CliUserCodeRequest {
     /// The code the person typed or followed.
     #[garde(length(min = 1, max = 24))]
@@ -143,6 +145,13 @@ fn now() -> chrono::NaiveDateTime {
 
 /// Start a sign-in request. The requests that ran out are dropped here.
 #[instrument(skip_all, fields(device_name = %body.device_name))]
+#[utoipa::path(
+    post,
+    path = "/auth/cli/start",
+    tag = "cli_login",
+    request_body = Object,
+    responses((status = OK, body = CliStartResponse)),
+)]
 pub async fn start(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -237,6 +246,13 @@ fn ran_out() -> ApiError {
 /// Answer the CLI that polls with its device code: that nobody has answered,
 /// or with the key, once, when the request was approved.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/cli/poll",
+    tag = "cli_login",
+    request_body = CliPollRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn poll(
     State(state): State<AppState>,
     Json(body): Json<CliPollRequest>,
@@ -313,6 +329,14 @@ async fn collect(
 
 /// What the user code asks for, so the person can see before they approve.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/auth/cli/request",
+    tag = "cli_login",
+    params(CliUserCodeRequest),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn request(
     _auth: AuthUser,
     State(state): State<AppState>,
@@ -338,6 +362,14 @@ pub async fn request(
 /// Approve the request of `user_code`: the CLI that polls with the matching
 /// device code gets a key of the signed-in user.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/cli/approve",
+    tag = "cli_login",
+    request_body = CliUserCodeRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn approve(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -378,6 +410,14 @@ pub async fn approve(
 
 /// Deny the request of `user_code`: the CLI is told and stops.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/cli/deny",
+    tag = "cli_login",
+    request_body = CliUserCodeRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deny(
     auth: AuthUser,
     State(state): State<AppState>,

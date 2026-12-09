@@ -21,6 +21,10 @@
 # the only crate that pulled it, was a dependency of oxploy-api that no
 # target loaded. Its four ignores here and its two vulnerabilities
 # (RUSTSEC-2026-0545, -0548) went with it.
+#
+# P16.S01 (2026-12-09) brought utoipa-swagger-ui back at 10.0.2: it unzips
+# with zip 9.9.0, already in the tree, so zip 3 and its advisories did not
+# return.
 
 [advisories]
 ignore = [

@@ -75,6 +75,7 @@ pub struct AgentStatus {
 /// Request body of `POST /servers/{id}/agent/install`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct InstallAgentRequest {
     /// Where the server reaches the panel, such as `https://panel.example.com`:
     /// the agent posts to `{panel_url}/api/v1/agent/servers/{id}/metrics`.
@@ -89,6 +90,7 @@ pub struct InstallAgentRequest {
 /// Request body of `POST /servers/{id}/agent/token/revoke`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RevokeTokenRequest {
     /// Has to be `true`: the agent of the server pushes nothing from now on.
     pub confirm: bool,
@@ -97,6 +99,7 @@ pub struct RevokeTokenRequest {
 /// The query of `DELETE /servers/{id}/agent`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct UninstallQuery {
     /// Has to be `true`: the agent is removed, with what it read that the
     /// panel has not taken.
@@ -373,6 +376,14 @@ async fn start_agent(
 /// `GET /servers/{id}/agent`: whether a token is issued, what the agent was
 /// installed with, when it last pushed, and how its container is.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/agent",
+    tag = "agent",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -388,6 +399,15 @@ pub async fn status(
 /// `POST /servers/{id}/agent/install`: make a token, and start the agent on
 /// the server with it, replacing one that is there.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/agent/install",
+    tag = "agent",
+    params(("id" = String, Path)),
+    request_body = InstallAgentRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn install(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -412,6 +432,14 @@ pub async fn install(
 /// `POST /servers/{id}/agent/upgrade`: pull the image again, make a token,
 /// and start the agent from it as the last install was asked.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/agent/upgrade",
+    tag = "agent",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn upgrade(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -451,6 +479,14 @@ async fn answered(
 /// has the new token; one installed by hand has to be given it, and this
 /// answer is the only place it is.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/agent/token/rotate",
+    tag = "agent",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn rotate_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -510,6 +546,15 @@ pub async fn rotate_token(
 /// `POST /servers/{id}/agent/token/revoke`: end the token. The server is not
 /// asked: a token is ended from the panel, whatever the server answers.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/agent/token/revoke",
+    tag = "agent",
+    params(("id" = String, Path)),
+    request_body = RevokeTokenRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn revoke_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -536,6 +581,14 @@ pub async fn revoke_token(
 /// `DELETE /servers/{id}/agent`: remove the agent from the server with its
 /// buffer, then end its token.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    delete,
+    path = "/servers/{id}/agent",
+    tag = "agent",
+    params(("id" = String, Path), UninstallQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn uninstall(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -593,6 +646,13 @@ fn bearer_credentials(authorization: Option<&str>) -> Option<&str> {
 /// readings of the containers. A batch the history cannot take is answered
 /// `500`, so that the agent sends it again.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/agent/servers/{id}/metrics",
+    tag = "agent",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+)]
 pub async fn ingest(
     State(state): State<AppState>,
     Path(id): Path<String>,

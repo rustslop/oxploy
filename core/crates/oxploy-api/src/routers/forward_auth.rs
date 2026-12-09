@@ -48,6 +48,7 @@ const PURPOSE_LABEL: &str = "com.oxploy.purpose";
 /// Request body for deploying the auth service on a server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DeployForwardAuthRequest {
     /// Host the sign-in page is served on, such as `auth.example.com`.
     pub auth_domain: String,
@@ -77,6 +78,7 @@ const fn default_true() -> bool {
 /// Request body for removing the auth service of a server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RemoveForwardAuthRequest {
     /// Must be `true`: every domain the service protected on this server is
     /// open to everyone from then on.
@@ -242,6 +244,14 @@ fn certificate_name(certificate_type: CertificateType) -> String {
 /// `GET /servers/{id}/forward-auth`: the auth domain, the provider, the
 /// container and the protected domains of a server.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/forward-auth",
+    tag = "forward_auth",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_forward_auth(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -260,6 +270,15 @@ pub async fn get_forward_auth(
 /// are written again, so they ask the service from then on. A service already
 /// on the server is replaced.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/forward-auth/deploy",
+    tag = "forward_auth",
+    params(("id" = String, Path)),
+    request_body = DeployForwardAuthRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deploy_forward_auth(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -557,6 +576,15 @@ async fn rewrite_protected(state: &AppState, server_id: Option<&str>) {
 /// protected on the server is left open: forward auth is turned off on them
 /// and their routes are written again.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    delete,
+    path = "/servers/{id}/forward-auth",
+    tag = "forward_auth",
+    params(("id" = String, Path)),
+    request_body = RemoveForwardAuthRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_forward_auth(
     auth: AuthUser,
     State(state): State<AppState>,

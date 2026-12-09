@@ -444,6 +444,12 @@ pub(crate) async fn deliver_pull_request(
 /// The delivery is recorded with what this answered
 /// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/soft-serve/webhook",
+    tag = "manual_webhook",
+    responses((status = OK, body = Object)),
+)]
 pub async fn soft_serve_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -527,7 +533,7 @@ async fn soft_serve_webhook_received(
 // ---------------------------------------------------------------------------
 
 /// What `GET /applications/{id}/manual-webhook` says of one host.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ManualWebhookStatus {
     /// The host.
     pub provider: String,
@@ -538,7 +544,7 @@ pub struct ManualWebhookStatus {
 }
 
 /// What `GET /applications/{id}/manual-webhook` answers.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ManualWebhooksResponse {
     /// The application.
     pub application_id: String,
@@ -547,7 +553,7 @@ pub struct ManualWebhooksResponse {
 }
 
 /// The answer of `PUT /applications/{id}/manual-webhook/{host}`.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ManualWebhookSetResponse {
     /// The application.
     pub application_id: String,
@@ -618,6 +624,14 @@ fn requires_no_account(app: &ApplicationModel, host: ManualWebhookHost) -> Resul
 /// webhook for the application, and whether the application keeps a secret
 /// for it. No secret is answered.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/manual-webhook",
+    tag = "manual_webhook",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualWebhooksResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_webhooks(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -645,6 +659,14 @@ pub async fn manual_webhooks(
 /// is `503`. An application that names a connected account of the host gets
 /// none: `409`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/applications/{id}/manual-webhook/{host}",
+    tag = "manual_webhook",
+    params(("id" = String, Path), ("host" = String, Path)),
+    responses((status = OK, body = ManualWebhookSetResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_manual_webhook_secret(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -707,6 +729,14 @@ pub async fn set_manual_webhook_secret(
 /// `DELETE /applications/{id}/manual-webhook/{host}`. A push for that host
 /// deploys the application from then on only as it did before it had one.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/applications/{id}/manual-webhook/{host}",
+    tag = "manual_webhook",
+    params(("id" = String, Path), ("host" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_manual_webhook_secret(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for rollback resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RollbackResponse {
     pub id: String,
     pub deployment_id: String,
@@ -52,6 +52,13 @@ pub struct ListRollbacksQuery {
 /// List rollback snapshots, optionally filtered by `application_id` or
 /// `deployment_id`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/rollbacks",
+    tag = "rollbacks",
+    responses((status = OK, body = PaginatedResponse<RollbackResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_rollbacks(
     auth: AuthUser,
     Query(params): Query<ListRollbacksQuery>,
@@ -103,6 +110,7 @@ pub async fn list_rollbacks(
 /// Request body for creating a rollback.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateRollbackRequest {
     #[garde(length(min = 1, max = 255))]
     pub deployment_id: String,
@@ -114,6 +122,14 @@ pub struct CreateRollbackRequest {
 
 /// Create a new rollback.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/rollbacks",
+    tag = "rollbacks",
+    request_body = CreateRollbackRequest,
+    responses((status = OK, body = RollbackResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_rollback(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -135,6 +151,14 @@ pub async fn create_rollback(
 
 /// Get a rollback by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/rollbacks/{id}",
+    tag = "rollbacks",
+    params(("id" = String, Path)),
+    responses((status = OK, body = RollbackResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_rollback(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -149,6 +173,14 @@ pub async fn get_rollback(
 
 /// Delete a rollback by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/rollbacks/{id}",
+    tag = "rollbacks",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_rollback(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -171,6 +203,14 @@ pub async fn delete_rollback(
 /// an owning application, then queues a real rollback deployment that deploys
 /// the recorded image and config with no rebuild (APP-009, P05.S07).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/rollbacks/{id}/restore",
+    tag = "rollbacks",
+    params(("id" = String, Path)),
+    responses((status = ACCEPTED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_rollback(
     auth: AuthUser,
     State(state): State<AppState>,

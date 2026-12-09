@@ -39,7 +39,7 @@ use crate::routers::vault_provider::provider_client;
 use crate::state::AppState;
 
 /// A vault provider as a link names it. Its config is never part of it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ProviderSummary {
     /// `vault_provider_id`.
     pub id: String,
@@ -50,7 +50,7 @@ pub struct ProviderSummary {
 }
 
 /// The link of a resource.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct LinkResponse {
     /// `application` or `compose`.
     pub resource_type: &'static str,
@@ -66,6 +66,7 @@ pub struct LinkResponse {
 /// The body of `PUT /{resource}/{id}/secret-manager`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct LinkRequest {
     /// The vault provider to link.
     pub vault_provider_id: String,
@@ -288,6 +289,13 @@ pub async fn import(
 }
 
 /// `GET /applications/{id}/secret-manager`.
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/secret-manager",
+    tag = "secret_manager",
+    responses((status = OK, body = LinkResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_application(
     auth: AuthUser,
     state: State<AppState>,
@@ -297,6 +305,14 @@ pub async fn get_application(
 }
 
 /// `PUT /applications/{id}/secret-manager`.
+#[utoipa::path(
+    put,
+    path = "/applications/{id}/secret-manager",
+    tag = "secret_manager",
+    request_body = LinkRequest,
+    responses((status = OK, body = LinkResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn put_application(
     auth: AuthUser,
     state: State<AppState>,
@@ -307,6 +323,13 @@ pub async fn put_application(
 }
 
 /// `DELETE /applications/{id}/secret-manager`.
+#[utoipa::path(
+    delete,
+    path = "/applications/{id}/secret-manager",
+    tag = "secret_manager",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_application(
     auth: AuthUser,
     state: State<AppState>,
@@ -316,6 +339,13 @@ pub async fn delete_application(
 }
 
 /// `GET /applications/{id}/secret-manager/secrets`.
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/secret-manager/secrets",
+    tag = "secret_manager",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn secrets_application(
     auth: AuthUser,
     state: State<AppState>,
@@ -325,6 +355,13 @@ pub async fn secrets_application(
 }
 
 /// `POST /applications/{id}/secret-manager/import`.
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/secret-manager/import",
+    tag = "secret_manager",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_application(
     auth: AuthUser,
     state: State<AppState>,
@@ -334,6 +371,13 @@ pub async fn import_application(
 }
 
 /// `GET /compose/{id}/secret-manager`.
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/secret-manager",
+    tag = "secret_manager",
+    responses((status = OK, body = LinkResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_compose(
     auth: AuthUser,
     state: State<AppState>,
@@ -343,6 +387,14 @@ pub async fn get_compose(
 }
 
 /// `PUT /compose/{id}/secret-manager`.
+#[utoipa::path(
+    put,
+    path = "/compose/{id}/secret-manager",
+    tag = "secret_manager",
+    request_body = LinkRequest,
+    responses((status = OK, body = LinkResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn put_compose(
     auth: AuthUser,
     state: State<AppState>,
@@ -353,6 +405,13 @@ pub async fn put_compose(
 }
 
 /// `DELETE /compose/{id}/secret-manager`.
+#[utoipa::path(
+    delete,
+    path = "/compose/{id}/secret-manager",
+    tag = "secret_manager",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_compose(
     auth: AuthUser,
     state: State<AppState>,
@@ -362,6 +421,13 @@ pub async fn delete_compose(
 }
 
 /// `GET /compose/{id}/secret-manager/secrets`.
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/secret-manager/secrets",
+    tag = "secret_manager",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn secrets_compose(
     auth: AuthUser,
     state: State<AppState>,
@@ -371,6 +437,13 @@ pub async fn secrets_compose(
 }
 
 /// `POST /compose/{id}/secret-manager/import`.
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/secret-manager/import",
+    tag = "secret_manager",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_compose(
     auth: AuthUser,
     state: State<AppState>,

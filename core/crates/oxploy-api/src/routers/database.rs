@@ -76,7 +76,7 @@ fn service_kind(engine: Engine) -> Option<ServiceKind> {
 
 /// A database as the API returns it. A field is left out when the engine's row has no room for
 /// it, and present, `null` or not, when it has.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DatabaseResponse {
     pub id: String,
     pub name: String,
@@ -181,6 +181,14 @@ pub fn routes<S: EngineStore>() -> axum::Router<AppState> {
 
 /// `GET /{engine}`: the databases of one engine, a page at a time.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/postgres",
+    tag = "database",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<DatabaseResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list<S: EngineStore>(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -486,6 +494,14 @@ fn check_create_fields(engine: Engine, body: &CreateDatabaseRequest) -> Result<(
 
 /// `POST /{engine}`: make a database.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres",
+    tag = "database",
+    request_body = Object,
+    responses((status = OK, body = DatabaseResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -605,13 +621,21 @@ pub async fn create<S: EngineStore>(
 }
 
 /// `GET /{engine}/search`: the databases whose name or container name has `q` in it.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct SearchParams {
     pub q: Option<String>,
 }
 
 /// `GET /{engine}/search`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/postgres/search",
+    tag = "database",
+    params(SearchParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn search<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -632,6 +656,14 @@ pub async fn search<S: EngineStore>(
 
 /// `GET /{engine}/{id}`: one database.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/postgres/{id}",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK, body = DatabaseResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_database<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -649,6 +681,14 @@ pub async fn get_database<S: EngineStore>(
 /// database are cancelled once the row is gone, and the dumps staged for them go with them
 /// (DBS-037).
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/postgres/{id}",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -762,6 +802,14 @@ pub(crate) async fn enqueue_for<S: EngineStore>(
 
 /// `POST /{engine}/{id}/deploy`: queue a deploy.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/deploy",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deploy<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -812,6 +860,14 @@ async fn start_database(
 
 /// `POST /{engine}/{id}/stop`: stop the container and mark the database idle.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/stop",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn stop<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -831,6 +887,14 @@ pub async fn stop<S: EngineStore>(
 
 /// `POST /{engine}/{id}/start`: start the container again.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/start",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn start<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -908,6 +972,15 @@ fn checked_extra_env(engine: Engine, env: Option<&str>) -> Result<(), ApiError> 
 
 /// `POST /{engine}/{id}/save-environment`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/save-environment",
+    tag = "database",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_environment<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -921,7 +994,7 @@ pub async fn save_environment<S: EngineStore>(
 }
 
 /// The body of `POST /{engine}/{id}/save-connection`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct SaveConnectionRequest {
     /// The host port the engine's port is published on; absent means none.
     pub external_port: Option<i32>,
@@ -930,6 +1003,15 @@ pub struct SaveConnectionRequest {
 /// `POST /{engine}/{id}/save-connection`: publish the engine's port on a host port, then deploy
 /// so that it takes effect.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/save-connection",
+    tag = "database",
+    params(("id" = String, Path)),
+    request_body = SaveConnectionRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_connection<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1225,6 +1307,14 @@ async fn enqueue_import(
 /// It takes the right a restore takes: an import with `overwrite` replaces what the database
 /// holds, as a restore does.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/import",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1246,6 +1336,14 @@ pub async fn import<S: EngineStore>(
 /// The body is the same, and the job the same: the dump goes into the database the path names,
 /// which holds nothing unless the request said `overwrite`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/databases/{database}/import",
+    tag = "database",
+    params(("id" = String, Path), ("database" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_logical<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1354,6 +1452,7 @@ async fn import_into(
 /// The body of `POST /{engine}/{id}/flush`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct FlushRequest {
     /// Says that the flush is meant. It removes every key of the database, so a request that
     /// asks for it without this is refused and removes nothing.
@@ -1381,6 +1480,15 @@ fn flush_command(engine: Engine) -> Result<&'static str, ApiError> {
 /// `POST /{engine}/{id}/flush`: remove every key of a database of the Redis family, once the
 /// request says it means it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/flush",
+    tag = "database",
+    params(("id" = String, Path)),
+    request_body = FlushRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn flush<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1421,7 +1529,7 @@ pub async fn flush<S: EngineStore>(
 }
 
 /// The body of `POST /{engine}/{id}/change-status`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct ChangeStatusRequest {
     /// `idle`, `running`, `done` or `error`.
     pub application_status: String,
@@ -1429,6 +1537,15 @@ pub struct ChangeStatusRequest {
 
 /// `POST /{engine}/{id}/change-status`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/change-status",
+    tag = "database",
+    params(("id" = String, Path)),
+    request_body = ChangeStatusRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn change_status<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1455,6 +1572,14 @@ pub async fn change_status<S: EngineStore>(
 
 /// `GET /{engine}/{id}/stats`: one snapshot of the container's resource usage.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/postgres/{id}/stats",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn stats<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1713,6 +1838,15 @@ async fn probe_password_written(ctx: &ServerContext, container: &str, password: 
 /// When that write fails the answer says so in `warning`, and a deploy brings the probe back
 /// in line.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/change-password",
+    tag = "database",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn change_password<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1813,6 +1947,14 @@ pub async fn change_password<S: EngineStore>(
 
 /// `POST /{engine}/{id}/rebuild`: remove the container and queue a deploy that makes it again.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/rebuild",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn rebuild<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1828,6 +1970,14 @@ pub async fn rebuild<S: EngineStore>(
 
 /// `POST /{engine}/{id}/reload`: stop the container and start it again.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/reload",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn reload<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1859,6 +2009,14 @@ fn default_tail() -> u64 {
 
 /// `GET /{engine}/{id}/logs`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/postgres/{id}/logs",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_logs<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1893,7 +2051,7 @@ pub async fn read_logs<S: EngineStore>(
 }
 
 /// The body of `POST /{engine}/{id}/move`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct MoveDatabaseRequest {
     /// The environment the database moves to.
     pub target_environment_id: String,
@@ -1901,6 +2059,15 @@ pub struct MoveDatabaseRequest {
 
 /// `POST /{engine}/{id}/move`: move the database to another environment.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/move",
+    tag = "database",
+    params(("id" = String, Path)),
+    request_body = MoveDatabaseRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_database<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2017,6 +2184,15 @@ fn check_update_fields(engine: Engine, body: &UpdateDatabaseRequest) -> Result<(
 /// `POST /{engine}/{id}/update`: change the image, the names, the resources or the target, and
 /// redeploy when asked so that the changes take effect.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/update",
+    tag = "database",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = DatabaseResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2192,6 +2368,14 @@ async fn database_ca(
 /// `GET /{engine}/{id}/ca`: the certificate of the CA of the database's server, as a file, for a
 /// client to trust when it checks the certificate of the database (P07.S03).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/postgres/{id}/ca",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn download_ca<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2229,6 +2413,14 @@ pub async fn download_ca<S: EngineStore>(
 /// downloaded from, where the string says to keep it, and the certificate itself. A database
 /// that speaks TLS through a listener is reached inside by the listener's name (P07.S22).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/postgres/{id}/connection",
+    tag = "database",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn connection<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,

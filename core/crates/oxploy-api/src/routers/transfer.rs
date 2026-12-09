@@ -137,6 +137,7 @@ pub struct CloneResourceRequest {
 /// Request body for generic `POST /transfers/clone`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GenericCloneRequest {
     pub resource_type: String,
     pub resource_id: String,
@@ -152,6 +153,7 @@ pub struct GenericCloneRequest {
 /// Request body for per-resource `POST /{resource}/{id}/move-server`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct MoveServerRequest {
     /// Target server ID (`None`, `""`, or `"local"` targets the local Oxploy host).
     pub target_server_id: Option<String>,
@@ -166,6 +168,7 @@ pub struct MoveServerRequest {
 /// Request body for generic `POST /transfers/move`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GenericMoveRequest {
     pub resource_type: String,
     pub resource_id: String,
@@ -179,13 +182,14 @@ pub struct GenericMoveRequest {
 /// Request body for `POST /compose/{id}/move-stateless` (CMP-023).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct MoveStatelessRequest {
     /// Target server ID (`None`, `""`, or `"local"` targets the local Oxploy host).
     pub target_server_id: Option<String>,
 }
 
 /// Response returned by clone endpoints.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CloneResourceResponse {
     pub resource_type: String,
     pub source_id: String,
@@ -264,7 +268,7 @@ impl TransferResponse {
 }
 
 /// Query parameters for `GET /transfers`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListTransfersQuery {
     pub resource_type: Option<String>,
     pub resource_id: Option<String>,
@@ -275,7 +279,7 @@ pub struct ListTransfersQuery {
 }
 
 /// Response for `GET /transfers/{id}/logs`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TransferLogsResponse {
     pub transfer_id: String,
     pub logs: String,
@@ -286,6 +290,14 @@ pub struct TransferLogsResponse {
 // ---------------------------------------------------------------------------
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/clone",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CloneResourceResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clone_application(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -303,6 +315,14 @@ pub async fn clone_application(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/clone",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CloneResourceResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clone_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -320,6 +340,14 @@ pub async fn clone_compose(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/clone",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CloneResourceResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clone_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -337,6 +365,14 @@ pub async fn clone_postgres(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/mysql/{id}/clone",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CloneResourceResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clone_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -354,6 +390,14 @@ pub async fn clone_mysql(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/mariadb/{id}/clone",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CloneResourceResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clone_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -371,6 +415,14 @@ pub async fn clone_mariadb(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/mongo/{id}/clone",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CloneResourceResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clone_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -388,6 +440,14 @@ pub async fn clone_mongo(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/redis/{id}/clone",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CloneResourceResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clone_redis(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -405,6 +465,14 @@ pub async fn clone_redis(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/libsql/{id}/clone",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CloneResourceResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clone_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -424,6 +492,14 @@ pub async fn clone_libsql(
 /// `POST /{engine}/{id}/clone` for an engine whose rows are in `engine_database` (P07.S08,
 /// P07.S11).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/keydb/{id}/clone",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CloneResourceResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clone_engine_database<S: TransferableStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -436,6 +512,15 @@ pub async fn clone_engine_database<S: TransferableStore>(
 /// `POST /{engine}/{id}/move-server` for an engine whose rows are in `engine_database` (P07.S08,
 /// P07.S11).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/keydb/{id}/move-server",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    request_body = MoveServerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_engine_database_server<S: TransferableStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -446,6 +531,14 @@ pub async fn move_engine_database_server<S: TransferableStore>(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/transfers/clone",
+    tag = "transfer",
+    request_body = GenericCloneRequest,
+    responses((status = OK, body = CloneResourceResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clone_resource(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -474,6 +567,15 @@ pub async fn clone_resource(
 // ---------------------------------------------------------------------------
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/move-server",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    request_body = MoveServerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_application_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -484,6 +586,15 @@ pub async fn move_application_server(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/move-server",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    request_body = MoveServerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_compose_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -494,6 +605,15 @@ pub async fn move_compose_server(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/move-server",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    request_body = MoveServerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_postgres_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -504,6 +624,15 @@ pub async fn move_postgres_server(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/mysql/{id}/move-server",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    request_body = MoveServerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_mysql_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -514,6 +643,15 @@ pub async fn move_mysql_server(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/mariadb/{id}/move-server",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    request_body = MoveServerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_mariadb_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -524,6 +662,15 @@ pub async fn move_mariadb_server(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/mongo/{id}/move-server",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    request_body = MoveServerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_mongo_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -534,6 +681,15 @@ pub async fn move_mongo_server(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/redis/{id}/move-server",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    request_body = MoveServerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_redis_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -544,6 +700,15 @@ pub async fn move_redis_server(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/libsql/{id}/move-server",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    request_body = MoveServerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_libsql_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -554,6 +719,14 @@ pub async fn move_libsql_server(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/transfers/move",
+    tag = "transfer",
+    request_body = GenericMoveRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_resource(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -580,6 +753,14 @@ pub async fn move_resource(
 
 /// `GET /transfers` — paginated list of resource transfers, newest first.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/transfers",
+    tag = "transfer",
+    params(ListTransfersQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_transfers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -627,6 +808,14 @@ pub async fn list_transfers(
 
 /// `GET /transfers/{id}` — inspect a transfer's phase, checkpoints, and status.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/transfers/{id}",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_transfer(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -642,6 +831,14 @@ pub async fn get_transfer(
 
 /// `GET /transfers/{id}/logs` — read the transfer log output.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/transfers/{id}/logs",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = TransferLogsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_transfer_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -666,6 +863,14 @@ pub async fn read_transfer_logs(
 
 /// `POST /transfers/{id}/resume` — resume a failed, cancelled, or interrupted transfer.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/transfers/{id}/resume",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = ACCEPTED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn resume_transfer(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -727,6 +932,14 @@ pub async fn resume_transfer(
 
 /// `POST /transfers/{id}/cancel` — cancel an active transfer through the job queue.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/transfers/{id}/cancel",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn cancel_transfer(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1179,6 +1392,15 @@ async fn named_volumes(
 /// The records of the domains of the stack follow the server it moves to as
 /// they do after `/move-server` (DNS-014).
 #[instrument(skip_all, fields(compose_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/move-stateless",
+    tag = "transfer",
+    params(("id" = String, Path)),
+    request_body = MoveStatelessRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_compose_stateless(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -16,7 +16,7 @@ use serde::Serialize;
 use tracing::instrument;
 
 /// Cluster status response.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ClusterStatusResponse {
     /// Whether this node is in Swarm mode.
     pub swarm_active: bool,
@@ -32,6 +32,14 @@ pub struct ClusterStatusResponse {
 
 /// Get cluster status.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/cluster/status",
+    tag = "cluster",
+    params(ServerQuery),
+    responses((status = OK, body = ClusterStatusResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn cluster_status(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -69,6 +77,7 @@ pub async fn cluster_status(
 /// Request body for joining a cluster.
 #[derive(Debug, serde::Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct JoinClusterRequest {
     #[garde(length(min = 1, max = 255))]
     pub remote_address: String,
@@ -81,6 +90,15 @@ pub struct JoinClusterRequest {
 
 /// Join a Docker Swarm cluster.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/cluster/join",
+    tag = "cluster",
+    params(ServerQuery),
+    request_body = JoinClusterRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn join_cluster(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -105,6 +123,14 @@ pub async fn join_cluster(
 
 /// Leave the Docker Swarm cluster.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/cluster/leave",
+    tag = "cluster",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn leave_cluster(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -130,6 +156,7 @@ pub async fn leave_cluster(
 /// node. At least one of the fields after `node_id` has to be given.
 #[derive(Debug, serde::Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateNodeRequest {
     #[garde(length(min = 1, max = 255))]
     pub node_id: String,
@@ -151,7 +178,7 @@ pub struct UpdateNodeRequest {
 }
 
 /// A node as `POST /cluster/nodes` leaves it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct UpdatedNode {
     /// The id of the node.
     pub node_id: String,
@@ -172,6 +199,15 @@ pub struct UpdatedNode {
 /// it a manager. A value Docker does not know, or a request that asks for no
 /// change, is a `422`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/cluster/nodes",
+    tag = "cluster",
+    params(ServerQuery),
+    request_body = UpdateNodeRequest,
+    responses((status = OK, body = UpdatedNode)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_node(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -259,7 +295,7 @@ pub async fn update_node(
 }
 
 /// Query parameters for node removal.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct RemoveNodeParams {
     #[serde(default)]
     pub force: bool,
@@ -269,6 +305,14 @@ pub struct RemoveNodeParams {
 
 /// Remove a drained worker node from the Swarm.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/cluster/nodes/{node_id}",
+    tag = "cluster",
+    params(RemoveNodeParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_node(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -289,6 +333,14 @@ pub async fn remove_node(
 /// holder can join an arbitrary node, so read access to servers is not a
 /// sufficient bar.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/cluster/join-tokens",
+    tag = "cluster",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn join_tokens(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -305,6 +357,7 @@ pub async fn join_tokens(
 /// Request body for adding a node from a stored remote server.
 #[derive(Debug, serde::Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AddNodeRequest {
     /// Stored server id whose daemon joins the local Swarm.
     #[garde(length(min = 1, max = 255))]
@@ -321,6 +374,14 @@ pub struct AddNodeRequest {
 /// remote server over SSH using its configured key. Only the join address
 /// and token (server-controlled values) are interpolated into the command.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/cluster/add-node",
+    tag = "cluster",
+    request_body = AddNodeRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn add_node(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -417,6 +478,7 @@ async fn local_addr_reachable_from(remote_ip: &str) -> Result<String, ApiError> 
 /// The body of `POST /cluster/add-manager`.
 #[derive(Debug, serde::Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AddManagerRequest {
     #[garde(length(min = 1, max = 255))]
     pub remote_address: String,
@@ -443,6 +505,15 @@ const MANAGER_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
 /// worker and cannot be taken out again by this route, so the answer is
 /// `409` saying what happened and how to promote the node.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/cluster/add-manager",
+    tag = "cluster",
+    params(ServerQuery),
+    request_body = AddManagerRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn add_manager(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,

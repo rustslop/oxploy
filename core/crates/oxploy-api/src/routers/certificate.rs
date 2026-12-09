@@ -16,7 +16,7 @@ use sea_orm::{ActiveModelTrait, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CertificateResponse {
     pub id: String,
     pub name: String,
@@ -39,7 +39,7 @@ impl From<oxploy_infra::db::entities::certificate::Model> for CertificateRespons
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListCertificatesQuery {
     pub organization_id: Option<String>,
     pub page: Option<usize>,
@@ -56,6 +56,14 @@ impl ListCertificatesQuery {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/certificates",
+    tag = "certificate",
+    params(ListCertificatesQuery),
+    responses((status = OK, body = PaginatedResponse<CertificateResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_certificates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -84,6 +92,14 @@ pub async fn list_certificates(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/certificates/{id}",
+    tag = "certificate",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CertificateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_certificate(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -97,6 +113,14 @@ pub async fn get_certificate(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/certificates/{id}",
+    tag = "certificate",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_certificate(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -179,6 +203,7 @@ pub async fn delete_certificate(
 // every sibling field (`certificate_chain`, `organization_id`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UploadCertificateRequest {
     pub name: String,
     /// PEM certificate chain (`-----BEGIN CERTIFICATE-----`).
@@ -195,6 +220,14 @@ pub struct UploadCertificateRequest {
 /// certificate.yml dynamic config and registers the DB row
 /// (proxy-domains task 4).
 #[instrument(skip_all, fields(cert_name = %body.name))]
+#[utoipa::path(
+    post,
+    path = "/certificates",
+    tag = "certificate",
+    request_body = UploadCertificateRequest,
+    responses((status = OK, body = CertificateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn upload_certificate(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -247,6 +280,7 @@ pub async fn upload_certificate(
 /// Request body for replacing a certificate, or renaming it (DOM-005).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateCertificateRequest {
     /// New name.
     pub name: Option<String>,
@@ -273,6 +307,15 @@ pub struct UpdateCertificateRequest {
 /// previous files are put back, and a restore that fails is logged with the
 /// certificate's id.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/certificates/{id}",
+    tag = "certificate",
+    params(("id" = String, Path)),
+    request_body = UpdateCertificateRequest,
+    responses((status = OK, body = CertificateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_certificate(
     auth: AuthUser,
     State(state): State<AppState>,

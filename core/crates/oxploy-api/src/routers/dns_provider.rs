@@ -26,7 +26,7 @@ use oxploy_infra::db::entities::enums::DnsProviderType;
 
 const CLOUDFLARE_API: &str = "https://api.cloudflare.com/client/v4";
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DnsProviderResponse {
     pub id: String,
     pub name: String,
@@ -152,6 +152,7 @@ fn creds_map(config: &serde_json::Value) -> std::collections::HashMap<String, St
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateDnsProviderRequest {
     pub name: String,
     pub provider_type: String,
@@ -160,6 +161,14 @@ pub struct CreateDnsProviderRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/dns-providers",
+    tag = "dns_provider",
+    request_body = CreateDnsProviderRequest,
+    responses((status = OK, body = DnsProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_dns_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -186,12 +195,20 @@ pub async fn create_dns_provider(
     Ok(Json(DnsProviderResponse::from(created)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListDnsProvidersQuery {
     pub organization_id: Option<String>,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/dns-providers",
+    tag = "dns_provider",
+    params(ListDnsProvidersQuery),
+    responses((status = OK, body = Vec<DnsProviderResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_dns_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -207,6 +224,14 @@ pub async fn list_dns_providers(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/dns-providers/{id}",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = DnsProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_dns_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -222,12 +247,22 @@ pub async fn get_dns_provider(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateDnsProviderRequest {
     pub name: Option<String>,
     pub config: Option<serde_json::Value>,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/dns-providers/{id}",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    request_body = UpdateDnsProviderRequest,
+    responses((status = OK, body = DnsProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_dns_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -270,6 +305,14 @@ pub async fn update_dns_provider(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/dns-providers/{id}",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_dns_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -359,6 +402,14 @@ pub(crate) fn require_cloudflare(
 
 /// Test that the provider credentials authenticate against the provider API.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/dns-providers/{id}/test-connection",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_dns_provider_connection(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -384,6 +435,14 @@ pub async fn test_dns_provider_connection(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/dns-providers/{id}/zones",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_dns_zones(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -406,12 +465,20 @@ pub async fn list_dns_zones(
 }
 
 /// Query for DNS record listing.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListRecordsQuery {
     pub zone_id: String,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/dns-providers/{id}/records",
+    tag = "dns_provider",
+    params(("id" = String, Path), ListRecordsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_dns_records(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -433,6 +500,7 @@ pub async fn list_dns_records(
 /// Request body for creating a DNS record.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateRecordRequest {
     pub zone_id: String,
     #[serde(rename = "type")]
@@ -444,6 +512,15 @@ pub struct CreateRecordRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/dns-providers/{id}/records",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    request_body = CreateRecordRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_dns_record(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -493,13 +570,21 @@ pub async fn create_dns_record(
 }
 
 /// Query for DNS record deletion.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct DeleteRecordQuery {
     pub zone_id: String,
     pub record_id: String,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/dns-providers/{id}/records",
+    tag = "dns_provider",
+    params(("id" = String, Path), DeleteRecordQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_dns_record(
     auth: AuthUser,
     State(state): State<AppState>,

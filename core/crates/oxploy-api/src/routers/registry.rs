@@ -19,7 +19,7 @@ use oxploy_jobs::deploy::{RegistryAuth, auth_for_image};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RegistryResponse {
     pub id: String,
     pub registry_name: String,
@@ -46,7 +46,7 @@ impl From<oxploy_infra::db::entities::registry::Model> for RegistryResponse {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListRegistryQuery {
     pub organization_id: Option<String>,
     #[serde(default)]
@@ -56,6 +56,14 @@ pub struct ListRegistryQuery {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/registry",
+    tag = "registry",
+    params(ListRegistryQuery),
+    responses((status = OK, body = PaginatedResponse<RegistryResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_registries(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -85,6 +93,14 @@ pub async fn list_registries(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/registry/{id}",
+    tag = "registry",
+    params(("id" = String, Path)),
+    responses((status = OK, body = RegistryResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_registry(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -99,6 +115,7 @@ pub async fn get_registry(
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateRegistryRequest {
     #[garde(length(min = 1, max = 100))]
     pub registry_name: String,
@@ -117,6 +134,14 @@ pub struct CreateRegistryRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/registry",
+    tag = "registry",
+    request_body = CreateRegistryRequest,
+    responses((status = OK, body = RegistryResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_registry(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -149,6 +174,14 @@ pub async fn create_registry(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/registry/{id}",
+    tag = "registry",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_registry(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -165,6 +198,7 @@ pub async fn delete_registry(
 /// Request body for updating a registry.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateRegistryRequest {
     #[garde(length(min = 1, max = 100))]
     pub registry_name: Option<String>,
@@ -180,6 +214,15 @@ pub struct UpdateRegistryRequest {
 
 /// Update a registry by ID (proxy-domains task 8).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/registry/{id}",
+    tag = "registry",
+    params(("id" = String, Path)),
+    request_body = UpdateRegistryRequest,
+    responses((status = OK, body = RegistryResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_registry(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -217,7 +260,7 @@ pub async fn update_registry(
 }
 
 /// Query parameters for testing a registry connection on a specific server.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct TestRegistryConnectionQuery {
     /// Target server ID to run `docker login` on (defaults to local host).
     pub server_id: Option<String>,
@@ -229,6 +272,14 @@ pub struct TestRegistryConnectionQuery {
 /// `server_id` is supplied. The password is piped via stdin — never argv,
 /// env, or logs.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/registry/{id}/test-connection",
+    tag = "registry",
+    params(("id" = String, Path), TestRegistryConnectionQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_registry_connection(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -272,6 +323,7 @@ pub async fn test_registry_connection(
 /// Request body for the registries attached to a server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AttachServerRegistriesRequest {
     /// The registries to attach. The ones attached before that are not
     /// named here go.
@@ -291,6 +343,14 @@ async fn attached(state: &AppState, server_id: &str) -> Result<Vec<RegistryRespo
 /// List the registries attached to a server (SRV-023): a deploy on the
 /// server logs into each of them.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/registries",
+    tag = "registry",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<RegistryResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn server_registries(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -306,6 +366,15 @@ pub async fn server_registries(
 /// it, so an image of a private registry pulls there without the
 /// application naming the registry.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/registries",
+    tag = "registry",
+    params(("id" = String, Path)),
+    request_body = AttachServerRegistriesRequest,
+    responses((status = OK, body = Vec<RegistryResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn attach_server_registries(
     auth: AuthUser,
     State(state): State<AppState>,

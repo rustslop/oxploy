@@ -16,6 +16,9 @@
 # utoipa-swagger-ui, which no target of oxploy-api loaded, and took its two
 # vulnerabilities (RUSTSEC-2026-0545, -0548) with it.
 #
+# P16.S01 (2026-12-09) brought utoipa-swagger-ui back, at 10.0.2: it unzips
+# with zip 9.9.0, already in the tree, so neither zip 3 nor an ignore returned.
+#
 # The AWS SDK is held at its 2026-10-01 release train (aws-config 1.12.0,
 # aws-types 1.6.0, aws-smithy-http-client 1.5.0), retested at the 1.100.0 bump
 # (P00.S08, 2026-11-23). `cargo update` on its own does not keep that set: it

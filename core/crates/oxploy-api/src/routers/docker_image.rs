@@ -68,7 +68,7 @@ pub async fn list_images(
 }
 
 /// Query parameters for image config inspection.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ImageConfigParams {
     #[garde(length(min = 1))]
     pub image_ref: String,
@@ -79,6 +79,14 @@ pub struct ImageConfigParams {
 
 /// Inspect an image's config (env, entrypoint, layers).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/image-config",
+    tag = "docker_image",
+    params(ImageConfigParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_image_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -97,6 +105,7 @@ pub async fn get_image_config(
 /// Request body for removing an image.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RemoveImageRequest {
     #[garde(skip)]
     pub repository: Option<String>,
@@ -113,6 +122,15 @@ pub struct RemoveImageRequest {
 
 /// Remove an image from the Docker daemon.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/docker/images/remove",
+    tag = "docker_image",
+    params(ServerQuery),
+    request_body = RemoveImageRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_image(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -144,6 +162,14 @@ pub async fn remove_image(
 /// `server_id` names, as `docker builder du` reads them on that server and
 /// not on the panel host.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/build-cache",
+    tag = "docker_image",
+    params(ServerQuery),
+    responses((status = OK, body = Vec<Value>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_build_cache(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -159,7 +185,7 @@ pub async fn get_build_cache(
 }
 
 /// One layer of the history of an image, as `docker image history` reads it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ImageHistoryItem {
     /// The id of the layer, empty for the ones missing on this daemon.
     pub id: String,
@@ -189,7 +215,7 @@ impl From<bollard::models::HistoryResponseItem> for ImageHistoryItem {
 }
 
 /// Query parameters for image history.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ImageHistoryParams {
     #[garde(length(min = 1))]
     pub image_ref: String,
@@ -201,6 +227,14 @@ pub struct ImageHistoryParams {
 /// `GET /docker/image-history`: the layers that made an image, the oldest
 /// last, as `docker image history` reads them from the daemon of the server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/docker/image-history",
+    tag = "docker_image",
+    params(ImageHistoryParams),
+    responses((status = OK, body = Vec<ImageHistoryItem>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_image_history(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -224,6 +258,7 @@ pub async fn get_image_history(
 /// The body of `POST /docker/buildx/prune`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct PruneBuildxRequest {
     /// Has to be `true`: the build cache of the server goes, and the next
     /// build on it starts from nothing.
@@ -251,6 +286,15 @@ const fn default_true() -> bool {
 /// container of its own. The answer says how much was reclaimed and which
 /// records went.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/docker/buildx/prune",
+    tag = "docker_image",
+    params(ServerQuery),
+    request_body = PruneBuildxRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn prune_buildx(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,

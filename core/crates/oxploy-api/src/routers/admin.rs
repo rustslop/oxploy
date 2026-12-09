@@ -118,6 +118,7 @@ pub(crate) fn user_agent(headers: &HeaderMap) -> Option<String> {
 /// Request body for initial admin setup.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AdminSetupRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -148,7 +149,7 @@ pub(crate) fn setup_error(error: oxploy_infra::setup::SetupError) -> ApiError {
 }
 
 /// Response for admin setup.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AdminSetupResponse {
     pub user_id: String,
     pub email: String,
@@ -160,6 +161,13 @@ pub struct AdminSetupResponse {
 /// The panel is on its first run until it has an administrator, and only
 /// whoever holds the setup token it printed once can make the first one
 /// (IAM-037). The token is spent with the administrator.#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/setup",
+    tag = "admin",
+    request_body = AdminSetupRequest,
+    responses((status = OK, body = AdminSetupResponse)),
+)]
 pub async fn admin_setup(
     State(state): State<AppState>,
     Json(body): Json<AdminSetupRequest>,
@@ -211,6 +219,7 @@ pub async fn admin_setup(
 /// Request body for banning a user.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BanUserRequest {
     #[garde(length(min = 1, max = 512))]
     pub ban_reason: String,
@@ -221,6 +230,15 @@ pub struct BanUserRequest {
 
 /// Ban a user and revoke all their live sessions.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/users/{id}/ban",
+    tag = "admin",
+    params(("id" = String, Path)),
+    request_body = BanUserRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn ban_user(
     auth: crate::extractors::AuthUser,
     State(state): State<AppState>,
@@ -280,6 +298,14 @@ pub async fn ban_user(
 
 /// Lift a ban from a user.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/users/{id}/unban",
+    tag = "admin",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn unban_user(
     auth: crate::extractors::AuthUser,
     State(state): State<AppState>,
@@ -325,6 +351,14 @@ pub async fn unban_user(
 /// except password change and logout answers `403 Forbidden` until they set a
 /// new password.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/users/{id}/force-password-reset",
+    tag = "admin",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn force_password_reset(
     auth: crate::extractors::AuthUser,
     State(state): State<AppState>,
@@ -375,6 +409,14 @@ pub async fn force_password_reset(
 /// The target must have `allowImpersonation` enabled; the admin's own
 /// session is untouched (the new cookie shadows it in the browser).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/users/{id}/impersonate",
+    tag = "admin",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn impersonate_user(
     auth: crate::extractors::AuthUser,
     State(state): State<AppState>,
@@ -450,6 +492,12 @@ pub async fn impersonate_user(
 /// original session was shadowed by the impersonation cookie, so the admin
 /// signs in again afterwards.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/impersonation/stop",
+    tag = "admin",
+    responses((status = OK, body = Object)),
+)]
 pub async fn stop_impersonation(
     State(state): State<AppState>,
     headers: HeaderMap,

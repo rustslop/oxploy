@@ -252,6 +252,14 @@ async fn keep(state: &AppState, server_id: &str, drain: Option<&LogDrain>) -> Re
 /// `GET /servers/{id}/log-drain`: the settings of the drain of a server and
 /// how its container is.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/log-drain",
+    tag = "log_drain",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -268,6 +276,15 @@ pub async fn status(
 /// The settings are saved first; where the server then cannot be reached, or
 /// the container cannot run, the answer says so in `warning`.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/log-drain",
+    tag = "log_drain",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -319,6 +336,14 @@ pub async fn save(
 /// `DELETE /servers/{id}/log-drain`: remove the drain from the server, then
 /// forget its settings, with their keys.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    delete,
+    path = "/servers/{id}/log-drain",
+    tag = "log_drain",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove(
     auth: AuthUser,
     State(state): State<AppState>,

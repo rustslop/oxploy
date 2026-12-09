@@ -28,6 +28,7 @@ const MAX_URL_LEN: usize = 2048;
 /// Query of `GET /repositories/detect`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct DetectRepositoryParams {
     /// The `http` or `https` URL of a git repository, written without a user
     /// or a password.
@@ -38,7 +39,7 @@ pub struct DetectRepositoryParams {
 }
 
 /// What `GET /repositories/detect` answers.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct DetectedRepository {
     /// The URL read.
     pub url: String,
@@ -370,6 +371,14 @@ async fn through_provider(
 /// branch. Where nothing could read it, `public` and `default_branch` are
 /// absent and `reason` says why.
 #[instrument(skip_all, fields(url = %params.url))]
+#[utoipa::path(
+    get,
+    path = "/repositories/detect",
+    tag = "repository_detect",
+    params(DetectRepositoryParams),
+    responses((status = OK, body = DetectedRepository)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn detect_repository(
     auth: AuthUser,
     Query(params): Query<DetectRepositoryParams>,

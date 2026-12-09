@@ -26,7 +26,7 @@ use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// The policy as the API gives it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ComposePolicyResponse {
     pub project_id: String,
     /// Refuse a service that runs `privileged: true`.
@@ -51,6 +51,7 @@ impl ComposePolicyResponse {
 /// What `PUT` changes. A switch left out keeps its value.
 #[derive(Debug, Default, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateComposePolicyRequest {
     #[garde(skip)]
     pub refuse_privileged: Option<bool>,
@@ -88,6 +89,14 @@ pub(crate) async fn of_compose(
 
 /// `GET /projects/{id}/compose-policy`: the policy of the project.
 #[instrument(skip_all, fields(project_id = %project_id))]
+#[utoipa::path(
+    get,
+    path = "/projects/{id}/compose-policy",
+    tag = "compose_policy",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ComposePolicyResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_policy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -106,6 +115,15 @@ pub async fn get_policy(
 /// holds from the next deploy on; containers that run already are left as they
 /// are.
 #[instrument(skip_all, fields(project_id = %project_id))]
+#[utoipa::path(
+    put,
+    path = "/projects/{id}/compose-policy",
+    tag = "compose_policy",
+    params(("id" = String, Path)),
+    request_body = UpdateComposePolicyRequest,
+    responses((status = OK, body = ComposePolicyResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_policy(
     auth: AuthUser,
     State(state): State<AppState>,

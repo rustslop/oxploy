@@ -213,7 +213,7 @@ async fn application_named(
 
 /// A Swarm secret as the panel shows it. Docker never gives the data of a
 /// secret back, so no route of the panel does.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SecretSummary {
     /// The id of the secret.
     pub id: String,
@@ -248,6 +248,7 @@ fn secret_summary(secret: &bollard::models::Secret) -> SecretSummary {
 /// The body of `POST /swarm/secrets`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateSecretRequest {
     /// The name of the secret, unique in the Swarm.
     #[garde(length(min = 1, max = 255))]
@@ -264,6 +265,7 @@ pub struct CreateSecretRequest {
 /// The body of `PATCH /swarm/secrets/{id}`: the labels, replacing the old ones.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateSecretRequest {
     /// The labels of the secret from now on; a label left out is removed.
     #[garde(skip)]
@@ -274,6 +276,7 @@ pub struct UpdateSecretRequest {
 /// The body of `POST /swarm/secrets/{id}/rotate`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RotateSecretRequest {
     /// The new data, base64-encoded; at most 500 KiB once decoded.
     #[garde(length(min = 1))]
@@ -281,7 +284,7 @@ pub struct RotateSecretRequest {
 }
 
 /// What rotating a secret did.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SecretRotationResponse {
     /// The name the secret keeps.
     pub name: String,
@@ -295,6 +298,14 @@ pub struct SecretRotationResponse {
 
 /// `GET /swarm/secrets`: the secrets of the Swarm.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/secrets",
+    tag = "swarm_resources",
+    params(SwarmListQuery),
+    responses((status = OK, body = PaginatedResponse<SecretSummary>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_secrets(
     auth: AuthUser,
     Query(query): Query<SwarmListQuery>,
@@ -310,6 +321,15 @@ pub async fn list_secrets(
 
 /// `POST /swarm/secrets`: make a secret.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/swarm/secrets",
+    tag = "swarm_resources",
+    params(ServerQuery),
+    request_body = CreateSecretRequest,
+    responses((status = OK, body = SecretSummary)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_secret(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -343,6 +363,14 @@ pub async fn create_secret(
 
 /// `GET /swarm/secrets/{id}`: one secret, by id or by name.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/secrets/{id}",
+    tag = "swarm_resources",
+    params(("id" = String, Path), ServerQuery),
+    responses((status = OK, body = SecretSummary)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn inspect_secret(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -365,6 +393,14 @@ pub async fn inspect_secret(
 /// A secret a service takes is refused with `409`, naming the services:
 /// rotate it to change its data, or change the services first.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/swarm/secrets/{id}",
+    tag = "swarm_resources",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_secret(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -399,6 +435,15 @@ pub async fn delete_secret(
 /// `PATCH /swarm/secrets/{id}`: change the labels of a secret. Its data
 /// cannot change; rotate it for that.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/swarm/secrets/{id}",
+    tag = "swarm_resources",
+    params(("id" = String, Path), ServerQuery),
+    request_body = UpdateSecretRequest,
+    responses((status = OK, body = SecretSummary)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_secret(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -447,6 +492,15 @@ pub async fn update_secret(
 /// the image of its service, so that a node which lacks the image pulls it
 /// (DCK-022).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/swarm/secrets/{id}/rotate",
+    tag = "swarm_resources",
+    params(("id" = String, Path), ServerQuery),
+    request_body = RotateSecretRequest,
+    responses((status = OK, body = SecretRotationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn rotate_secret(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -512,7 +566,7 @@ fn service_name_of(service: &bollard::models::Service) -> String {
 // ============================================================================
 
 /// A Swarm config as the panel shows it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ConfigSummary {
     /// The id of the config.
     pub id: String,
@@ -547,6 +601,7 @@ fn config_summary(config: &bollard::models::Config) -> ConfigSummary {
 /// The body of `POST /swarm/configs`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateConfigRequest {
     /// The name of the config, unique in the Swarm.
     #[garde(length(min = 1, max = 255))]
@@ -563,6 +618,7 @@ pub struct CreateConfigRequest {
 /// The body of `PATCH /swarm/configs/{id}`: the labels, replacing the old ones.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateConfigRequest {
     /// The labels of the config from now on; a label left out is removed.
     #[garde(skip)]
@@ -573,6 +629,7 @@ pub struct UpdateConfigRequest {
 /// The body of `POST /swarm/configs/{id}/rotate`.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RotateConfigRequest {
     /// The new data, base64-encoded; at most 1000 KiB once decoded.
     #[garde(length(min = 1))]
@@ -580,7 +637,7 @@ pub struct RotateConfigRequest {
 }
 
 /// What rotating a config did.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ConfigRotationResponse {
     /// The name the config keeps.
     pub name: String,
@@ -594,6 +651,14 @@ pub struct ConfigRotationResponse {
 
 /// `GET /swarm/configs`: the configs of the Swarm.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/configs",
+    tag = "swarm_resources",
+    params(SwarmListQuery),
+    responses((status = OK, body = PaginatedResponse<ConfigSummary>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_configs(
     auth: AuthUser,
     Query(query): Query<SwarmListQuery>,
@@ -609,6 +674,15 @@ pub async fn list_configs(
 
 /// `POST /swarm/configs`: make a config.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/swarm/configs",
+    tag = "swarm_resources",
+    params(ServerQuery),
+    request_body = CreateConfigRequest,
+    responses((status = OK, body = ConfigSummary)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_config(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -641,6 +715,14 @@ pub async fn create_config(
 
 /// `GET /swarm/configs/{id}`: one config, by id or by name.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/configs/{id}",
+    tag = "swarm_resources",
+    params(("id" = String, Path), ServerQuery),
+    responses((status = OK, body = ConfigSummary)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn inspect_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -662,6 +744,14 @@ pub async fn inspect_config(
 ///
 /// A config a service takes is refused with `409`, naming the services.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/swarm/configs/{id}",
+    tag = "swarm_resources",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -696,6 +786,15 @@ pub async fn delete_config(
 /// `PATCH /swarm/configs/{id}`: change the labels of a config. Its data
 /// cannot change; rotate it for that.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/swarm/configs/{id}",
+    tag = "swarm_resources",
+    params(("id" = String, Path), ServerQuery),
+    request_body = UpdateConfigRequest,
+    responses((status = OK, body = ConfigSummary)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -740,6 +839,15 @@ pub async fn update_config(
 /// the image of its service, so that a node which lacks the image pulls it
 /// (DCK-022).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/swarm/configs/{id}/rotate",
+    tag = "swarm_resources",
+    params(("id" = String, Path), ServerQuery),
+    request_body = RotateConfigRequest,
+    responses((status = OK, body = ConfigRotationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn rotate_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -788,7 +896,7 @@ pub async fn rotate_config(
 // ============================================================================
 
 /// A service of a stack.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct StackService {
     /// The id of the service.
     pub id: String,
@@ -803,7 +911,7 @@ pub struct StackService {
 }
 
 /// What a stack holds.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct StackResponse {
     /// The name of the stack.
     pub name: String,
@@ -856,7 +964,7 @@ fn stack_response(stack: &oxploy_infra::docker::Stack) -> StackResponse {
 }
 
 /// A stack as `docker stack ls` lists it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct StackListItem {
     /// The name of the stack.
     pub name: String,
@@ -885,7 +993,7 @@ pub struct RemoveStackRequest {
 }
 
 /// What removing a stack did.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct StackRemovalResponse {
     /// The name of the stack.
     pub name: String,
@@ -903,6 +1011,14 @@ pub struct StackRemovalResponse {
 
 /// `GET /swarm/stacks`: the stacks of the Swarm.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/stacks",
+    tag = "swarm_resources",
+    params(SwarmListQuery),
+    responses((status = OK, body = PaginatedResponse<StackListItem>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_stacks(
     auth: AuthUser,
     Query(query): Query<SwarmListQuery>,
@@ -928,6 +1044,14 @@ pub async fn list_stacks(
 
 /// `GET /swarm/stacks/{name}`: what the stack holds.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/stacks/{name}",
+    tag = "swarm_resources",
+    params(("name" = String, Path), ServerQuery),
+    responses((status = OK, body = StackResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn inspect_stack(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -954,6 +1078,14 @@ pub async fn inspect_stack(
 /// deploys for one of its composes is refused with `409`: it is removed with
 /// the compose.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/swarm/stacks/{name}",
+    tag = "swarm_resources",
+    params(("name" = String, Path), ServerQuery),
+    responses((status = OK, body = StackRemovalResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_stack(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1010,7 +1142,7 @@ pub async fn remove_stack(
 // ============================================================================
 
 /// A Swarm service as the panel shows it on its own.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ServiceDetail {
     /// The id of the service.
     pub id: String,
@@ -1098,6 +1230,14 @@ async fn oxploy_owner_of(
 
 /// `GET /swarm/services/{name}`: one service, by name or by id.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/services/{name}",
+    tag = "swarm_resources",
+    params(("name" = String, Path), ServerQuery),
+    responses((status = OK, body = ServiceDetail)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn inspect_service(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1121,6 +1261,14 @@ pub async fn inspect_service(
 /// compose, is refused with `409` naming it: those are removed with what
 /// Oxploy holds of them.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/swarm/services/{name}",
+    tag = "swarm_resources",
+    params(("name" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_service(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1150,7 +1298,7 @@ pub async fn remove_service(
 // ============================================================================
 
 /// A task of the Swarm: one slot of a service, on one node.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TaskDetail {
     /// The id of the task.
     pub id: String,
@@ -1216,6 +1364,7 @@ fn task_detail(task: &bollard::models::Task) -> TaskDetail {
 /// The filters of `GET /swarm/tasks`.
 #[derive(Debug, Default, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListTasksQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[garde(skip)]
@@ -1246,6 +1395,14 @@ pub struct ListTasksQuery {
 /// `GET /swarm/tasks`: the tasks of the Swarm, narrowed by service, node or
 /// desired state.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/tasks",
+    tag = "swarm_resources",
+    params(ListTasksQuery),
+    responses((status = OK, body = PaginatedResponse<TaskDetail>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_tasks(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1278,6 +1435,14 @@ pub async fn list_tasks(
 
 /// `GET /swarm/tasks/{id}`: one task.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/tasks/{id}",
+    tag = "swarm_resources",
+    params(("id" = String, Path), ServerQuery),
+    responses((status = OK, body = TaskDetail)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn inspect_task(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1296,7 +1461,7 @@ pub async fn inspect_task(
 }
 
 /// The query of `GET /swarm/services/{name}/tasks`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ServiceTasksQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
@@ -1311,6 +1476,14 @@ pub struct ServiceTasksQuery {
 
 /// `GET /swarm/services/{name}/tasks`: the tasks of one service.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/swarm/services/{name}/tasks",
+    tag = "swarm_resources",
+    params(("name" = String, Path), ServiceTasksQuery),
+    responses((status = OK, body = PaginatedResponse<TaskDetail>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_service_tasks(
     auth: AuthUser,
     State(state): State<AppState>,

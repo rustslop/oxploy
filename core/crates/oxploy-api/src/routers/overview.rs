@@ -30,7 +30,7 @@ use time::format_description::well_known::Rfc3339;
 use tracing::instrument;
 
 /// Response body for `GET /overview`.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct OverviewResponse {
     pub applications: u64,
     pub composes: u64,
@@ -48,6 +48,13 @@ pub struct OverviewResponse {
 
 /// Aggregate counts for the Overview page.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/overview",
+    tag = "overview",
+    responses((status = OK, body = OverviewResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn overview(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -149,7 +156,7 @@ pub async fn overview(
 
 /// What a view of the overview is about: everything, or the projects of one
 /// organization.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct OverviewQuery {
     /// Only what belongs to the projects of this organization.
     pub organization_id: Option<String>,
@@ -233,7 +240,7 @@ impl Places {
 }
 
 /// One service of the panel, as `GET /overview/services` lists it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct OverviewService {
     pub id: String,
     /// `application`, `compose`, `postgres`, `mysql`, `mariadb`, `mongo`,
@@ -351,6 +358,14 @@ async fn last_deploys(
 /// `GET /overview/services`: every service with its project, its
 /// environment and its server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/overview/services",
+    tag = "overview",
+    params(OverviewQuery),
+    responses((status = OK, body = Vec<OverviewService>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn services(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -396,7 +411,7 @@ pub async fn services(
 }
 
 /// One domain with what serves it, as `GET /overview/domains` lists it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct OverviewDomain {
     pub id: String,
     pub host: String,
@@ -421,6 +436,14 @@ pub struct OverviewDomain {
 /// `GET /overview/domains`: every domain with the service that serves it. A
 /// domain nothing serves is left out.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/overview/domains",
+    tag = "overview",
+    params(OverviewQuery),
+    responses((status = OK, body = Vec<OverviewDomain>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn domains(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -527,7 +550,7 @@ pub async fn domains(
 }
 
 /// One run of a backup, as `GET /overview/backups` lists it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct OverviewBackup {
     /// `backup`: a database or a compose; `volume_backup`: the volumes of a
     /// service.
@@ -552,6 +575,14 @@ const BACKUP_RUNS: u64 = 500;
 /// `GET /overview/backups`: the latest runs of the backups, newest first,
 /// then the latest runs of the volume backups, newest first.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/overview/backups",
+    tag = "overview",
+    params(OverviewQuery),
+    responses((status = OK, body = Vec<OverviewBackup>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn backups(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for project resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ProjectResponse {
     pub id: String,
     pub name: String,
@@ -46,7 +46,7 @@ impl From<oxploy_infra::db::entities::project::Model> for ProjectResponse {
 /// `organization_id` now scopes the list to one organization (the FE
 /// Projects view) instead of always returning all rows. Without the filter
 /// the behavior is unchanged.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListProjectsQuery {
     /// Scope to one organization.
     pub organization_id: Option<String>,
@@ -67,6 +67,14 @@ impl ListProjectsQuery {
 
 /// List projects, optionally filtered by organization, with pagination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects",
+    tag = "project",
+    params(ListProjectsQuery),
+    responses((status = OK, body = PaginatedResponse<ProjectResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_projects(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -106,6 +114,7 @@ pub async fn list_projects(
 /// Request body for creating a project.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateProjectRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -117,6 +126,14 @@ pub struct CreateProjectRequest {
 
 /// Create a new project.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/projects",
+    tag = "project",
+    request_body = CreateProjectRequest,
+    responses((status = OK, body = ProjectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -160,6 +177,14 @@ pub async fn create_project(
 
 /// Get a project by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/{id}",
+    tag = "project",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ProjectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -179,6 +204,7 @@ pub async fn get_project(
 /// Request body for updating a project.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateProjectRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,
@@ -188,6 +214,15 @@ pub struct UpdateProjectRequest {
 
 /// Update a project by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/projects/{id}",
+    tag = "project",
+    params(("id" = String, Path)),
+    request_body = UpdateProjectRequest,
+    responses((status = OK, body = ProjectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -215,6 +250,14 @@ pub async fn update_project(
 
 /// Delete a project by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/projects/{id}",
+    tag = "project",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -238,6 +281,7 @@ pub async fn delete_project(
 /// Request body for duplicating a project.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DuplicateProjectRequest {
     /// Name for the new (duplicated) project.
     #[garde(length(min = 1, max = 100))]
@@ -254,6 +298,15 @@ pub struct DuplicateProjectRequest {
 /// and (optionally) description as the source. A default "production"
 /// environment is created for the new project.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/projects/{id}/duplicate",
+    tag = "project",
+    params(("id" = String, Path)),
+    request_body = DuplicateProjectRequest,
+    responses((status = OK, body = ProjectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn duplicate_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -284,13 +337,21 @@ pub async fn duplicate_project(
 // ---------------------------------------------------------------------------
 
 /// Query for project search.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct SearchProjectsQuery {
     pub q: String,
 }
 
 /// Search projects by name substring (case-insensitive).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/search",
+    tag = "project",
+    params(SearchProjectsQuery),
+    responses((status = OK, body = Vec<ProjectResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn search_projects(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -310,7 +371,7 @@ pub async fn search_projects(
 }
 
 /// Aggregate counts for the project home dashboard.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ProjectHomeStats {
     pub applications: u64,
     pub composes: u64,
@@ -322,6 +383,14 @@ pub struct ProjectHomeStats {
 /// Home stats for a project: applications, composes, domains, mounts, and
 /// environments (proxy-domains task 14; upstream `project.ts homeStats`).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/{id}/home-stats",
+    tag = "project",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ProjectHomeStats)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn project_home_stats(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -382,7 +451,7 @@ pub async fn project_home_stats(
 }
 
 /// Onboarding status for the current user.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct OnboardingStatus {
     pub completed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -391,6 +460,13 @@ pub struct OnboardingStatus {
 
 /// Get the current user's onboarding status (proxy-domains task 14).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/onboarding/status",
+    tag = "project",
+    responses((status = OK, body = OnboardingStatus)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_onboarding_status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -408,6 +484,13 @@ pub async fn get_onboarding_status(
 
 /// Mark onboarding complete for the current user.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/projects/onboarding/complete",
+    tag = "project",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn complete_onboarding(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -427,6 +510,13 @@ pub async fn complete_onboarding(
 /// List projects the current user can see (all projects of their
 /// organizations — organization scoping narrows this in auth-org).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/all-for-permissions",
+    tag = "project",
+    responses((status = OK, body = Vec<ProjectResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_projects_for_permissions(
     auth: AuthUser,
     State(state): State<AppState>,

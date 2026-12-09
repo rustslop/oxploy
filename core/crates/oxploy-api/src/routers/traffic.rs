@@ -126,6 +126,7 @@ pub struct ServerTrafficResponse {
 /// saved.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateTrafficRequest {
     /// Whether to count the access log of the proxy.
     pub enabled: Option<bool>,
@@ -145,6 +146,7 @@ pub struct UpdateTrafficRequest {
 /// The query of a resource's traffic.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct TrafficQuery {
     /// `hourly` (the default) or `daily`.
     pub grain: Option<String>,
@@ -304,6 +306,14 @@ fn named_proxies(names: &[String]) -> Result<Vec<TrustedProxy>, ApiError> {
 /// counted, how an address is kept, how far the log was read, and whether
 /// countries are looked up.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/traffic",
+    tag = "traffic",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn server_status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -366,6 +376,15 @@ pub async fn server_status(
 /// it starts again; after a list that is not empty, that it takes them from it
 /// when it next starts (OBS-041).
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/traffic",
+    tag = "traffic",
+    params(("id" = String, Path)),
+    request_body = UpdateTrafficRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -773,6 +792,14 @@ async fn resource_traffic(
 /// `GET /applications/{id}/traffic`: what was counted of an application's
 /// requests.
 #[instrument(skip_all, fields(application_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/traffic",
+    tag = "traffic",
+    params(("id" = String, Path), TrafficQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn application_traffic(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -794,6 +821,14 @@ pub async fn application_traffic(
 
 /// `GET /compose/{id}/traffic`: what was counted of a compose's requests.
 #[instrument(skip_all, fields(compose_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/traffic",
+    tag = "traffic",
+    params(("id" = String, Path), TrafficQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn compose_traffic(
     auth: AuthUser,
     State(state): State<AppState>,

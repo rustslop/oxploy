@@ -31,7 +31,7 @@ const MAX_DESCRIPTION_CHARS: usize = 255;
 const MAX_GROUP_MEMBERS: usize = 500;
 
 /// A group, with what it grants and who is in it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GroupResponse {
     /// Unique group identifier.
     pub id: String,
@@ -54,7 +54,7 @@ pub struct GroupResponse {
 }
 
 /// A user listed in a group.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GroupMember {
     /// The user.
     pub user_id: String,
@@ -83,6 +83,7 @@ pub struct CapabilityMatrixRow {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// Body of `POST /organizations/{id}/groups`.
+#[derive(utoipa::ToSchema)]
 pub struct CreateGroupRequest {
     /// Name of the group.
     pub name: String,
@@ -97,6 +98,7 @@ pub struct CreateGroupRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// Body of `PATCH /organizations/{id}/groups/{group_id}`.
+#[derive(utoipa::ToSchema)]
 pub struct UpdateGroupRequest {
     /// A new name. The `everyone` group keeps its name.
     pub name: Option<String>,
@@ -111,6 +113,7 @@ pub struct UpdateGroupRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// Body of `POST /organizations/{id}/groups/{group_id}/members`.
+#[derive(utoipa::ToSchema)]
 pub struct AddGroupMembersRequest {
     /// Users of the organization to add.
     pub user_ids: Vec<String>,
@@ -303,6 +306,14 @@ async fn require_org_members(
 
 /// `GET /organizations/{org_id}/groups`: the groups of the organization.
 #[instrument(skip_all, fields(org_id = %org_id))]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/groups",
+    tag = "groups",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<GroupResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_groups(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -322,6 +333,14 @@ pub async fn list_groups(
 
 /// `GET /organizations/{org_id}/groups/{group_id}`: one group.
 #[instrument(skip_all, fields(org_id = %org_id, group_id = %group_id))]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/groups/{group_id}",
+    tag = "groups",
+    params(("id" = String, Path), ("group_id" = String, Path)),
+    responses((status = OK, body = GroupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_group(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -334,6 +353,15 @@ pub async fn get_group(
 
 /// `POST /organizations/{org_id}/groups`: create a group.
 #[instrument(skip_all, fields(org_id = %org_id))]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/groups",
+    tag = "groups",
+    params(("id" = String, Path)),
+    request_body = CreateGroupRequest,
+    responses((status = CREATED, body = GroupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_group(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -376,6 +404,15 @@ pub async fn create_group(
 /// `PATCH /organizations/{org_id}/groups/{group_id}`: change what a group
 /// grants, its name or its description.
 #[instrument(skip_all, fields(org_id = %org_id, group_id = %group_id))]
+#[utoipa::path(
+    patch,
+    path = "/organizations/{id}/groups/{group_id}",
+    tag = "groups",
+    params(("id" = String, Path), ("group_id" = String, Path)),
+    request_body = UpdateGroupRequest,
+    responses((status = OK, body = GroupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_group(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -426,6 +463,14 @@ pub async fn update_group(
 /// `DELETE /organizations/{org_id}/groups/{group_id}`: delete a group.
 /// The `everyone` group of an organization cannot be deleted.
 #[instrument(skip_all, fields(org_id = %org_id, group_id = %group_id))]
+#[utoipa::path(
+    delete,
+    path = "/organizations/{id}/groups/{group_id}",
+    tag = "groups",
+    params(("id" = String, Path), ("group_id" = String, Path)),
+    responses((status = OK)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_group(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -444,6 +489,15 @@ pub async fn delete_group(
 
 /// `POST /organizations/{org_id}/groups/{group_id}/members`: add users.
 #[instrument(skip_all, fields(org_id = %org_id, group_id = %group_id))]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/groups/{group_id}/members",
+    tag = "groups",
+    params(("id" = String, Path), ("group_id" = String, Path)),
+    request_body = AddGroupMembersRequest,
+    responses((status = OK, body = GroupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn add_group_members(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -502,6 +556,14 @@ pub async fn add_group_members(
 /// `DELETE /organizations/{org_id}/groups/{group_id}/members/{user_id}`:
 /// take a user out of a group. It holds from the user's next request on.
 #[instrument(skip_all, fields(org_id = %org_id, group_id = %group_id))]
+#[utoipa::path(
+    delete,
+    path = "/organizations/{id}/groups/{group_id}/members/{user_id}",
+    tag = "groups",
+    params(("id" = String, Path), ("group_id" = String, Path), ("user_id" = String, Path)),
+    responses((status = OK)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_group_member(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -522,6 +584,13 @@ pub async fn remove_group_member(
 
 /// `GET /capabilities`: which capability is valid on which kind of resource.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/capabilities",
+    tag = "groups",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_capability_matrix(
     _auth: AuthUser,
 ) -> Result<Json<CapabilityMatrixResponse>, ApiError> {

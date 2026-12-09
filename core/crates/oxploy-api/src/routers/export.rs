@@ -58,6 +58,7 @@ const CLICKHOUSE_BACKUP_DIR: &str = "/var/lib/clickhouse/backups";
 /// What the export is encrypted with.
 #[derive(Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ExportRequest {
     #[garde(length(min = 1, max = 1024))]
     pub password: String,
@@ -846,6 +847,15 @@ fn run(
 
 /// Stream the password-protected export of one service, project or server as the response.
 #[instrument(skip_all, fields(kind = kind.as_str(), id = %id))]
+#[utoipa::path(
+    post,
+    path = "/export/{kind}/{id}",
+    tag = "export",
+    params(("kind" = String, Path), ("id" = String, Path)),
+    request_body = ExportRequest,
+    responses((status = OK)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn export_resource(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -148,6 +148,14 @@ fn compute_expires_at(
 
 /// List API keys (admins see all keys; non-admins see their own).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/api-keys",
+    tag = "api_key",
+    params(PaginationParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_api_keys(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -176,6 +184,14 @@ pub async fn list_api_keys(
 
 /// Create a new scoped API key.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/api-keys",
+    tag = "api_key",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_api_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -258,6 +274,14 @@ pub(crate) async fn issue_api_key(
 
 /// Get an API key by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/api-keys/{id}",
+    tag = "api_key",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_api_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -280,6 +304,15 @@ pub async fn get_api_key(
 
 /// Update an API key (including scopes or expiration).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/api-keys/{id}",
+    tag = "api_key",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_api_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -353,6 +386,14 @@ pub async fn update_api_key(
 
 /// Revoke (soft-delete) an API key.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/api-keys/{id}/revoke",
+    tag = "api_key",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn revoke_api_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -384,6 +425,14 @@ pub async fn revoke_api_key(
 
 /// Delete an API key permanently.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/api-keys/{id}",
+    tag = "api_key",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_api_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -412,6 +461,13 @@ pub async fn delete_api_key(
 
 /// Run the API token expiration warning check immediately (admin-only, IAM-013).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/api-keys/check-expiry",
+    tag = "api_key",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn check_api_key_expiry(
     auth: AuthUser,
     State(state): State<AppState>,

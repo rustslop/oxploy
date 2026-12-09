@@ -135,7 +135,7 @@ fn is_system_network(name: &str) -> bool {
 }
 
 /// Response shape for a managed network row.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct NetworkResponse {
     pub network_id: String,
     pub name: String,
@@ -173,6 +173,14 @@ impl From<oxploy_infra::db::entities::network::Model> for NetworkResponse {
 /// imported; stale rows keep their `network_id` so inspect/remove stay
 /// resolvable).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/networks",
+    tag = "network",
+    params(ServerQuery),
+    responses((status = OK, body = Vec<NetworkResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_networks(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -317,6 +325,7 @@ async fn upsert_network_row(
 /// Request body for creating a managed network.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateNetworkRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -341,6 +350,14 @@ pub struct CreateNetworkRequest {
 /// Create a managed network: DB row + Docker network, and connect the
 /// server's reverse proxy container to it automatically (RUN-024).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/networks",
+    tag = "network",
+    request_body = CreateNetworkRequest,
+    responses((status = OK, body = NetworkResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_network(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -450,6 +467,14 @@ pub async fn create_network(
 
 /// Import an existing Docker network into the managed table.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/networks/import/{name}",
+    tag = "network",
+    params(ServerQuery, ("name" = String, Path)),
+    responses((status = OK, body = NetworkResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_network(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -505,6 +530,14 @@ pub async fn import_network(
 /// Sync all managed networks: refresh `dockerId` from the daemon and drop
 /// rows whose Docker network no longer exists (resync keeps them).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/networks/sync",
+    tag = "network",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn sync_networks(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -517,6 +550,14 @@ pub async fn sync_networks(
 /// Resync all managed networks: refresh `dockerId`, recreate missing Docker
 /// networks from the stored row.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/networks/resync",
+    tag = "network",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn resync_networks(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -660,6 +701,14 @@ async fn sync_networks_with_context(
 
 /// Remove a managed network from Docker and the database.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/networks/{id}",
+    tag = "network",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_network(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -706,7 +755,7 @@ pub async fn remove_network(
 }
 
 /// A network as Docker describes it, in the names of Oxploy (DCK-011).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct NetworkDetail {
     /// Name of the network.
     pub name: String,
@@ -737,7 +786,7 @@ pub struct NetworkDetail {
 }
 
 /// How a network hands out its addresses.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct IpamSummary {
     /// Driver of the address management.
     pub driver: Option<String>,
@@ -746,7 +795,7 @@ pub struct IpamSummary {
 }
 
 /// One subnet of a network.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct IpamConfigEntry {
     /// The subnet.
     pub subnet: Option<String>,
@@ -757,7 +806,7 @@ pub struct IpamConfigEntry {
 }
 
 /// A container attached to a network.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ContainerEndpoint {
     /// ID of the container.
     pub container_id: String,
@@ -848,6 +897,14 @@ fn refuse_system_network(name: &str) -> Result<(), ApiError> {
 
 /// Inspect a managed network's Docker-side state.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/networks/{id}",
+    tag = "network",
+    params(("id" = String, Path)),
+    responses((status = OK, body = NetworkDetail)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn inspect_network(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -867,6 +924,7 @@ pub async fn inspect_network(
 /// Request body for connecting a container to a network.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ConnectNetworkRequest {
     /// ID or name of the container.
     #[garde(length(min = 1, max = 255))]
@@ -888,6 +946,7 @@ pub struct ConnectNetworkRequest {
 /// Request body for disconnecting a container from a network.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DisconnectNetworkRequest {
     /// ID or name of the container.
     #[garde(length(min = 1, max = 255))]
@@ -901,6 +960,7 @@ pub struct DisconnectNetworkRequest {
 /// Request body for an operation that removes something: it has to say `confirm`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ConfirmNetworkRequest {
     /// Must be `true`.
     pub confirm: bool,
@@ -913,6 +973,15 @@ fn network_done() -> Json<serde_json::Value> {
 
 /// `POST /networks/{id}/connect`: attach a container of the network's server to it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/networks/{id}/connect",
+    tag = "network",
+    params(("id" = String, Path)),
+    request_body = ConnectNetworkRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn connect_network(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -953,6 +1022,15 @@ pub async fn connect_network(
 
 /// `POST /networks/{id}/disconnect`: detach a container of the network's server from it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/networks/{id}/disconnect",
+    tag = "network",
+    params(("id" = String, Path)),
+    request_body = DisconnectNetworkRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn disconnect_network(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -991,6 +1069,15 @@ pub async fn disconnect_network(
 /// The request needs `confirm: true`: this also takes networks Docker made that
 /// are not rows of Oxploy.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/networks/prune",
+    tag = "network",
+    params(ServerQuery),
+    request_body = ConfirmNetworkRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn prune_networks(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -1065,6 +1152,15 @@ fn is_docker_not_found(error: &oxploy_infra::error::InfraError) -> bool {
 /// network that a container or a Swarm service is attached to is left as it is
 /// and the answer is `409` naming them. The request needs `confirm: true`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/networks/{id}/recreate",
+    tag = "network",
+    params(("id" = String, Path)),
+    request_body = ConfirmNetworkRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn recreate_network(
     auth: AuthUser,
     State(state): State<AppState>,

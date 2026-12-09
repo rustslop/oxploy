@@ -25,7 +25,7 @@ use tracing::{instrument, warn};
 // ---------------------------------------------------------------------------
 
 /// Query parameters for listing Gitea repositories.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListGiteaReposParams {
     /// Page number (1-based).
     #[serde(default = "default_page")]
@@ -43,7 +43,7 @@ fn default_per_page() -> i64 {
 }
 
 /// Query parameters for listing Gitea branches.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListGiteaBranchesParams {
     /// Gitea repository full name (owner/repo), each of letters, digits, `.`,
     /// `-` and `_`.
@@ -53,6 +53,7 @@ pub struct ListGiteaBranchesParams {
 /// Request body for exchanging an OAuth authorization code for a Gitea access token.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GiteaTokenExchangeRequest {
     /// The authorization code received from Gitea OAuth callback.
     pub code: String,
@@ -63,6 +64,7 @@ pub struct GiteaTokenExchangeRequest {
 /// Request body for refreshing a Gitea access token.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GiteaTokenRefreshRequest {
     /// The refresh token.
     pub refresh_token: String,
@@ -99,7 +101,7 @@ pub struct GiteaBranchItem {
 }
 
 /// Gitea token exchange / refresh response.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GiteaTokenResponse {
     /// Status of the operation.
     pub status: String,
@@ -117,6 +119,14 @@ pub struct GiteaTokenResponse {
 /// sub-table for credentials, then calls the Gitea API via
 /// [`oxploy_providers::GiteaClient::list_repositories`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/gitea/repositories",
+    tag = "gitea",
+    params(ListGiteaReposParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(params): Query<ListGiteaReposParams>,
@@ -223,6 +233,14 @@ pub async fn list_repositories(
 /// digits, `.`, `-` and `_`: anything else is `400` before the account's token
 /// is read, so Gitea is asked nothing (GIT-027).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/gitea/{id}/branches",
+    tag = "gitea",
+    params(("id" = String, Path), ListGiteaBranchesParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_branches(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -289,6 +307,14 @@ pub async fn list_branches(
 /// `404`; the caller may ask only for a provider they may use, as for
 /// [`list_branches`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/gitea/{id}/file",
+    tag = "gitea",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_file(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -318,6 +344,14 @@ pub async fn read_file(
 /// (GIT-045), the answer is `409` saying that they were not stored and why,
 /// and not that Gitea refused the code.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/gitea/access-token",
+    tag = "gitea",
+    request_body = GiteaTokenExchangeRequest,
+    responses((status = OK, body = GiteaTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_access_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -358,6 +392,14 @@ pub async fn get_access_token(
 /// good for one use is not spent twice. When Gitea gives no new token the
 /// provider is marked broken and the members are told once.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/gitea/refresh-token",
+    tag = "gitea",
+    request_body = GiteaTokenRefreshRequest,
+    responses((status = OK, body = GiteaTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -459,6 +501,12 @@ pub(crate) async fn test_connection(
 /// The delivery is recorded with what this answered
 /// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/gitea/webhook",
+    tag = "gitea",
+    responses((status = OK, body = Object)),
+)]
 pub async fn gitea_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,

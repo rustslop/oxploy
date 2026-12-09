@@ -138,6 +138,13 @@ fn parse_stored_api_allowed_ips(saved: Option<&serde_json::Value>) -> Vec<String
 
 /// Get platform settings.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -202,6 +209,14 @@ fn effective_instance_timezone(stored: Option<&str>) -> String {
 
 /// Update platform settings.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/settings",
+    tag = "settings",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -433,6 +448,7 @@ pub async fn update_settings(
 /// Request body for configuring the API token IP allow-list (IAM-029).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ApiIpAllowlistRequest {
     /// IPv4/IPv6 addresses or CIDR ranges allowed to authenticate with API
     /// tokens. An empty list disables the IP restriction.
@@ -442,6 +458,13 @@ pub struct ApiIpAllowlistRequest {
 
 /// Get the configured API token IP allow-list (admin read, IAM-029).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/api-ip-allowlist",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_api_ip_allowlist(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -461,6 +484,14 @@ pub async fn get_api_ip_allowlist(
 /// recovery command `oxploy clear-api-ip-allowlist` clears it directly in
 /// Postgres.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/settings/api-ip-allowlist",
+    tag = "settings",
+    request_body = ApiIpAllowlistRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_api_ip_allowlist(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -522,6 +553,7 @@ pub async fn set_api_ip_allowlist(
 /// Request body for toggling public registration (IAM-026).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RegistrationToggleRequest {
     #[garde(skip)]
     pub enabled: bool,
@@ -539,6 +571,13 @@ pub(crate) async fn is_registration_enabled(
 
 /// Get the current public registration setting (admin-only).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/registration",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_registration_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -557,6 +596,14 @@ pub async fn get_registration_settings(
 /// signups while first-admin registration (`user_count == 0`) and valid
 /// invitations still succeed.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/settings/registration",
+    tag = "settings",
+    request_body = RegistrationToggleRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_registration_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -608,6 +655,7 @@ pub async fn set_registration_settings(
 /// Request body for toggling WebAuthn passkeys instance-wide (IAM-021).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct PasskeyToggleRequest {
     #[garde(skip)]
     pub enabled: bool,
@@ -623,6 +671,13 @@ pub(crate) async fn is_passkey_enabled(db: &sea_orm::DatabaseConnection) -> Resu
 
 /// Get the current instance-wide passkey toggle (admin-only, IAM-021).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/passkeys",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_passkey_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -637,6 +692,14 @@ pub async fn get_passkey_settings(
 
 /// Toggle WebAuthn passkeys instance-wide (admin-only, IAM-021).
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/settings/passkeys",
+    tag = "settings",
+    request_body = PasskeyToggleRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_passkey_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -710,7 +773,7 @@ async fn notify_scheduler_refresh(state: &AppState) {
 ///
 /// `unsupported` is always empty: every build type has a builder. It stays in
 /// the response for the clients that read it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BuildTypesResponse {
     pub supported: Vec<String>,
     pub unsupported: Vec<String>,
@@ -718,6 +781,13 @@ pub struct BuildTypesResponse {
 
 /// List the build types that have a builder.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/build-types",
+    tag = "settings",
+    responses((status = OK, body = BuildTypesResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_build_types(auth: AuthUser) -> Result<Json<BuildTypesResponse>, ApiError> {
     use oxploy_domain::permissions::{Action, ResourceType};
     auth.require_permission(Action::Read, ResourceType::Settings)?;
@@ -736,6 +806,14 @@ pub async fn list_build_types(auth: AuthUser) -> Result<Json<BuildTypesResponse>
 
 /// Reload the Traefik container.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/reload-traefik",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn reload_traefik(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -755,6 +833,7 @@ pub async fn reload_traefik(
 /// Request body for toggling the Traefik dashboard.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ToggleDashboardRequest {
     pub enabled: bool,
 }
@@ -766,6 +845,14 @@ pub struct ToggleDashboardRequest {
 /// so a restart can actually flip it, then applies by restarting the Traefik
 /// container (best-effort — absent Traefik must not lose the setting).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/toggle-dashboard",
+    tag = "settings",
+    request_body = ToggleDashboardRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn toggle_dashboard(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -877,6 +964,13 @@ pub fn set_dashboard_flag(path: &std::path::Path, enabled: bool) -> Result<(), A
 
 /// Read the main Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-config",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -901,6 +995,14 @@ pub struct UpdateTraefikConfigRequest {
 
 /// Update the main Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/traefik-config",
+    tag = "settings",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -917,6 +1019,13 @@ pub async fn update_traefik_config(
 
 /// Read the oxploy-specific Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/webserver-traefik-config",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_webserver_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -935,6 +1044,14 @@ pub async fn read_webserver_traefik_config(
 
 /// Update the oxploy-specific Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/webserver-traefik-config",
+    tag = "settings",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_webserver_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -951,6 +1068,13 @@ pub async fn update_webserver_traefik_config(
 
 /// Read the middleware Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/middleware-traefik-config",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_middleware_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -968,6 +1092,14 @@ pub async fn read_middleware_traefik_config(
 
 /// Update the middleware Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/middleware-traefik-config",
+    tag = "settings",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_middleware_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -994,6 +1126,13 @@ fn managed_proxy_container_name() -> &'static str {
 /// saved edits round-trip; the live container's env is only consulted when
 /// the file does not exist yet (first run on an existing install).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-env",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_traefik_env(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1030,6 +1169,7 @@ pub async fn read_traefik_env(
 /// Request body for writing Traefik environment variables.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct WriteTraefikEnvRequest {
     pub env: HashMap<String, String>,
 }
@@ -1052,6 +1192,14 @@ fn traefik_env_file_path(data_dir: &str) -> std::path::PathBuf {
 /// values reach the Traefik process immediately. Without the container the
 /// save stands and applies at container creation.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/traefik-env",
+    tag = "settings",
+    request_body = WriteTraefikEnvRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn write_traefik_env(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1136,6 +1284,13 @@ pub async fn write_traefik_env(
 
 /// Check if the Traefik dashboard port (8080) is enabled.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-dashboard-port",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn have_traefik_dashboard_port_enabled(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1159,7 +1314,7 @@ pub async fn have_traefik_dashboard_port_enabled(
 }
 
 /// Query parameters for reading a specific Traefik file.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ReadTraefikFileQuery {
     pub path: String,
 }
@@ -1200,6 +1355,14 @@ fn resolve_traefik_file(
 
 /// Read a specific Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-file",
+    tag = "settings",
+    params(ReadTraefikFileQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_traefik_file(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1219,6 +1382,7 @@ pub async fn read_traefik_file(
 /// Request body for updating a specific Traefik file.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateTraefikFileRequest {
     pub path: String,
     pub content: String,
@@ -1227,6 +1391,14 @@ pub struct UpdateTraefikFileRequest {
 /// Write a specific Traefik configuration file (path-aware, DIV-17 — the
 /// static `traefik.yml` is writable too, same resolution rules as the read).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/traefik-file",
+    tag = "settings",
+    request_body = UpdateTraefikFileRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_traefik_file(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1251,6 +1423,14 @@ pub async fn update_traefik_file(
 /// (the boot self-heal would regenerate a default, silently dropping every
 /// customization).
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/settings/traefik-file",
+    tag = "settings",
+    params(ReadTraefikFileQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_traefik_file(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1274,6 +1454,13 @@ pub async fn delete_traefik_file(
 
 /// List the contents of the Traefik configuration directory.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-directories",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_directories(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1302,6 +1489,13 @@ pub async fn read_directories(
 
 /// Get enterprise feature status.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/enterprise",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_enterprise_status(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -1330,6 +1524,13 @@ pub async fn get_enterprise_status(
 
 /// Get the current Oxploy version.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/version",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_oxploy_version(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -1342,6 +1543,13 @@ pub async fn get_oxploy_version(
 
 /// Check for available Oxploy updates.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/update-data",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_update_data(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -1355,6 +1563,13 @@ pub async fn get_update_data(
 
 /// Initiate a server update.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/update-server",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_server(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -1372,6 +1587,12 @@ pub async fn update_server(
 
 /// Health check — no authentication required. Verifies database connectivity.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/health",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+)]
 pub async fn health_check(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -1398,6 +1619,14 @@ pub async fn health_check(
 
 /// Check infrastructure health (Docker daemon).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/infrastructure-health",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn check_infrastructure_health(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -1437,6 +1666,13 @@ pub struct SetupGpuRequest {
 /// allocation lands with RUN-029. Answering `ok` without touching any
 /// container, host or database would be a fake success, so this says `501`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/gpu/setup",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn setup_gpu(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -1452,6 +1688,13 @@ pub async fn setup_gpu(
 
 /// Check GPU availability and driver status.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/gpu/status",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn check_gpu_status(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -1481,6 +1724,7 @@ pub async fn check_gpu_status(
 /// Request body for updating Traefik ports.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateTraefikPortsRequest {
     pub ports: Vec<u32>,
 }
@@ -1495,6 +1739,14 @@ pub struct UpdateTraefikPortsRequest {
 /// entry (default 80), the second the HTTPS entry (default 443); extra
 /// entries beyond the first two are ignored (upstream parity: two entries).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/traefik-ports",
+    tag = "settings",
+    request_body = UpdateTraefikPortsRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_traefik_ports(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1575,6 +1827,13 @@ OXPLOY_HTTPS_PORT={https_port}
 /// and HTTPS entrypoints of its container, else the saved pair (DIV-22), else
 /// the ports of the entrypoints themselves (PRX-028).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-ports",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_traefik_ports(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1632,6 +1891,12 @@ fn published_entry_ports(
 
 /// Check if this instance is running in the cloud. No auth required.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/cloud",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+)]
 pub async fn is_cloud(State(_state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({ "isCloud": false })))
 }
@@ -1642,6 +1907,13 @@ pub async fn is_cloud(State(_state): State<AppState>) -> Result<Json<serde_json:
 /// Self-hosted builds report the compile-time package version; a packaged
 /// deployment channel overrides this via env.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/release-tag",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_release_tag(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -1660,6 +1932,13 @@ pub async fn get_release_tag(
 /// handler was never feature-gated — only this comment mentioned the old
 /// cloud plan.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/cloud-ips",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_cloud_ips(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -1674,6 +1953,7 @@ pub async fn get_cloud_ips(
 /// Request body for the global builds-concurrency limit.
 #[derive(Debug, Deserialize, garde::Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateGlobalBuildsConcurrencyRequest {
     #[garde(range(min = 1, max = 64))]
     pub builds_concurrency: i32,
@@ -1685,6 +1965,13 @@ pub struct UpdateGlobalBuildsConcurrencyRequest {
 /// prefill the real value instead of defaulting and clobbering it. Same auth
 /// level as the setter (admin-only).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/builds-concurrency",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_builds_concurrency(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1711,6 +1998,14 @@ pub async fn get_builds_concurrency(
 /// Stored on `web_server_settings.buildsConcurrency` and used as the global
 /// default at claim time by `oxploy_jobs::queue::claim`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/builds-concurrency",
+    tag = "settings",
+    request_body = UpdateGlobalBuildsConcurrencyRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_builds_concurrency(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1751,6 +2046,7 @@ pub async fn update_builds_concurrency(
 /// Request body for the global deployment queue length limit.
 #[derive(Debug, Deserialize, garde::Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateGlobalDeploymentQueueLimitRequest {
     #[garde(range(min = 1, max = 10_000))]
     pub deployment_queue_limit: i32,
@@ -1758,6 +2054,13 @@ pub struct UpdateGlobalDeploymentQueueLimitRequest {
 
 /// Get the global deployment queue length limit (JOB-005).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/deployment-queue-limit",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_deployment_queue_limit(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1777,6 +2080,14 @@ pub async fn get_deployment_queue_limit(
 /// Stored on `web_server_settings.deployment_queue_limit` and used as the
 /// global default by `oxploy_jobs::queue::enqueue`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    method(post, patch),
+    path = "/settings/deployment-queue-limit",
+    tag = "settings",
+    request_body = UpdateGlobalDeploymentQueueLimitRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_deployment_queue_limit(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1874,6 +2185,13 @@ fn refuse_no_proxy() -> ApiError {
 /// directive, which is what is saved for the host, as every site is written
 /// from it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/requests/active",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn have_activate_requests(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1909,6 +2227,7 @@ pub async fn have_activate_requests(
 /// Request body for toggling request logging.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ToggleRequestsRequest {
     pub enabled: bool,
 }
@@ -1935,6 +2254,14 @@ pub struct ToggleRequestsRequest {
 /// log in from then on; no Traefik runs there to be started again. Where it
 /// cannot be taken out, the switch is off all the same and `warning` says so.
 #[instrument(skip_all, fields(enabled = body.enabled))]
+#[utoipa::path(
+    post,
+    path = "/settings/requests/toggle",
+    tag = "settings",
+    request_body = ToggleRequestsRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn toggle_requests(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2126,7 +2453,7 @@ pub async fn toggle_requests(
 // ---------------------------------------------------------------------------
 
 /// Query parameters for paginated stats/logs queries.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct StatsPaginationQuery {
     pub page: Option<u64>,
     pub per_page: Option<u64>,
@@ -2134,6 +2461,14 @@ pub struct StatsPaginationQuery {
 
 /// Read access request logs with pagination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/stats-logs",
+    tag = "settings",
+    params(StatsPaginationQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_stats_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2161,6 +2496,14 @@ pub async fn read_stats_logs(
 
 /// Read monitoring stats with pagination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/stats",
+    tag = "settings",
+    params(StatsPaginationQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_stats(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2204,12 +2547,21 @@ pub async fn read_stats(
 /// Request body for updating the log cleanup cron schedule.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateLogCleanupRequest {
     pub cron_expression: String,
 }
 
 /// Update the log cleanup cron schedule.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/log-cleanup",
+    tag = "settings",
+    request_body = UpdateLogCleanupRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_log_cleanup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2230,6 +2582,13 @@ pub async fn update_log_cleanup(
 
 /// Get the current log cleanup cron status.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/log-cleanup",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_log_cleanup_status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2245,16 +2604,24 @@ pub async fn get_log_cleanup_status(
     })))
 }
 
-/// Generate the OpenAPI document.
+/// The OpenAPI document of the API: the same one as `GET /api/openapi.json` and
+/// `oxploy openapi`, for an administrator.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/openapi",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_open_api_document(
     auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    Ok(Json(serde_json::json!({
-        "message": "OpenAPI generation not yet available"
-    })))
+    let document = crate::docs::openapi_json()
+        .map_err(|e| ApiError::Internal(format!("the OpenAPI document does not serialize: {e}")))?;
+    Ok(Json(document))
 }
 
 // ---------------------------------------------------------------------------
@@ -2263,6 +2630,13 @@ pub async fn get_open_api_document(
 
 /// Reload the Oxploy server container.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/reload-server",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn reload_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2278,6 +2652,14 @@ pub async fn reload_server(
 
 /// Remove unused Docker images while preserving retained rollback images.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-unused-images",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_unused_images(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -2300,6 +2682,14 @@ pub async fn clean_unused_images(
 
 /// Remove unused Docker volumes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-unused-volumes",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_unused_volumes(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -2317,6 +2707,14 @@ pub async fn clean_unused_volumes(
 
 /// Remove stopped Docker containers.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-stopped-containers",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_stopped_containers(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -2334,6 +2732,14 @@ pub async fn clean_stopped_containers(
 
 /// Clean the Docker builder cache.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-docker-builder",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_docker_builder(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -2351,6 +2757,14 @@ pub async fn clean_docker_builder(
 
 /// Full Docker system prune.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-docker-prune",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_docker_prune(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -2383,6 +2797,14 @@ pub async fn clean_docker_prune(
 
 /// Run all cleanup operations.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-all",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_all(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -2460,6 +2882,13 @@ pub async fn clean_all(
 
 /// Delete all monitoring data.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-monitoring",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_monitoring(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2480,6 +2909,13 @@ pub async fn clean_monitoring(
 /// Cancel every deployment job that is still queued, on every server. One a
 /// worker is running is left alone.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-deployment-queue",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_all_deployment_queue(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2496,6 +2932,14 @@ pub async fn clean_all_deployment_queue(
 
 /// Get Docker disk usage statistics.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/docker-disk-usage",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_docker_disk_usage(
     auth: AuthUser,
     Query(server): Query<ServerQuery>,
@@ -2515,6 +2959,7 @@ pub async fn get_docker_disk_usage(
 /// Update Docker cleanup cron setting.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateCleanupRequest {
     pub enabled: bool,
 }
@@ -2525,6 +2970,14 @@ pub struct UpdateCleanupRequest {
 /// cleanup turned off at 23:45 still fired at 23:50 and one turned on was
 /// registered only by the next sweep, up to 15 minutes later (JOB-028).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/update-docker-cleanup",
+    tag = "settings",
+    request_body = UpdateCleanupRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_docker_cleanup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2548,11 +3001,20 @@ pub async fn update_docker_cleanup(
 /// Save the global SSH private key.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SaveSshKeyRequest {
     pub private_key: String,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/save-ssh-key",
+    tag = "settings",
+    request_body = SaveSshKeyRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_ssh_private_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2574,6 +3036,13 @@ pub async fn save_ssh_private_key(
 
 /// Remove the global SSH private key.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-ssh-key",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_ssh_private_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2595,6 +3064,7 @@ pub async fn clean_ssh_private_key(
 /// Assign domain to the server (host, LE email, HTTPS, certificate type).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AssignDomainRequest {
     pub host: String,
     pub lets_encrypt_email: Option<String>,
@@ -2617,6 +3087,14 @@ pub struct AssignDomainRequest {
 /// certificate type and the uploaded certificate the request names are stored
 /// and served (DOM-020, DOM-021).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/assign-domain",
+    tag = "settings",
+    request_body = AssignDomainRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn assign_domain_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2658,6 +3136,7 @@ pub async fn assign_domain_server(
 /// Update the server IP address.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateServerIpRequest {
     pub server_ip: String,
 }
@@ -2670,6 +3149,14 @@ pub struct UpdateServerIpRequest {
 /// saved domains on the local host follow it too (DNS-011), outside the
 /// request when there are many, and are logged and not answered.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/server-ip",
+    tag = "settings",
+    request_body = UpdateServerIpRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_server_ip(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2719,6 +3206,13 @@ pub async fn update_server_ip(
 
 /// Get the configured server IP address.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/server-ip",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server_ip(
     auth: AuthUser,
     State(state): State<AppState>,

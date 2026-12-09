@@ -27,7 +27,7 @@ use crate::state::AppState;
 
 /// Query of `GET /tasks`. A field that is set must match; a field left empty
 /// matches every task.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct TaskQuery {
     /// Only tasks in this state: `queued`, `running`, `cancel_requested`,
     /// `done`, `failed`, `cancelled` or `interrupted`.
@@ -58,6 +58,14 @@ fn one_kind(name: &str) -> Result<JobKind, ApiError> {
 
 /// `GET /tasks`: the task history, newest first.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/tasks",
+    tag = "task",
+    params(TaskQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_tasks(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -93,6 +101,14 @@ pub async fn list_tasks(
 
 /// `GET /tasks/{id}`: one task.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/tasks/{id}",
+    tag = "task",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_task(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -112,6 +128,14 @@ pub async fn get_task(
 /// `failed` if it finishes first. One that has already left the queue is a
 /// `409`, not a success: there was nothing to cancel.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/tasks/{id}/cancel",
+    tag = "task",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn cancel_task(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -167,7 +191,7 @@ impl From<task_template::Model> for TaskTemplateResponse {
 }
 
 /// Body of `POST /task-templates`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreateTaskTemplateRequest {
     /// What the user calls it. Not empty.
     pub name: String,
@@ -199,6 +223,13 @@ async fn find_template(state: &AppState, id: &str) -> Result<task_template::Mode
 
 /// `GET /task-templates`: the saved tasks.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/task-templates",
+    tag = "task",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_templates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -213,6 +244,14 @@ pub async fn list_templates(
 
 /// `POST /task-templates`: save a task.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/task-templates",
+    tag = "task",
+    request_body = CreateTaskTemplateRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -243,6 +282,14 @@ pub async fn create_template(
 
 /// `GET /task-templates/{id}`: one saved task.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/task-templates/{id}",
+    tag = "task",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -255,6 +302,14 @@ pub async fn get_template(
 /// `DELETE /task-templates/{id}`: forget a saved task. The tasks it started
 /// stay in the history.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/task-templates/{id}",
+    tag = "task",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -286,6 +341,14 @@ async fn find_database(
 /// the same job on the queue: a `deployment` row is created for a deploy, and
 /// the task history records the user who ran it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/task-templates/{id}/run",
+    tag = "task",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn run_template(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -95,6 +95,13 @@ fn all_features(_tier: &LicenseTier) -> Vec<FeatureEntry> {
 /// With no activation path there is never a licensed key, so this always
 /// reports the community edition truthfully.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/license",
+    tag = "license",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_license(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -117,6 +124,13 @@ pub async fn get_license(
 /// cannot honestly succeed and answers `501` instead of pretending the key
 /// was accepted.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/license/activate",
+    tag = "license",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn activate_license(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -130,6 +144,13 @@ pub async fn activate_license(
 
 /// Deactivate the current license, reverting to community edition.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/license",
+    tag = "license",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deactivate_license(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -142,6 +163,13 @@ pub async fn deactivate_license(
 
 /// List all features and whether they are enabled under the current license.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/license/features",
+    tag = "license",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_license_features(
     auth: AuthUser,
     State(_state): State<AppState>,

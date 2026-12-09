@@ -17,6 +17,7 @@ use tracing::instrument;
 /// What `POST /auth/step-up` is sent: a password or a 2FA code.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct StepUpRequest {
     /// The password of the signed-in user.
     #[garde(length(min = 1, max = 128))]
@@ -33,6 +34,14 @@ pub struct StepUpRequest {
 /// with neither, such as one that signs in with a passkey only, cannot
 /// confirm.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/step-up",
+    tag = "step_up",
+    request_body = StepUpRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn step_up(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -86,6 +95,7 @@ pub async fn step_up(
 /// Request body for the instance-wide step-up toggle.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct StepUpToggleRequest {
     /// Whether destructive requests need the confirmation from now on.
     #[garde(skip)]
@@ -104,6 +114,13 @@ pub(crate) async fn is_step_up_required(
 
 /// Return whether the step-up confirmation is on.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/step-up",
+    tag = "step_up",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_step_up_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -118,6 +135,14 @@ pub async fn get_step_up_settings(
 
 /// Turn the step-up confirmation on or off (administrator only).
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/settings/step-up",
+    tag = "step_up",
+    request_body = StepUpToggleRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_step_up_settings(
     auth: AuthUser,
     State(state): State<AppState>,

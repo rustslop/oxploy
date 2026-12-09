@@ -23,7 +23,7 @@ use tracing::instrument;
 // ---------------------------------------------------------------------------
 
 /// Query parameters for listing Bitbucket repositories.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListBitbucketReposParams {
     /// Page number (1-based).
     #[serde(default = "default_page")]
@@ -41,7 +41,7 @@ fn default_per_page() -> i64 {
 }
 
 /// Query parameters for listing Bitbucket branches.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListBitbucketBranchesParams {
     /// Bitbucket repository slug (workspace/repo-slug), each of letters,
     /// digits, `.`, `-` and `_`.
@@ -51,6 +51,7 @@ pub struct ListBitbucketBranchesParams {
 /// Request body for exchanging an OAuth authorization code for a Bitbucket access token.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BitbucketTokenExchangeRequest {
     /// The authorization code received from Bitbucket OAuth callback.
     pub code: String,
@@ -61,6 +62,7 @@ pub struct BitbucketTokenExchangeRequest {
 /// Request body for refreshing a Bitbucket access token.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BitbucketTokenRefreshRequest {
     /// The refresh token.
     pub refresh_token: String,
@@ -95,7 +97,7 @@ pub struct BitbucketBranchItem {
 }
 
 /// Bitbucket token exchange / refresh response.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BitbucketTokenResponse {
     /// Status of the operation.
     pub status: String,
@@ -113,6 +115,14 @@ pub struct BitbucketTokenResponse {
 /// `bitbucket` sub-table for credentials, then calls the Bitbucket API via
 /// [`oxploy_providers::BitbucketClient::list_repositories`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/bitbucket/repositories",
+    tag = "bitbucket",
+    params(ListBitbucketReposParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(params): Query<ListBitbucketReposParams>,
@@ -221,6 +231,14 @@ pub async fn list_repositories(
 /// digits, `.`, `-` and `_`: anything else is `400` before the account's
 /// credentials are read, so Bitbucket is asked nothing (GIT-027).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/bitbucket/{id}/branches",
+    tag = "bitbucket",
+    params(("id" = String, Path), ListBitbucketBranchesParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_branches(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -295,6 +313,14 @@ pub async fn list_branches(
 /// `404`; the caller may ask only for a provider they may use, as for
 /// [`list_branches`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/bitbucket/{id}/file",
+    tag = "bitbucket",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_file(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -316,6 +342,14 @@ pub async fn read_file(
 /// Not built: Bitbucket Cloud accounts here authenticate with an API token or
 /// an app password, and no OAuth code is exchanged (P10.S03, GIT-012).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/bitbucket/access-token",
+    tag = "bitbucket",
+    request_body = BitbucketTokenExchangeRequest,
+    responses((status = OK, body = BitbucketTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_access_token(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -333,6 +367,14 @@ pub async fn get_access_token(
 /// Not built: Bitbucket Cloud API tokens and app passwords do not expire, so
 /// there is no refresh (P10.S03, GIT-012).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/bitbucket/refresh-token",
+    tag = "bitbucket",
+    request_body = BitbucketTokenRefreshRequest,
+    responses((status = OK, body = BitbucketTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -421,6 +463,12 @@ pub(crate) async fn test_connection(
 /// The delivery is recorded with what this answered
 /// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/bitbucket/webhook",
+    tag = "bitbucket",
+    responses((status = OK, body = Object)),
+)]
 pub async fn bitbucket_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,

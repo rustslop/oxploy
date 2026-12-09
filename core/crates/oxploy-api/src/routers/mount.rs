@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for mount resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct MountResponse {
     pub id: String,
     pub mount_type: String,
@@ -65,7 +65,7 @@ impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
 
 /// Scoping query for the mounts list (J-17, run 6; extended in P04.S01 to
 /// support `service_type` + `service_id` across all database and app kinds).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListMountsQuery {
     /// Scope to one application.
     pub application_id: Option<String>,
@@ -131,6 +131,14 @@ fn parse_service_type(raw: &str) -> Result<ServiceType, ApiError> {
 
 /// List mounts, optionally scoped by application, compose, or service type + ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/mounts",
+    tag = "mount",
+    params(ListMountsQuery),
+    responses((status = OK, body = PaginatedResponse<MountResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_mounts(
     auth: AuthUser,
     Query(query): Query<ListMountsQuery>,
@@ -168,6 +176,7 @@ pub async fn list_mounts(
 /// Request body for creating a mount.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateMountRequest {
     #[garde(length(min = 1, max = 255))]
     pub mount_type: String,
@@ -208,6 +217,7 @@ pub struct CreateMountRequest {
 /// Request body for creating multiple mounts in one request.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BulkCreateMountsRequest {
     #[garde(length(min = 1, max = 100), dive)]
     pub mounts: Vec<CreateMountRequest>,
@@ -216,6 +226,7 @@ pub struct BulkCreateMountsRequest {
 /// Request body for deleting multiple mounts by ID.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BulkDeleteMountsRequest {
     #[garde(length(min = 1, max = 100))]
     pub ids: Vec<String>,
@@ -264,6 +275,14 @@ fn build_mount_input(body: CreateMountRequest) -> Result<MountCreateInput, ApiEr
 
 /// Create a new mount.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/mounts",
+    tag = "mount",
+    request_body = CreateMountRequest,
+    responses((status = OK, body = MountResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_mount(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -279,6 +298,14 @@ pub async fn create_mount(
 
 /// Create multiple mounts in a single request.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/mounts/bulk",
+    tag = "mount",
+    request_body = BulkCreateMountsRequest,
+    responses((status = OK, body = Vec<MountResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn bulk_create_mounts(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -299,6 +326,14 @@ pub async fn bulk_create_mounts(
 
 /// Delete multiple mounts by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/mounts/bulk-delete",
+    tag = "mount",
+    request_body = BulkDeleteMountsRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn bulk_delete_mounts(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -316,6 +351,14 @@ pub async fn bulk_delete_mounts(
 
 /// List named volume mounts attached to an application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/mounts/application/{id}/named",
+    tag = "mount",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<MountResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_named_by_app(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -329,6 +372,14 @@ pub async fn list_named_by_app(
 
 /// List mounts scoped by service type and service ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/mounts/service/{service_type}/{service_id}",
+    tag = "mount",
+    params(("service_type" = String, Path), ("service_id" = String, Path)),
+    responses((status = OK, body = Vec<MountResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_by_service(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -344,6 +395,14 @@ pub async fn list_by_service(
 
 /// Get a mount by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/mounts/{id}",
+    tag = "mount",
+    params(("id" = String, Path)),
+    responses((status = OK, body = MountResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_mount(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -360,6 +419,7 @@ pub async fn get_mount(
 /// delete/recreate; upstream routers/mount.ts:138).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateMountRequest {
     #[garde(length(min = 1, max = 500))]
     pub mount_path: Option<String>,
@@ -376,6 +436,15 @@ pub struct UpdateMountRequest {
 /// Update a mount by ID. The Swarm service re-applies mounts on the next
 /// deploy/redeploy.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/mounts/{id}",
+    tag = "mount",
+    params(("id" = String, Path)),
+    request_body = UpdateMountRequest,
+    responses((status = OK, body = MountResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_mount(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -413,6 +482,14 @@ pub async fn update_mount(
 
 /// Delete a mount by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/mounts/{id}",
+    tag = "mount",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_mount(
     auth: AuthUser,
     State(state): State<AppState>,

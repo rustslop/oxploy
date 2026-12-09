@@ -23,9 +23,9 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 603 | 170 | 331 | 102 | 28% |
-| Dokploy | 308 | 168 | 134 | 6 | 55% |
-| Coolify | 342 | 118 | 209 | 15 | 35% |
+| **All reference features** | 603 | 170 | 332 | 101 | 28% |
+| Dokploy | 308 | 168 | 135 | 5 | 55% |
+| Coolify | 342 | 118 | 210 | 14 | 35% |
 | Komodo | 79 | 27 | 36 | 16 | 34% |
 | Pier | 108 | 56 | 31 | 21 | 52% |
 | Temps | 129 | 34 | 29 | 66 | 26% |
@@ -54,7 +54,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P13 | [Notifications](plans/13-notifications.md) | 5 | 32 | 11 | 21 | 0 | 34% | 9 | P00, P01, P02 |
 | P14 | [Identity and access](plans/14-identity-access.md) | 11 | 39 | 18 | 21 | 0 | 46% | 42 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 7 | 17 | 0 | 29% | 31 | P00, P01, P02, P03 |
-| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 8 | 26 | 14 | 4 | 8 | 54% | 43 | P00, P01, P02, P03, P08, P14 |
+| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 8 | 26 | 14 | 5 | 7 | 54% | 43 | P00, P01, P02, P03, P08, P14 |
 | P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 13 | 27 | 3 | 18 | 6 | 11% | 34 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
 | P18 | [Release 1.0](plans/18-release.md) | 9 | 10 | 0 | 3 | 7 | 0% | 33 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |

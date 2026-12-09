@@ -24,6 +24,7 @@
 )]
 
 pub mod crypto;
+pub mod docs;
 pub mod error;
 pub mod extractors;
 pub mod middleware;
@@ -106,6 +107,8 @@ pub fn app(state: state::AppState) -> axum::Router {
         // What the panel measures of itself, for a scraper that has a token
         // (OBS-013).
         .route("/metrics", axum::routing::get(routers::prometheus::metrics))
+        // The OpenAPI document of everything above, and Swagger UI over it (P16.S01).
+        .merge(docs::routes(state.clone()))
         .merge(ws)
         .fallback(move |req| serve_admin_spa(req, admin_dir.clone()))
         // Counts each request for `GET /metrics` (OBS-013). Of the layers

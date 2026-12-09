@@ -35,6 +35,7 @@ use crate::state::AppState;
 /// A CI token as the API shows it. Never the token.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(utoipa::ToSchema)]
 pub struct CiTokenResponse {
     pub id: String,
     pub application_id: String,
@@ -71,6 +72,7 @@ fn rfc3339(at: OffsetDateTime) -> String {
 /// What making a token answers: the token, once.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(utoipa::ToSchema)]
 pub struct CreateCiTokenResponse {
     pub id: String,
     pub application_id: String,
@@ -85,6 +87,7 @@ pub struct CreateCiTokenResponse {
 /// The body of `POST /applications/{id}/ci-tokens`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateCiTokenRequest {
     pub name: String,
     /// How many days the token lasts; it lasts until revoked when left out.
@@ -94,6 +97,7 @@ pub struct CreateCiTokenRequest {
 /// The body of `POST /ci/images`: an image a pipeline built.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RegisterImageRequest {
     /// The image reference to run, as `registry/name:tag`.
     pub image: String,
@@ -107,6 +111,7 @@ pub struct RegisterImageRequest {
 /// What registering an image answers.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(utoipa::ToSchema)]
 pub struct RegisterImageResponse {
     pub application_id: String,
     pub image: String,
@@ -125,6 +130,14 @@ async fn find_application(
 
 /// `GET /applications/{id}/ci-tokens`: the application's tokens, newest first.
 #[instrument(skip_all, fields(application_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/applications/{id}/ci-tokens",
+    tag = "ci_token",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<CiTokenResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_ci_tokens(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -145,6 +158,15 @@ pub async fn list_ci_tokens(
 /// The token is answered once. Only its hash is stored, so a lost token is
 /// revoked and replaced, never recovered.
 #[instrument(skip_all, fields(application_id = %id, name = %body.name))]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/ci-tokens",
+    tag = "ci_token",
+    params(("id" = String, Path)),
+    request_body = CreateCiTokenRequest,
+    responses((status = CREATED, body = CreateCiTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_ci_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -205,6 +227,14 @@ pub async fn create_ci_token(
 /// The row stays, with the time it was revoked; a revoked token
 /// authenticates nothing from then on.
 #[instrument(skip_all, fields(application_id = %id, ci_token_id = %token_id))]
+#[utoipa::path(
+    delete,
+    path = "/applications/{id}/ci-tokens/{token_id}",
+    tag = "ci_token",
+    params(("id" = String, Path), ("token_id" = String, Path)),
+    responses((status = OK, body = CiTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn revoke_ci_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -235,6 +265,13 @@ pub async fn revoke_ci_token(
 /// the deployment's id. The image is validated as a reference, and nothing of
 /// the token is written to any log.
 #[instrument(skip_all, fields(application_id = %token.application_id(), ci_token_id = %token.ci_token_id()))]
+#[utoipa::path(
+    post,
+    path = "/ci/images",
+    tag = "ci_token",
+    request_body = RegisterImageRequest,
+    responses((status = OK, body = RegisterImageResponse)),
+)]
 pub async fn register_image(
     token: CiToken,
     State(state): State<AppState>,

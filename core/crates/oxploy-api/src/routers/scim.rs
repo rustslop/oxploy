@@ -54,7 +54,7 @@ use crate::state::AppState;
 // ---------------------------------------------------------------------------
 
 /// Response for a SCIM provider (token shown once at creation).
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ScimProviderResponse {
     pub id: String,
     pub provider_id: String,
@@ -66,6 +66,7 @@ pub struct ScimProviderResponse {
 /// Request body for creating a SCIM provider.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateScimProviderRequest {
     pub provider_id: String,
     pub organization_id: Option<String>,
@@ -73,6 +74,13 @@ pub struct CreateScimProviderRequest {
 
 /// List SCIM providers (admin).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/scim/providers",
+    tag = "scim",
+    responses((status = OK, body = Vec<ScimProviderResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -99,6 +107,14 @@ pub async fn list_providers(
 /// one response (P14.S07: the previous handler stored the plaintext, and
 /// the hashed lookup could never match an admin-created token).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/scim/providers",
+    tag = "scim",
+    request_body = CreateScimProviderRequest,
+    responses((status = CREATED, body = ScimProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -140,6 +156,14 @@ pub async fn create_provider(
 
 /// Delete a SCIM provider (admin).
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/scim/providers/{id}",
+    tag = "scim",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -295,6 +319,12 @@ pub struct ScimListQuery {
 /// token cannot enumerate users outside its tenant. Rows are ordered by id
 /// so pages are stable across requests.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/scim/v2/Users",
+    tag = "scim",
+    responses((status = OK, body = Object)),
+)]
 pub async fn scim_list_users(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -343,6 +373,13 @@ pub async fn scim_list_users(
 /// list: a user outside the provider organization is a 404, never a
 /// cross-tenant read.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/scim/v2/Users/{id}",
+    tag = "scim",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+)]
 pub async fn scim_get_user(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -396,6 +433,13 @@ fn validate_provisioning_user_name(user_name: &str) -> Result<(), ApiError> {
 /// only accounts it deprovisioned itself, and a returning account starts as
 /// a plain member, like a fresh one.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/scim/v2/Users",
+    tag = "scim",
+    request_body = Object,
+    responses((status = CREATED, body = Object)),
+)]
 pub async fn scim_create_user(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -493,6 +537,13 @@ pub async fn scim_create_user(
 /// deprovisioned through SCIM, only members of the provider organization
 /// are reachable, and an unbound provider fails closed.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/scim/v2/Users/{id}",
+    tag = "scim",
+    params(("id" = String, Path)),
+    responses((status = OK)),
+)]
 pub async fn scim_delete_user(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -547,6 +598,14 @@ pub async fn scim_delete_user(
 /// through SCIM: a different value is a `400`. `name`, `displayName`,
 /// `emails` and `externalId` are accepted and not stored, as on create.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/scim/v2/Users/{id}",
+    tag = "scim",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+)]
 pub async fn scim_put_user(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -681,6 +740,12 @@ async fn group_for_role(
 /// envelope, §3.4.2.4 pagination). Both grantable roles always exist — a
 /// role bucket exists even when empty; `owner` rows are not a group.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/scim/v2/Groups",
+    tag = "scim",
+    responses((status = OK, body = Object)),
+)]
 pub async fn scim_list_groups(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -720,6 +785,13 @@ fn grantable_role(id: &str) -> Result<&'static str, ApiError> {
 
 /// Retrieve one group (RFC 7644 §3.4.1).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/scim/v2/Groups/{id}",
+    tag = "scim",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+)]
 pub async fn scim_get_group(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -796,6 +868,13 @@ async fn resolve_group_members(
 /// is the platform's closed role list — and the members in the body join
 /// (or move to) that role.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/scim/v2/Groups",
+    tag = "scim",
+    request_body = Object,
+    responses((status = CREATED, body = Object)),
+)]
 pub async fn scim_create_group(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -883,6 +962,14 @@ async fn set_member_role(
 /// back to `member`, out of `member` out of the organization. Every other
 /// op/path/value shape is a 400, never a fake success.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/scim/v2/Groups/{id}",
+    tag = "scim",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+)]
 pub async fn scim_patch_group(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -992,6 +1079,13 @@ pub async fn scim_patch_group(
 /// Deleting a group is refused honestly (D-13): groups ARE the platform's
 /// roles and always exist; membership is managed with PATCH.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/scim/v2/Groups/{id}",
+    tag = "scim",
+    params(("id" = String, Path)),
+    responses((status = OK)),
+)]
 pub async fn scim_delete_group(
     State(state): State<AppState>,
     headers: HeaderMap,

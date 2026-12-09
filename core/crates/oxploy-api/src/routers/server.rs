@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for server resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ServerResponse {
     pub id: String,
     pub name: String,
@@ -48,7 +48,7 @@ pub struct ServerResponse {
 }
 
 /// What the row of a server says of the cloud provider that made it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CloudSummary {
     /// The provider.
     pub provider: String,
@@ -118,6 +118,14 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
 
 /// List all servers.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers",
+    tag = "server",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<ServerResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_servers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -212,6 +220,7 @@ async fn validate_jump_server_id(
 /// Request body for creating a server.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateServerRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -251,6 +260,14 @@ pub(crate) fn validate_runtime_target(
 
 /// Create a new server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers",
+    tag = "server",
+    request_body = CreateServerRequest,
+    responses((status = OK, body = ServerResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -295,6 +312,14 @@ pub async fn create_server(
 
 /// Get a server by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ServerResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -314,6 +339,7 @@ pub async fn get_server(
 /// Request body for updating a server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateServerRequest {
     pub name: Option<String>,
     pub ip_address: Option<String>,
@@ -331,6 +357,15 @@ pub struct UpdateServerRequest {
 /// address (DNS-011): within this request while they are few, and logged and
 /// not answered when there are many.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/servers/{id}",
+    tag = "server",
+    params(("id" = String, Path)),
+    request_body = UpdateServerRequest,
+    responses((status = OK, body = ServerResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -431,6 +466,14 @@ pub async fn update_server(
 
 /// The proxy a server routes through, with what the UI warns about.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/proxy",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server_proxy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -444,7 +487,7 @@ pub async fn get_server_proxy(
 
 /// The wildcard domain of a server, and what its default URLs are generated
 /// under without one.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct WildcardDomain {
     /// The domain of the server, when it has one.
     pub wildcard_domain: Option<String>,
@@ -457,6 +500,14 @@ pub struct WildcardDomain {
 
 /// The wildcard domain of a server (DOM-013): `local` names the local host.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/wildcard-domain",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = WildcardDomain)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server_wildcard_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -473,6 +524,7 @@ pub async fn get_server_wildcard_domain(
 /// Request body for the wildcard domain of a server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateWildcardDomainRequest {
     /// A domain such as `example.com`, of which every generated URL of the
     /// server is a subdomain. A leading `*.` is accepted and dropped. Empty
@@ -485,6 +537,15 @@ pub struct UpdateWildcardDomainRequest {
 /// Only what is generated from now on uses it: domains and applications that
 /// exist keep the names they have.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/wildcard-domain",
+    tag = "server",
+    params(("id" = String, Path)),
+    request_body = UpdateWildcardDomainRequest,
+    responses((status = OK, body = WildcardDomain)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_server_wildcard_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -594,6 +655,7 @@ async fn follow_access_log(
 /// Request body for switching the proxy of a server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SwitchProxyRequest {
     /// `traefik`, `caddy` or `none`.
     pub proxy_type: String,
@@ -654,6 +716,15 @@ pub struct SwitchProxyRequest {
 /// is stored while the settings ask for HTTPS with certificate type `custom`
 /// and name no certificate, since Caddy could not route the panel (PRX-031).
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/proxy",
+    tag = "server",
+    params(("id" = String, Path)),
+    request_body = SwitchProxyRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn switch_server_proxy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -782,6 +853,14 @@ pub struct DeleteServerRequest {
 /// call that deletes a virtual machine: it is asked not to renew it, and the
 /// answer's `cloud_server_note` says so.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/servers/{id}",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -985,6 +1064,14 @@ fn label(name: &str, app_name: &str) -> String {
 
 /// Test the SSH connection to a server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/test",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_connection(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1025,6 +1112,13 @@ pub async fn test_connection(
 
 /// Return the total number of servers.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/count",
+    tag = "server",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn count(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1073,6 +1167,14 @@ const NOT_CHECKED: &str = "not checked";
 /// as before: `ssh` is false, every other check says it was not checked, and
 /// `message` says why.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/validate",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn validate(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1157,6 +1259,14 @@ pub async fn validate(
 /// reading another server's store. The local server answers from the rolling
 /// JSONL store of the panel host, which its own sampler writes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/metrics",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server_metrics(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1206,6 +1316,14 @@ pub async fn get_server_metrics(
 
 /// Get the current server time.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/time",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server_time(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1223,6 +1341,14 @@ pub async fn get_server_time(
 
 /// Get the default command for a server (docker CLI path).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/default-command",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_default_command(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1239,6 +1365,14 @@ pub async fn get_default_command(
 
 /// Get server with populated SSH key details.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/ssh-key",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn with_ssh_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1269,6 +1403,14 @@ pub async fn with_ssh_key(
 
 /// Run initial setup on a remote server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/setup",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn setup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1289,6 +1431,14 @@ pub async fn setup(
 
 /// Run initial setup on a remote server, returning a deployment ID for log streaming.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/setup-with-logs",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn setup_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1321,6 +1471,14 @@ pub async fn setup_with_logs(
 /// auth / root login, fail2ban, unattended-upgrades, non-root sudo)
 /// executed via SSH on remote servers, or locally for the web server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/security",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1374,6 +1532,7 @@ async fn connect_server_ssh(
 /// Request body for updating a server's builds concurrency.
 #[derive(Debug, Deserialize, garde::Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateBuildsConcurrencyRequest {
     #[garde(range(min = 1, max = 64))]
     pub builds_concurrency: i32,
@@ -1385,6 +1544,14 @@ pub struct UpdateBuildsConcurrencyRequest {
 /// prefill the real per-server value instead of defaulting to 1 and
 /// clobbering it on save. Same auth level as the setter.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/builds-concurrency",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_builds_concurrency(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1405,6 +1572,15 @@ pub async fn get_builds_concurrency(
 /// Stored on `server.buildsConcurrency` and enforced at claim time by
 /// `oxploy_jobs::queue::claim`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/servers/{id}/builds-concurrency",
+    tag = "server",
+    params(("id" = String, Path)),
+    request_body = UpdateBuildsConcurrencyRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_builds_concurrency(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1429,6 +1605,7 @@ pub async fn update_builds_concurrency(
 /// Request body for updating a server's deployment queue length limit.
 #[derive(Debug, Deserialize, garde::Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateDeploymentQueueLimitRequest {
     #[garde(range(min = 1, max = 10_000))]
     pub deployment_queue_limit: i32,
@@ -1436,6 +1613,14 @@ pub struct UpdateDeploymentQueueLimitRequest {
 
 /// Get a server's deployment queue length limit (JOB-005).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/deployment-queue-limit",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_deployment_queue_limit(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1456,6 +1641,15 @@ pub async fn get_deployment_queue_limit(
 /// Stored on `server.deployment_queue_limit` and enforced by
 /// `oxploy_jobs::queue::enqueue`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/servers/{id}/deployment-queue-limit",
+    tag = "server",
+    params(("id" = String, Path)),
+    request_body = UpdateDeploymentQueueLimitRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_deployment_queue_limit(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1482,6 +1676,13 @@ pub async fn update_deployment_queue_limit(
 /// For local servers, queries an external IP echo service.
 /// For remote servers, returns the stored IP from the server record.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/public-ip",
+    tag = "server",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn public_ip(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1521,6 +1722,14 @@ pub async fn public_ip(
 
 /// Build / provision a server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/build",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn build_servers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1548,6 +1757,14 @@ pub async fn build_servers(
 /// nothing. The answer says in `proxy_error` when the proxy could not be made
 /// to run; the server is otherwise ready then.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/setup-server",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn setup_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1590,6 +1807,14 @@ pub async fn setup_server(
 
 /// Check prerequisites on a remote server via SSH (Docker version, Swarm status, etc.).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/prerequisites",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn check_server_prerequisites(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1614,6 +1839,14 @@ pub async fn check_server_prerequisites(
 
 /// Check whether the Sysbox OCI runtime (`sysbox-runc`) is installed on a server (RUN-030).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/sysbox/status",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn sysbox_status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1659,6 +1892,14 @@ pub async fn sysbox_status(
 
 /// Install the pinned Sysbox OCI runtime (`sysbox-runc`) on a Debian/Ubuntu server (RUN-030).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/sysbox/install",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn install_sysbox(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -101,6 +101,7 @@ impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
 /// Create domain request body.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateDomainRequest {
     /// Hostname for the domain (e.g. "app.example.com", "*.example.com").
     pub host: String,
@@ -155,7 +156,7 @@ fn default_certificate_type() -> String {
     "none".to_owned()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListDomainsQuery {
     pub application_id: Option<String>,
     pub compose_id: Option<String>,
@@ -214,6 +215,14 @@ fn validate_domain_shape(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/domains",
+    tag = "domain",
+    params(ListDomainsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_domains(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -248,6 +257,14 @@ pub async fn list_domains(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/domains/{id}",
+    tag = "domain",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -261,6 +278,14 @@ pub async fn get_domain(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/domains/{id}",
+    tag = "domain",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -423,6 +448,14 @@ async fn domain_dns_check(
 /// `POST /domains`: create a new domain and apply it to the live proxy
 /// config.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/domains",
+    tag = "domain",
+    request_body = CreateDomainRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -550,6 +583,14 @@ fn change_needs_redeploy(domain: &oxploy_infra::db::entities::domain::Model) -> 
 /// is served again as it was once it is enabled. The answer says when a
 /// redeploy is needed for the change to reach the proxy.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/domains/{id}/toggle",
+    tag = "domain",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn toggle_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -590,6 +631,14 @@ pub async fn toggle_domain(
 /// to, and neither can a wildcard host, which stands for many names; both are
 /// refused with `422` and change nothing.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/domains/{id}/primary",
+    tag = "domain",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_primary_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -645,6 +694,14 @@ pub async fn set_primary_domain(
 /// `DELETE /domains/{id}/primary`: stop sending the other domains of what
 /// this one belongs to here. Each is served again as its own row says.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/domains/{id}/primary",
+    tag = "domain",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn unset_primary_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -673,6 +730,7 @@ pub async fn unset_primary_domain(
 /// Request body for updating a domain (all fields optional).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateDomainRequest {
     pub host: Option<String>,
     pub https: Option<bool>,
@@ -696,6 +754,15 @@ pub struct UpdateDomainRequest {
 /// Update a domain by ID and apply the change to the live proxy config
 /// (toggleEnable is `{"enabled": false}` here).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/domains/{id}",
+    tag = "domain",
+    params(("id" = String, Path)),
+    request_body = UpdateDomainRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_domain(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -884,6 +951,13 @@ pub fn generate_wildcard_domain(app_name: &str, wildcard_domain: &str) -> String
 /// Disabled explicitly via `OXPLOY_DISABLE_TRAEFIK_ME=true`; otherwise
 /// available when the web-server settings carry a server IP (or in dev).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/domains/traefik-me/can-generate",
+    tag = "domain",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn can_generate_traefik_me_domains(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -902,6 +976,7 @@ pub async fn can_generate_traefik_me_domains(
 /// Request body for traefik.me domain generation.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GenerateTraefikMeRequest {
     pub app_name: String,
     pub server_id: Option<String>,
@@ -915,6 +990,14 @@ pub struct GenerateTraefikMeRequest {
 /// address. The answer says which of the two it was in `source`: `server` or
 /// `default`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/domains/traefik-me/generate",
+    tag = "domain",
+    request_body = GenerateTraefikMeRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn generate_traefik_me_domain_route(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -955,13 +1038,21 @@ pub async fn generate_traefik_me_domain_route(
 }
 
 /// Query for host validation.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ValidateDomainQuery {
     pub host: String,
 }
 
 /// Validate a domain host (RFC-ish shape + Traefik rule injection guard).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/domains/validate",
+    tag = "domain",
+    params(ValidateDomainQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn validate_domain(
     _auth: AuthUser,
     Query(query): Query<ValidateDomainQuery>,
@@ -992,7 +1083,7 @@ pub struct DetectCdnResponse {
 }
 
 /// Query parameters for the CDN detection endpoint.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct DetectCdnQuery {
     /// IPv4 address to check.
     pub ip: String,
@@ -1000,6 +1091,14 @@ pub struct DetectCdnQuery {
 
 /// Detect whether an IP address belongs to a known CDN provider.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/domains/detect-cdn",
+    tag = "domain",
+    params(DetectCdnQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn detect_cdn_provider(
     _auth: AuthUser,
     Query(query): Query<DetectCdnQuery>,

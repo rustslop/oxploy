@@ -49,9 +49,9 @@ pub enum ApiError {
 }
 
 /// RFC 9457 Problem JSON.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct ProblemJson {
+pub(crate) struct ProblemJson {
     r#type: String,
     title: String,
     status: u16,
@@ -60,6 +60,46 @@ struct ProblemJson {
     instance: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     errors: Option<HashMap<String, Vec<String>>>,
+}
+
+/// The statuses [`ApiError`] answers with, for the OpenAPI document of every handler that
+/// returns it: each is RFC 9457 problem+json.
+impl utoipa::IntoResponses for ApiError {
+    fn responses() -> std::collections::BTreeMap<
+        String,
+        utoipa::openapi::RefOr<utoipa::openapi::response::Response>,
+    > {
+        fn problem() -> utoipa::openapi::RefOr<utoipa::openapi::response::Response> {
+            let mut response = utoipa::openapi::response::Response::default();
+            response.description =
+                String::from("RFC 9457 problem details: `type`, `title`, `status` and `detail`.");
+            response.content.insert(
+                String::from("application/problem+json"),
+                utoipa::openapi::RefOr::T(utoipa::openapi::content::Content::new(Some(
+                    utoipa::openapi::schema::Ref::from_schema_name("ProblemJson"),
+                ))),
+            );
+            utoipa::openapi::RefOr::T(response)
+        }
+
+        [
+            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+            StatusCode::CONFLICT,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::NOT_IMPLEMENTED,
+        ]
+        .into_iter()
+        .map(|status| (status.as_str().to_owned(), problem()))
+        .collect()
+    }
 }
 
 impl IntoResponse for ApiError {

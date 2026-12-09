@@ -90,6 +90,7 @@ pub struct MadeHostname {
 /// Request body of `POST /servers/{id}/cloudflare-tunnel/enable`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct EnableTunnelRequest {
     /// The token Cloudflare gives a tunnel configured there by hand, as
     /// `cloudflared tunnel create` or its dashboard prints it. Sent alone:
@@ -453,6 +454,14 @@ async fn abandon(
 /// `GET /servers/{id}/cloudflare-tunnel`: whether the tunnel is enabled,
 /// whether SSH to the server goes through it, and how its connector is.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/cloudflare-tunnel",
+    tag = "cloudflare_tunnel",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -480,6 +489,15 @@ pub async fn status(
 /// Given `dns_provider_id` and `ssh_hostname` instead of `token`, the tunnel
 /// is made at Cloudflare through that provider first ([`enable_made`], DNS-015).
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/cloudflare-tunnel/enable",
+    tag = "cloudflare_tunnel",
+    params(("id" = String, Path)),
+    request_body = EnableTunnelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn enable(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -620,6 +638,14 @@ async fn enable_made(
 /// connector is gone. A tunnel Cloudflare keeps stays on the row, so that
 /// disabling again, or the next enable, takes it up.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/cloudflare-tunnel/disable",
+    tag = "cloudflare_tunnel",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn disable(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -726,6 +752,14 @@ pub async fn disable(
 /// the server through it, the answer says that the removal of the old one
 /// could not be confirmed.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/cloudflare-tunnel/update",
+    tag = "cloudflare_tunnel",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update(
     auth: AuthUser,
     State(state): State<AppState>,

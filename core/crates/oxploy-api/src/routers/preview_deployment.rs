@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for preview deployment resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PreviewDeploymentResponse {
     pub id: String,
     pub branch: String,
@@ -53,6 +53,14 @@ impl From<oxploy_infra::db::entities::preview_deployment::Model> for PreviewDepl
 
 /// List preview deployments by application ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/preview-deployments",
+    tag = "preview_deployment",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<PreviewDeploymentResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_preview_deployments(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -71,6 +79,7 @@ pub async fn list_preview_deployments(
 /// Request body for creating a preview deployment.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreatePreviewDeploymentRequest {
     #[garde(length(min = 1, max = 255))]
     pub branch: String,
@@ -92,6 +101,14 @@ pub struct CreatePreviewDeploymentRequest {
 
 /// Create a new preview deployment.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/preview-deployments",
+    tag = "preview_deployment",
+    request_body = CreatePreviewDeploymentRequest,
+    responses((status = OK, body = PreviewDeploymentResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_preview_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -117,6 +134,14 @@ pub async fn create_preview_deployment(
 
 /// Get a preview deployment by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/preview-deployments/{id}",
+    tag = "preview_deployment",
+    params(("id" = String, Path)),
+    responses((status = OK, body = PreviewDeploymentResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_preview_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -131,6 +156,14 @@ pub async fn get_preview_deployment(
 
 /// Delete a preview deployment by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/preview-deployments/{id}",
+    tag = "preview_deployment",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_preview_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -151,6 +184,7 @@ pub async fn delete_preview_deployment(
 /// Request body for triggering a preview deploy from PR info.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct PreviewDeployRequest {
     /// The branch name being previewed.
     #[garde(length(min = 1, max = 255))]
@@ -179,7 +213,7 @@ fn default_auto_destroy() -> bool {
 }
 
 /// Response returned after triggering a preview deployment.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PreviewDeployResponse {
     /// The queued job ID.
     pub job_id: String,
@@ -708,6 +742,15 @@ fn github_repository_of(app: &ApplicationModel) -> Result<Option<(String, String
 /// preview is built from the repository the application names, or is
 /// `pull_request_url` where it names none (PRV-021).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/preview-deploy",
+    tag = "preview_deployment",
+    params(("id" = String, Path)),
+    request_body = PreviewDeployRequest,
+    responses((status = OK, body = PreviewDeployResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn preview_deploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -855,6 +898,14 @@ pub async fn preview_deploy(
 /// account whose installation may read it (PRV-022, PRV-023). Any other
 /// application builds the head of that branch.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/preview-deploy/{preview_id}/redeploy",
+    tag = "preview_deployment",
+    params(("id" = String, Path), ("preview_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn redeploy_preview_deploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1307,6 +1358,14 @@ pub(crate) async fn close_previews_of(
 /// Tears a preview deployment down through [`tear_down_preview`]: what it
 /// runs as, its routes, its images, its build directories and its rows.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/applications/{id}/preview-deploy/{preview_id}",
+    tag = "preview_deployment",
+    params(("id" = String, Path), ("preview_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn destroy_preview_deploy(
     auth: AuthUser,
     State(state): State<AppState>,

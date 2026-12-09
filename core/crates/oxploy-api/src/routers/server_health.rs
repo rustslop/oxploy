@@ -53,7 +53,7 @@ async fn resolve_target(state: &AppState, id: &str) -> Result<(String, Option<St
 }
 
 /// Health status and configuration of a server (`GET` / `PUT /servers/{id}/health`).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ServerHealthResponse {
     /// Server id, or `"local"` for the panel host.
     pub server_id: String,
@@ -136,6 +136,7 @@ impl From<server_health::Model> for ServerHealthResponse {
 /// Request body for `PUT /servers/{id}/health`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateServerHealthRequest {
     /// Consecutive failed reachability probes before marking unreachable (`1..=20`).
     pub unreachable_threshold: Option<i32>,
@@ -160,7 +161,7 @@ pub struct UpdateServerHealthRequest {
 }
 
 /// Response body for `POST /servers/{id}/health/check`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ServerHealthCheckResponse {
     /// Updated server health state after the check.
     pub health: ServerHealthResponse,
@@ -173,14 +174,14 @@ pub struct ServerHealthCheckResponse {
 }
 
 /// Query parameters for `GET /servers/{id}/cleanup-executions`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct CleanupExecutionsQuery {
     /// Maximum number of history rows to return (default 50, max 200).
     pub limit: Option<u64>,
 }
 
 /// One recorded Docker cleanup run (`GET /servers/{id}/cleanup-executions`).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CleanupExecutionResponse {
     /// Execution record ID.
     pub id: String,
@@ -231,7 +232,7 @@ impl From<docker_cleanup_execution::Model> for CleanupExecutionResponse {
 }
 
 /// List wrapper for `GET /servers/{id}/cleanup-executions`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CleanupExecutionsResponse {
     /// Recorded Docker cleanup runs, newest first.
     pub executions: Vec<CleanupExecutionResponse>,
@@ -251,6 +252,14 @@ pub struct RunServerCleanupRequest {
 
 /// `GET /servers/{id}/health`: read health status, thresholds, and intervals.
 #[instrument(skip_all, fields(server = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/health",
+    tag = "server_health",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ServerHealthResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_health(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -264,6 +273,15 @@ pub async fn get_health(
 
 /// `PUT /servers/{id}/health`: update reachability, disk, and cleanup settings.
 #[instrument(skip_all, fields(server = %id))]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/health",
+    tag = "server_health",
+    params(("id" = String, Path)),
+    request_body = UpdateServerHealthRequest,
+    responses((status = OK, body = ServerHealthResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_health(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -295,6 +313,14 @@ pub async fn update_health(
 
 /// `POST /servers/{id}/health/check`: run reachability and disk checks now.
 #[instrument(skip_all, fields(server = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/health/check",
+    tag = "server_health",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ServerHealthCheckResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn check_now(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -315,6 +341,14 @@ pub async fn check_now(
 
 /// `GET /servers/{id}/cleanup-executions`: list recorded Docker cleanup runs.
 #[instrument(skip_all, fields(server = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/cleanup-executions",
+    tag = "server_health",
+    params(("id" = String, Path), CleanupExecutionsQuery),
+    responses((status = OK, body = CleanupExecutionsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_cleanup_executions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -332,6 +366,14 @@ pub async fn list_cleanup_executions(
 
 /// `POST /servers/{id}/cleanup`: enqueue a manual Docker cleanup job (`202 Accepted`).
 #[instrument(skip_all, fields(server = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/cleanup",
+    tag = "server_health",
+    params(("id" = String, Path)),
+    responses((status = ACCEPTED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn run_cleanup(
     auth: AuthUser,
     State(state): State<AppState>,

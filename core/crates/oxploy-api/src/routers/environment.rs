@@ -15,7 +15,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct EnvironmentResponse {
     pub id: String,
     pub name: String,
@@ -40,6 +40,7 @@ impl From<oxploy_infra::db::entities::environment::Model> for EnvironmentRespons
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateEnvironmentRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -51,6 +52,15 @@ pub struct CreateEnvironmentRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/projects/{projectId}/environments",
+    tag = "environment",
+    params(("projectId" = String, Path)),
+    request_body = CreateEnvironmentRequest,
+    responses((status = OK, body = EnvironmentResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -79,6 +89,14 @@ pub async fn create_environment(
 /// environments leaked into the Projects-page navigation (audit live proof:
 /// a foreign `project_id` row returned inside the list). Honor the scoping.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/{projectId}/environments",
+    tag = "environment",
+    params(("projectId" = String, Path), PaginationParams),
+    responses((status = OK, body = PaginatedResponse<EnvironmentResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_environments(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -107,6 +125,7 @@ pub async fn list_environments(
 /// Request body for duplicating an environment.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DuplicateEnvironmentRequest {
     /// Name for the new (duplicated) environment.
     #[garde(length(min = 1, max = 255))]
@@ -123,6 +142,15 @@ pub struct DuplicateEnvironmentRequest {
 /// and (optionally) description as the source. The new environment gets a
 /// fresh ID and is not marked as default.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/environments/{id}/duplicate",
+    tag = "environment",
+    params(("id" = String, Path)),
+    request_body = DuplicateEnvironmentRequest,
+    responses((status = OK, body = EnvironmentResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn duplicate_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -151,6 +179,7 @@ pub async fn duplicate_environment(
 /// Request body for updating an environment.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateEnvironmentRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -160,6 +189,15 @@ pub struct UpdateEnvironmentRequest {
 
 /// Update an environment by ID (proxy-domains task 13).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/environments/{id}",
+    tag = "environment",
+    params(("id" = String, Path)),
+    request_body = UpdateEnvironmentRequest,
+    responses((status = OK, body = EnvironmentResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -194,6 +232,14 @@ pub async fn update_environment(
 /// Remove an environment by ID — refused while services still reference it
 /// or when it is the project's last/default environment.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/environments/{id}",
+    tag = "environment",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -238,7 +284,7 @@ pub async fn delete_environment(
 }
 
 /// Query for environment search.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct SearchEnvironmentsQuery {
     pub q: String,
     pub project_id: Option<String>,
@@ -246,6 +292,14 @@ pub struct SearchEnvironmentsQuery {
 
 /// Search environments by name substring (case-insensitive).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/environments/search",
+    tag = "environment",
+    params(SearchEnvironmentsQuery),
+    responses((status = OK, body = Vec<EnvironmentResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn search_environments(
     auth: AuthUser,
     State(state): State<AppState>,

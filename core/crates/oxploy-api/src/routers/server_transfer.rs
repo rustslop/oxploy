@@ -43,6 +43,7 @@ use tracing::instrument;
 /// key of an administrator of it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct StartTransferRequest {
     /// The address of the other instance. It must be `https`; plain `http`
     /// is taken for a private address alone.
@@ -83,6 +84,7 @@ pub struct TransferResponse {
 /// The query of `GET /servers/import/check`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ImportCheckQuery {
     /// The server the other instance gives away.
     pub server_id: String,
@@ -142,6 +144,15 @@ fn logs_of(state: &AppState, server_id: &str, job: &job::Model) -> String {
 
 /// `POST /servers/{id}/transfer`: give the server to another instance.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/transfer",
+    tag = "server_transfer",
+    params(("id" = String, Path)),
+    request_body = StartTransferRequest,
+    responses((status = ACCEPTED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn start_transfer(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -202,6 +213,14 @@ pub async fn start_transfer(
 
 /// `GET /servers/{id}/transfer`: where the server stands between instances.
 #[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/transfer",
+    tag = "server_transfer",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_transfer(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -231,6 +250,14 @@ pub async fn get_transfer(
 /// `GET /servers/{id}/transfer/jobs/{job_id}/logs`: the log of the job that
 /// gives the server away.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/transfer/jobs/{job_id}/logs",
+    tag = "server_transfer",
+    params(("id" = String, Path), ("job_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -258,6 +285,14 @@ pub async fn read_logs(
 /// `GET /servers/import/check`: whether this instance can take the server,
 /// and what the other one needs to send the bundle.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/import/check",
+    tag = "server_transfer",
+    params(ImportCheckQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_check(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -280,6 +315,14 @@ pub async fn import_check(
 /// It answers `200` once the server is written down and was reached with the
 /// key made for it. Nothing of the server's containers is touched.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/import",
+    tag = "server_transfer",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -297,6 +340,14 @@ pub async fn import(
 /// `GET /servers/import/{export_id}`: where an import this instance was
 /// asked to take stands, for the instance that asked.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/import/{export_id}",
+    tag = "server_transfer",
+    params(("export_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_status(
     auth: AuthUser,
     State(state): State<AppState>,

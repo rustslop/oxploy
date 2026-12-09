@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for a single AI provider resource.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AiResponse {
     pub id: String,
     pub name: String,
@@ -41,6 +41,14 @@ impl From<oxploy_infra::db::entities::ai::Model> for AiResponse {
 
 /// List all AI provider configurations.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/ai",
+    tag = "ai",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<AiResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_ai(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -60,6 +68,7 @@ pub async fn list_ai(
 /// Request body for creating an AI configuration.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateAiRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -100,6 +109,14 @@ fn encrypt_api_key(state: &AppState, plaintext: &str) -> Result<String, ApiError
 /// non-empty custom provider list for the organization acts as an allow-list
 /// for `api_url` (upstream `saveAiSettings`).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/ai",
+    tag = "ai",
+    request_body = CreateAiRequest,
+    responses((status = OK, body = AiResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_ai(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -124,6 +141,14 @@ pub async fn create_ai(
 
 /// Get an AI configuration by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/ai/{id}",
+    tag = "ai",
+    params(("id" = String, Path)),
+    responses((status = OK, body = AiResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_ai(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -139,6 +164,7 @@ pub async fn get_ai(
 /// Request body for updating an AI configuration.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateAiRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -159,6 +185,15 @@ pub struct UpdateAiRequest {
 /// changed `api_url` must still pass the organization's custom provider
 /// allow-list.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/ai/{id}",
+    tag = "ai",
+    params(("id" = String, Path)),
+    request_body = UpdateAiRequest,
+    responses((status = OK, body = AiResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_ai(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -218,6 +253,14 @@ async fn ensure_api_url_allowed(
 
 /// Delete an AI configuration by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/ai/{id}",
+    tag = "ai",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_ai(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -239,6 +282,7 @@ pub async fn delete_ai(
 /// One entry of a custom provider save request.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AiCustomProviderInput {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -249,6 +293,7 @@ pub struct AiCustomProviderInput {
 /// Request body for replacing an organization's custom AI providers.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SaveAiCustomProvidersRequest {
     pub organization_id: String,
     pub providers: Vec<AiCustomProviderInput>,
@@ -273,6 +318,14 @@ impl From<svc::AiCustomProvider> for AiCustomProviderResponse {
 /// an `http(s)://` URL; an empty list clears the allow-list (any provider
 /// URL is then accepted again).
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/ai/custom-providers",
+    tag = "ai",
+    request_body = SaveAiCustomProvidersRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_custom_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -315,7 +368,7 @@ pub async fn save_custom_providers(
 }
 
 /// Query for organization-scoped reads.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct OrganizationQuery {
     pub organization_id: String,
 }
@@ -361,6 +414,14 @@ async fn ensure_org_read_access(
 
 /// List an organization's custom AI providers.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/ai/custom-providers",
+    tag = "ai",
+    params(OrganizationQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_custom_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -376,7 +437,7 @@ pub async fn get_custom_providers(
 
 /// One enabled provider, as consumers of AI features need it (upstream
 /// `getEnabledProviders` returns `{aiId, name, model}`).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct EnabledAiResponse {
     pub id: String,
     pub name: String,
@@ -389,6 +450,13 @@ pub struct EnabledAiResponse {
 /// this list is empty and every AI endpoint refuses to send anything out.
 /// Instance-wide, like the provider selector in this router.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/ai/enabled",
+    tag = "ai",
+    responses((status = OK, body = Vec<EnabledAiResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_enabled_ai(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -677,7 +745,7 @@ impl AiClient {
 }
 
 /// Query for AI model listing / testing.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct AiQuery {
     pub ai_id: String,
 }
@@ -724,6 +792,14 @@ async fn load_enabled_provider(state: &AppState, id: &str) -> Result<(String, Ai
 
 /// List the models available to a configured AI provider.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/ai/models",
+    tag = "ai",
+    params(AiQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_ai_models(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -737,6 +813,14 @@ pub async fn get_ai_models(
 
 /// Test an AI provider's credentials by listing its models.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/ai/test-connection",
+    tag = "ai",
+    params(AiQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_ai_connection(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -751,6 +835,7 @@ pub async fn test_ai_connection(
 /// Request body for log analysis.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AnalyzeLogsRequest {
     /// Raw log text (preferred). Mutually exclusive with deploymentId.
     #[serde(default)]
@@ -787,6 +872,14 @@ fn truncate_logs(logs: &str) -> String {
 /// named via `ai_id`; a disabled provider answers 400 and its key is never
 /// used to send logs anywhere.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/ai/analyze-logs",
+    tag = "ai",
+    request_body = AnalyzeLogsRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn analyze_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -834,6 +927,7 @@ pub async fn analyze_logs(
 /// Request body for deployment-suggestion variants.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SuggestVariantsRequest {
     #[serde(default)]
     pub prompt: String,
@@ -845,6 +939,14 @@ pub struct SuggestVariantsRequest {
 /// Like `analyze_logs`: only an enabled provider may be used, explicit
 /// `ai_id` included.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/ai/suggest-variants",
+    tag = "ai",
+    request_body = SuggestVariantsRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn suggest_variants(
     auth: AuthUser,
     State(state): State<AppState>,

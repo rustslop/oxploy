@@ -20,7 +20,7 @@ use tracing::instrument;
 use super::registry::PullCredentials;
 
 /// Response for compose resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ComposeResponse {
     pub id: String,
     pub name: String,
@@ -152,7 +152,7 @@ async fn compose_responses(
 /// "filtered by environment" doc) and always returned the whole table.
 /// `project_id` scopes through the project's environments;
 /// `environment_id` scopes to one environment.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListComposesQuery {
     /// Scope to a project (resolved through its environments).
     pub project_id: Option<String>,
@@ -175,6 +175,14 @@ impl ListComposesQuery {
 
 /// List compose services, optionally scoped by project/environment.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose",
+    tag = "compose",
+    params(ListComposesQuery),
+    responses((status = OK, body = PaginatedResponse<ComposeResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_composes(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -227,6 +235,7 @@ pub async fn list_composes(
 /// Request body for creating a compose service.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateComposeRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -411,6 +420,14 @@ pub(crate) async fn ensure_deployable(
 
 /// Create a new compose service.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose",
+    tag = "compose",
+    request_body = CreateComposeRequest,
+    responses((status = OK, body = ComposeResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -555,6 +572,14 @@ fn validate_compose_path(path: &str) -> Result<(), ApiError> {
 
 /// Get a compose service by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ComposeResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -800,6 +825,15 @@ impl SourceColumns {
 /// (GIT-046). A `custom_git_url` or a `custom_git_branch` the request names
 /// itself is written after those and wins.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/compose/{id}",
+    tag = "compose",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = ComposeResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -937,7 +971,7 @@ pub async fn update_compose(
 }
 
 /// Query parameters for deleting a compose service.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct DeleteComposeParams {
     /// Tear down docker volumes with the stack (upstream `deleteVolumes`).
     /// Only a standalone compose can: on a Swarm stack the request is refused
@@ -1003,6 +1037,14 @@ fn requested_delete_volumes(
 /// the stack down, is a failure naming that server, and the row stays with
 /// everything the server holds so that the same request can be made again.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/compose/{id}",
+    tag = "compose",
+    params(("id" = String, Path), DeleteComposeParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1818,6 +1860,14 @@ pub async fn start_compose_deploy(
 
 /// Deploy a compose service (create a deployment record and enqueue the job).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/deploy",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1852,6 +1902,13 @@ pub async fn deploy(
 /// credential. Watch paths are honored when the request carries changed
 /// files.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose-deploy/{refresh_token}",
+    tag = "compose",
+    params(("refresh_token" = String, Path)),
+    responses((status = OK, body = Object)),
+)]
 pub async fn deploy_by_token(
     State(state): State<AppState>,
     Path(refresh_token): Path<String>,
@@ -1949,6 +2006,14 @@ pub async fn deploy_by_token(
 /// Swarm offers. The answer says whether the server's daemon did it, and a
 /// failure marks the compose `error` and is logged.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/stop",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn stop(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2034,6 +2099,14 @@ fn exited_well(
 /// container of was never deployed or was taken down: both get a full deploy,
 /// which materializes the compose directory on the server first.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/start",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn start(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2201,6 +2274,14 @@ impl PauseAction {
 /// Nothing running and nothing paused is a `404`; a stack paused already is
 /// left as it is.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/pause",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn pause(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2213,6 +2294,14 @@ pub async fn pause(
 ///
 /// A Swarm server and a Swarm stack answer `422`, as they do to a pause.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/unpause",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn unpause(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2665,6 +2754,14 @@ async fn service_action(
 
 /// Start one service of a compose stack (CMP-014).
 #[instrument(skip_all, fields(compose_id = %id, service = %service))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/services/{service}/start",
+    tag = "compose",
+    params(("id" = String, Path), ("service" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn start_service(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2676,6 +2773,14 @@ pub async fn start_service(
 
 /// Stop one service of a compose stack (CMP-014).
 #[instrument(skip_all, fields(compose_id = %id, service = %service))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/services/{service}/stop",
+    tag = "compose",
+    params(("id" = String, Path), ("service" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn stop_service(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2687,6 +2792,14 @@ pub async fn stop_service(
 
 /// Restart one service of a compose stack (CMP-014).
 #[instrument(skip_all, fields(compose_id = %id, service = %service))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/services/{service}/restart",
+    tag = "compose",
+    params(("id" = String, Path), ("service" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restart_service(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2712,6 +2825,7 @@ const RUN_ERROR_OUTPUT_LIMIT: usize = 2000;
 /// What a one-off run of a service is asked to run (CMP-019).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RunServiceRequest {
     /// The command, as the separate words Docker passes to the service's
     /// entrypoint. To let a shell parse a line, name the shell:
@@ -2862,6 +2976,15 @@ async fn run_in_service(
 /// answers `422`. A stack that was never deployed has no files to run from,
 /// and is a `404`.
 #[instrument(skip_all, fields(compose_id = %id, service = %service))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/services/{service}/run",
+    tag = "compose",
+    params(("id" = String, Path), ("service" = String, Path)),
+    request_body = RunServiceRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn run_service(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2911,6 +3034,7 @@ pub async fn run_service(
 /// An edit of one file of a Git-backed compose, to be committed (CMP-020).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CommitComposeRequest {
     /// The file in the repository, relative to its root. The compose file
     /// itself when left out.
@@ -2976,6 +3100,15 @@ fn commit_edit_and_push(
 /// A compose that holds its file in Oxploy (`raw` source) has no repository
 /// to commit to, and answers `422`.
 #[instrument(skip_all, fields(compose_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/commit",
+    tag = "compose",
+    params(("id" = String, Path)),
+    request_body = CommitComposeRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn commit(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3057,6 +3190,14 @@ pub async fn commit(
 
 /// Redeploy a compose service (same as deploy — creates new deployment).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/redeploy",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn redeploy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3074,6 +3215,14 @@ pub async fn redeploy(
 /// `docker stack deploy` begins: from there it finishes, so the service is
 /// never left half deployed. The running service is not taken down.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/cancel-deployment",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn cancel_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3099,6 +3248,14 @@ pub async fn cancel_deployment(
 /// Cancel every deployment of a compose service that is still queued. One a
 /// worker is running is left alone.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/clean-queues",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_queues(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3117,6 +3274,14 @@ pub async fn clean_queues(
 /// A queued deployment among them has its job cancelled first; one a worker
 /// is running is kept.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/clear-deployments",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clear_deployments(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3140,6 +3305,14 @@ pub async fn clear_deployments(
 /// worker honours it until the compose invocation begins, and then lets the
 /// deployment finish. A queued deployment is left alone.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/kill-build",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn kill_build(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3201,6 +3374,14 @@ async fn legacy_token_match(
 /// The raw token is returned exactly once in the response; only its SHA-256
 /// hash is stored (same at-rest treatment as session tokens).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/refresh-token",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3225,6 +3406,14 @@ pub async fn refresh_token(
 
 /// Disconnect git provider from a compose service.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/disconnect-git-provider",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ComposeResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn disconnect_git_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3246,7 +3435,7 @@ pub async fn disconnect_git_provider(
 }
 
 /// Query parameters for compose search.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct SearchComposesParams {
     pub q: Option<String>,
     pub project_id: Option<String>,
@@ -3266,6 +3455,14 @@ fn default_per_page() -> usize {
 
 /// Search compose services by query string and filters.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/search",
+    tag = "compose",
+    params(SearchComposesParams),
+    responses((status = OK, body = PaginatedResponse<ComposeResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn search(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3383,7 +3580,7 @@ pub(crate) async fn service_log_source(
 }
 
 /// Query parameters for compose logs.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ComposeLogsQuery {
     /// Service name as Docker knows it (the key in the deployed compose
     /// file): only that service's logs are read (CMP-015).
@@ -3395,6 +3592,14 @@ pub struct ComposeLogsQuery {
 /// `service` narrows the read to one service of the stack (CMP-015); without
 /// it, the first container of the stack is read, as before.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/logs",
+    tag = "compose",
+    params(("id" = String, Path), ComposeLogsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3468,12 +3673,22 @@ pub async fn read_logs(
 /// Request body for moving a compose service to a different environment.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct MoveComposeRequest {
     pub target_environment_id: String,
 }
 
 /// Move a compose service to a different environment.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/move",
+    tag = "compose",
+    params(("id" = String, Path)),
+    request_body = MoveComposeRequest,
+    responses((status = OK, body = ComposeResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn move_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3498,6 +3713,14 @@ pub async fn move_compose(
 /// that holds it in Oxploy stores, or the file of its repository's clone for a
 /// Git-backed compose, with the compose files listed after it merged in.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/load-services",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn load_services(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3520,6 +3743,14 @@ pub async fn load_services(
 
 /// Load mounts by service from the compose file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/load-mounts",
+    tag = "compose",
+    params(("id" = String, Path), LoadMountsParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn load_mounts_by_service(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3542,13 +3773,21 @@ pub async fn load_mounts_by_service(
 }
 
 /// Query parameters for load mounts.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct LoadMountsParams {
     pub service: String,
 }
 
 /// Fetch the source type of a compose file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/fetch-source-type",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn fetch_source_type(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3574,6 +3813,14 @@ pub async fn fetch_source_type(
 /// deploy would deploy alone, which stands in while the stack was never
 /// deployed (CMP-040).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/converted-compose",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_converted_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3643,12 +3890,22 @@ pub async fn get_converted_compose(
 /// Update randomization settings for a compose service.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateRandomizeRequest {
     pub randomize: Option<bool>,
     pub suffix: Option<String>,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/randomize",
+    tag = "compose",
+    params(("id" = String, Path)),
+    request_body = UpdateRandomizeRequest,
+    responses((status = OK, body = ComposeResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn randomize_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3685,12 +3942,22 @@ pub async fn randomize_compose(
 /// Update isolated deployment settings for a compose service.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateIsolatedRequest {
     pub isolated_deployment: Option<bool>,
     pub isolated_deployments_volume: Option<String>,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/isolated-deployment",
+    tag = "compose",
+    params(("id" = String, Path)),
+    request_body = UpdateIsolatedRequest,
+    responses((status = OK, body = ComposeResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn isolated_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3726,6 +3993,14 @@ pub async fn isolated_deployment(
 
 /// Get the default command for a compose service.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/default-command",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_default_command(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3748,6 +4023,15 @@ pub struct SaveEnvironmentRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/{id}/save-environment",
+    tag = "compose",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3772,6 +4056,14 @@ pub async fn save_environment(
 /// `read` / `write` tokens without `read:sensitive` receive masked values;
 /// `deploy` tokens are refused with `403` (IAM-012).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/{id}/environment",
+    tag = "compose",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3912,6 +4204,13 @@ fn registry_unreachable(remote: &RemoteSource) -> ApiError {
 /// error: the bundled list is still served, and `remote` in the answer says
 /// what became of the rest.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/templates",
+    tag = "compose",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn templates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3932,6 +4231,13 @@ pub async fn templates(
 /// only. A registry that cannot be reached is an upstream error, and the
 /// cached list as it was is left alone.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/templates/refresh",
+    tag = "compose",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn refresh_templates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -3993,6 +4299,13 @@ pub struct GetTagsParams {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/compose/templates/tags",
+    tag = "compose",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_tags(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4023,6 +4336,7 @@ pub async fn get_tags(
 /// shape (envs / domains / mounts).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ProcessTemplateRequest {
     pub metadata: serde_json::Value,
     pub variables: std::collections::HashMap<String, String>,
@@ -4031,6 +4345,14 @@ pub struct ProcessTemplateRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/templates/process",
+    tag = "compose",
+    request_body = ProcessTemplateRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn process_template(
     auth: AuthUser,
     Json(body): Json<ProcessTemplateRequest>,
@@ -4083,6 +4405,14 @@ pub struct PreviewTemplateRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/templates/preview",
+    tag = "compose",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn preview_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4194,6 +4524,14 @@ pub struct DeployTemplateRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/templates/deploy",
+    tag = "compose",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deploy_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4448,6 +4786,7 @@ async fn persist_template_records(
 /// Import a compose service from external source.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ImportComposeRequest {
     pub name: String,
     pub project_id: String,
@@ -4456,6 +4795,14 @@ pub struct ImportComposeRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/import",
+    tag = "compose",
+    request_body = ImportComposeRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4570,6 +4917,7 @@ pub async fn import_compose(
 /// fallback when no provider is configured — declared deviation.)
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AiSuggestRequest {
     pub prompt: String,
 }
@@ -4578,6 +4926,14 @@ pub struct AiSuggestRequest {
 const AI_SUGGESTION_LIMIT: usize = 5;
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/ai/suggest",
+    tag = "compose",
+    request_body = AiSuggestRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn ai_suggest(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -4623,6 +4979,14 @@ pub struct AiDeployRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/ai/deploy",
+    tag = "compose",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn ai_deploy(
     auth: AuthUser,
     State(state): State<AppState>,

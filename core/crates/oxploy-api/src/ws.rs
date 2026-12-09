@@ -333,6 +333,7 @@ mod ws_reauth_tests {
 
 /// Query parameters for `/ws/terminal`.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct TerminalQuery {
     /// Server ID to SSH into.
     pub server_id: String,
@@ -360,6 +361,7 @@ pub struct DeploymentLogsQuery {
 
 /// Query parameters for `/ws/docker-container-logs/{id}`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ContainerLogsQuery {
     /// Target server ID (optional; resolved from the container's owning resource when omitted).
     #[serde(default)]
@@ -372,6 +374,7 @@ pub struct ContainerLogsQuery {
 
 /// Query parameters for `/ws/compose-service-logs/{id}`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ComposeServiceLogsQuery {
     /// Service name as Docker knows it: the key in the deployed compose file (CMP-015).
     pub service: String,

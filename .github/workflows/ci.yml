@@ -302,9 +302,10 @@ jobs:
         working-directory: core
         run: cargo test --workspace --features billing
 
-  # The TypeScript types of the admin come from the OpenAPI document the panel builds
-  # (P16.S02): `just gen-api` prints them from the code, and the committed file has to be
-  # what it prints. That needs the panel built, so this job builds it.
+  # The TypeScript types of the admin and the Rust client of the CLI come from the OpenAPI
+  # document the panel builds (P16.S02, P16.S07): `just gen-api` prints them from the code,
+  # and the committed files have to be what it prints. That needs the panel built, so this
+  # job builds it; the Rust client is printed through rustfmt, so the toolchain carries it.
   admin:
     name: admin check + test + build
     runs-on: ubuntu-latest
@@ -320,6 +321,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
+          components: rustfmt
 
       - name: Install just
         uses: taiki-e/install-action@v2
@@ -375,13 +377,14 @@ jobs:
       - name: Prove bun audit fails on a vulnerable dependency
         run: scripts/audit_fixture_check.sh bun
 
-      # P16.S02: the types the admin is checked against, printed from the OpenAPI
-      # document. A committed file that differs is out of date, and fails here.
-      - name: Generate the API types from the OpenAPI document
+      # P16.S02, P16.S07: the types the admin is checked against and the Rust client the
+      # CLI is built on, printed from the OpenAPI document. A committed file that differs
+      # is out of date, and fails here.
+      - name: Generate the clients from the OpenAPI document
         run: just gen-api
 
-      - name: The committed API types are up to date
-        run: git diff --exit-code admin/src/lib/api/generated.ts
+      - name: The committed clients are up to date
+        run: git diff --exit-code admin/src/lib/api/generated.ts core/crates/oxploy-cli/src/client/generated.rs
 
       - name: Type-check (svelte-check)
         working-directory: admin

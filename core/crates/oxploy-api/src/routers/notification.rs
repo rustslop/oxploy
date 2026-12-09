@@ -1063,9 +1063,8 @@ pub struct EmailProviderResponse {
     pub smtp_port: Option<i32>,
 }
 
+// Maps to: `dokploy/apps/dokploy/server/api/routers/notification.ts` -> `getEmailProviders`
 /// List configured email-capable notification providers (SMTP and Resend, NTF-023).
-///
-/// Maps to: `dokploy/apps/dokploy/server/api/routers/notification.ts` -> `getEmailProviders`
 ///
 /// Returns every notification linked to an SMTP (`email`) or `resend` provider,
 /// with non-secret display metadata (`from_address`, SMTP host/port) and never

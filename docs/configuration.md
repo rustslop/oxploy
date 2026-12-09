@@ -28,7 +28,39 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | login | --expires-in-days | - | - | - | How many days the key lasts. Defaults to 30 |
 | login | --no-browser | - | false | - | Print the link only; do not try to open a browser |
 | login | --timeout-secs | - | 600 | - | Seconds to wait for the approval before giving up. Defaults to 600 |
+| login | --json | - | false | - | Print the key and where it is saved as one JSON object. |
 | login | --help | - | - | - | Print help |
+| list | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme). |
+| list | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests. |
+| list | --type | - | - | - | Only this kind: `application`, `compose`, or the slug of a database engine. |
+| list | --project | - | - | - | Only what is in the environments of this project, by its id. |
+| list | --tag | - | - | - | Only what is in the environments of the projects carrying this tag. |
+| list | --json | - | false | - | Print the resources as the panel answers `GET /resources`, and nothing else. |
+| list | --help | - | - | - | Print help |
+| deploy | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme). |
+| deploy | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests. |
+| deploy | --tag | - | - | - | Deploy every resource of the projects carrying this tag. |
+| deploy | --type | - | - | - | The kind the resource is, where its name alone leaves it open. |
+| deploy | --json | - | false | - | Print what the panel answered `POST /deploy`, and nothing else. |
+| deploy | --help | - | - | - | Print help |
+| logs | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme). |
+| logs | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests. |
+| logs | --service | - | - | - | The service of a compose: a compose holds several, and one is read. |
+| logs | --tail | - | - | - | The last lines to read first: 100, or what the panel reads (500) with `--follow`. |
+| logs | --follow | - | false | - | Keep reading as the resource writes. |
+| logs | --json | - | false | - | Print the logs as JSON: the answer of the panel. |
+| logs | --help | - | - | - | Print help |
+| exec | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme). |
+| exec | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests. |
+| exec | --on-server | - | - | - | Run it on this server, in a shell there, by its id or its name, and in no container. |
+| exec | --timeout | - | - | - | How long to wait for it: 30 seconds by default, 300 at most. |
+| exec | --json | - | false | - | Print what the panel answered `POST /terminals/execute`, and nothing else. |
+| exec | --help | - | - | - | Print help |
+| ssh | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme). |
+| ssh | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests. |
+| ssh | --on-server | - | - | - | Open the shell on this server instead, in a shell there and in no container. |
+| ssh | --json | - | false | - | Print why the shell ended as one JSON object, after what the shell wrote. |
+| ssh | --help | - | - | - | Print help |
 | setup-admin | --email | - | - | required | Admin email |
 | setup-admin | --password | - | - | - | Admin password (prompted if omitted) |
 | setup-admin | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
@@ -61,6 +93,7 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | wait-for-db | --interval-secs | - | 2 | - | Poll interval in seconds |
 | wait-for-db | --help | - | - | - | Print help |
 | openapi | --typescript | - | false | - | Print the document as TypeScript types instead of JSON (what `just gen-api` writes to admin/src/lib/api/generated.ts) |
+| openapi | --rust | - | false | - | Print the document as the Rust client of the CLI instead of JSON (what `just gen-api` writes to core/crates/oxploy-cli/src/client/generated.rs). |
 | openapi | --help | - | - | - | Print help |
 | panel-port | --container | - | - | required | The container to change |
 | panel-port | --port | - | - | - | The host port to publish the container port on |

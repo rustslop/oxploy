@@ -1992,7 +1992,8 @@ pub async fn reload<S: EngineStore>(
 }
 
 /// The query of `GET /{engine}/{id}/logs`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ReadLogsParams {
     /// How many lines at most.
     #[serde(default = "default_tail")]
@@ -2013,7 +2014,7 @@ fn default_tail() -> u64 {
     get,
     path = "/postgres/{id}/logs",
     tag = "database",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), ReadLogsParams),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

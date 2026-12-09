@@ -1240,7 +1240,7 @@ fn default_github_per_page() -> i64 {
 
 /// List GitHub repositories visible to the configured GitHub App
 /// installation (notifications-git task 4 — parity with the other three
-/// providers' repo pickers; dokploy utils/providers/github.ts:240).
+/// providers' repo pickers).
 #[instrument(skip_all)]
 #[utoipa::path(
     get,

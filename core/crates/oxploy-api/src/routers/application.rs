@@ -4219,8 +4219,8 @@ fn registry_push_refusal(
     })
 }
 
-/// `POST /deploy/{refreshToken}` — public CI-triggered deploy
-/// (apps-builds task 7; maps to dokploy pages/api/deploy/[refreshToken].ts).
+/// `POST /deploy/{refreshToken}` — public CI-triggered deploy (apps-builds
+/// task 7).
 ///
 /// No session: the opaque per-application refresh token is the bearer
 /// credential. Watch paths are honored when the request carries changed
@@ -6108,7 +6108,8 @@ pub async fn search(
 }
 
 /// Query parameters for reading application logs.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ReadLogsParams {
     #[serde(default = "default_tail")]
     pub tail: u64,
@@ -6128,7 +6129,7 @@ fn default_tail() -> u64 {
     get,
     path = "/applications/{id}/logs",
     tag = "application",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), ReadLogsParams),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

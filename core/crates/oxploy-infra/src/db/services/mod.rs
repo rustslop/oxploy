@@ -8,3 +8,4 @@ pub mod core;
 pub mod env_var;
 pub mod groups;
 pub mod infra;
+pub mod secret_manager_link;

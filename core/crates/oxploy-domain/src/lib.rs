@@ -99,7 +99,7 @@ pub use entity::{
     Rollback, Schedule, Security, Server, SshKey, SsoProvider, Tag, User, UserSession,
     VolumeBackup, WebServerSettings,
 };
-pub use env::{EnvPair, EnvResolver, EnvScopes, EnvValue};
+pub use env::{EnvPair, EnvResolver, EnvScopes, EnvTextVar, EnvValue, VaultReference};
 pub use error::DomainError;
 pub use git_branch::{is_valid_branch_name, validate_branch_name};
 pub use groups::{

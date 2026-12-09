@@ -90,6 +90,7 @@ pub mod saml_replay_entry;
 pub mod schedule;
 pub mod schedule_execution;
 pub mod scim_provider;
+pub mod secret_manager_link;
 pub mod security;
 pub mod server;
 pub mod server_certificate;

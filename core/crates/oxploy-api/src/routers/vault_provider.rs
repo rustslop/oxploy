@@ -5,9 +5,9 @@
 //! stored AES-256-GCM encrypted and masked in responses. Assignment of a
 //! provider to compose services is stored in the `assignments` JSON column.
 //!
-//! The deploy-time env-ref resolution hook (`${{ vault.PATH }}` style) is
-//! documented for the compose pipeline (compose-templates plan cross-ref);
-//! this router exposes CRUD + testConnection + listSecretNames.
+//! A deploy reads a secret when a variable refers to one as
+//! `${{vault.provider/name}}` (`oxploy_jobs::vault`, P15.S05); the link of an
+//! application or of a compose to a provider is `routers::secret_manager`.
 
 #![allow(missing_docs)]
 
@@ -20,8 +20,9 @@ use axum::{
     extract::{Path, Query, State},
 };
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::services::secret_manager_link;
 use oxploy_providers::vault::{SecretManager, SecretManagerClient, VaultError};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -256,7 +257,11 @@ pub async fn delete_vault_provider(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("vault provider {id} not found")))?;
-    entity::Entity::delete_by_id(existing.vault_provider_id).exec(&state.db).await?;
+    let tx = state.db.begin().await?;
+    entity::Entity::delete_by_id(existing.vault_provider_id.clone()).exec(&tx).await?;
+    // A link to a provider that is gone reads as none (P15.S05).
+    secret_manager_link::unlink_provider(&tx, &existing.vault_provider_id).await?;
+    tx.commit().await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -266,7 +271,10 @@ pub async fn delete_vault_provider(
 
 /// The client of a stored provider, with its config decrypted for the time of
 /// one request.
-async fn provider_client(state: &AppState, id: &str) -> Result<SecretManagerClient, ApiError> {
+pub(crate) async fn provider_client(
+    state: &AppState,
+    id: &str,
+) -> Result<SecretManagerClient, ApiError> {
     let provider = entity::Entity::find_by_id(id)
         .one(&state.db)
         .await?

@@ -79,6 +79,7 @@ pub mod repository_detect;
 pub mod repository_file;
 pub mod rollbacks;
 pub mod schedule;
+pub mod secret_manager;
 pub mod security;
 pub mod server;
 pub mod server_ca;
@@ -1070,6 +1071,26 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             post(vault_provider::test_vault_provider_connection),
         )
         .route("/vault-providers/{id}/secrets", get(vault_provider::list_vault_secret_names))
+        // The vault provider an application or a compose is linked to (P15.S05)
+        .route(
+            "/applications/{id}/secret-manager",
+            get(secret_manager::get_application)
+                .put(secret_manager::put_application)
+                .delete(secret_manager::delete_application),
+        )
+        .route(
+            "/applications/{id}/secret-manager/secrets",
+            get(secret_manager::secrets_application),
+        )
+        .route("/applications/{id}/secret-manager/import", post(secret_manager::import_application))
+        .route(
+            "/compose/{id}/secret-manager",
+            get(secret_manager::get_compose)
+                .put(secret_manager::put_compose)
+                .delete(secret_manager::delete_compose),
+        )
+        .route("/compose/{id}/secret-manager/secrets", get(secret_manager::secrets_compose))
+        .route("/compose/{id}/secret-manager/import", post(secret_manager::import_compose))
         // Certificates
         .route(
             "/certificates",

@@ -119,6 +119,7 @@ mod m20261208_000018_create_user_groups_and_service_users;
 mod m20261208_000019_add_setup_token_step_up_and_cli_login;
 mod m20261209_000001_create_env_var;
 mod m20261209_000002_add_application_needs_redeploy;
+mod m20261209_000003_create_secret_manager_link;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -239,6 +240,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261208_000019_add_setup_token_step_up_and_cli_login::Migration),
             Box::new(m20261209_000001_create_env_var::Migration),
             Box::new(m20261209_000002_add_application_needs_redeploy::Migration),
+            Box::new(m20261209_000003_create_secret_manager_link::Migration),
         ]
     }
 }

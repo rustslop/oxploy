@@ -28,39 +28,39 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | login | --expires-in-days | - | - | - | How many days the key lasts. Defaults to 30 |
 | login | --no-browser | - | false | - | Print the link only; do not try to open a browser |
 | login | --timeout-secs | - | 600 | - | Seconds to wait for the approval before giving up. Defaults to 600 |
-| login | --json | - | false | - | Print the key and where it is saved as one JSON object. |
-| login | --help | - | - | - | Print help |
-| list | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme). |
-| list | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests. |
-| list | --type | - | - | - | Only this kind: `application`, `compose`, or the slug of a database engine. |
-| list | --project | - | - | - | Only what is in the environments of this project, by its id. |
-| list | --tag | - | - | - | Only what is in the environments of the projects carrying this tag. |
-| list | --json | - | false | - | Print the resources as the panel answers `GET /resources`, and nothing else. |
-| list | --help | - | - | - | Print help |
-| deploy | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme). |
-| deploy | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests. |
-| deploy | --tag | - | - | - | Deploy every resource of the projects carrying this tag. |
-| deploy | --type | - | - | - | The kind the resource is, where its name alone leaves it open. |
-| deploy | --json | - | false | - | Print what the panel answered `POST /deploy`, and nothing else. |
-| deploy | --help | - | - | - | Print help |
-| logs | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme). |
-| logs | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests. |
-| logs | --service | - | - | - | The service of a compose: a compose holds several, and one is read. |
-| logs | --tail | - | - | - | The last lines to read first: 100, or what the panel reads (500) with `--follow`. |
-| logs | --follow | - | false | - | Keep reading as the resource writes. |
-| logs | --json | - | false | - | Print the logs as JSON: the answer of the panel. |
-| logs | --help | - | - | - | Print help |
-| exec | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme). |
-| exec | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests. |
-| exec | --on-server | - | - | - | Run it on this server, in a shell there, by its id or its name, and in no container. |
-| exec | --timeout | - | - | - | How long to wait for it: 30 seconds by default, 300 at most. |
-| exec | --json | - | false | - | Print what the panel answered `POST /terminals/execute`, and nothing else. |
-| exec | --help | - | - | - | Print help |
-| ssh | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme). |
-| ssh | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests. |
-| ssh | --on-server | - | - | - | Open the shell on this server instead, in a shell there and in no container. |
-| ssh | --json | - | false | - | Print why the shell ended as one JSON object, after what the shell wrote. |
-| ssh | --help | - | - | - | Print help |
+| login | --json | - | false | - | Print the key and where it is saved as one JSON object |
+| login | --help | - | - | - | Print help (see more with '--help') |
+| list | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme) |
+| list | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests |
+| list | --type | - | - | - | Only this kind: `application`, `compose`, or the slug of a database engine |
+| list | --project | - | - | - | Only what is in the environments of this project, by its id |
+| list | --tag | - | - | - | Only what is in the environments of the projects carrying this tag |
+| list | --json | - | false | - | Print the resources as the panel answers `GET /resources`, and nothing else |
+| list | --help | - | - | - | Print help (see more with '--help') |
+| deploy | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme) |
+| deploy | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests |
+| deploy | --tag | - | - | - | Deploy every resource of the projects carrying this tag |
+| deploy | --type | - | - | - | The kind the resource is, where its name alone leaves it open |
+| deploy | --json | - | false | - | Print what the panel answered `POST /deploy`, and nothing else |
+| deploy | --help | - | - | - | Print help (see more with '--help') |
+| logs | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme) |
+| logs | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests |
+| logs | --service | - | - | - | The service of a compose: a compose holds several, and one is read |
+| logs | --tail | - | - | - | The last lines to read first: 100, or what the panel reads (500) with `--follow` |
+| logs | --follow | - | false | - | Keep reading as the resource writes |
+| logs | --json | - | false | - | Print the logs as JSON: the answer of the panel |
+| logs | --help | - | - | - | Print help (see more with '--help') |
+| exec | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme) |
+| exec | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests |
+| exec | --on-server | - | - | - | Run it on this server, in a shell there, by its id or its name, and in no container |
+| exec | --timeout | - | - | - | How long to wait for it: 30 seconds by default, 300 at most |
+| exec | --json | - | false | - | Print what the panel answered `POST /terminals/execute`, and nothing else |
+| exec | --help | - | - | - | Print help (see more with '--help') |
+| ssh | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme) |
+| ssh | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests |
+| ssh | --on-server | - | - | - | Open the shell on this server instead, in a shell there and in no container |
+| ssh | --json | - | false | - | Print why the shell ended as one JSON object, after what the shell wrote |
+| ssh | --help | - | - | - | Print help (see more with '--help') |
 | setup-admin | --email | - | - | required | Admin email |
 | setup-admin | --password | - | - | - | Admin password (prompted if omitted) |
 | setup-admin | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
@@ -76,7 +76,7 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | migrate-secret | --new | OXPLOY_NEW_DATA_KEY | - | - | New hex data key. Prefer the OXPLOY_NEW_DATA_KEY env |
 | migrate-secret | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | migrate-secret | --help | - | - | - | Print help |
-| recover-secrets | --current-key | OXPLOY_DATA_KEY | - | - | The hex data key the panel uses now. Read from OXPLOY_DATA_KEY when omitted. |
+| recover-secrets | --current-key | OXPLOY_DATA_KEY | - | - | The hex data key the panel uses now. Read from OXPLOY_DATA_KEY when omitted |
 | recover-secrets | --old-key | OXPLOY_OLD_DATA_KEYS | - | - | An older hex data key, repeatable. OXPLOY_OLD_DATA_KEYS holds several, separated by commas. Prefer the env — argv is visible in `ps` output |
 | recover-secrets | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | recover-secrets | --help | - | - | - | Print help |
@@ -93,9 +93,9 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | wait-for-db | --interval-secs | - | 2 | - | Poll interval in seconds |
 | wait-for-db | --help | - | - | - | Print help |
 | openapi | --typescript | - | false | - | Print the document as TypeScript types instead of JSON (what `just gen-api` writes to admin/src/lib/api/generated.ts) |
-| openapi | --rust | - | false | - | Print the document as the Rust client of the CLI instead of JSON (what `just gen-api` writes to core/crates/oxploy-cli/src/client/generated.rs). |
+| openapi | --rust | - | false | - | Print the document as the Rust client of the CLI instead of JSON (what `just gen-api` writes to core/crates/oxploy-cli/src/client/generated.rs) |
 | openapi | --help | - | - | - | Print help |
-| features | --json | - | false | - | Print the registry as JSON, the body `GET /settings/feature-maturity` answers. |
+| features | --json | - | false | - | Print the registry as JSON, the body `GET /settings/feature-maturity` answers |
 | features | --help | - | - | - | Print help |
 | panel-port | --container | - | - | required | The container to change |
 | panel-port | --port | - | - | - | The host port to publish the container port on |
@@ -133,6 +133,11 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | OXPLOY_OAUTH_{PROVIDER}_CLIENT_SECRET | unset | OAuth client secret per provider (auth router) |
 | STRIPE_WEBHOOK_SECRET | unset | Stripe webhook signature secret (billing router; billing is scheduled for removal at 1.0, decision O-2) |
 | TZ | container default (UTC) | Inherited by child processes for their own formatting. The instance-level timezone for cron and display is the `instance_timezone` setting (P16.S03), not this variable |
+| OXPLOY_RUNTIME_TARGET | swarm | What the local server runs on, `swarm` or `standalone`; anything else is the default (server/context.rs) |
+| OXPLOY_SSH_POOL_IDLE_SECS | 300 | Seconds a connection of the SSH pool no one uses stays open, a whole number above 0 (ssh/pool.rs) |
+| OXPLOY_FORWARD_AUTH_IMAGE | quay.io/oauth2-proxy/oauth2-proxy:v7.15.6 | Image the forward-auth service of a proxy is made from (oxploy-proxy lib.rs) |
+| OXPLOY_DNS_API_BASE | https://api.cloudflare.com/client/v4 | Base URL of the Cloudflare API for DNS records and tunnels, or of a stand-in in tests (state.rs; managed_dns router) |
+| HOSTNAME | unset (the hostname is read from /etc/hostname) | Hostname of the container the server runs in, read where /etc/hostname cannot be; 12 hex digits name that container to the daemon (proxy_ops router) |
 
 ### Proxy and TLS (read when the reverse proxy is configured)
 

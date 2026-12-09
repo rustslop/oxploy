@@ -294,6 +294,7 @@ pub async fn import(
     path = "/applications/{id}/secret-manager",
     operation_id = "secret_manager_get_application",
     tag = "secret_manager",
+    params(("id" = String, Path)),
     responses((status = OK, body = LinkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -311,6 +312,7 @@ pub async fn get_application(
     path = "/applications/{id}/secret-manager",
     operation_id = "secret_manager_put_application",
     tag = "secret_manager",
+    params(("id" = String, Path)),
     request_body = LinkRequest,
     responses((status = OK, body = LinkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -330,6 +332,7 @@ pub async fn put_application(
     path = "/applications/{id}/secret-manager",
     operation_id = "secret_manager_delete_application",
     tag = "secret_manager",
+    params(("id" = String, Path)),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -347,6 +350,7 @@ pub async fn delete_application(
     path = "/applications/{id}/secret-manager/secrets",
     operation_id = "secret_manager_secrets_application",
     tag = "secret_manager",
+    params(("id" = String, Path)),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -364,6 +368,7 @@ pub async fn secrets_application(
     path = "/applications/{id}/secret-manager/import",
     operation_id = "secret_manager_import_application",
     tag = "secret_manager",
+    params(("id" = String, Path)),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -381,6 +386,7 @@ pub async fn import_application(
     path = "/compose/{id}/secret-manager",
     operation_id = "secret_manager_get_compose",
     tag = "secret_manager",
+    params(("id" = String, Path)),
     responses((status = OK, body = LinkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -398,6 +404,7 @@ pub async fn get_compose(
     path = "/compose/{id}/secret-manager",
     operation_id = "secret_manager_put_compose",
     tag = "secret_manager",
+    params(("id" = String, Path)),
     request_body = LinkRequest,
     responses((status = OK, body = LinkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -417,6 +424,7 @@ pub async fn put_compose(
     path = "/compose/{id}/secret-manager",
     operation_id = "secret_manager_delete_compose",
     tag = "secret_manager",
+    params(("id" = String, Path)),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -434,6 +442,7 @@ pub async fn delete_compose(
     path = "/compose/{id}/secret-manager/secrets",
     operation_id = "secret_manager_secrets_compose",
     tag = "secret_manager",
+    params(("id" = String, Path)),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -451,6 +460,7 @@ pub async fn secrets_compose(
     path = "/compose/{id}/secret-manager/import",
     operation_id = "secret_manager_import_compose",
     tag = "secret_manager",
+    params(("id" = String, Path)),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

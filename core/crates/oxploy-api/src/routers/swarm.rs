@@ -255,7 +255,7 @@ pub async fn deploy_swarm_service(
     path = "/swarm/nodes/{node_id}",
     operation_id = "swarm_get_node_info",
     tag = "swarm",
-    params(ServerQuery),
+    params(("node_id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -280,7 +280,7 @@ pub async fn get_node_info(
     path = "/swarm/nodes/{node_id}/apps",
     operation_id = "swarm_get_node_apps",
     tag = "swarm",
-    params(ServerQuery),
+    params(("node_id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -341,7 +341,7 @@ pub async fn get_node_apps(
     path = "/swarm/apps/{service_id}",
     operation_id = "swarm_get_app_info",
     tag = "swarm",
-    params(ServerQuery),
+    params(("service_id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -400,7 +400,7 @@ pub async fn get_app_info(
     path = "/swarm/apps/{service_id}/stats",
     operation_id = "swarm_get_app_stats",
     tag = "swarm",
-    params(ServerQuery),
+    params(("service_id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

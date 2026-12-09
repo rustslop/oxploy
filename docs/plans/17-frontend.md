@@ -21,7 +21,7 @@
 |---|---|---|---|---|---|
 | UI-001 | SPA builds and typechecks | O | ✅ | 0 errors, 18 warnings; 188 tests pass. See [evidence](../status/evidence.md) | — |
 | UI-002 | Old visual-parity rule removed | O | ✅ | Removed by this docs reset; the screenshots go in P00.S03 | — |
-| UI-003 | Shared table and form components | O | ❌ | Each of the 43 pages is hand-written | P17.S01 |
+| UI-003 | Shared table and form components | O | 🟡 | Implemented in the commit of P17.S01 on 2026-12-10: `admin/src/lib/components/shared/ResourceTable.svelte` and `ResourceForm.svelte` take a typed list (`Column<Row>[]` and `Field<Values>[]`, whose names must be keys of the values, of text, secret, number, toggle, select, code and list) and show loading, empty and error themselves, and the form shows under a field the reasons in the `errors` member of the API's problem+json answer, which `apiFetch` now keeps on the `ApiError` it throws and `useMutation` gives as `fields`. The S3 Destinations page is built from them (100 lines, from 120), and no new page has been written against the under-50-line acceptance yet. Not yet verified: that is the final pass (D-21) | P17.S01 |
 | UI-004 | Simple navigation and fewer dependencies | O | 🟡 | 248 packages installed; check `cmdk`, `chart.js`, `formsnap` and `sveltekit-superforms` for need | P17.S02 |
 | UI-005 | Generated API client | O | 🟡 | Hand-written `admin/src/lib/api`; generated after P16.S02 | P17.S02 |
 | UI-006 | Applications: settings, source, builds, logs, terminal | DC | 🟡 | `admin/src/lib/pages/project/ApplicationDetail.svelte`; most new options missing | P17.S03 |
@@ -47,6 +47,7 @@
 | UI-026 | The Requests page lists the requests of the access log | O | ❌ | `fetchLogs` (`admin/src/lib/pages/Requests.svelte`) takes the answer of `GET /monitoring/access-logs` for an array, but it is `{ data, total_count }` (`AccessLogsResponse`, `core/crates/oxploy-api/src/routers/monitoring.rs`), so the page that holds the switch of the access log lists nothing, the switch on or not; the Access Logs page reads it through the client. Found while P12.S10 was implemented | P17.S13 |
 | UI-028 | The client reads fields the API does not send | O | ❌ | Found by the contract check of P16.S02: 11 types of `admin/src/lib/api/client.ts` declare a field that no typed answer has (`Application.build_secrets`, `Compose.project_id`, `Deployment.is_preview_deployment` where the API says `is_preview`, ten fields of `Server`, `created_at` of `Registry` and of `Invitation`, `description` of `Schedule`, three of `Backup`, three of `Certificate`, `deploymentId` for `deployment_id`, `nodes` of `/cluster/status`). They are the `KNOWN_FIELDS` list of `admin/scripts/check-api.ts` | P17.S14 |
 | UI-027 | Approve a CLI sign-in in the browser, and confirm before a destructive action | PT | ❌ | `POST /auth/cli/approve` (IAM-036) is reachable only through the `/cli-login` page that `oxploy login` links to, and that page does not exist. The `403` of the step-up confirmation (IAM-035) has no prompt for the password or the code, and the toggle `/settings/step-up` has no switch | P17.S09 |
+| UI-029 | A change the API refuses is reported | O | ❌ | All 31 calls of `apiFetchRaw` in `admin/src/lib/api/client.ts` delete, revoke, remove or upload, and it never throws on a non-2xx answer, so `useMutation` takes the refusal for a success: it refetches, closes the dialog and leaves `error` empty, and the page says nothing (`client.test.ts` pins "delete uses apiFetchRaw"). The S3 Destinations page built in P17.S01 shows it too. Found while P17.S01 was implemented | P17.S15 |
 
 ## Steps
 
@@ -57,6 +58,7 @@
 - **Acceptance:** A new CRUD page takes under 50 lines. The converted page behaves the same.
 - **Verify:** `cd admin && bun run check && bun run test`
 - **Size:** M
+- **Implemented:** 2026-12-10. Verification is deferred to the final pass (D-21). Check first, in the browser, the S3 Destinations page: that a create the API refuses with a 422 shows the reason under its field, and that the page behaves as before.
 
 ### P17.S02 — Simplify
 - **Features:** UI-004, UI-005, UI-021
@@ -160,4 +162,12 @@
 - **Do:** For every entry of `KNOWN_FIELDS` in `admin/scripts/check-api.ts`, send the field from the API where the page needs it, or stop the client declaring it, and delete the entry, until the list is empty.
 - **Acceptance:** `KNOWN_FIELDS` is empty and `cd admin && bun run build` passes.
 - **Verify:** `cd admin && bun run build`
+- **Size:** S
+
+### P17.S15 — A change the API refuses is reported
+- **Features:** UI-029
+- **Depends on:** P17.S01
+- **Do:** Make the 31 calls of `apiFetchRaw` in `admin/src/lib/api/client.ts` throw an `ApiError` when the API refuses them, as `apiFetch` does, keeping the `Response` for the upload whose status a caller reads and for the logs that `ComposeDetail.svelte` reads as text, so that `useMutation` sets `error` and `fields` and the page shows the reason. No new dependencies.
+- **Acceptance:** A delete the API refuses leaves the row in place and shows the reason, and no page takes a refusal for a success.
+- **Verify:** `cd admin && bun run check && bun run test`
 - **Size:** S

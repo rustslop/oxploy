@@ -8,6 +8,34 @@ interface PaginatedData<T> {
 	total_pages: number;
 }
 
+/**
+ * An answer the API refused, as RFC 9457 problem details (routers answer through `ApiError`,
+ * which sets `application/problem+json`). The message is the problem's `detail`; `fields` is
+ * its member `errors`, which a 422 fills with each refused field and the reasons it was refused.
+ */
+export class ApiError extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+		readonly fields: Record<string, string[]> = {},
+	) {
+		super(message);
+		this.name = "ApiError";
+	}
+}
+
+/** The `errors` member of a problem, keeping a field only when its reasons are a list of text. */
+function problemFields(value: unknown): Record<string, string[]> {
+	if (!value || typeof value !== "object") return {};
+	const fields: Record<string, string[]> = {};
+	for (const [name, reasons] of Object.entries(value)) {
+		if (!Array.isArray(reasons)) continue;
+		const kept = reasons.filter((reason): reason is string => typeof reason === "string");
+		if (kept.length > 0) fields[name] = kept;
+	}
+	return fields;
+}
+
 export async function apiFetch<T>(
 	path: string,
 	options?: RequestInit,
@@ -24,8 +52,14 @@ export async function apiFetch<T>(
 		throw new Error(`API route not found — html fallback (${path})`);
 	}
 	if (!res.ok) {
-		const body = await res.json().catch(() => ({}));
-		throw new Error(body.detail || `${res.status} ${res.statusText}`.trim());
+		const body: unknown = await res.json().catch(() => ({}));
+		const problem = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+		const detail = typeof problem.detail === "string" ? problem.detail : "";
+		throw new ApiError(
+			detail || `${res.status} ${res.statusText}`.trim(),
+			res.status,
+			problemFields(problem.errors),
+		);
 	}
 	return res.json();
 }

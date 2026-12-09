@@ -68,6 +68,7 @@
 	import SourceProviderForm from "$lib/components/SourceProviderForm.svelte";
 	import DeploymentLogs from "$lib/components/DeploymentLogs.svelte";
 	import TerminalComponent from "$lib/components/Terminal.svelte";
+	import MaturityLabel from "$lib/components/shared/MaturityLabel.svelte";
 	import { previewDeploymentApi, rollbackApi, volumeBackupApi, type PreviewDeployment, type Rollback, type VolumeBackup } from "$lib/api/client";
 	import {
 		applicationsApi,
@@ -704,7 +705,10 @@
 							</div>
 						</div>
 						<div class="flex justify-between text-sm items-center">
-							<span class="text-muted-foreground">Build Type</span>
+							<span class="text-muted-foreground flex items-center gap-2">
+								Build Type
+								<MaturityLabel feature="builds" compact />
+							</span>
 							{#if canEdit}
 								<div class="flex items-center gap-2">
 									<select
@@ -1134,6 +1138,7 @@
 					<CardHeader>
 						<CardTitle class="text-base">Resources</CardTitle>
 						<CardDescription class="text-sm text-muted-foreground">Configure CPU, memory, restart policy, health checks, and container capabilities.</CardDescription>
+						<MaturityLabel feature="resource-limits" />
 					</CardHeader>
 					<CardContent class="space-y-6">
 						<div class="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
@@ -1284,6 +1289,7 @@
 			<Card>
 				<CardHeader>
 					<CardTitle class="text-base">Preview Deployments</CardTitle>
+					<MaturityLabel feature="preview-deployments" />
 				</CardHeader>
 				<CardContent>
 					{#if previews.length === 0}

@@ -7,6 +7,7 @@
 	import { Label } from "$lib/components/ui/label";
 	import { Plus, Search, Shield, ShieldCheck, Trash2, X } from "lucide-svelte";
 	import { usersApi, organizationsApi, ssoApi, type User, type Invitation } from "$lib/api/client";
+	import MaturityLabel from "$lib/components/shared/MaturityLabel.svelte";
 
 	let search = $state("");
 	let showInvite = $state(false);
@@ -132,6 +133,7 @@
 							<span class="text-sm font-medium">Enforce SSO</span>
 							<span class="text-xs text-muted-foreground mt-0.5">When enabled, password and social sign-in are rejected platform-wide.</span>
 						</div>
+						<MaturityLabel feature="identity" class="min-w-0" />
 						<button
 							type="button"
 							role="switch"

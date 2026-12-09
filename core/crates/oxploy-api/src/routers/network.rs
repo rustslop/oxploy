@@ -176,6 +176,7 @@ impl From<oxploy_infra::db::entities::network::Model> for NetworkResponse {
 #[utoipa::path(
     get,
     path = "/networks",
+    operation_id = "network_list_networks",
     tag = "network",
     params(ServerQuery),
     responses((status = OK, body = Vec<NetworkResponse>)),
@@ -353,6 +354,7 @@ pub struct CreateNetworkRequest {
 #[utoipa::path(
     post,
     path = "/networks",
+    operation_id = "network_create_network",
     tag = "network",
     request_body = CreateNetworkRequest,
     responses((status = OK, body = NetworkResponse)),
@@ -470,6 +472,7 @@ pub async fn create_network(
 #[utoipa::path(
     post,
     path = "/networks/import/{name}",
+    operation_id = "network_import_network",
     tag = "network",
     params(ServerQuery, ("name" = String, Path)),
     responses((status = OK, body = NetworkResponse)),
@@ -533,6 +536,7 @@ pub async fn import_network(
 #[utoipa::path(
     post,
     path = "/networks/sync",
+    operation_id = "network_sync_networks",
     tag = "network",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -553,6 +557,7 @@ pub async fn sync_networks(
 #[utoipa::path(
     post,
     path = "/networks/resync",
+    operation_id = "network_resync_networks",
     tag = "network",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -704,6 +709,7 @@ async fn sync_networks_with_context(
 #[utoipa::path(
     delete,
     path = "/networks/{id}",
+    operation_id = "network_remove_network",
     tag = "network",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -900,6 +906,7 @@ fn refuse_system_network(name: &str) -> Result<(), ApiError> {
 #[utoipa::path(
     get,
     path = "/networks/{id}",
+    operation_id = "network_inspect_network",
     tag = "network",
     params(("id" = String, Path)),
     responses((status = OK, body = NetworkDetail)),
@@ -976,6 +983,7 @@ fn network_done() -> Json<serde_json::Value> {
 #[utoipa::path(
     post,
     path = "/networks/{id}/connect",
+    operation_id = "network_connect_network",
     tag = "network",
     params(("id" = String, Path)),
     request_body = ConnectNetworkRequest,
@@ -1025,6 +1033,7 @@ pub async fn connect_network(
 #[utoipa::path(
     post,
     path = "/networks/{id}/disconnect",
+    operation_id = "network_disconnect_network",
     tag = "network",
     params(("id" = String, Path)),
     request_body = DisconnectNetworkRequest,
@@ -1072,6 +1081,7 @@ pub async fn disconnect_network(
 #[utoipa::path(
     post,
     path = "/networks/prune",
+    operation_id = "network_prune_networks",
     tag = "network",
     params(ServerQuery),
     request_body = ConfirmNetworkRequest,
@@ -1155,6 +1165,7 @@ fn is_docker_not_found(error: &oxploy_infra::error::InfraError) -> bool {
 #[utoipa::path(
     post,
     path = "/networks/{id}/recreate",
+    operation_id = "network_recreate_network",
     tag = "network",
     params(("id" = String, Path)),
     request_body = ConfirmNetworkRequest,

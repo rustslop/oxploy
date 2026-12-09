@@ -105,6 +105,7 @@ impl ListBackupsQuery {
 #[utoipa::path(
     get,
     path = "/backups",
+    operation_id = "backup_list_backups",
     tag = "backup",
     params(ListBackupsQuery),
     responses((status = OK, body = PaginatedResponse<BackupResponse>)),
@@ -257,6 +258,7 @@ pub struct CreateBackupRequest {
 #[utoipa::path(
     post,
     path = "/backups",
+    operation_id = "backup_create_backup",
     tag = "backup",
     request_body = Object,
     responses((status = OK, body = BackupResponse)),
@@ -600,6 +602,7 @@ pub struct UpdateBackupRequest {
 #[utoipa::path(
     patch,
     path = "/backups/{id}",
+    operation_id = "backup_update_backup",
     tag = "backup",
     params(("id" = String, Path)),
     request_body = Object,
@@ -728,6 +731,7 @@ pub(crate) async fn notify_scheduler_backup_upsert(
 #[utoipa::path(
     get,
     path = "/backups/{id}",
+    operation_id = "backup_get_backup",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = BackupResponse)),
@@ -750,6 +754,7 @@ pub async fn get_backup(
 #[utoipa::path(
     delete,
     path = "/backups/{id}",
+    operation_id = "backup_delete_backup",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -954,6 +959,7 @@ async fn queue_restore(
 #[utoipa::path(
     post,
     path = "/backups/{id}/restore",
+    operation_id = "backup_restore_backup",
     tag = "backup",
     params(("id" = String, Path)),
     request_body = RestoreBackupRequest,
@@ -1007,6 +1013,7 @@ pub struct ComposeRestoreRequest {
 #[utoipa::path(
     post,
     path = "/backups/{id}/restore/compose",
+    operation_id = "backup_restore_compose_volume",
     tag = "backup",
     params(("id" = String, Path)),
     request_body = ComposeRestoreRequest,
@@ -1281,6 +1288,7 @@ fn manual_backup_response(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/postgres",
+    operation_id = "backup_manual_backup_postgres",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1324,6 +1332,7 @@ pub async fn manual_backup_postgres(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/mysql",
+    operation_id = "backup_manual_backup_mysql",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1367,6 +1376,7 @@ pub async fn manual_backup_mysql(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/mariadb",
+    operation_id = "backup_manual_backup_mariadb",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1410,6 +1420,7 @@ pub async fn manual_backup_mariadb(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/mongo",
+    operation_id = "backup_manual_backup_mongo",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1454,6 +1465,7 @@ pub async fn manual_backup_mongo(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/libsql",
+    operation_id = "backup_manual_backup_libsql",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1498,6 +1510,7 @@ pub async fn manual_backup_libsql(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/clickhouse",
+    operation_id = "backup_manual_backup_clickhouse",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1518,6 +1531,7 @@ pub async fn manual_backup_clickhouse(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/postgis",
+    operation_id = "backup_manual_backup_postgis",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1538,6 +1552,7 @@ pub async fn manual_backup_postgis(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/timescaledb",
+    operation_id = "backup_manual_backup_timescaledb",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1558,6 +1573,7 @@ pub async fn manual_backup_timescaledb(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/sqlite",
+    operation_id = "backup_manual_backup_sqlite",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1610,6 +1626,7 @@ async fn manual_backup_shared(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/compose",
+    operation_id = "backup_manual_backup_compose",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1654,6 +1671,7 @@ pub async fn manual_backup_compose(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/service-database",
+    operation_id = "backup_manual_backup_service_database",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1700,6 +1718,7 @@ pub async fn manual_backup_service_database(
 #[utoipa::path(
     post,
     path = "/backups/{id}/manual/webserver",
+    operation_id = "backup_manual_backup_webserver",
     tag = "backup",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualBackupResponse)),
@@ -1757,6 +1776,7 @@ pub struct WebServerRestoreRequest {
 #[utoipa::path(
     post,
     path = "/backups/{id}/restore/webserver",
+    operation_id = "backup_restore_webserver",
     tag = "backup",
     params(("id" = String, Path)),
     request_body = WebServerRestoreRequest,
@@ -1888,6 +1908,7 @@ pub struct ListBackupFilesResponse {
 #[utoipa::path(
     get,
     path = "/backups/{id}/files",
+    operation_id = "backup_list_backup_files",
     tag = "backup",
     params(("id" = String, Path), ListBackupFilesParams),
     responses((status = OK, body = ListBackupFilesResponse)),
@@ -2017,6 +2038,7 @@ pub struct DownloadLinkResponse {
 #[utoipa::path(
     get,
     path = "/backups/{id}/download-url",
+    operation_id = "backup_download_url",
     tag = "backup",
     params(("id" = String, Path), DownloadLinkParams),
     responses((status = OK, body = DownloadLinkResponse)),
@@ -2139,6 +2161,7 @@ pub struct RestoreWithLogsResponse {
 #[utoipa::path(
     post,
     path = "/backups/{id}/restore-with-logs",
+    operation_id = "backup_restore_with_logs",
     tag = "backup",
     params(("id" = String, Path)),
     request_body = RestoreBackupRequest,
@@ -2260,6 +2283,7 @@ async fn restore_engine(
 #[utoipa::path(
     post,
     path = "/backups/{id}/restore/clickhouse",
+    operation_id = "backup_restore_clickhouse",
     tag = "backup",
     params(("id" = String, Path)),
     request_body = EngineRestoreRequest,
@@ -2286,6 +2310,7 @@ pub async fn restore_clickhouse(
 #[utoipa::path(
     post,
     path = "/backups/{id}/restore/sqlite",
+    operation_id = "backup_restore_sqlite",
     tag = "backup",
     params(("id" = String, Path)),
     request_body = EngineRestoreRequest,
@@ -2363,6 +2388,7 @@ fn api_error_of(e: oxploy_jobs::JobError) -> ApiError {
 #[utoipa::path(
     get,
     path = "/backups/{id}/restore-plan",
+    operation_id = "backup_restore_plan",
     tag = "backup",
     params(("id" = String, Path), RestorePlanParams),
     responses((status = OK, body = Object)),
@@ -2506,6 +2532,7 @@ impl From<oxploy_infra::db::entities::backup_execution::Model> for BackupExecuti
 #[utoipa::path(
     get,
     path = "/backups/{id}/executions",
+    operation_id = "backup_list_backup_executions",
     tag = "backup",
     params(("id" = String, Path), ListExecutionsQuery),
     responses((status = OK, body = PaginatedResponse<BackupExecutionResponse>)),

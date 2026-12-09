@@ -506,6 +506,7 @@ async fn status_of(state: &AppState, server: &server::Model) -> ServerStatus {
 #[utoipa::path(
     get,
     path = "/telemetry/providers/types",
+    operation_id = "telemetry_provider_types",
     tag = "telemetry_provider",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -531,6 +532,7 @@ pub async fn types(auth: AuthUser) -> Result<Json<Vec<TypeResponse>>, ApiError> 
 #[utoipa::path(
     get,
     path = "/telemetry/providers",
+    operation_id = "telemetry_provider_list",
     tag = "telemetry_provider",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -554,6 +556,7 @@ pub async fn list(
 #[utoipa::path(
     post,
     path = "/telemetry/providers",
+    operation_id = "telemetry_provider_create",
     tag = "telemetry_provider",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -591,6 +594,7 @@ pub async fn create(
 #[utoipa::path(
     get,
     path = "/telemetry/providers/{id}",
+    operation_id = "telemetry_provider_one",
     tag = "telemetry_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -612,6 +616,7 @@ pub async fn one(
 #[utoipa::path(
     patch,
     path = "/telemetry/providers/{id}",
+    operation_id = "telemetry_provider_update",
     tag = "telemetry_provider",
     params(("id" = String, Path)),
     request_body = Object,
@@ -695,6 +700,7 @@ pub async fn update(
 #[utoipa::path(
     delete,
     path = "/telemetry/providers/{id}",
+    operation_id = "telemetry_provider_remove",
     tag = "telemetry_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -736,6 +742,7 @@ pub async fn remove(
 #[utoipa::path(
     get,
     path = "/telemetry/providers/servers",
+    operation_id = "telemetry_provider_server_status",
     tag = "telemetry_provider",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -761,6 +768,7 @@ pub async fn server_status(
 #[utoipa::path(
     post,
     path = "/telemetry/providers/test",
+    operation_id = "telemetry_provider_test",
     tag = "telemetry_provider",
     request_body = Object,
     responses((status = OK, body = TestResponse)),
@@ -782,6 +790,7 @@ pub async fn test(
 #[utoipa::path(
     post,
     path = "/telemetry/providers/{id}/test",
+    operation_id = "telemetry_provider_test_saved",
     tag = "telemetry_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = TestResponse)),
@@ -817,6 +826,7 @@ pub async fn test_saved(
 #[utoipa::path(
     put,
     path = "/servers/{id}/telemetry",
+    operation_id = "telemetry_provider_deploy",
     tag = "telemetry_provider",
     params(("id" = String, Path)),
     request_body = DeployRequest,
@@ -872,6 +882,7 @@ pub async fn deploy(
 #[utoipa::path(
     delete,
     path = "/servers/{id}/telemetry",
+    operation_id = "telemetry_provider_remove_on_server",
     tag = "telemetry_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

@@ -122,6 +122,7 @@ pub struct GiteaTokenResponse {
 #[utoipa::path(
     get,
     path = "/gitea/repositories",
+    operation_id = "gitea_list_repositories",
     tag = "gitea",
     params(ListGiteaReposParams),
     responses((status = OK, body = Object)),
@@ -236,6 +237,7 @@ pub async fn list_repositories(
 #[utoipa::path(
     get,
     path = "/gitea/{id}/branches",
+    operation_id = "gitea_list_branches",
     tag = "gitea",
     params(("id" = String, Path), ListGiteaBranchesParams),
     responses((status = OK, body = Object)),
@@ -310,6 +312,7 @@ pub async fn list_branches(
 #[utoipa::path(
     get,
     path = "/gitea/{id}/file",
+    operation_id = "gitea_read_file",
     tag = "gitea",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -347,6 +350,7 @@ pub async fn read_file(
 #[utoipa::path(
     post,
     path = "/gitea/access-token",
+    operation_id = "gitea_get_access_token",
     tag = "gitea",
     request_body = GiteaTokenExchangeRequest,
     responses((status = OK, body = GiteaTokenResponse)),
@@ -395,6 +399,7 @@ pub async fn get_access_token(
 #[utoipa::path(
     post,
     path = "/gitea/refresh-token",
+    operation_id = "gitea_refresh_token",
     tag = "gitea",
     request_body = GiteaTokenRefreshRequest,
     responses((status = OK, body = GiteaTokenResponse)),
@@ -504,6 +509,7 @@ pub(crate) async fn test_connection(
 #[utoipa::path(
     post,
     path = "/gitea/webhook",
+    operation_id = "gitea_gitea_webhook",
     tag = "gitea",
     responses((status = OK, body = Object)),
 )]

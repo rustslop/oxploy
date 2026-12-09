@@ -295,6 +295,7 @@ const _: () = assert!(
 #[utoipa::path(
     get,
     path = "/settings/feature-maturity",
+    operation_id = "feature_maturity_get_feature_maturity",
     tag = "settings",
     responses((status = OK, body = FeatureMaturityList)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

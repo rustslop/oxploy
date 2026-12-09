@@ -193,6 +193,7 @@ fn accepted(job_id: String, server_id: Option<String>) -> (StatusCode, Json<serd
 #[utoipa::path(
     get,
     path = "/servers/{id}/security/fail2ban",
+    operation_id = "server_security_fail2ban_status",
     tag = "server_security",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -216,6 +217,7 @@ pub async fn fail2ban_status(
 #[utoipa::path(
     put,
     path = "/servers/{id}/security/fail2ban",
+    operation_id = "server_security_configure_fail2ban",
     tag = "server_security",
     params(("id" = String, Path)),
     request_body = ConfigureFail2banRequest,
@@ -254,6 +256,7 @@ pub async fn configure_fail2ban(
 #[utoipa::path(
     post,
     path = "/servers/{id}/security/fail2ban/enabled",
+    operation_id = "server_security_set_fail2ban_enabled",
     tag = "server_security",
     params(("id" = String, Path)),
     request_body = SetFail2banEnabledRequest,
@@ -279,6 +282,7 @@ pub async fn set_fail2ban_enabled(
 #[utoipa::path(
     post,
     path = "/servers/{id}/security/fail2ban/ban",
+    operation_id = "server_security_ban_ip",
     tag = "server_security",
     params(("id" = String, Path)),
     request_body = BanIpRequest,
@@ -307,6 +311,7 @@ pub async fn ban_ip(
 #[utoipa::path(
     post,
     path = "/servers/{id}/security/fail2ban/unban",
+    operation_id = "server_security_unban_ip",
     tag = "server_security",
     params(("id" = String, Path)),
     request_body = UnbanIpRequest,
@@ -339,6 +344,7 @@ pub async fn unban_ip(
 #[utoipa::path(
     get,
     path = "/servers/{id}/security/exposed-ports",
+    operation_id = "server_security_exposed_ports",
     tag = "server_security",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -362,6 +368,7 @@ pub async fn exposed_ports(
 #[utoipa::path(
     get,
     path = "/servers/{id}/security/ssh",
+    operation_id = "server_security_ssh_security",
     tag = "server_security",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -387,6 +394,7 @@ pub async fn ssh_security(
 #[utoipa::path(
     put,
     path = "/servers/{id}/security/ssh/settings",
+    operation_id = "server_security_update_ssh_settings",
     tag = "server_security",
     params(("id" = String, Path)),
     request_body = Object,
@@ -419,6 +427,7 @@ pub async fn update_ssh_settings(
 #[utoipa::path(
     delete,
     path = "/servers/{id}/security/ssh/authorized-keys/{fingerprint}",
+    operation_id = "server_security_remove_authorized_key",
     tag = "server_security",
     params(("id" = String, Path), ("fingerprint" = String, Path)),
     responses((status = OK, body = Object)),
@@ -452,6 +461,7 @@ pub async fn remove_authorized_key(
 #[utoipa::path(
     get,
     path = "/servers/{id}/security/updates",
+    operation_id = "server_security_pending_updates",
     tag = "server_security",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -488,6 +498,7 @@ pub async fn pending_updates(
 #[utoipa::path(
     post,
     path = "/servers/{id}/security/updates/package",
+    operation_id = "server_security_update_package",
     tag = "server_security",
     params(("id" = String, Path)),
     request_body = UpdatePackageRequest,
@@ -526,6 +537,7 @@ pub async fn update_package(
 #[utoipa::path(
     post,
     path = "/servers/{id}/security/updates/all",
+    operation_id = "server_security_update_all_packages",
     tag = "server_security",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -562,6 +574,7 @@ pub async fn update_all_packages(
 #[utoipa::path(
     post,
     path = "/servers/{id}/security/reboot",
+    operation_id = "server_security_reboot_server",
     tag = "server_security",
     params(("id" = String, Path)),
     request_body = RebootServerRequest,
@@ -609,6 +622,7 @@ pub async fn reboot_server(
 #[utoipa::path(
     get,
     path = "/servers/{id}/security/jobs/{job_id}/logs",
+    operation_id = "server_security_read_job_logs",
     tag = "server_security",
     params(("id" = String, Path), ("job_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -641,6 +655,7 @@ pub async fn read_job_logs(
 #[utoipa::path(
     get,
     path = "/servers/{id}/security/updates/automatic",
+    operation_id = "server_security_automatic_security_updates",
     tag = "server_security",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -668,6 +683,7 @@ pub async fn automatic_security_updates(
 #[utoipa::path(
     put,
     path = "/servers/{id}/security/updates/automatic",
+    operation_id = "server_security_configure_automatic_security_updates",
     tag = "server_security",
     params(("id" = String, Path)),
     request_body = ConfigureAutomaticUpdatesRequest,
@@ -716,6 +732,7 @@ fn in_flight(what: &str) -> ApiError {
 #[utoipa::path(
     post,
     path = "/servers/{id}/security/sessions/{terminal}/disconnect",
+    operation_id = "server_security_disconnect_session",
     tag = "server_security",
     params(("id" = String, Path), ("terminal" = String, Path)),
     responses((status = OK, body = Object)),
@@ -747,6 +764,7 @@ pub async fn disconnect_session(
 #[utoipa::path(
     get,
     path = "/servers/{id}/security/activity",
+    operation_id = "server_security_server_activity",
     tag = "server_security",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -795,6 +813,7 @@ const MAX_TERMINAL_ALLOWED_IPS: usize = 100;
 #[utoipa::path(
     get,
     path = "/servers/{id}/security/terminal",
+    operation_id = "server_security_terminal_controls",
     tag = "server_security",
     params(("id" = String, Path)),
     responses((status = OK, body = TerminalControls)),
@@ -822,6 +841,7 @@ pub async fn terminal_controls(
 #[utoipa::path(
     put,
     path = "/servers/{id}/security/terminal",
+    operation_id = "server_security_update_terminal_controls",
     tag = "server_security",
     params(("id" = String, Path)),
     request_body = UpdateTerminalControlsRequest,

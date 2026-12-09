@@ -263,6 +263,7 @@ async fn no_live_instance(state: &AppState, id: &str) -> Result<(), ApiError> {
 #[utoipa::path(
     get,
     path = "/builders",
+    operation_id = "builder_list_builders",
     tag = "builder",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -281,6 +282,7 @@ pub async fn list_builders(
 #[utoipa::path(
     post,
     path = "/builders",
+    operation_id = "builder_create_builder",
     tag = "builder",
     request_body = Object,
     responses((status = CREATED, body = Object)),
@@ -356,6 +358,7 @@ fn stored_credentials(
 #[utoipa::path(
     get,
     path = "/builders/{id}",
+    operation_id = "builder_get_builder",
     tag = "builder",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -379,6 +382,7 @@ pub async fn get_builder(
 #[utoipa::path(
     patch,
     path = "/builders/{id}",
+    operation_id = "builder_update_builder",
     tag = "builder",
     params(("id" = String, Path)),
     request_body = Object,
@@ -445,6 +449,7 @@ pub async fn update_builder(
 #[utoipa::path(
     delete,
     path = "/builders/{id}",
+    operation_id = "builder_delete_builder",
     tag = "builder",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

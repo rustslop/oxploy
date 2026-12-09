@@ -118,6 +118,7 @@ pub struct BitbucketTokenResponse {
 #[utoipa::path(
     get,
     path = "/bitbucket/repositories",
+    operation_id = "bitbucket_list_repositories",
     tag = "bitbucket",
     params(ListBitbucketReposParams),
     responses((status = OK, body = Object)),
@@ -234,6 +235,7 @@ pub async fn list_repositories(
 #[utoipa::path(
     get,
     path = "/bitbucket/{id}/branches",
+    operation_id = "bitbucket_list_branches",
     tag = "bitbucket",
     params(("id" = String, Path), ListBitbucketBranchesParams),
     responses((status = OK, body = Object)),
@@ -316,6 +318,7 @@ pub async fn list_branches(
 #[utoipa::path(
     get,
     path = "/bitbucket/{id}/file",
+    operation_id = "bitbucket_read_file",
     tag = "bitbucket",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -345,6 +348,7 @@ pub async fn read_file(
 #[utoipa::path(
     post,
     path = "/bitbucket/access-token",
+    operation_id = "bitbucket_get_access_token",
     tag = "bitbucket",
     request_body = BitbucketTokenExchangeRequest,
     responses((status = OK, body = BitbucketTokenResponse)),
@@ -370,6 +374,7 @@ pub async fn get_access_token(
 #[utoipa::path(
     post,
     path = "/bitbucket/refresh-token",
+    operation_id = "bitbucket_refresh_token",
     tag = "bitbucket",
     request_body = BitbucketTokenRefreshRequest,
     responses((status = OK, body = BitbucketTokenResponse)),
@@ -466,6 +471,7 @@ pub(crate) async fn test_connection(
 #[utoipa::path(
     post,
     path = "/bitbucket/webhook",
+    operation_id = "bitbucket_bitbucket_webhook",
     tag = "bitbucket",
     responses((status = OK, body = Object)),
 )]

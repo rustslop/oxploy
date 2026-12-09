@@ -100,6 +100,7 @@ pub struct AllContainersResponse {
 #[utoipa::path(
     post,
     path = "/servers/{id}/containers/actions",
+    operation_id = "server_host_act_on_all_containers",
     tag = "server_host",
     params(("id" = String, Path)),
     request_body = Object,
@@ -224,6 +225,7 @@ pub struct ProcessesQuery {
 #[utoipa::path(
     get,
     path = "/servers/{id}/processes",
+    operation_id = "server_host_processes",
     tag = "server_host",
     params(("id" = String, Path), ProcessesQuery),
     responses((status = OK, body = Object)),
@@ -251,6 +253,7 @@ pub async fn processes(
 #[utoipa::path(
     get,
     path = "/servers/{id}/logs/units",
+    operation_id = "server_host_log_units",
     tag = "server_host",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -296,6 +299,7 @@ pub struct UnitLogsQuery {
 #[utoipa::path(
     get,
     path = "/servers/{id}/logs",
+    operation_id = "server_host_unit_logs",
     tag = "server_host",
     params(("id" = String, Path), UnitLogsQuery),
     responses((status = OK, body = Object)),

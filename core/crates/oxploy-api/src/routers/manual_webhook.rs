@@ -447,6 +447,7 @@ pub(crate) async fn deliver_pull_request(
 #[utoipa::path(
     post,
     path = "/soft-serve/webhook",
+    operation_id = "manual_webhook_soft_serve_webhook",
     tag = "manual_webhook",
     responses((status = OK, body = Object)),
 )]
@@ -627,6 +628,7 @@ fn requires_no_account(app: &ApplicationModel, host: ManualWebhookHost) -> Resul
 #[utoipa::path(
     get,
     path = "/applications/{id}/manual-webhook",
+    operation_id = "manual_webhook_manual_webhooks",
     tag = "manual_webhook",
     params(("id" = String, Path)),
     responses((status = OK, body = ManualWebhooksResponse)),
@@ -662,6 +664,7 @@ pub async fn manual_webhooks(
 #[utoipa::path(
     put,
     path = "/applications/{id}/manual-webhook/{host}",
+    operation_id = "manual_webhook_set_manual_webhook_secret",
     tag = "manual_webhook",
     params(("id" = String, Path), ("host" = String, Path)),
     responses((status = OK, body = ManualWebhookSetResponse)),
@@ -732,6 +735,7 @@ pub async fn set_manual_webhook_secret(
 #[utoipa::path(
     delete,
     path = "/applications/{id}/manual-webhook/{host}",
+    operation_id = "manual_webhook_delete_manual_webhook_secret",
     tag = "manual_webhook",
     params(("id" = String, Path), ("host" = String, Path)),
     responses((status = OK, body = Object)),

@@ -217,6 +217,7 @@ async fn authenticate(
 #[utoipa::path(
     post,
     path = "/mcp",
+    operation_id = "mcp_mcp_post",
     tag = "mcp",
     servers((url = "/")),
     security(("bearerAuth" = [])),
@@ -285,6 +286,7 @@ async fn mcp_post(
 #[utoipa::path(
     get,
     path = "/mcp",
+    operation_id = "mcp_mcp_get",
     tag = "mcp",
     servers((url = "/")),
     security(("bearerAuth" = [])),
@@ -308,6 +310,7 @@ async fn mcp_get(
 #[utoipa::path(
     delete,
     path = "/mcp",
+    operation_id = "mcp_mcp_delete",
     tag = "mcp",
     servers((url = "/")),
     security(("bearerAuth" = [])),
@@ -425,7 +428,7 @@ fn tool_list(writes: bool) -> Vec<Value> {
         json!({
             "name": SEARCH,
             "title": "Search the API of the panel",
-            "description": "Find the operations of this Oxploy panel's API by words of their path, operation id (the handler's name, such as list_applications) or tag; every word must match, whatever its case. It lists what this token may call: read operations always, write operations only when the instance lets MCP write and the token has the `write` scope. Describe an operation before you call it. With no `query` and no `tag`, it lists the tags.",
+            "description": "Find the operations of this Oxploy panel's API by words of their path, operation id (the module of the handler and its name, such as application_list_applications) or tag; every word must match, whatever its case. It lists what this token may call: read operations always, write operations only when the instance lets MCP write and the token has the `write` scope. Describe an operation before you call it. With no `query` and no `tag`, it lists the tags.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1219,8 +1222,9 @@ struct Operation<'a> {
     method: &'a str,
     /// The path as the document writes it, with its `{parameters}`.
     path: &'a str,
-    /// The name of the handler. It names more than one operation where a handler serves two
-    /// paths (PLT-028), so an operation is told apart by its method and its path.
+    /// The `operationId` of the document: the module of the handler and its name, then the
+    /// slug of the path where the document copies it (PLT-028). An operation is still told
+    /// apart by its method and its path.
     id: &'a str,
     write: bool,
     /// The operation itself: its parameters, body and responses.
@@ -1310,6 +1314,7 @@ pub struct McpWriteToggleRequest {
 #[utoipa::path(
     get,
     path = "/settings/mcp",
+    operation_id = "mcp_get_mcp_settings",
     tag = "mcp",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1328,6 +1333,7 @@ pub async fn get_mcp_settings(
 #[utoipa::path(
     put,
     path = "/settings/mcp",
+    operation_id = "mcp_set_mcp_settings",
     tag = "mcp",
     request_body = McpWriteToggleRequest,
     responses((status = OK, body = Object)),

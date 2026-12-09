@@ -925,6 +925,7 @@ pub async fn export_env(
 #[utoipa::path(
     get,
     path = "/applications/{id}/env-vars",
+    operation_id = "env_vars_list_application",
     tag = "env_vars",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -942,6 +943,7 @@ pub async fn list_application(
 #[utoipa::path(
     post,
     path = "/applications/{id}/env-vars",
+    operation_id = "env_vars_create_application",
     tag = "env_vars",
     request_body = CreateVariableRequest,
     responses((status = OK, body = Object)),
@@ -960,6 +962,7 @@ pub async fn create_application(
 #[utoipa::path(
     patch,
     path = "/applications/{id}/env-vars/{var_id}",
+    operation_id = "env_vars_update_application_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
     request_body = UpdateVariableRequest,
@@ -980,6 +983,7 @@ pub async fn update_application_variable(
 #[utoipa::path(
     delete,
     path = "/applications/{id}/env-vars/{var_id}",
+    operation_id = "env_vars_delete_application_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -998,6 +1002,7 @@ pub async fn delete_application_variable(
 #[utoipa::path(
     post,
     path = "/applications/{id}/env-vars/bulk",
+    operation_id = "env_vars_bulk_application",
     tag = "env_vars",
     request_body = BulkRequest,
     responses((status = OK, body = Object)),
@@ -1016,6 +1021,7 @@ pub async fn bulk_application(
 #[utoipa::path(
     post,
     path = "/applications/{id}/env-vars/import",
+    operation_id = "env_vars_import_application",
     tag = "env_vars",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -1034,6 +1040,7 @@ pub async fn import_application(
 #[utoipa::path(
     get,
     path = "/applications/{id}/env-vars/export",
+    operation_id = "env_vars_export_application",
     tag = "env_vars",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1051,6 +1058,7 @@ pub async fn export_application(
 #[utoipa::path(
     get,
     path = "/compose/{id}/env-vars",
+    operation_id = "env_vars_list_compose",
     tag = "env_vars",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1068,6 +1076,7 @@ pub async fn list_compose(
 #[utoipa::path(
     post,
     path = "/compose/{id}/env-vars",
+    operation_id = "env_vars_create_compose",
     tag = "env_vars",
     request_body = CreateVariableRequest,
     responses((status = OK, body = Object)),
@@ -1086,6 +1095,7 @@ pub async fn create_compose(
 #[utoipa::path(
     patch,
     path = "/compose/{id}/env-vars/{var_id}",
+    operation_id = "env_vars_update_compose_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
     request_body = UpdateVariableRequest,
@@ -1106,6 +1116,7 @@ pub async fn update_compose_variable(
 #[utoipa::path(
     delete,
     path = "/compose/{id}/env-vars/{var_id}",
+    operation_id = "env_vars_delete_compose_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1124,6 +1135,7 @@ pub async fn delete_compose_variable(
 #[utoipa::path(
     post,
     path = "/compose/{id}/env-vars/bulk",
+    operation_id = "env_vars_bulk_compose",
     tag = "env_vars",
     request_body = BulkRequest,
     responses((status = OK, body = Object)),
@@ -1142,6 +1154,7 @@ pub async fn bulk_compose(
 #[utoipa::path(
     post,
     path = "/compose/{id}/env-vars/import",
+    operation_id = "env_vars_import_compose",
     tag = "env_vars",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -1160,6 +1173,7 @@ pub async fn import_compose(
 #[utoipa::path(
     get,
     path = "/compose/{id}/env-vars/export",
+    operation_id = "env_vars_export_compose",
     tag = "env_vars",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1177,6 +1191,7 @@ pub async fn export_compose(
 #[utoipa::path(
     get,
     path = "/organizations/{id}/env-vars",
+    operation_id = "env_vars_list_organization",
     tag = "env_vars",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1194,6 +1209,7 @@ pub async fn list_organization(
 #[utoipa::path(
     post,
     path = "/organizations/{id}/env-vars",
+    operation_id = "env_vars_create_organization",
     tag = "env_vars",
     request_body = CreateVariableRequest,
     responses((status = OK, body = Object)),
@@ -1212,6 +1228,7 @@ pub async fn create_organization(
 #[utoipa::path(
     patch,
     path = "/organizations/{id}/env-vars/{var_id}",
+    operation_id = "env_vars_update_organization_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
     request_body = UpdateVariableRequest,
@@ -1232,6 +1249,7 @@ pub async fn update_organization_variable(
 #[utoipa::path(
     delete,
     path = "/organizations/{id}/env-vars/{var_id}",
+    operation_id = "env_vars_delete_organization_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1250,6 +1268,7 @@ pub async fn delete_organization_variable(
 #[utoipa::path(
     post,
     path = "/organizations/{id}/env-vars/bulk",
+    operation_id = "env_vars_bulk_organization",
     tag = "env_vars",
     request_body = BulkRequest,
     responses((status = OK, body = Object)),
@@ -1268,6 +1287,7 @@ pub async fn bulk_organization(
 #[utoipa::path(
     post,
     path = "/organizations/{id}/env-vars/import",
+    operation_id = "env_vars_import_organization",
     tag = "env_vars",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -1286,6 +1306,7 @@ pub async fn import_organization(
 #[utoipa::path(
     get,
     path = "/organizations/{id}/env-vars/export",
+    operation_id = "env_vars_export_organization",
     tag = "env_vars",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1303,6 +1324,7 @@ pub async fn export_organization(
 #[utoipa::path(
     get,
     path = "/servers/{id}/env-vars",
+    operation_id = "env_vars_list_server",
     tag = "env_vars",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1320,6 +1342,7 @@ pub async fn list_server(
 #[utoipa::path(
     post,
     path = "/servers/{id}/env-vars",
+    operation_id = "env_vars_create_server",
     tag = "env_vars",
     request_body = CreateVariableRequest,
     responses((status = OK, body = Object)),
@@ -1338,6 +1361,7 @@ pub async fn create_server(
 #[utoipa::path(
     patch,
     path = "/servers/{id}/env-vars/{var_id}",
+    operation_id = "env_vars_update_server_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
     request_body = UpdateVariableRequest,
@@ -1358,6 +1382,7 @@ pub async fn update_server_variable(
 #[utoipa::path(
     delete,
     path = "/servers/{id}/env-vars/{var_id}",
+    operation_id = "env_vars_delete_server_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1376,6 +1401,7 @@ pub async fn delete_server_variable(
 #[utoipa::path(
     post,
     path = "/servers/{id}/env-vars/bulk",
+    operation_id = "env_vars_bulk_server",
     tag = "env_vars",
     request_body = BulkRequest,
     responses((status = OK, body = Object)),
@@ -1394,6 +1420,7 @@ pub async fn bulk_server(
 #[utoipa::path(
     post,
     path = "/servers/{id}/env-vars/import",
+    operation_id = "env_vars_import_server",
     tag = "env_vars",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -1412,6 +1439,7 @@ pub async fn import_server(
 #[utoipa::path(
     get,
     path = "/servers/{id}/env-vars/export",
+    operation_id = "env_vars_export_server",
     tag = "env_vars",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

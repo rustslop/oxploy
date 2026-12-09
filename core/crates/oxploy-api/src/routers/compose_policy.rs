@@ -92,6 +92,7 @@ pub(crate) async fn of_compose(
 #[utoipa::path(
     get,
     path = "/projects/{id}/compose-policy",
+    operation_id = "compose_policy_get_policy",
     tag = "compose_policy",
     params(("id" = String, Path)),
     responses((status = OK, body = ComposePolicyResponse)),
@@ -118,6 +119,7 @@ pub async fn get_policy(
 #[utoipa::path(
     put,
     path = "/projects/{id}/compose-policy",
+    operation_id = "compose_policy_update_policy",
     tag = "compose_policy",
     params(("id" = String, Path)),
     request_body = UpdateComposePolicyRequest,

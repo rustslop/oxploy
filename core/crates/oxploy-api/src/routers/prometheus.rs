@@ -29,6 +29,7 @@ const TEXT_FORMAT: &str = "text/plain; version=0.0.4; charset=utf-8";
 #[utoipa::path(
     get,
     path = "/metrics",
+    operation_id = "prometheus_metrics",
     tag = "prometheus",
     servers((url = "/")),
     responses((status = OK)),

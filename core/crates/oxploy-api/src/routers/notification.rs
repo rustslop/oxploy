@@ -129,6 +129,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
 #[utoipa::path(
     get,
     path = "/notifications",
+    operation_id = "notification_list_notifications",
     tag = "notification",
     params(PaginationParams),
     responses((status = OK, body = Object)),
@@ -464,6 +465,7 @@ fn parse_notification_type(raw: &str) -> Result<NotificationType, ApiError> {
 #[utoipa::path(
     post,
     path = "/notifications",
+    operation_id = "notification_create_notification",
     tag = "notification",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -544,6 +546,7 @@ pub async fn create_notification(
 #[utoipa::path(
     get,
     path = "/notifications/{id}",
+    operation_id = "notification_get_notification",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -617,6 +620,7 @@ pub struct UpdateNotificationRequest {
 #[utoipa::path(
     patch,
     path = "/notifications/{id}",
+    operation_id = "notification_update_notification",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = UpdateNotificationRequest,
@@ -726,6 +730,7 @@ pub async fn update_notification(
 #[utoipa::path(
     delete,
     path = "/notifications/{id}",
+    operation_id = "notification_delete_notification",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -751,6 +756,7 @@ pub async fn delete_notification(
 #[utoipa::path(
     post,
     path = "/notifications/{id}/test",
+    operation_id = "notification_test_notification",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -802,6 +808,7 @@ async fn send_test_message(
 #[utoipa::path(
     post,
     path = "/notifications/test-all",
+    operation_id = "notification_test_all_notifications",
     tag = "notification",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -931,6 +938,7 @@ fn require_receiver_token(
 #[utoipa::path(
     post,
     path = "/notifications/receiver/threshold",
+    operation_id = "notification_receive_threshold_alert",
     tag = "notification",
     responses((status = OK, body = Object)),
 )]
@@ -1011,6 +1019,7 @@ pub async fn receive_threshold_alert(
 #[utoipa::path(
     get,
     path = "/notifications/channels",
+    operation_id = "notification_list_channels",
     tag = "notification",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1034,6 +1043,7 @@ pub async fn list_channels(auth: AuthUser) -> Result<Json<serde_json::Value>, Ap
 #[utoipa::path(
     get,
     path = "/notifications/events",
+    operation_id = "notification_list_events",
     tag = "notification",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1073,6 +1083,7 @@ pub struct EmailProviderResponse {
 #[utoipa::path(
     get,
     path = "/notifications/email-providers",
+    operation_id = "notification_get_email_providers",
     tag = "notification",
     responses((status = OK, body = Vec<EmailProviderResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1472,6 +1483,7 @@ pub struct PushoverChannelRequest {
 #[utoipa::path(
     post,
     path = "/notifications/slack",
+    operation_id = "notification_create_slack",
     tag = "notification",
     request_body = SlackChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -1515,6 +1527,7 @@ pub async fn create_slack(
 #[utoipa::path(
     post,
     path = "/notifications/discord",
+    operation_id = "notification_create_discord",
     tag = "notification",
     request_body = DiscordChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -1561,6 +1574,7 @@ pub async fn create_discord(
 #[utoipa::path(
     post,
     path = "/notifications/telegram",
+    operation_id = "notification_create_telegram",
     tag = "notification",
     request_body = TelegramChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -1624,6 +1638,7 @@ pub async fn create_telegram(
 #[utoipa::path(
     get,
     path = "/notifications/telegram/{id}",
+    operation_id = "notification_get_telegram",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = TelegramConfigResponse)),
@@ -1666,6 +1681,7 @@ pub async fn get_telegram(
 #[utoipa::path(
     post,
     path = "/notifications/email",
+    operation_id = "notification_create_email",
     tag = "notification",
     request_body = EmailChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -1719,6 +1735,7 @@ pub async fn create_email(
 #[utoipa::path(
     post,
     path = "/notifications/resend",
+    operation_id = "notification_create_resend",
     tag = "notification",
     request_body = ResendChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -1769,6 +1786,7 @@ pub async fn create_resend(
 #[utoipa::path(
     post,
     path = "/notifications/gotify",
+    operation_id = "notification_create_gotify",
     tag = "notification",
     request_body = GotifyChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -1817,6 +1835,7 @@ pub async fn create_gotify(
 #[utoipa::path(
     post,
     path = "/notifications/ntfy",
+    operation_id = "notification_create_ntfy",
     tag = "notification",
     request_body = NtfyChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -1865,6 +1884,7 @@ pub async fn create_ntfy(
 #[utoipa::path(
     post,
     path = "/notifications/mattermost",
+    operation_id = "notification_create_mattermost",
     tag = "notification",
     request_body = MattermostChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -1912,6 +1932,7 @@ pub async fn create_mattermost(
 #[utoipa::path(
     post,
     path = "/notifications/custom",
+    operation_id = "notification_create_custom",
     tag = "notification",
     request_body = CustomChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -1958,6 +1979,7 @@ pub async fn create_custom(
 #[utoipa::path(
     post,
     path = "/notifications/lark",
+    operation_id = "notification_create_lark",
     tag = "notification",
     request_body = LarkChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -1999,6 +2021,7 @@ pub async fn create_lark(
 #[utoipa::path(
     post,
     path = "/notifications/teams",
+    operation_id = "notification_create_teams",
     tag = "notification",
     request_body = TeamsChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -2041,6 +2064,7 @@ pub async fn create_teams(
 #[utoipa::path(
     post,
     path = "/notifications/pushover",
+    operation_id = "notification_create_pushover",
     tag = "notification",
     request_body = PushoverChannelRequest,
     responses((status = OK, body = ChannelCreateResponse)),
@@ -2094,6 +2118,7 @@ pub async fn create_pushover(
 #[utoipa::path(
     patch,
     path = "/notifications/slack/{id}",
+    operation_id = "notification_update_slack",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = SlackChannelRequest,
@@ -2127,6 +2152,7 @@ pub async fn update_slack(
 #[utoipa::path(
     patch,
     path = "/notifications/discord/{id}",
+    operation_id = "notification_update_discord",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = DiscordChannelRequest,
@@ -2165,6 +2191,7 @@ pub async fn update_discord(
 #[utoipa::path(
     patch,
     path = "/notifications/telegram/{id}",
+    operation_id = "notification_update_telegram",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = TelegramChannelRequest,
@@ -2218,6 +2245,7 @@ pub async fn update_telegram(
 #[utoipa::path(
     patch,
     path = "/notifications/email/{id}",
+    operation_id = "notification_update_email",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = EmailChannelRequest,
@@ -2263,6 +2291,7 @@ pub async fn update_email(
 #[utoipa::path(
     patch,
     path = "/notifications/resend/{id}",
+    operation_id = "notification_update_resend",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = ResendChannelRequest,
@@ -2305,6 +2334,7 @@ pub async fn update_resend(
 #[utoipa::path(
     patch,
     path = "/notifications/gotify/{id}",
+    operation_id = "notification_update_gotify",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = GotifyChannelRequest,
@@ -2345,6 +2375,7 @@ pub async fn update_gotify(
 #[utoipa::path(
     patch,
     path = "/notifications/ntfy/{id}",
+    operation_id = "notification_update_ntfy",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = NtfyChannelRequest,
@@ -2385,6 +2416,7 @@ pub async fn update_ntfy(
 #[utoipa::path(
     patch,
     path = "/notifications/mattermost/{id}",
+    operation_id = "notification_update_mattermost",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = MattermostChannelRequest,
@@ -2424,6 +2456,7 @@ pub async fn update_mattermost(
 #[utoipa::path(
     patch,
     path = "/notifications/custom/{id}",
+    operation_id = "notification_update_custom",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = CustomChannelRequest,
@@ -2462,6 +2495,7 @@ pub async fn update_custom(
 #[utoipa::path(
     patch,
     path = "/notifications/lark/{id}",
+    operation_id = "notification_update_lark",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = LarkChannelRequest,
@@ -2494,6 +2528,7 @@ pub async fn update_lark(
 #[utoipa::path(
     patch,
     path = "/notifications/teams/{id}",
+    operation_id = "notification_update_teams",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = TeamsChannelRequest,
@@ -2526,6 +2561,7 @@ pub async fn update_teams(
 #[utoipa::path(
     patch,
     path = "/notifications/pushover/{id}",
+    operation_id = "notification_update_pushover",
     tag = "notification",
     params(("id" = String, Path)),
     request_body = PushoverChannelRequest,
@@ -2571,6 +2607,7 @@ pub async fn update_pushover(
 #[utoipa::path(
     post,
     path = "/notifications/slack/{id}/test",
+    operation_id = "notification_test_slack",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2618,6 +2655,7 @@ pub async fn test_slack(
 #[utoipa::path(
     post,
     path = "/notifications/discord/{id}/test",
+    operation_id = "notification_test_discord",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2665,6 +2703,7 @@ pub async fn test_discord(
 #[utoipa::path(
     post,
     path = "/notifications/telegram/{id}/test",
+    operation_id = "notification_test_telegram",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2721,6 +2760,7 @@ pub async fn test_telegram(
 #[utoipa::path(
     post,
     path = "/notifications/email/{id}/test",
+    operation_id = "notification_test_email",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2782,6 +2822,7 @@ pub async fn test_email(
 #[utoipa::path(
     post,
     path = "/notifications/resend/{id}/test",
+    operation_id = "notification_test_resend",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2831,6 +2872,7 @@ pub async fn test_resend(
 #[utoipa::path(
     post,
     path = "/notifications/gotify/{id}/test",
+    operation_id = "notification_test_gotify",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2878,6 +2920,7 @@ pub async fn test_gotify(
 #[utoipa::path(
     post,
     path = "/notifications/ntfy/{id}/test",
+    operation_id = "notification_test_ntfy",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2931,6 +2974,7 @@ pub async fn test_ntfy(
 #[utoipa::path(
     post,
     path = "/notifications/mattermost/{id}/test",
+    operation_id = "notification_test_mattermost",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2983,6 +3027,7 @@ pub async fn test_mattermost(
 #[utoipa::path(
     post,
     path = "/notifications/custom/{id}/test",
+    operation_id = "notification_test_custom",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3038,6 +3083,7 @@ pub async fn test_custom(
 #[utoipa::path(
     post,
     path = "/notifications/lark/{id}/test",
+    operation_id = "notification_test_lark",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3085,6 +3131,7 @@ pub async fn test_lark(
 #[utoipa::path(
     post,
     path = "/notifications/teams/{id}/test",
+    operation_id = "notification_test_teams",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3132,6 +3179,7 @@ pub async fn test_teams(
 #[utoipa::path(
     post,
     path = "/notifications/pushover/{id}/test",
+    operation_id = "notification_test_pushover",
     tag = "notification",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

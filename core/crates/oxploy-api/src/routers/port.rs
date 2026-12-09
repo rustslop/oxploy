@@ -65,6 +65,7 @@ impl ListPortsQuery {
 #[utoipa::path(
     get,
     path = "/ports",
+    operation_id = "port_list_ports",
     tag = "port",
     params(ListPortsQuery),
     responses((status = OK, body = PaginatedResponse<PortResponse>)),
@@ -162,6 +163,7 @@ fn parse_publish_mode(
 #[utoipa::path(
     post,
     path = "/ports",
+    operation_id = "port_create_port",
     tag = "port",
     request_body = CreatePortRequest,
     responses((status = OK, body = PortResponse)),
@@ -197,6 +199,7 @@ pub async fn create_port(
 #[utoipa::path(
     get,
     path = "/ports/{id}",
+    operation_id = "port_get_port",
     tag = "port",
     params(("id" = String, Path)),
     responses((status = OK, body = PortResponse)),
@@ -236,6 +239,7 @@ pub struct UpdatePortRequest {
 #[utoipa::path(
     patch,
     path = "/ports/{id}",
+    operation_id = "port_update_port",
     tag = "port",
     params(("id" = String, Path)),
     request_body = UpdatePortRequest,
@@ -279,6 +283,7 @@ pub async fn update_port(
 #[utoipa::path(
     delete,
     path = "/ports/{id}",
+    operation_id = "port_delete_port",
     tag = "port",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

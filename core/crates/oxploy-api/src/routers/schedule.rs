@@ -78,6 +78,7 @@ impl ScheduleResponse {
 #[utoipa::path(
     get,
     path = "/schedules",
+    operation_id = "schedule_list_schedules",
     tag = "schedule",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<ScheduleResponse>)),
@@ -167,6 +168,7 @@ fn map_schedule_type(
 #[utoipa::path(
     post,
     path = "/schedules",
+    operation_id = "schedule_create_schedule",
     tag = "schedule",
     request_body = CreateScheduleRequest,
     responses((status = OK, body = ScheduleResponse)),
@@ -243,6 +245,7 @@ pub async fn create_schedule(
 #[utoipa::path(
     get,
     path = "/schedules/{id}",
+    operation_id = "schedule_get_schedule",
     tag = "schedule",
     params(("id" = String, Path)),
     responses((status = OK, body = ScheduleResponse)),
@@ -281,6 +284,7 @@ pub struct UpdateScheduleRequest {
 #[utoipa::path(
     patch,
     path = "/schedules/{id}",
+    operation_id = "schedule_update_schedule",
     tag = "schedule",
     params(("id" = String, Path)),
     request_body = UpdateScheduleRequest,
@@ -328,6 +332,7 @@ pub async fn update_schedule(
 #[utoipa::path(
     delete,
     path = "/schedules/{id}",
+    operation_id = "schedule_delete_schedule",
     tag = "schedule",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -389,6 +394,7 @@ impl ScheduleExecutionResponse {
 #[utoipa::path(
     get,
     path = "/schedules/{id}/executions",
+    operation_id = "schedule_list_executions",
     tag = "schedule",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<ScheduleExecutionResponse>)),
@@ -449,6 +455,7 @@ async fn notify_scheduler_remove(state: &AppState, schedule_id: &str) {
 #[utoipa::path(
     post,
     path = "/schedules/{id}/run",
+    operation_id = "schedule_run_schedule_manually",
     tag = "schedule",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

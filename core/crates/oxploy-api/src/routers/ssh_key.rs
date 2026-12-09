@@ -61,6 +61,7 @@ impl ListSshKeysQuery {
 #[utoipa::path(
     get,
     path = "/ssh-keys",
+    operation_id = "ssh_key_list_ssh_keys",
     tag = "ssh_key",
     params(ListSshKeysQuery),
     responses((status = OK, body = PaginatedResponse<SshKeyResponse>)),
@@ -95,6 +96,7 @@ pub async fn list_ssh_keys(
 #[utoipa::path(
     get,
     path = "/ssh-keys/{id}",
+    operation_id = "ssh_key_get_ssh_key",
     tag = "ssh_key",
     params(("id" = String, Path)),
     responses((status = OK, body = SshKeyResponse)),
@@ -116,6 +118,7 @@ pub async fn get_ssh_key(
 #[utoipa::path(
     delete,
     path = "/ssh-keys/{id}",
+    operation_id = "ssh_key_delete_ssh_key",
     tag = "ssh_key",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -154,6 +157,7 @@ pub struct CreateSshKeyRequest {
 #[utoipa::path(
     post,
     path = "/ssh-keys",
+    operation_id = "ssh_key_create_ssh_key",
     tag = "ssh_key",
     request_body = CreateSshKeyRequest,
     responses((status = OK, body = SshKeyResponse)),
@@ -209,6 +213,7 @@ pub struct GenerateSshKeyRequest {
 #[utoipa::path(
     post,
     path = "/ssh-keys/generate",
+    operation_id = "ssh_key_generate_ssh_key",
     tag = "ssh_key",
     request_body = GenerateSshKeyRequest,
     responses((status = OK, body = SshKeyResponse)),
@@ -284,6 +289,7 @@ pub struct UpdateSshKeyRequest {
 #[utoipa::path(
     patch,
     path = "/ssh-keys/{id}",
+    operation_id = "ssh_key_update_ssh_key",
     tag = "ssh_key",
     params(("id" = String, Path)),
     request_body = UpdateSshKeyRequest,

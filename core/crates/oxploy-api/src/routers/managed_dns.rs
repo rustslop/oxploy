@@ -409,6 +409,7 @@ pub(crate) async fn tracked_record_count(
 #[utoipa::path(
     post,
     path = "/dns-providers/{id}/sync-zones",
+    operation_id = "managed_dns_sync_dns_zones",
     tag = "managed_dns",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -495,6 +496,7 @@ pub async fn sync_dns_zones(
 #[utoipa::path(
     get,
     path = "/dns-providers/{id}/managed-dns",
+    operation_id = "managed_dns_get_managed_dns",
     tag = "managed_dns",
     params(("id" = String, Path)),
     responses((status = OK, body = ManagedDnsOverview)),
@@ -565,6 +567,7 @@ pub struct UpdateRecordRequest {
 #[utoipa::path(
     patch,
     path = "/dns-providers/{id}/records/{record_id}",
+    operation_id = "managed_dns_update_dns_record",
     tag = "managed_dns",
     params(("id" = String, Path), ("record_id" = String, Path)),
     request_body = UpdateRecordRequest,
@@ -1716,6 +1719,7 @@ fn sign_query(private_key: &str, query: &str) -> Result<String, String> {
 #[utoipa::path(
     get,
     path = "/domains/{id}/domain-connect",
+    operation_id = "managed_dns_domain_connect_url",
     tag = "managed_dns",
     params(("id" = String, Path)),
     responses((status = OK, body = DomainConnectResponse)),

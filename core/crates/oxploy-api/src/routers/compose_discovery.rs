@@ -197,6 +197,7 @@ fn add_stacks(
 #[utoipa::path(
     get,
     path = "/compose/discover",
+    operation_id = "compose_discovery_discover",
     tag = "compose_discovery",
     params(DiscoverQuery),
     responses((status = OK, body = DiscoverResponse)),
@@ -656,6 +657,7 @@ pub struct AdoptedProject {
 #[utoipa::path(
     post,
     path = "/compose/adopt",
+    operation_id = "compose_discovery_adopt_project",
     tag = "compose_discovery",
     request_body = AdoptComposeProjectRequest,
     responses((status = OK, body = Object)),

@@ -214,6 +214,7 @@ impl From<StartError> for ApiError {
 #[utoipa::path(
     get,
     path = "/terminals",
+    operation_id = "terminals_list_terminals",
     tag = "terminals",
     params(ListTerminalsQuery),
     responses((status = OK, body = Object)),
@@ -273,6 +274,7 @@ pub async fn list_terminals(
 #[utoipa::path(
     post,
     path = "/terminals",
+    operation_id = "terminals_create_terminal",
     tag = "terminals",
     request_body = Object,
     responses((status = CREATED, body = Object)),
@@ -378,6 +380,7 @@ pub async fn create_terminal(
 #[utoipa::path(
     get,
     path = "/terminals/{id}",
+    operation_id = "terminals_get_terminal",
     tag = "terminals",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -406,6 +409,7 @@ pub async fn get_terminal(
 #[utoipa::path(
     delete,
     path = "/terminals/{id}",
+    operation_id = "terminals_delete_terminal",
     tag = "terminals",
     params(("id" = String, Path)),
     request_body = DeleteTerminalRequest,
@@ -564,6 +568,7 @@ impl Run {
 #[utoipa::path(
     post,
     path = "/terminals/execute",
+    operation_id = "terminals_execute",
     tag = "terminals",
     request_body = ExecuteRequest,
     responses((status = OK, body = ExecuteResponse)),

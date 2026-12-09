@@ -147,6 +147,7 @@ fn logs_of(state: &AppState, server_id: &str, job: &job::Model) -> String {
 #[utoipa::path(
     post,
     path = "/servers/{id}/transfer",
+    operation_id = "server_transfer_start_transfer",
     tag = "server_transfer",
     params(("id" = String, Path)),
     request_body = StartTransferRequest,
@@ -216,6 +217,7 @@ pub async fn start_transfer(
 #[utoipa::path(
     get,
     path = "/servers/{id}/transfer",
+    operation_id = "server_transfer_get_transfer",
     tag = "server_transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -253,6 +255,7 @@ pub async fn get_transfer(
 #[utoipa::path(
     get,
     path = "/servers/{id}/transfer/jobs/{job_id}/logs",
+    operation_id = "server_transfer_read_logs",
     tag = "server_transfer",
     params(("id" = String, Path), ("job_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -288,6 +291,7 @@ pub async fn read_logs(
 #[utoipa::path(
     get,
     path = "/servers/import/check",
+    operation_id = "server_transfer_import_check",
     tag = "server_transfer",
     params(ImportCheckQuery),
     responses((status = OK, body = Object)),
@@ -318,6 +322,7 @@ pub async fn import_check(
 #[utoipa::path(
     post,
     path = "/servers/import",
+    operation_id = "server_transfer_import",
     tag = "server_transfer",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -343,6 +348,7 @@ pub async fn import(
 #[utoipa::path(
     get,
     path = "/servers/import/{export_id}",
+    operation_id = "server_transfer_import_status",
     tag = "server_transfer",
     params(("export_id" = String, Path)),
     responses((status = OK, body = Object)),

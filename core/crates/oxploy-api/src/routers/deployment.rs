@@ -156,6 +156,7 @@ pub struct ListDeploymentsQuery {
 #[utoipa::path(
     get,
     path = "/deployments",
+    operation_id = "deployment_list_deployments",
     tag = "deployment",
     params(ListDeploymentsQuery),
     responses((status = OK, body = PaginatedResponse<DeploymentResponse>)),
@@ -213,6 +214,7 @@ pub async fn list_deployments(
 #[utoipa::path(
     get,
     path = "/deployments/{id}",
+    operation_id = "deployment_get_deployment",
     tag = "deployment",
     params(("id" = String, Path)),
     responses((status = OK, body = DeploymentResponse)),
@@ -240,6 +242,7 @@ pub async fn get_deployment(
 #[utoipa::path(
     get,
     path = "/deployments/application/{id}",
+    operation_id = "deployment_list_by_application",
     tag = "deployment",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<DeploymentResponse>)),
@@ -263,6 +266,7 @@ pub async fn list_by_application(
 #[utoipa::path(
     get,
     path = "/deployments/compose/{id}",
+    operation_id = "deployment_list_by_compose",
     tag = "deployment",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<DeploymentResponse>)),
@@ -288,6 +292,7 @@ pub async fn list_by_compose(
 #[utoipa::path(
     get,
     path = "/deployments/server/{id}",
+    operation_id = "deployment_list_by_server",
     tag = "deployment",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<DeploymentResponse>)),
@@ -313,6 +318,7 @@ pub async fn list_by_server(
 #[utoipa::path(
     get,
     path = "/deployments/centralized",
+    operation_id = "deployment_list_centralized",
     tag = "deployment",
     responses((status = OK, body = PaginatedResponse<DeploymentResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -542,6 +548,7 @@ pub(crate) async fn remove_record(
 #[utoipa::path(
     get,
     path = "/deployments/queue",
+    operation_id = "deployment_queue_list",
     tag = "deployment",
     params(QueueQuery),
     responses((status = OK, body = PaginatedResponse<QueueJobResponse>)),
@@ -576,6 +583,7 @@ pub async fn queue_list(
 #[utoipa::path(
     get,
     path = "/deployments/type/{type}",
+    operation_id = "deployment_list_by_type",
     tag = "deployment",
     params(("type" = String, Path)),
     responses((status = OK, body = Vec<DeploymentResponse>)),
@@ -618,6 +626,7 @@ pub async fn list_by_type(
 #[utoipa::path(
     post,
     path = "/deployments/{id}/kill",
+    operation_id = "deployment_kill_process",
     tag = "deployment",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -667,6 +676,7 @@ pub async fn kill_process(
 #[utoipa::path(
     delete,
     path = "/deployments/{id}",
+    operation_id = "deployment_remove_deployment",
     tag = "deployment",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -690,6 +700,7 @@ pub async fn remove_deployment(
 #[utoipa::path(
     get,
     path = "/deployments/{id}/logs",
+    operation_id = "deployment_read_logs",
     tag = "deployment",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

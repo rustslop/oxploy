@@ -150,6 +150,7 @@ pub(crate) async fn sync_panel_routes(state: &AppState) -> Result<(), ApiError> 
 #[utoipa::path(
     get,
     path = "/settings/panel-domain",
+    operation_id = "panel_domain_get_panel_domain",
     tag = "panel_domain",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -367,6 +368,7 @@ pub(crate) fn reason(error: &ApiError) -> String {
 #[utoipa::path(
     post,
     path = "/settings/panel-domain",
+    operation_id = "panel_domain_set_panel_domain",
     tag = "panel_domain",
     request_body = MovePanelDomainRequest,
     responses((status = OK, body = Object)),
@@ -390,6 +392,7 @@ pub async fn set_panel_domain(
 #[utoipa::path(
     delete,
     path = "/settings/panel-domain/{host}",
+    operation_id = "panel_domain_remove_panel_address",
     tag = "panel_domain",
     params(("host" = String, Path)),
     responses((status = OK, body = Object)),
@@ -478,6 +481,7 @@ async fn known_hosts(db: &sea_orm::DatabaseConnection) -> Result<Vec<String>, Ap
 #[utoipa::path(
     get,
     path = "/tls/ask",
+    operation_id = "panel_domain_tls_ask",
     tag = "panel_domain",
     params(TlsAskQuery),
     responses((status = OK)),

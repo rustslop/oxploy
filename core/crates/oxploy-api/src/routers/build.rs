@@ -283,6 +283,7 @@ fn stored_platforms(platforms: &[String]) -> Result<Option<serde_json::Value>, A
 #[utoipa::path(
     get,
     path = "/builds",
+    operation_id = "build_list_builds",
     tag = "build",
     params(ListBuildsQuery),
     responses((status = OK, body = Object)),
@@ -307,6 +308,7 @@ pub async fn list_builds(
 #[utoipa::path(
     post,
     path = "/builds",
+    operation_id = "build_create_build",
     tag = "build",
     request_body = Object,
     responses((status = CREATED, body = Object)),
@@ -391,6 +393,7 @@ pub async fn create_build(
 #[utoipa::path(
     get,
     path = "/builds/{id}",
+    operation_id = "build_get_build",
     tag = "build",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -414,6 +417,7 @@ pub async fn get_build(
 #[utoipa::path(
     patch,
     path = "/builds/{id}",
+    operation_id = "build_update_build",
     tag = "build",
     params(("id" = String, Path)),
     request_body = Object,
@@ -501,6 +505,7 @@ pub async fn update_build(
 #[utoipa::path(
     delete,
     path = "/builds/{id}",
+    operation_id = "build_delete_build",
     tag = "build",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -540,6 +545,7 @@ pub async fn delete_build(
 #[utoipa::path(
     post,
     path = "/builds/{id}/deploy",
+    operation_id = "build_deploy_build",
     tag = "build",
     params(("id" = String, Path)),
     responses((status = ACCEPTED, body = Object)),
@@ -581,6 +587,7 @@ pub async fn deploy_build(
 #[utoipa::path(
     get,
     path = "/builds/{id}/versions",
+    operation_id = "build_list_versions",
     tag = "build",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -602,6 +609,7 @@ pub async fn list_versions(
 #[utoipa::path(
     get,
     path = "/builds/{id}/stats",
+    operation_id = "build_monthly_stats",
     tag = "build",
     params(("id" = String, Path), StatsQuery),
     responses((status = OK, body = Object)),
@@ -641,6 +649,7 @@ fn month_bounds(month: &str) -> Result<(i32, u8), ApiError> {
 #[utoipa::path(
     get,
     path = "/builds/{id}/runs/{job_id}/logs",
+    operation_id = "build_read_run_logs",
     tag = "build",
     params(("id" = String, Path), ("job_id" = String, Path)),
     responses((status = OK, body = Object)),

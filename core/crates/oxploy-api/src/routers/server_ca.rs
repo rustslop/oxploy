@@ -209,6 +209,7 @@ pub(crate) fn file_name(server_id: &str) -> String {
 #[utoipa::path(
     get,
     path = "/servers/{id}/ca",
+    operation_id = "server_ca_status",
     tag = "server_ca",
     params(("id" = String, Path)),
     responses((status = OK, body = CaResponse)),
@@ -232,6 +233,7 @@ pub async fn status(
 #[utoipa::path(
     get,
     path = "/servers/{id}/ca/download",
+    operation_id = "server_ca_download",
     tag = "server_ca",
     params(("id" = String, Path)),
     responses((status = OK)),
@@ -265,6 +267,7 @@ pub async fn download(
 #[utoipa::path(
     post,
     path = "/servers/{id}/ca/generate",
+    operation_id = "server_ca_generate",
     tag = "server_ca",
     params(("id" = String, Path)),
     responses((status = OK, body = CaResponse)),
@@ -301,6 +304,7 @@ pub async fn generate(
 #[utoipa::path(
     post,
     path = "/servers/{id}/ca/rotate",
+    operation_id = "server_ca_rotate",
     tag = "server_ca",
     params(("id" = String, Path)),
     request_body = RotateCaRequest,

@@ -94,6 +94,7 @@ async fn update_data() -> Result<UpdateData, ApiError> {
 #[utoipa::path(
     post,
     path = "/settings/update-data",
+    operation_id = "update_get_update_data",
     tag = "settings",
     responses((status = OK, body = UpdateData), (status = BAD_GATEWAY, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -142,6 +143,7 @@ pub struct UpdateStarted {
 #[utoipa::path(
     post,
     path = "/settings/update-server",
+    operation_id = "update_update_server",
     tag = "settings",
     request_body = PanelUpdateRequest,
     responses(
@@ -278,6 +280,7 @@ pub struct UpdateStatusResponse {
 #[utoipa::path(
     get,
     path = "/settings/update-status",
+    operation_id = "update_get_update_status",
     tag = "settings",
     responses((status = OK, body = UpdateStatusResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -353,6 +356,7 @@ pub struct Changelog {
 #[utoipa::path(
     get,
     path = "/settings/changelog",
+    operation_id = "update_get_changelog",
     tag = "settings",
     params(ChangelogQuery),
     responses((status = OK, body = Changelog), (status = BAD_GATEWAY, body = Object)),
@@ -417,6 +421,7 @@ fn view(settings: Option<&web_server_settings::Model>) -> AutoUpdateSettings {
 #[utoipa::path(
     get,
     path = "/settings/auto-update",
+    operation_id = "update_get_auto_update",
     tag = "settings",
     responses((status = OK, body = AutoUpdateSettings)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -439,6 +444,7 @@ pub async fn get_auto_update(
 #[utoipa::path(
     put,
     path = "/settings/auto-update",
+    operation_id = "update_update_auto_update",
     tag = "settings",
     request_body = AutoUpdateRequest,
     responses((status = OK, body = AutoUpdateSettings), (status = UNPROCESSABLE_ENTITY, body = Object)),

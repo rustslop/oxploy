@@ -151,6 +151,7 @@ fn compute_expires_at(
 #[utoipa::path(
     get,
     path = "/api-keys",
+    operation_id = "api_key_list_api_keys",
     tag = "api_key",
     params(PaginationParams),
     responses((status = OK, body = Object)),
@@ -187,6 +188,7 @@ pub async fn list_api_keys(
 #[utoipa::path(
     post,
     path = "/api-keys",
+    operation_id = "api_key_create_api_key",
     tag = "api_key",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -277,6 +279,7 @@ pub(crate) async fn issue_api_key(
 #[utoipa::path(
     get,
     path = "/api-keys/{id}",
+    operation_id = "api_key_get_api_key",
     tag = "api_key",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -307,6 +310,7 @@ pub async fn get_api_key(
 #[utoipa::path(
     patch,
     path = "/api-keys/{id}",
+    operation_id = "api_key_update_api_key",
     tag = "api_key",
     params(("id" = String, Path)),
     request_body = Object,
@@ -389,6 +393,7 @@ pub async fn update_api_key(
 #[utoipa::path(
     post,
     path = "/api-keys/{id}/revoke",
+    operation_id = "api_key_revoke_api_key",
     tag = "api_key",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -428,6 +433,7 @@ pub async fn revoke_api_key(
 #[utoipa::path(
     delete,
     path = "/api-keys/{id}",
+    operation_id = "api_key_delete_api_key",
     tag = "api_key",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -464,6 +470,7 @@ pub async fn delete_api_key(
 #[utoipa::path(
     post,
     path = "/api-keys/check-expiry",
+    operation_id = "api_key_check_api_key_expiry",
     tag = "api_key",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

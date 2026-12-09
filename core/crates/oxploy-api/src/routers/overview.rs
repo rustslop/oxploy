@@ -51,6 +51,7 @@ pub struct OverviewResponse {
 #[utoipa::path(
     get,
     path = "/overview",
+    operation_id = "overview_overview",
     tag = "overview",
     responses((status = OK, body = OverviewResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -361,6 +362,7 @@ async fn last_deploys(
 #[utoipa::path(
     get,
     path = "/overview/services",
+    operation_id = "overview_services",
     tag = "overview",
     params(OverviewQuery),
     responses((status = OK, body = Vec<OverviewService>)),
@@ -439,6 +441,7 @@ pub struct OverviewDomain {
 #[utoipa::path(
     get,
     path = "/overview/domains",
+    operation_id = "overview_domains",
     tag = "overview",
     params(OverviewQuery),
     responses((status = OK, body = Vec<OverviewDomain>)),
@@ -578,6 +581,7 @@ const BACKUP_RUNS: u64 = 500;
 #[utoipa::path(
     get,
     path = "/overview/backups",
+    operation_id = "overview_backups",
     tag = "overview",
     params(OverviewQuery),
     responses((status = OK, body = Vec<OverviewBackup>)),

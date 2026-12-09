@@ -71,6 +71,7 @@ const NOT_IMPLEMENTED: &str =
 #[utoipa::path(
     get,
     path = "/billing/subscription",
+    operation_id = "billing_get_subscription",
     tag = "billing",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -89,6 +90,7 @@ pub async fn get_subscription(
 #[utoipa::path(
     get,
     path = "/billing/plans",
+    operation_id = "billing_list_plans",
     tag = "billing",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -107,6 +109,7 @@ pub async fn list_plans(
 #[utoipa::path(
     post,
     path = "/billing/checkout",
+    operation_id = "billing_create_checkout",
     tag = "billing",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -125,6 +128,7 @@ pub async fn create_checkout(
 #[utoipa::path(
     post,
     path = "/billing/portal",
+    operation_id = "billing_create_portal",
     tag = "billing",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -143,6 +147,7 @@ pub async fn create_portal(
 #[utoipa::path(
     get,
     path = "/billing/invoices",
+    operation_id = "billing_list_invoices",
     tag = "billing",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -174,6 +179,7 @@ pub async fn list_invoices(
 #[utoipa::path(
     post,
     path = "/billing/webhook",
+    operation_id = "billing_handle_webhook",
     tag = "billing",
     responses((status = OK, body = Object)),
 )]

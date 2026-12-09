@@ -301,6 +301,7 @@ pub struct SecretRotationResponse {
 #[utoipa::path(
     get,
     path = "/swarm/secrets",
+    operation_id = "swarm_resources_list_secrets",
     tag = "swarm_resources",
     params(SwarmListQuery),
     responses((status = OK, body = PaginatedResponse<SecretSummary>)),
@@ -324,6 +325,7 @@ pub async fn list_secrets(
 #[utoipa::path(
     post,
     path = "/swarm/secrets",
+    operation_id = "swarm_resources_create_secret",
     tag = "swarm_resources",
     params(ServerQuery),
     request_body = CreateSecretRequest,
@@ -366,6 +368,7 @@ pub async fn create_secret(
 #[utoipa::path(
     get,
     path = "/swarm/secrets/{id}",
+    operation_id = "swarm_resources_inspect_secret",
     tag = "swarm_resources",
     params(("id" = String, Path), ServerQuery),
     responses((status = OK, body = SecretSummary)),
@@ -396,6 +399,7 @@ pub async fn inspect_secret(
 #[utoipa::path(
     delete,
     path = "/swarm/secrets/{id}",
+    operation_id = "swarm_resources_delete_secret",
     tag = "swarm_resources",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -438,6 +442,7 @@ pub async fn delete_secret(
 #[utoipa::path(
     patch,
     path = "/swarm/secrets/{id}",
+    operation_id = "swarm_resources_update_secret",
     tag = "swarm_resources",
     params(("id" = String, Path), ServerQuery),
     request_body = UpdateSecretRequest,
@@ -495,6 +500,7 @@ pub async fn update_secret(
 #[utoipa::path(
     post,
     path = "/swarm/secrets/{id}/rotate",
+    operation_id = "swarm_resources_rotate_secret",
     tag = "swarm_resources",
     params(("id" = String, Path), ServerQuery),
     request_body = RotateSecretRequest,
@@ -654,6 +660,7 @@ pub struct ConfigRotationResponse {
 #[utoipa::path(
     get,
     path = "/swarm/configs",
+    operation_id = "swarm_resources_list_configs",
     tag = "swarm_resources",
     params(SwarmListQuery),
     responses((status = OK, body = PaginatedResponse<ConfigSummary>)),
@@ -677,6 +684,7 @@ pub async fn list_configs(
 #[utoipa::path(
     post,
     path = "/swarm/configs",
+    operation_id = "swarm_resources_create_config",
     tag = "swarm_resources",
     params(ServerQuery),
     request_body = CreateConfigRequest,
@@ -718,6 +726,7 @@ pub async fn create_config(
 #[utoipa::path(
     get,
     path = "/swarm/configs/{id}",
+    operation_id = "swarm_resources_inspect_config",
     tag = "swarm_resources",
     params(("id" = String, Path), ServerQuery),
     responses((status = OK, body = ConfigSummary)),
@@ -747,6 +756,7 @@ pub async fn inspect_config(
 #[utoipa::path(
     delete,
     path = "/swarm/configs/{id}",
+    operation_id = "swarm_resources_delete_config",
     tag = "swarm_resources",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -789,6 +799,7 @@ pub async fn delete_config(
 #[utoipa::path(
     patch,
     path = "/swarm/configs/{id}",
+    operation_id = "swarm_resources_update_config",
     tag = "swarm_resources",
     params(("id" = String, Path), ServerQuery),
     request_body = UpdateConfigRequest,
@@ -842,6 +853,7 @@ pub async fn update_config(
 #[utoipa::path(
     post,
     path = "/swarm/configs/{id}/rotate",
+    operation_id = "swarm_resources_rotate_config",
     tag = "swarm_resources",
     params(("id" = String, Path), ServerQuery),
     request_body = RotateConfigRequest,
@@ -1014,6 +1026,7 @@ pub struct StackRemovalResponse {
 #[utoipa::path(
     get,
     path = "/swarm/stacks",
+    operation_id = "swarm_resources_list_stacks",
     tag = "swarm_resources",
     params(SwarmListQuery),
     responses((status = OK, body = PaginatedResponse<StackListItem>)),
@@ -1047,6 +1060,7 @@ pub async fn list_stacks(
 #[utoipa::path(
     get,
     path = "/swarm/stacks/{name}",
+    operation_id = "swarm_resources_inspect_stack",
     tag = "swarm_resources",
     params(("name" = String, Path), ServerQuery),
     responses((status = OK, body = StackResponse)),
@@ -1081,6 +1095,7 @@ pub async fn inspect_stack(
 #[utoipa::path(
     delete,
     path = "/swarm/stacks/{name}",
+    operation_id = "swarm_resources_remove_stack",
     tag = "swarm_resources",
     params(("name" = String, Path), ServerQuery),
     responses((status = OK, body = StackRemovalResponse)),
@@ -1233,6 +1248,7 @@ async fn oxploy_owner_of(
 #[utoipa::path(
     get,
     path = "/swarm/services/{name}",
+    operation_id = "swarm_resources_inspect_service",
     tag = "swarm_resources",
     params(("name" = String, Path), ServerQuery),
     responses((status = OK, body = ServiceDetail)),
@@ -1264,6 +1280,7 @@ pub async fn inspect_service(
 #[utoipa::path(
     delete,
     path = "/swarm/services/{name}",
+    operation_id = "swarm_resources_remove_service",
     tag = "swarm_resources",
     params(("name" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1398,6 +1415,7 @@ pub struct ListTasksQuery {
 #[utoipa::path(
     get,
     path = "/swarm/tasks",
+    operation_id = "swarm_resources_list_tasks",
     tag = "swarm_resources",
     params(ListTasksQuery),
     responses((status = OK, body = PaginatedResponse<TaskDetail>)),
@@ -1438,6 +1456,7 @@ pub async fn list_tasks(
 #[utoipa::path(
     get,
     path = "/swarm/tasks/{id}",
+    operation_id = "swarm_resources_inspect_task",
     tag = "swarm_resources",
     params(("id" = String, Path), ServerQuery),
     responses((status = OK, body = TaskDetail)),
@@ -1479,6 +1498,7 @@ pub struct ServiceTasksQuery {
 #[utoipa::path(
     get,
     path = "/swarm/services/{name}/tasks",
+    operation_id = "swarm_resources_list_service_tasks",
     tag = "swarm_resources",
     params(("name" = String, Path), ServiceTasksQuery),
     responses((status = OK, body = PaginatedResponse<TaskDetail>)),

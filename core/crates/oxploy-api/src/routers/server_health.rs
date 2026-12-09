@@ -255,6 +255,7 @@ pub struct RunServerCleanupRequest {
 #[utoipa::path(
     get,
     path = "/servers/{id}/health",
+    operation_id = "server_health_get_health",
     tag = "server_health",
     params(("id" = String, Path)),
     responses((status = OK, body = ServerHealthResponse)),
@@ -276,6 +277,7 @@ pub async fn get_health(
 #[utoipa::path(
     put,
     path = "/servers/{id}/health",
+    operation_id = "server_health_update_health",
     tag = "server_health",
     params(("id" = String, Path)),
     request_body = UpdateServerHealthRequest,
@@ -316,6 +318,7 @@ pub async fn update_health(
 #[utoipa::path(
     post,
     path = "/servers/{id}/health/check",
+    operation_id = "server_health_check_now",
     tag = "server_health",
     params(("id" = String, Path)),
     responses((status = OK, body = ServerHealthCheckResponse)),
@@ -344,6 +347,7 @@ pub async fn check_now(
 #[utoipa::path(
     get,
     path = "/servers/{id}/cleanup-executions",
+    operation_id = "server_health_list_cleanup_executions",
     tag = "server_health",
     params(("id" = String, Path), CleanupExecutionsQuery),
     responses((status = OK, body = CleanupExecutionsResponse)),
@@ -369,6 +373,7 @@ pub async fn list_cleanup_executions(
 #[utoipa::path(
     post,
     path = "/servers/{id}/cleanup",
+    operation_id = "server_health_run_cleanup",
     tag = "server_health",
     params(("id" = String, Path)),
     responses((status = ACCEPTED, body = Object)),

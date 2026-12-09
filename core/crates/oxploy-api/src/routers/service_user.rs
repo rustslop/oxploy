@@ -205,6 +205,7 @@ async fn set_groups(
 #[utoipa::path(
     get,
     path = "/organizations/{id}/service-users",
+    operation_id = "service_user_list_service_users",
     tag = "service_user",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<ServiceUserResponse>)),
@@ -233,6 +234,7 @@ pub async fn list_service_users(
 #[utoipa::path(
     post,
     path = "/organizations/{id}/service-users",
+    operation_id = "service_user_create_service_user",
     tag = "service_user",
     params(("id" = String, Path)),
     request_body = CreateServiceUserRequest,
@@ -319,6 +321,7 @@ pub async fn create_service_user(
 #[utoipa::path(
     get,
     path = "/organizations/{id}/service-users/{user_id}",
+    operation_id = "service_user_get_service_user",
     tag = "service_user",
     params(("id" = String, Path), ("user_id" = String, Path)),
     responses((status = OK, body = ServiceUserResponse)),
@@ -340,6 +343,7 @@ pub async fn get_service_user(
 #[utoipa::path(
     patch,
     path = "/organizations/{id}/service-users/{user_id}",
+    operation_id = "service_user_update_service_user",
     tag = "service_user",
     params(("id" = String, Path), ("user_id" = String, Path)),
     request_body = UpdateServiceUserRequest,
@@ -382,6 +386,7 @@ pub async fn update_service_user(
 #[utoipa::path(
     delete,
     path = "/organizations/{id}/service-users/{user_id}",
+    operation_id = "service_user_delete_service_user",
     tag = "service_user",
     params(("id" = String, Path), ("user_id" = String, Path)),
     responses((status = OK)),
@@ -428,6 +433,7 @@ pub async fn delete_service_user(
 #[utoipa::path(
     get,
     path = "/organizations/{id}/service-users/{user_id}/api-keys",
+    operation_id = "service_user_list_service_user_keys",
     tag = "service_user",
     params(("id" = String, Path), ("user_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -451,6 +457,7 @@ pub async fn list_service_user_keys(
 #[utoipa::path(
     post,
     path = "/organizations/{id}/service-users/{user_id}/api-keys",
+    operation_id = "service_user_create_service_user_key",
     tag = "service_user",
     params(("id" = String, Path), ("user_id" = String, Path)),
     request_body = Object,

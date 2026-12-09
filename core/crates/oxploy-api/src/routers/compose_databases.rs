@@ -224,6 +224,7 @@ fn not_a_database(
 #[utoipa::path(
     get,
     path = "/compose/{id}/databases",
+    operation_id = "compose_databases_list_service_databases",
     tag = "compose_databases",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<ServiceDatabaseResponse>)),
@@ -274,6 +275,7 @@ pub async fn list_service_databases(
 #[utoipa::path(
     post,
     path = "/compose/{id}/databases/{service}/backup",
+    operation_id = "compose_databases_schedule_service_database_backup",
     tag = "compose_databases",
     params(("id" = String, Path), ("service" = String, Path)),
     request_body = ScheduleServiceDatabaseBackupRequest,

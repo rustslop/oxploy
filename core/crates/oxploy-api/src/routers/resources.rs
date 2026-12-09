@@ -637,6 +637,7 @@ async fn tagged_environments(
 #[utoipa::path(
     post,
     path = "/deploy",
+    operation_id = "resources_deploy",
     tag = "resources",
     request_body = DeployRequest,
     responses(
@@ -759,6 +760,7 @@ pub struct ResourceItem {
 #[utoipa::path(
     get,
     path = "/resources",
+    operation_id = "resources_list_resources",
     tag = "resources",
     params(ListResourcesQuery),
     responses((status = OK, body = Vec<ResourceItem>)),
@@ -875,6 +877,7 @@ fn matches(text: Option<&str>, needle: &str) -> bool {
 #[utoipa::path(
     get,
     path = "/search",
+    operation_id = "resources_search",
     tag = "resources",
     params(SearchQuery),
     responses((status = OK, body = SearchResponse)),

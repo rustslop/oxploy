@@ -63,6 +63,7 @@ impl ListSecurityQuery {
 #[utoipa::path(
     get,
     path = "/security",
+    operation_id = "security_list_security",
     tag = "security",
     params(ListSecurityQuery),
     responses((status = OK, body = PaginatedResponse<SecurityResponse>)),
@@ -111,6 +112,7 @@ pub struct CreateSecurityRequest {
 #[utoipa::path(
     post,
     path = "/security",
+    operation_id = "security_create_security",
     tag = "security",
     request_body = CreateSecurityRequest,
     responses((status = OK, body = SecurityResponse)),
@@ -159,6 +161,7 @@ pub struct UpdateSecurityRequest {
 #[utoipa::path(
     patch,
     path = "/security/{id}",
+    operation_id = "security_update_security",
     tag = "security",
     params(("id" = String, Path)),
     request_body = UpdateSecurityRequest,
@@ -203,6 +206,7 @@ pub async fn update_security(
 #[utoipa::path(
     get,
     path = "/security/{id}",
+    operation_id = "security_get_security",
     tag = "security",
     params(("id" = String, Path)),
     responses((status = OK, body = SecurityResponse)),
@@ -225,6 +229,7 @@ pub async fn get_security(
 #[utoipa::path(
     delete,
     path = "/security/{id}",
+    operation_id = "security_delete_security",
     tag = "security",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -264,6 +269,7 @@ pub struct GenerateConfigResponse {
 #[utoipa::path(
     post,
     path = "/security/{id}/generate-config",
+    operation_id = "security_generate_security_config",
     tag = "security",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

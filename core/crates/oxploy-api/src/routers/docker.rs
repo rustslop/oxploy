@@ -54,6 +54,7 @@ impl ListDockerQuery {
 #[utoipa::path(
     get,
     path = "/docker/containers",
+    operation_id = "docker_list_containers",
     tag = "docker",
     params(ListDockerQuery),
     responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
@@ -84,6 +85,7 @@ pub async fn list_containers(
 #[utoipa::path(
     get,
     path = "/docker/container/{id}",
+    operation_id = "docker_inspect_container",
     tag = "docker",
     params(("id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
@@ -129,6 +131,7 @@ pub async fn inspect_container(
 #[utoipa::path(
     post,
     path = "/docker/containers/{id}/start",
+    operation_id = "docker_start_container",
     tag = "docker",
     params(("id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
@@ -156,6 +159,7 @@ pub async fn start_container(
 #[utoipa::path(
     post,
     path = "/docker/containers/{id}/stop",
+    operation_id = "docker_stop_container",
     tag = "docker",
     params(("id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
@@ -183,6 +187,7 @@ pub async fn stop_container(
 #[utoipa::path(
     post,
     path = "/docker/containers/{id}/restart",
+    operation_id = "docker_restart_container",
     tag = "docker",
     params(("id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
@@ -217,6 +222,7 @@ pub async fn restart_container(
 #[utoipa::path(
     post,
     path = "/docker/containers/{id}/pause",
+    operation_id = "docker_pause_container",
     tag = "docker",
     params(("id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
@@ -242,6 +248,7 @@ pub async fn pause_container(
 #[utoipa::path(
     post,
     path = "/docker/containers/{id}/unpause",
+    operation_id = "docker_unpause_container",
     tag = "docker",
     params(("id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
@@ -296,6 +303,7 @@ async fn switch_container(
 #[utoipa::path(
     get,
     path = "/docker/images",
+    operation_id = "docker_list_images",
     tag = "docker",
     params(ListDockerQuery),
     responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
@@ -325,6 +333,7 @@ pub async fn list_images(
 #[utoipa::path(
     get,
     path = "/docker/networks",
+    operation_id = "docker_list_networks",
     tag = "docker",
     params(ListDockerQuery),
     responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
@@ -355,6 +364,7 @@ pub async fn list_networks(
 #[utoipa::path(
     get,
     path = "/docker/volumes",
+    operation_id = "docker_list_volumes",
     tag = "docker",
     params(ListDockerQuery),
     responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
@@ -386,6 +396,7 @@ pub async fn list_volumes(
 #[utoipa::path(
     post,
     path = "/docker/containers/{id}/kill",
+    operation_id = "docker_kill_container",
     tag = "docker",
     params(("id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
@@ -410,6 +421,7 @@ pub async fn kill_container(
 #[utoipa::path(
     delete,
     path = "/docker/containers/{id}",
+    operation_id = "docker_remove_container",
     tag = "docker",
     params(("id" = String, Path), RemoveContainerParams),
     responses((status = OK, body = Object)),
@@ -443,6 +455,7 @@ pub struct RemoveContainerParams {
 #[utoipa::path(
     get,
     path = "/docker/containers/{id}",
+    operation_id = "docker_get_config",
     tag = "docker",
     params(("id" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
@@ -480,6 +493,7 @@ pub async fn get_config(
 #[utoipa::path(
     post,
     path = "/docker/containers/{id}/upload",
+    operation_id = "docker_upload_file_to_container",
     tag = "docker",
     params(("id" = String, Path), UploadParams),
     responses((status = OK, body = Object)),
@@ -583,6 +597,7 @@ pub struct ContainersByAppLabelQuery {
 #[utoipa::path(
     get,
     path = "/docker/containers/by-app-name",
+    operation_id = "docker_get_containers_by_app_name",
     tag = "docker",
     params(ContainersByAppNameQuery),
     responses((status = OK, body = Vec<Value>)),
@@ -614,6 +629,7 @@ pub async fn get_containers_by_app_name(
 #[utoipa::path(
     get,
     path = "/docker/containers/by-app-label",
+    operation_id = "docker_get_containers_by_app_label",
     tag = "docker",
     params(ContainersByAppLabelQuery),
     responses((status = OK, body = Vec<Value>)),
@@ -646,6 +662,7 @@ pub async fn get_containers_by_app_label(
 #[utoipa::path(
     get,
     path = "/docker/containers/stack/{app_name}",
+    operation_id = "docker_get_stack_containers",
     tag = "docker",
     params(("app_name" = String, Path), ServerQuery),
     responses((status = OK, body = Vec<Value>)),
@@ -667,6 +684,7 @@ pub async fn get_stack_containers(
 #[utoipa::path(
     get,
     path = "/docker/containers/service/{app_name}",
+    operation_id = "docker_get_service_containers",
     tag = "docker",
     params(("app_name" = String, Path), ServerQuery),
     responses((status = OK, body = Vec<Value>)),
@@ -721,6 +739,7 @@ pub struct EventsParams {
 #[utoipa::path(
     get,
     path = "/docker/events",
+    operation_id = "docker_get_events",
     tag = "docker",
     params(EventsParams),
     responses((status = OK, body = Object)),
@@ -751,6 +770,7 @@ pub async fn get_events(
 #[utoipa::path(
     get,
     path = "/docker/health",
+    operation_id = "docker_server_health",
     tag = "docker",
     params(ServerQuery),
     responses((status = OK, body = Object)),
@@ -807,6 +827,7 @@ fn sh_quote(value: &str) -> String {
 #[utoipa::path(
     get,
     path = "/docker/containers/{id}/files",
+    operation_id = "docker_explore_container_list",
     tag = "docker",
     params(("id" = String, Path), UploadParams),
     responses((status = OK, body = Object)),
@@ -839,6 +860,7 @@ pub async fn explore_container_list(
 #[utoipa::path(
     get,
     path = "/docker/containers/{id}/file",
+    operation_id = "docker_explore_container_read",
     tag = "docker",
     params(("id" = String, Path), UploadParams),
     responses((status = OK, body = Object)),
@@ -888,6 +910,7 @@ pub struct WriteFileRequest {
 #[utoipa::path(
     put,
     path = "/docker/containers/{id}/file",
+    operation_id = "docker_explore_container_write",
     tag = "docker",
     params(("id" = String, Path), UploadParams),
     request_body = WriteFileRequest,
@@ -938,6 +961,7 @@ pub async fn explore_container_write(
 #[utoipa::path(
     delete,
     path = "/docker/containers/{id}/file",
+    operation_id = "docker_explore_container_delete",
     tag = "docker",
     params(("id" = String, Path), UploadParams),
     responses((status = OK, body = Object)),
@@ -976,6 +1000,7 @@ pub async fn explore_container_delete(
 #[utoipa::path(
     get,
     path = "/docker/volumes/{name}/config",
+    operation_id = "docker_get_volume_config",
     tag = "docker",
     params(("name" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
@@ -1006,6 +1031,7 @@ pub async fn get_volume_config(
 #[utoipa::path(
     get,
     path = "/docker/volumes/{name}/size",
+    operation_id = "docker_get_volume_size",
     tag = "docker",
     params(("name" = String, Path), ServerQuery),
     responses((status = OK, body = Object)),
@@ -1081,6 +1107,7 @@ pub struct RemoveVolumeParams {
 #[utoipa::path(
     delete,
     path = "/docker/volumes/{name}",
+    operation_id = "docker_delete_volume",
     tag = "docker",
     params(("name" = String, Path), RemoveVolumeParams),
     responses((status = OK, body = Object)),
@@ -1177,6 +1204,7 @@ fn volume_path(name: &str, params: &VolumeFileParams) -> Result<String, ApiError
 #[utoipa::path(
     get,
     path = "/docker/volumes/{name}/files",
+    operation_id = "docker_explore_volume_list",
     tag = "docker",
     params(("name" = String, Path), VolumeFileParams),
     responses((status = OK, body = Object)),
@@ -1202,6 +1230,7 @@ pub async fn explore_volume_list(
 #[utoipa::path(
     get,
     path = "/docker/volumes/{name}/file",
+    operation_id = "docker_explore_volume_read",
     tag = "docker",
     params(("name" = String, Path), VolumeFileParams),
     responses((status = OK, body = Object)),
@@ -1227,6 +1256,7 @@ pub async fn explore_volume_read(
 #[utoipa::path(
     put,
     path = "/docker/volumes/{name}/file",
+    operation_id = "docker_explore_volume_write",
     tag = "docker",
     params(("name" = String, Path), VolumeFileParams),
     request_body = WriteVolumeFileRequest,
@@ -1274,6 +1304,7 @@ pub async fn explore_volume_write(
 #[utoipa::path(
     delete,
     path = "/docker/volumes/{name}/file",
+    operation_id = "docker_explore_volume_delete",
     tag = "docker",
     params(("name" = String, Path), VolumeFileParams),
     responses((status = OK, body = Object)),

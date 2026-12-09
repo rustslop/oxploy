@@ -180,6 +180,7 @@ fn no_history_message(server_id: &str) -> String {
 #[utoipa::path(
     get,
     path = "/servers/{id}/containers/metrics",
+    operation_id = "metrics_container_histories",
     tag = "metrics",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -209,6 +210,7 @@ pub async fn container_histories(
 #[utoipa::path(
     get,
     path = "/servers/{id}/containers/{container}/metrics",
+    operation_id = "metrics_container_history",
     tag = "metrics",
     params(("id" = String, Path), ("container" = String, Path), HistoryQuery),
     responses((status = OK, body = Object)),
@@ -247,6 +249,7 @@ pub async fn container_history(
 #[utoipa::path(
     get,
     path = "/monitoring/fleet",
+    operation_id = "metrics_fleet",
     tag = "metrics",
     responses((status = OK, body = FleetResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

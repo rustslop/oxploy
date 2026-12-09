@@ -268,6 +268,7 @@ async fn list_routers(
 #[utoipa::path(
     get,
     path = "/servers/{id}/proxy/discovery",
+    operation_id = "proxy_discovery_discover_routers",
     tag = "proxy_discovery",
     params(("id" = String, Path), DiscoveryQuery),
     responses((status = OK, body = DiscoveryResponse)),
@@ -382,6 +383,7 @@ fn reason_of(error: &ApiError) -> String {
 #[utoipa::path(
     post,
     path = "/servers/{id}/proxy/discovery/import",
+    operation_id = "proxy_discovery_import_routers",
     tag = "proxy_discovery",
     params(("id" = String, Path)),
     request_body = ImportRoutersRequest,

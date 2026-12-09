@@ -71,6 +71,7 @@ pub struct GithubProviderResponse {
 #[utoipa::path(
     get,
     path = "/github/installations",
+    operation_id = "github_list_github_installations",
     tag = "github",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<GithubProviderResponse>)),
@@ -142,6 +143,7 @@ pub struct GithubWebhookRequest {
 #[utoipa::path(
     post,
     path = "/github/webhook",
+    operation_id = "github_github_webhook",
     tag = "github",
     responses((status = OK, body = Object)),
 )]
@@ -1245,6 +1247,7 @@ fn default_github_per_page() -> i64 {
 #[utoipa::path(
     get,
     path = "/github/repositories",
+    operation_id = "github_list_repositories",
     tag = "github",
     params(ListGithubReposParams),
     responses((status = OK, body = Object)),
@@ -1727,6 +1730,7 @@ pub(crate) fn split_repo(repo: &str) -> Result<(&str, &str), ApiError> {
 #[utoipa::path(
     get,
     path = "/github/{id}/branches",
+    operation_id = "github_list_branches",
     tag = "github",
     params(("id" = String, Path), ListGithubBranchesParams),
     responses((status = OK, body = Object)),
@@ -1780,6 +1784,7 @@ pub async fn list_branches(
 #[utoipa::path(
     get,
     path = "/github/{id}/file",
+    operation_id = "github_read_file",
     tag = "github",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1853,6 +1858,7 @@ pub(crate) async fn test_connection(
 #[utoipa::path(
     post,
     path = "/github/refresh-token",
+    operation_id = "github_refresh_github_token",
     tag = "github",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

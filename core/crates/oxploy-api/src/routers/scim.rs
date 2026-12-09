@@ -77,6 +77,7 @@ pub struct CreateScimProviderRequest {
 #[utoipa::path(
     get,
     path = "/scim/providers",
+    operation_id = "scim_list_providers",
     tag = "scim",
     responses((status = OK, body = Vec<ScimProviderResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -110,6 +111,7 @@ pub async fn list_providers(
 #[utoipa::path(
     post,
     path = "/scim/providers",
+    operation_id = "scim_create_provider",
     tag = "scim",
     request_body = CreateScimProviderRequest,
     responses((status = CREATED, body = ScimProviderResponse)),
@@ -159,6 +161,7 @@ pub async fn create_provider(
 #[utoipa::path(
     delete,
     path = "/scim/providers/{id}",
+    operation_id = "scim_delete_provider",
     tag = "scim",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -322,6 +325,7 @@ pub struct ScimListQuery {
 #[utoipa::path(
     get,
     path = "/scim/v2/Users",
+    operation_id = "scim_scim_list_users",
     tag = "scim",
     responses((status = OK, body = Object)),
 )]
@@ -376,6 +380,7 @@ pub async fn scim_list_users(
 #[utoipa::path(
     get,
     path = "/scim/v2/Users/{id}",
+    operation_id = "scim_scim_get_user",
     tag = "scim",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -436,6 +441,7 @@ fn validate_provisioning_user_name(user_name: &str) -> Result<(), ApiError> {
 #[utoipa::path(
     post,
     path = "/scim/v2/Users",
+    operation_id = "scim_scim_create_user",
     tag = "scim",
     request_body = Object,
     responses((status = CREATED, body = Object)),
@@ -540,6 +546,7 @@ pub async fn scim_create_user(
 #[utoipa::path(
     delete,
     path = "/scim/v2/Users/{id}",
+    operation_id = "scim_scim_delete_user",
     tag = "scim",
     params(("id" = String, Path)),
     responses((status = OK)),
@@ -601,6 +608,7 @@ pub async fn scim_delete_user(
 #[utoipa::path(
     put,
     path = "/scim/v2/Users/{id}",
+    operation_id = "scim_scim_put_user",
     tag = "scim",
     params(("id" = String, Path)),
     request_body = Object,
@@ -743,6 +751,7 @@ async fn group_for_role(
 #[utoipa::path(
     get,
     path = "/scim/v2/Groups",
+    operation_id = "scim_scim_list_groups",
     tag = "scim",
     responses((status = OK, body = Object)),
 )]
@@ -788,6 +797,7 @@ fn grantable_role(id: &str) -> Result<&'static str, ApiError> {
 #[utoipa::path(
     get,
     path = "/scim/v2/Groups/{id}",
+    operation_id = "scim_scim_get_group",
     tag = "scim",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -871,6 +881,7 @@ async fn resolve_group_members(
 #[utoipa::path(
     post,
     path = "/scim/v2/Groups",
+    operation_id = "scim_scim_create_group",
     tag = "scim",
     request_body = Object,
     responses((status = CREATED, body = Object)),
@@ -965,6 +976,7 @@ async fn set_member_role(
 #[utoipa::path(
     patch,
     path = "/scim/v2/Groups/{id}",
+    operation_id = "scim_scim_patch_group",
     tag = "scim",
     params(("id" = String, Path)),
     request_body = Object,
@@ -1082,6 +1094,7 @@ pub async fn scim_patch_group(
 #[utoipa::path(
     delete,
     path = "/scim/v2/Groups/{id}",
+    operation_id = "scim_scim_delete_group",
     tag = "scim",
     params(("id" = String, Path)),
     responses((status = OK)),

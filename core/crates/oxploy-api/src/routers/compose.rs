@@ -178,6 +178,7 @@ impl ListComposesQuery {
 #[utoipa::path(
     get,
     path = "/compose",
+    operation_id = "compose_list_composes",
     tag = "compose",
     params(ListComposesQuery),
     responses((status = OK, body = PaginatedResponse<ComposeResponse>)),
@@ -423,6 +424,7 @@ pub(crate) async fn ensure_deployable(
 #[utoipa::path(
     post,
     path = "/compose",
+    operation_id = "compose_create_compose",
     tag = "compose",
     request_body = CreateComposeRequest,
     responses((status = OK, body = ComposeResponse)),
@@ -575,6 +577,7 @@ fn validate_compose_path(path: &str) -> Result<(), ApiError> {
 #[utoipa::path(
     get,
     path = "/compose/{id}",
+    operation_id = "compose_get_compose",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = ComposeResponse)),
@@ -828,6 +831,7 @@ impl SourceColumns {
 #[utoipa::path(
     patch,
     path = "/compose/{id}",
+    operation_id = "compose_update_compose",
     tag = "compose",
     params(("id" = String, Path)),
     request_body = Object,
@@ -1040,6 +1044,7 @@ fn requested_delete_volumes(
 #[utoipa::path(
     delete,
     path = "/compose/{id}",
+    operation_id = "compose_delete_compose",
     tag = "compose",
     params(("id" = String, Path), DeleteComposeParams),
     responses((status = OK, body = Object)),
@@ -1863,6 +1868,7 @@ pub async fn start_compose_deploy(
 #[utoipa::path(
     post,
     path = "/compose/{id}/deploy",
+    operation_id = "compose_deploy",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1905,6 +1911,7 @@ pub async fn deploy(
 #[utoipa::path(
     post,
     path = "/compose-deploy/{refresh_token}",
+    operation_id = "compose_deploy_by_token",
     tag = "compose",
     params(("refresh_token" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2009,6 +2016,7 @@ pub async fn deploy_by_token(
 #[utoipa::path(
     post,
     path = "/compose/{id}/stop",
+    operation_id = "compose_stop",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2102,6 +2110,7 @@ fn exited_well(
 #[utoipa::path(
     post,
     path = "/compose/{id}/start",
+    operation_id = "compose_start",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2277,6 +2286,7 @@ impl PauseAction {
 #[utoipa::path(
     post,
     path = "/compose/{id}/pause",
+    operation_id = "compose_pause",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2297,6 +2307,7 @@ pub async fn pause(
 #[utoipa::path(
     post,
     path = "/compose/{id}/unpause",
+    operation_id = "compose_unpause",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2757,6 +2768,7 @@ async fn service_action(
 #[utoipa::path(
     post,
     path = "/compose/{id}/services/{service}/start",
+    operation_id = "compose_start_service",
     tag = "compose",
     params(("id" = String, Path), ("service" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2776,6 +2788,7 @@ pub async fn start_service(
 #[utoipa::path(
     post,
     path = "/compose/{id}/services/{service}/stop",
+    operation_id = "compose_stop_service",
     tag = "compose",
     params(("id" = String, Path), ("service" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2795,6 +2808,7 @@ pub async fn stop_service(
 #[utoipa::path(
     post,
     path = "/compose/{id}/services/{service}/restart",
+    operation_id = "compose_restart_service",
     tag = "compose",
     params(("id" = String, Path), ("service" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2979,6 +2993,7 @@ async fn run_in_service(
 #[utoipa::path(
     post,
     path = "/compose/{id}/services/{service}/run",
+    operation_id = "compose_run_service",
     tag = "compose",
     params(("id" = String, Path), ("service" = String, Path)),
     request_body = RunServiceRequest,
@@ -3103,6 +3118,7 @@ fn commit_edit_and_push(
 #[utoipa::path(
     post,
     path = "/compose/{id}/commit",
+    operation_id = "compose_commit",
     tag = "compose",
     params(("id" = String, Path)),
     request_body = CommitComposeRequest,
@@ -3193,6 +3209,7 @@ pub async fn commit(
 #[utoipa::path(
     post,
     path = "/compose/{id}/redeploy",
+    operation_id = "compose_redeploy",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3218,6 +3235,7 @@ pub async fn redeploy(
 #[utoipa::path(
     post,
     path = "/compose/{id}/cancel-deployment",
+    operation_id = "compose_cancel_deployment",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3251,6 +3269,7 @@ pub async fn cancel_deployment(
 #[utoipa::path(
     post,
     path = "/compose/{id}/clean-queues",
+    operation_id = "compose_clean_queues",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3277,6 +3296,7 @@ pub async fn clean_queues(
 #[utoipa::path(
     post,
     path = "/compose/{id}/clear-deployments",
+    operation_id = "compose_clear_deployments",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3308,6 +3328,7 @@ pub async fn clear_deployments(
 #[utoipa::path(
     post,
     path = "/compose/{id}/kill-build",
+    operation_id = "compose_kill_build",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3377,6 +3398,7 @@ async fn legacy_token_match(
 #[utoipa::path(
     post,
     path = "/compose/{id}/refresh-token",
+    operation_id = "compose_refresh_token",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3409,6 +3431,7 @@ pub async fn refresh_token(
 #[utoipa::path(
     post,
     path = "/compose/{id}/disconnect-git-provider",
+    operation_id = "compose_disconnect_git_provider",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = ComposeResponse)),
@@ -3458,6 +3481,7 @@ fn default_per_page() -> usize {
 #[utoipa::path(
     get,
     path = "/compose/search",
+    operation_id = "compose_search",
     tag = "compose",
     params(SearchComposesParams),
     responses((status = OK, body = PaginatedResponse<ComposeResponse>)),
@@ -3596,6 +3620,7 @@ pub struct ComposeLogsQuery {
 #[utoipa::path(
     get,
     path = "/compose/{id}/logs",
+    operation_id = "compose_read_logs",
     tag = "compose",
     params(("id" = String, Path), ComposeLogsQuery),
     responses((status = OK, body = Object)),
@@ -3684,6 +3709,7 @@ pub struct MoveComposeRequest {
 #[utoipa::path(
     post,
     path = "/compose/{id}/move",
+    operation_id = "compose_move_compose",
     tag = "compose",
     params(("id" = String, Path)),
     request_body = MoveComposeRequest,
@@ -3717,6 +3743,7 @@ pub async fn move_compose(
 #[utoipa::path(
     get,
     path = "/compose/{id}/load-services",
+    operation_id = "compose_load_services",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3747,6 +3774,7 @@ pub async fn load_services(
 #[utoipa::path(
     get,
     path = "/compose/{id}/load-mounts",
+    operation_id = "compose_load_mounts_by_service",
     tag = "compose",
     params(("id" = String, Path), LoadMountsParams),
     responses((status = OK, body = Object)),
@@ -3784,6 +3812,7 @@ pub struct LoadMountsParams {
 #[utoipa::path(
     get,
     path = "/compose/{id}/fetch-source-type",
+    operation_id = "compose_fetch_source_type",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3817,6 +3846,7 @@ pub async fn fetch_source_type(
 #[utoipa::path(
     get,
     path = "/compose/{id}/converted-compose",
+    operation_id = "compose_get_converted_compose",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -3901,6 +3931,7 @@ pub struct UpdateRandomizeRequest {
 #[utoipa::path(
     post,
     path = "/compose/{id}/randomize",
+    operation_id = "compose_randomize_compose",
     tag = "compose",
     params(("id" = String, Path)),
     request_body = UpdateRandomizeRequest,
@@ -3953,6 +3984,7 @@ pub struct UpdateIsolatedRequest {
 #[utoipa::path(
     post,
     path = "/compose/{id}/isolated-deployment",
+    operation_id = "compose_isolated_deployment",
     tag = "compose",
     params(("id" = String, Path)),
     request_body = UpdateIsolatedRequest,
@@ -3997,6 +4029,7 @@ pub async fn isolated_deployment(
 #[utoipa::path(
     get,
     path = "/compose/{id}/default-command",
+    operation_id = "compose_get_default_command",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -4027,6 +4060,7 @@ pub struct SaveEnvironmentRequest {
 #[utoipa::path(
     post,
     path = "/compose/{id}/save-environment",
+    operation_id = "compose_save_environment",
     tag = "compose",
     params(("id" = String, Path)),
     request_body = Object,
@@ -4060,6 +4094,7 @@ pub async fn save_environment(
 #[utoipa::path(
     get,
     path = "/compose/{id}/environment",
+    operation_id = "compose_get_environment",
     tag = "compose",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -4208,6 +4243,7 @@ fn registry_unreachable(remote: &RemoteSource) -> ApiError {
 #[utoipa::path(
     get,
     path = "/compose/templates",
+    operation_id = "compose_templates",
     tag = "compose",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -4235,6 +4271,7 @@ pub async fn templates(
 #[utoipa::path(
     post,
     path = "/compose/templates/refresh",
+    operation_id = "compose_refresh_templates",
     tag = "compose",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -4303,6 +4340,7 @@ pub struct GetTagsParams {
 #[utoipa::path(
     get,
     path = "/compose/templates/tags",
+    operation_id = "compose_get_tags",
     tag = "compose",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -4349,6 +4387,7 @@ pub struct ProcessTemplateRequest {
 #[utoipa::path(
     post,
     path = "/compose/templates/process",
+    operation_id = "compose_process_template",
     tag = "compose",
     request_body = ProcessTemplateRequest,
     responses((status = OK, body = Object)),
@@ -4409,6 +4448,7 @@ pub struct PreviewTemplateRequest {
 #[utoipa::path(
     post,
     path = "/compose/templates/preview",
+    operation_id = "compose_preview_template",
     tag = "compose",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -4528,6 +4568,7 @@ pub struct DeployTemplateRequest {
 #[utoipa::path(
     post,
     path = "/compose/templates/deploy",
+    operation_id = "compose_deploy_template",
     tag = "compose",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -4799,6 +4840,7 @@ pub struct ImportComposeRequest {
 #[utoipa::path(
     post,
     path = "/compose/import",
+    operation_id = "compose_import_compose",
     tag = "compose",
     request_body = ImportComposeRequest,
     responses((status = OK, body = Object)),
@@ -4930,6 +4972,7 @@ const AI_SUGGESTION_LIMIT: usize = 5;
 #[utoipa::path(
     post,
     path = "/compose/ai/suggest",
+    operation_id = "compose_ai_suggest",
     tag = "compose",
     request_body = AiSuggestRequest,
     responses((status = OK, body = Object)),
@@ -4983,6 +5026,7 @@ pub struct AiDeployRequest {
 #[utoipa::path(
     post,
     path = "/compose/ai/deploy",
+    operation_id = "compose_ai_deploy",
     tag = "compose",
     request_body = Object,
     responses((status = OK, body = Object)),

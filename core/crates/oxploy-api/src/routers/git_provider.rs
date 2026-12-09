@@ -158,6 +158,7 @@ pub(crate) async fn exchange_code(
 #[utoipa::path(
     get,
     path = "/git-providers",
+    operation_id = "git_provider_list_git_providers",
     tag = "git_provider",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<GitProviderResponse>)),
@@ -198,6 +199,7 @@ pub struct CreateGitProviderRequest {
 #[utoipa::path(
     post,
     path = "/git-providers",
+    operation_id = "git_provider_create_git_provider",
     tag = "git_provider",
     request_body = CreateGitProviderRequest,
     responses((status = OK, body = GitProviderResponse)),
@@ -278,6 +280,7 @@ fn kind_of(name: &str) -> Result<GitProviderType, ApiError> {
 #[utoipa::path(
     patch,
     path = "/git-providers/{id}",
+    operation_id = "git_provider_update_git_provider",
     tag = "git_provider",
     params(("id" = String, Path)),
     request_body = UpdateGitProviderRequest,
@@ -335,6 +338,7 @@ pub async fn update_git_provider(
 #[utoipa::path(
     get,
     path = "/git-providers/{id}",
+    operation_id = "git_provider_get_git_provider",
     tag = "git_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = GitProviderResponse)),
@@ -365,6 +369,7 @@ pub async fn get_git_provider(
 #[utoipa::path(
     delete,
     path = "/git-providers/{id}",
+    operation_id = "git_provider_delete_git_provider",
     tag = "git_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -503,6 +508,7 @@ pub struct ToggleShareRequest {
 #[utoipa::path(
     post,
     path = "/git-providers/{id}/toggle-share",
+    operation_id = "git_provider_toggle_share",
     tag = "git_provider",
     params(("id" = String, Path)),
     request_body = ToggleShareRequest,
@@ -674,6 +680,7 @@ pub(crate) fn detail_of(error: &ApiError) -> String {
 #[utoipa::path(
     post,
     path = "/git-providers/{id}/test",
+    operation_id = "git_provider_test_git_provider",
     tag = "git_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = GitProviderTestResponse)),

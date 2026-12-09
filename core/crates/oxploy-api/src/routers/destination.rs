@@ -68,6 +68,7 @@ impl From<oxploy_infra::db::entities::destination::Model> for DestinationRespons
 #[utoipa::path(
     get,
     path = "/destinations",
+    operation_id = "destination_list_destinations",
     tag = "destination",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<DestinationResponse>)),
@@ -141,6 +142,7 @@ fn check_bunny(provider: Option<&str>, region: &str, endpoint: &str) -> Result<(
 #[utoipa::path(
     post,
     path = "/destinations",
+    operation_id = "destination_create_destination",
     tag = "destination",
     request_body = CreateDestinationRequest,
     responses((status = OK, body = DestinationResponse)),
@@ -192,6 +194,7 @@ pub async fn create_destination(
 #[utoipa::path(
     get,
     path = "/destinations/{id}",
+    operation_id = "destination_get_destination",
     tag = "destination",
     params(("id" = String, Path)),
     responses((status = OK, body = DestinationResponse)),
@@ -235,6 +238,7 @@ pub struct UpdateDestinationRequest {
 #[utoipa::path(
     patch,
     path = "/destinations/{id}",
+    operation_id = "destination_update_destination",
     tag = "destination",
     params(("id" = String, Path)),
     request_body = UpdateDestinationRequest,
@@ -329,6 +333,7 @@ pub struct TestDestinationRequest {
 #[utoipa::path(
     post,
     path = "/destinations/test",
+    operation_id = "destination_test_destination_unsaved",
     tag = "destination",
     request_body = TestDestinationRequest,
     responses((status = OK, body = Object)),
@@ -375,6 +380,7 @@ pub async fn test_destination_unsaved(
 #[utoipa::path(
     delete,
     path = "/destinations/{id}",
+    operation_id = "destination_delete_destination",
     tag = "destination",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -401,6 +407,7 @@ pub async fn delete_destination(
 #[utoipa::path(
     post,
     path = "/destinations/{id}/test",
+    operation_id = "destination_test_destination",
     tag = "destination",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

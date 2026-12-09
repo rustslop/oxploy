@@ -164,6 +164,7 @@ pub struct CreateDnsProviderRequest {
 #[utoipa::path(
     post,
     path = "/dns-providers",
+    operation_id = "dns_provider_create_dns_provider",
     tag = "dns_provider",
     request_body = CreateDnsProviderRequest,
     responses((status = OK, body = DnsProviderResponse)),
@@ -204,6 +205,7 @@ pub struct ListDnsProvidersQuery {
 #[utoipa::path(
     get,
     path = "/dns-providers",
+    operation_id = "dns_provider_list_dns_providers",
     tag = "dns_provider",
     params(ListDnsProvidersQuery),
     responses((status = OK, body = Vec<DnsProviderResponse>)),
@@ -227,6 +229,7 @@ pub async fn list_dns_providers(
 #[utoipa::path(
     get,
     path = "/dns-providers/{id}",
+    operation_id = "dns_provider_get_dns_provider",
     tag = "dns_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = DnsProviderResponse)),
@@ -257,6 +260,7 @@ pub struct UpdateDnsProviderRequest {
 #[utoipa::path(
     patch,
     path = "/dns-providers/{id}",
+    operation_id = "dns_provider_update_dns_provider",
     tag = "dns_provider",
     params(("id" = String, Path)),
     request_body = UpdateDnsProviderRequest,
@@ -308,6 +312,7 @@ pub async fn update_dns_provider(
 #[utoipa::path(
     delete,
     path = "/dns-providers/{id}",
+    operation_id = "dns_provider_delete_dns_provider",
     tag = "dns_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -405,6 +410,7 @@ pub(crate) fn require_cloudflare(
 #[utoipa::path(
     post,
     path = "/dns-providers/{id}/test-connection",
+    operation_id = "dns_provider_test_dns_provider_connection",
     tag = "dns_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -438,6 +444,7 @@ pub async fn test_dns_provider_connection(
 #[utoipa::path(
     get,
     path = "/dns-providers/{id}/zones",
+    operation_id = "dns_provider_list_dns_zones",
     tag = "dns_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -474,6 +481,7 @@ pub struct ListRecordsQuery {
 #[utoipa::path(
     get,
     path = "/dns-providers/{id}/records",
+    operation_id = "dns_provider_list_dns_records",
     tag = "dns_provider",
     params(("id" = String, Path), ListRecordsQuery),
     responses((status = OK, body = Object)),
@@ -515,6 +523,7 @@ pub struct CreateRecordRequest {
 #[utoipa::path(
     post,
     path = "/dns-providers/{id}/records",
+    operation_id = "dns_provider_create_dns_record",
     tag = "dns_provider",
     params(("id" = String, Path)),
     request_body = CreateRecordRequest,
@@ -580,6 +589,7 @@ pub struct DeleteRecordQuery {
 #[utoipa::path(
     delete,
     path = "/dns-providers/{id}/records",
+    operation_id = "dns_provider_delete_dns_record",
     tag = "dns_provider",
     params(("id" = String, Path), DeleteRecordQuery),
     responses((status = OK, body = Object)),

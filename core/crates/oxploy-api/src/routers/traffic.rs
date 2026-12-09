@@ -309,6 +309,7 @@ fn named_proxies(names: &[String]) -> Result<Vec<TrustedProxy>, ApiError> {
 #[utoipa::path(
     get,
     path = "/servers/{id}/traffic",
+    operation_id = "traffic_server_status",
     tag = "traffic",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -379,6 +380,7 @@ pub async fn server_status(
 #[utoipa::path(
     put,
     path = "/servers/{id}/traffic",
+    operation_id = "traffic_update_server",
     tag = "traffic",
     params(("id" = String, Path)),
     request_body = UpdateTrafficRequest,
@@ -795,6 +797,7 @@ async fn resource_traffic(
 #[utoipa::path(
     get,
     path = "/applications/{id}/traffic",
+    operation_id = "traffic_application_traffic",
     tag = "traffic",
     params(("id" = String, Path), TrafficQuery),
     responses((status = OK, body = Object)),
@@ -824,6 +827,7 @@ pub async fn application_traffic(
 #[utoipa::path(
     get,
     path = "/compose/{id}/traffic",
+    operation_id = "traffic_compose_traffic",
     tag = "traffic",
     params(("id" = String, Path), TrafficQuery),
     responses((status = OK, body = Object)),

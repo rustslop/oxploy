@@ -70,6 +70,7 @@ pub struct CreateOrganizationRequest {
 #[utoipa::path(
     post,
     path = "/organizations",
+    operation_id = "organization_create_organization",
     tag = "organization",
     request_body = CreateOrganizationRequest,
     responses((status = OK, body = OrganizationResponse)),
@@ -92,6 +93,7 @@ pub async fn create_organization(
 #[utoipa::path(
     get,
     path = "/organizations/{id}",
+    operation_id = "organization_get_organization",
     tag = "organization",
     params(("id" = String, Path)),
     responses((status = OK, body = OrganizationResponse)),
@@ -127,6 +129,7 @@ pub struct UpdateOrganizationRequest {
 #[utoipa::path(
     patch,
     path = "/organizations/{id}",
+    operation_id = "organization_update_organization",
     tag = "organization",
     params(("id" = String, Path)),
     request_body = UpdateOrganizationRequest,
@@ -160,6 +163,7 @@ pub async fn update_organization(
 #[utoipa::path(
     get,
     path = "/organizations",
+    operation_id = "organization_list_organizations",
     tag = "organization",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<OrganizationResponse>)),
@@ -209,6 +213,7 @@ async fn member_email(db: &sea_orm::DatabaseConnection, user_id: &str) -> Option
 #[utoipa::path(
     get,
     path = "/organizations/{id}/members",
+    operation_id = "organization_list_members",
     tag = "organization",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<MemberResponse>)),
@@ -288,6 +293,7 @@ pub struct InviteMemberRequest {
 #[utoipa::path(
     post,
     path = "/organizations/{id}/invitations",
+    operation_id = "organization_invite_member",
     tag = "organization",
     params(("id" = String, Path)),
     request_body = InviteMemberRequest,
@@ -388,6 +394,7 @@ pub async fn invite_member(
 #[utoipa::path(
     get,
     path = "/organizations/{id}/invitations",
+    operation_id = "organization_list_invitations",
     tag = "organization",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<InvitationResponse>)),
@@ -412,6 +419,7 @@ pub async fn list_invitations(
 #[utoipa::path(
     delete,
     path = "/organizations/{id}/invitations/{invitation_id}",
+    operation_id = "organization_remove_invitation",
     tag = "organization",
     params(("id" = String, Path), ("invitation_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -474,6 +482,7 @@ pub struct AcceptInvitationRequest {
 #[utoipa::path(
     post,
     path = "/auth/accept-invitation",
+    operation_id = "organization_accept_invitation",
     tag = "organization",
     request_body = AcceptInvitationRequest,
     responses((status = OK, body = Object)),
@@ -590,6 +599,7 @@ pub struct UpdateMemberRoleRequest {
 #[utoipa::path(
     patch,
     path = "/organizations/{id}/members/{member_id}/role",
+    operation_id = "organization_update_member_role",
     tag = "organization",
     params(("id" = String, Path), ("member_id" = String, Path)),
     request_body = UpdateMemberRoleRequest,
@@ -650,6 +660,7 @@ pub async fn update_member_role(
 #[utoipa::path(
     delete,
     path = "/organizations/{id}/members/{member_id}",
+    operation_id = "organization_remove_member",
     tag = "organization",
     params(("id" = String, Path), ("member_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -827,6 +838,7 @@ fn ids_json(ids: &[String]) -> sea_orm::prelude::Json {
 #[utoipa::path(
     patch,
     path = "/organizations/{id}/members/{member_id}/permissions",
+    operation_id = "organization_update_member_permissions",
     tag = "organization",
     params(("id" = String, Path), ("member_id" = String, Path)),
     request_body = Object,
@@ -934,6 +946,7 @@ pub struct TransferOwnershipRequest {
 #[utoipa::path(
     post,
     path = "/organizations/{id}/transfer-ownership",
+    operation_id = "organization_transfer_ownership",
     tag = "organization",
     params(("id" = String, Path)),
     request_body = TransferOwnershipRequest,
@@ -2133,6 +2146,7 @@ async fn purge_org_infra_and_channels(
 #[utoipa::path(
     get,
     path = "/organizations/{id}/delete-preview",
+    operation_id = "organization_preview_organization_deletion",
     tag = "organization",
     params(("id" = String, Path)),
     responses((status = OK, body = OrganizationDeletionPreview)),
@@ -2167,6 +2181,7 @@ pub async fn preview_organization_deletion(
 #[utoipa::path(
     delete,
     path = "/organizations/{id}",
+    operation_id = "organization_delete_organization",
     tag = "organization",
     params(("id" = String, Path)),
     request_body = DeleteOrganizationRequest,
@@ -2257,6 +2272,7 @@ pub async fn delete_organization(
 #[utoipa::path(
     post,
     path = "/organizations/{id}/set-default",
+    operation_id = "organization_set_default_organization",
     tag = "organization",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -2294,6 +2310,7 @@ pub async fn set_default_organization(
 #[utoipa::path(
     get,
     path = "/organizations/mine",
+    operation_id = "organization_list_my_organizations",
     tag = "organization",
     responses((status = OK, body = Vec<OrganizationResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -2323,6 +2340,7 @@ pub async fn list_my_organizations(
 #[utoipa::path(
     post,
     path = "/organizations/{id}/activate",
+    operation_id = "organization_activate_organization",
     tag = "organization",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

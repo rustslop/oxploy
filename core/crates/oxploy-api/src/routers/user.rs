@@ -62,6 +62,7 @@ impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
 #[utoipa::path(
     get,
     path = "/users/me",
+    operation_id = "user_get_current_user",
     tag = "user",
     responses((status = OK, body = UserResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -99,6 +100,7 @@ pub async fn get_current_user(
 #[utoipa::path(
     get,
     path = "/users",
+    operation_id = "user_list_users",
     tag = "user",
     params(PaginationParams),
     responses((status = OK, body = PaginatedResponse<UserResponse>)),
@@ -142,6 +144,7 @@ pub struct CreateUserRequest {
 #[utoipa::path(
     post,
     path = "/users",
+    operation_id = "user_create_user",
     tag = "user",
     request_body = Object,
     responses((status = OK, body = UserResponse)),
@@ -223,6 +226,7 @@ pub struct CreateUserWithCredentialsRequest {
 #[utoipa::path(
     post,
     path = "/users/with-credentials",
+    operation_id = "user_create_user_with_credentials",
     tag = "user",
     request_body = CreateUserWithCredentialsRequest,
     responses((status = OK, body = UserResponse)),
@@ -300,6 +304,7 @@ pub async fn create_user_with_credentials(
 #[utoipa::path(
     get,
     path = "/users/{id}",
+    operation_id = "user_get_user",
     tag = "user",
     params(("id" = String, Path)),
     responses((status = OK, body = UserResponse)),
@@ -345,6 +350,7 @@ pub struct UpdateUserRequest {
 #[utoipa::path(
     patch,
     path = "/users/{id}",
+    operation_id = "user_update_user",
     tag = "user",
     params(("id" = String, Path)),
     request_body = UpdateUserRequest,
@@ -434,6 +440,7 @@ pub async fn update_user(
 #[utoipa::path(
     delete,
     path = "/users/{id}",
+    operation_id = "user_delete_user",
     tag = "user",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -488,6 +495,7 @@ pub struct UpdateProfileRequest {
 #[utoipa::path(
     patch,
     path = "/users/profile",
+    operation_id = "user_update_profile",
     tag = "user",
     request_body = UpdateProfileRequest,
     responses((status = OK, body = UserResponse)),
@@ -537,6 +545,7 @@ pub struct ChangePasswordRequest {
 #[utoipa::path(
     post,
     path = "/auth/force-password-reset",
+    operation_id = "user_change_password",
     tag = "user",
     request_body = Object,
     responses((status = OK, body = Object)),
@@ -836,6 +845,7 @@ async fn delete_user_account_in_txn(
 #[utoipa::path(
     get,
     path = "/users/me/delete-account/check",
+    operation_id = "user_check_account_deletion",
     tag = "user",
     responses((status = OK, body = AccountDeletionCheckResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -856,6 +866,7 @@ pub async fn check_account_deletion(
 #[utoipa::path(
     post,
     path = "/users/me/delete-account/request",
+    operation_id = "user_request_account_deletion",
     tag = "user",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -936,6 +947,7 @@ pub async fn request_account_deletion(
 #[utoipa::path(
     delete,
     path = "/users/me",
+    operation_id = "user_delete_own_account",
     tag = "user",
     request_body = ConfirmAccountDeletionRequest,
     responses((status = OK, body = Object)),
@@ -1113,6 +1125,7 @@ pub struct SessionResponse {
 #[utoipa::path(
     get,
     path = "/users/me/sessions",
+    operation_id = "user_list_sessions",
     tag = "user",
     responses((status = OK, body = Vec<SessionResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1155,6 +1168,7 @@ pub async fn list_sessions(
 #[utoipa::path(
     delete,
     path = "/users/me/sessions/{id}",
+    operation_id = "user_revoke_session",
     tag = "user",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1201,6 +1215,7 @@ pub async fn revoke_session(
 #[utoipa::path(
     get,
     path = "/users/me/bookmarks",
+    operation_id = "user_list_bookmarks",
     tag = "user",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -1222,6 +1237,7 @@ pub async fn list_bookmarks(
 #[utoipa::path(
     post,
     path = "/users/me/bookmarks/{template_id}",
+    operation_id = "user_toggle_bookmark",
     tag = "user",
     params(("template_id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1272,6 +1288,7 @@ pub async fn toggle_bookmark(
 #[utoipa::path(
     get,
     path = "/users/me/permissions",
+    operation_id = "user_get_permissions",
     tag = "user",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

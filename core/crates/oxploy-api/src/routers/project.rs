@@ -70,6 +70,7 @@ impl ListProjectsQuery {
 #[utoipa::path(
     get,
     path = "/projects",
+    operation_id = "project_list_projects",
     tag = "project",
     params(ListProjectsQuery),
     responses((status = OK, body = PaginatedResponse<ProjectResponse>)),
@@ -129,6 +130,7 @@ pub struct CreateProjectRequest {
 #[utoipa::path(
     post,
     path = "/projects",
+    operation_id = "project_create_project",
     tag = "project",
     request_body = CreateProjectRequest,
     responses((status = OK, body = ProjectResponse)),
@@ -180,6 +182,7 @@ pub async fn create_project(
 #[utoipa::path(
     get,
     path = "/projects/{id}",
+    operation_id = "project_get_project",
     tag = "project",
     params(("id" = String, Path)),
     responses((status = OK, body = ProjectResponse)),
@@ -217,6 +220,7 @@ pub struct UpdateProjectRequest {
 #[utoipa::path(
     patch,
     path = "/projects/{id}",
+    operation_id = "project_update_project",
     tag = "project",
     params(("id" = String, Path)),
     request_body = UpdateProjectRequest,
@@ -253,6 +257,7 @@ pub async fn update_project(
 #[utoipa::path(
     delete,
     path = "/projects/{id}",
+    operation_id = "project_delete_project",
     tag = "project",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -301,6 +306,7 @@ pub struct DuplicateProjectRequest {
 #[utoipa::path(
     post,
     path = "/projects/{id}/duplicate",
+    operation_id = "project_duplicate_project",
     tag = "project",
     params(("id" = String, Path)),
     request_body = DuplicateProjectRequest,
@@ -347,6 +353,7 @@ pub struct SearchProjectsQuery {
 #[utoipa::path(
     get,
     path = "/projects/search",
+    operation_id = "project_search_projects",
     tag = "project",
     params(SearchProjectsQuery),
     responses((status = OK, body = Vec<ProjectResponse>)),
@@ -386,6 +393,7 @@ pub struct ProjectHomeStats {
 #[utoipa::path(
     get,
     path = "/projects/{id}/home-stats",
+    operation_id = "project_project_home_stats",
     tag = "project",
     params(("id" = String, Path)),
     responses((status = OK, body = ProjectHomeStats)),
@@ -463,6 +471,7 @@ pub struct OnboardingStatus {
 #[utoipa::path(
     get,
     path = "/projects/onboarding/status",
+    operation_id = "project_get_onboarding_status",
     tag = "project",
     responses((status = OK, body = OnboardingStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -487,6 +496,7 @@ pub async fn get_onboarding_status(
 #[utoipa::path(
     post,
     path = "/projects/onboarding/complete",
+    operation_id = "project_complete_onboarding",
     tag = "project",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -513,6 +523,7 @@ pub async fn complete_onboarding(
 #[utoipa::path(
     get,
     path = "/projects/all-for-permissions",
+    operation_id = "project_list_projects_for_permissions",
     tag = "project",
     responses((status = OK, body = Vec<ProjectResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),

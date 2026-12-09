@@ -124,6 +124,7 @@ pub struct GitlabTokenResponse {
 #[utoipa::path(
     get,
     path = "/gitlab/repositories",
+    operation_id = "gitlab_list_repositories",
     tag = "gitlab",
     params(ListGitlabReposParams),
     responses((status = OK, body = Object)),
@@ -240,6 +241,7 @@ pub async fn list_repositories(
 #[utoipa::path(
     get,
     path = "/gitlab/{id}/branches",
+    operation_id = "gitlab_list_branches",
     tag = "gitlab",
     params(("id" = String, Path), ListGitlabBranchesParams),
     responses((status = OK, body = Object)),
@@ -316,6 +318,7 @@ pub async fn list_branches(
 #[utoipa::path(
     get,
     path = "/gitlab/{id}/file",
+    operation_id = "gitlab_read_file",
     tag = "gitlab",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -353,6 +356,7 @@ pub async fn read_file(
 #[utoipa::path(
     post,
     path = "/gitlab/access-token",
+    operation_id = "gitlab_get_access_token",
     tag = "gitlab",
     request_body = GitlabTokenExchangeRequest,
     responses((status = OK, body = GitlabTokenResponse)),
@@ -400,6 +404,7 @@ pub async fn get_access_token(
 #[utoipa::path(
     post,
     path = "/gitlab/refresh-token",
+    operation_id = "gitlab_refresh_token",
     tag = "gitlab",
     request_body = GitlabTokenRefreshRequest,
     responses((status = OK, body = GitlabTokenResponse)),
@@ -509,6 +514,7 @@ pub(crate) async fn test_connection(
 #[utoipa::path(
     post,
     path = "/gitlab/webhook",
+    operation_id = "gitlab_gitlab_webhook",
     tag = "gitlab",
     responses((status = OK, body = Object)),
 )]

@@ -21,6 +21,7 @@ pub fn router() -> Router<AppState> {
 #[utoipa::path(
     get,
     path = "/health",
+    operation_id = "health_health",
     tag = "health",
     responses((status = OK, body = Object)),
 )]
@@ -39,6 +40,7 @@ async fn health() -> Json<serde_json::Value> {
 #[utoipa::path(
     get,
     path = "/ready",
+    operation_id = "health_ready",
     tag = "health",
     responses((status = OK, content_type = "text/plain")),
 )]

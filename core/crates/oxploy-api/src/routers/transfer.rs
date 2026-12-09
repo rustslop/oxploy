@@ -293,6 +293,7 @@ pub struct TransferLogsResponse {
 #[utoipa::path(
     post,
     path = "/applications/{id}/clone",
+    operation_id = "transfer_clone_application",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = CloneResourceResponse)),
@@ -318,6 +319,7 @@ pub async fn clone_application(
 #[utoipa::path(
     post,
     path = "/compose/{id}/clone",
+    operation_id = "transfer_clone_compose",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = CloneResourceResponse)),
@@ -343,6 +345,7 @@ pub async fn clone_compose(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/clone",
+    operation_id = "transfer_clone_postgres",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = CloneResourceResponse)),
@@ -368,6 +371,7 @@ pub async fn clone_postgres(
 #[utoipa::path(
     post,
     path = "/mysql/{id}/clone",
+    operation_id = "transfer_clone_mysql",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = CloneResourceResponse)),
@@ -393,6 +397,7 @@ pub async fn clone_mysql(
 #[utoipa::path(
     post,
     path = "/mariadb/{id}/clone",
+    operation_id = "transfer_clone_mariadb",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = CloneResourceResponse)),
@@ -418,6 +423,7 @@ pub async fn clone_mariadb(
 #[utoipa::path(
     post,
     path = "/mongo/{id}/clone",
+    operation_id = "transfer_clone_mongo",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = CloneResourceResponse)),
@@ -443,6 +449,7 @@ pub async fn clone_mongo(
 #[utoipa::path(
     post,
     path = "/redis/{id}/clone",
+    operation_id = "transfer_clone_redis",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = CloneResourceResponse)),
@@ -468,6 +475,7 @@ pub async fn clone_redis(
 #[utoipa::path(
     post,
     path = "/libsql/{id}/clone",
+    operation_id = "transfer_clone_libsql",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = CloneResourceResponse)),
@@ -495,6 +503,7 @@ pub async fn clone_libsql(
 #[utoipa::path(
     post,
     path = "/keydb/{id}/clone",
+    operation_id = "transfer_clone_engine_database",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = CloneResourceResponse)),
@@ -515,6 +524,7 @@ pub async fn clone_engine_database<S: TransferableStore>(
 #[utoipa::path(
     post,
     path = "/keydb/{id}/move-server",
+    operation_id = "transfer_move_engine_database_server",
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
@@ -534,6 +544,7 @@ pub async fn move_engine_database_server<S: TransferableStore>(
 #[utoipa::path(
     post,
     path = "/transfers/clone",
+    operation_id = "transfer_clone_resource",
     tag = "transfer",
     request_body = GenericCloneRequest,
     responses((status = OK, body = CloneResourceResponse)),
@@ -570,6 +581,7 @@ pub async fn clone_resource(
 #[utoipa::path(
     post,
     path = "/applications/{id}/move-server",
+    operation_id = "transfer_move_application_server",
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
@@ -589,6 +601,7 @@ pub async fn move_application_server(
 #[utoipa::path(
     post,
     path = "/compose/{id}/move-server",
+    operation_id = "transfer_move_compose_server",
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
@@ -608,6 +621,7 @@ pub async fn move_compose_server(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/move-server",
+    operation_id = "transfer_move_postgres_server",
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
@@ -627,6 +641,7 @@ pub async fn move_postgres_server(
 #[utoipa::path(
     post,
     path = "/mysql/{id}/move-server",
+    operation_id = "transfer_move_mysql_server",
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
@@ -646,6 +661,7 @@ pub async fn move_mysql_server(
 #[utoipa::path(
     post,
     path = "/mariadb/{id}/move-server",
+    operation_id = "transfer_move_mariadb_server",
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
@@ -665,6 +681,7 @@ pub async fn move_mariadb_server(
 #[utoipa::path(
     post,
     path = "/mongo/{id}/move-server",
+    operation_id = "transfer_move_mongo_server",
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
@@ -684,6 +701,7 @@ pub async fn move_mongo_server(
 #[utoipa::path(
     post,
     path = "/redis/{id}/move-server",
+    operation_id = "transfer_move_redis_server",
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
@@ -703,6 +721,7 @@ pub async fn move_redis_server(
 #[utoipa::path(
     post,
     path = "/libsql/{id}/move-server",
+    operation_id = "transfer_move_libsql_server",
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
@@ -722,6 +741,7 @@ pub async fn move_libsql_server(
 #[utoipa::path(
     post,
     path = "/transfers/move",
+    operation_id = "transfer_move_resource",
     tag = "transfer",
     request_body = GenericMoveRequest,
     responses((status = OK, body = Object)),
@@ -756,6 +776,7 @@ pub async fn move_resource(
 #[utoipa::path(
     get,
     path = "/transfers",
+    operation_id = "transfer_list_transfers",
     tag = "transfer",
     params(ListTransfersQuery),
     responses((status = OK, body = Object)),
@@ -811,6 +832,7 @@ pub async fn list_transfers(
 #[utoipa::path(
     get,
     path = "/transfers/{id}",
+    operation_id = "transfer_get_transfer",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -834,6 +856,7 @@ pub async fn get_transfer(
 #[utoipa::path(
     get,
     path = "/transfers/{id}/logs",
+    operation_id = "transfer_read_transfer_logs",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = TransferLogsResponse)),
@@ -866,6 +889,7 @@ pub async fn read_transfer_logs(
 #[utoipa::path(
     post,
     path = "/transfers/{id}/resume",
+    operation_id = "transfer_resume_transfer",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = ACCEPTED, body = Object)),
@@ -935,6 +959,7 @@ pub async fn resume_transfer(
 #[utoipa::path(
     post,
     path = "/transfers/{id}/cancel",
+    operation_id = "transfer_cancel_transfer",
     tag = "transfer",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -1395,6 +1420,7 @@ async fn named_volumes(
 #[utoipa::path(
     post,
     path = "/compose/{id}/move-stateless",
+    operation_id = "transfer_move_compose_stateless",
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveStatelessRequest,

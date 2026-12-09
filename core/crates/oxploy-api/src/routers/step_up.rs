@@ -37,6 +37,7 @@ pub struct StepUpRequest {
 #[utoipa::path(
     post,
     path = "/auth/step-up",
+    operation_id = "step_up_step_up",
     tag = "step_up",
     request_body = StepUpRequest,
     responses((status = OK, body = Object)),
@@ -117,6 +118,7 @@ pub(crate) async fn is_step_up_required(
 #[utoipa::path(
     get,
     path = "/settings/step-up",
+    operation_id = "step_up_get_step_up_settings",
     tag = "step_up",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -138,6 +140,7 @@ pub async fn get_step_up_settings(
 #[utoipa::path(
     put,
     path = "/settings/step-up",
+    operation_id = "step_up_set_step_up_settings",
     tag = "step_up",
     request_body = StepUpToggleRequest,
     responses((status = OK, body = Object)),

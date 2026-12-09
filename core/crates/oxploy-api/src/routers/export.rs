@@ -850,6 +850,7 @@ fn run(
 #[utoipa::path(
     post,
     path = "/export/{kind}/{id}",
+    operation_id = "export_export_resource",
     tag = "export",
     params(("kind" = String, Path), ("id" = String, Path)),
     request_body = ExportRequest,

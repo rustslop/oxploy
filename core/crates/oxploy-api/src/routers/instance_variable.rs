@@ -140,6 +140,7 @@ async fn unique(state: &AppState, name: &str, own: Option<&str>) -> Result<Strin
 #[utoipa::path(
     get,
     path = "/settings/instance-variables",
+    operation_id = "instance_variable_list",
     tag = "instance_variable",
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
@@ -158,6 +159,7 @@ pub async fn list(
 #[utoipa::path(
     post,
     path = "/settings/instance-variables",
+    operation_id = "instance_variable_create",
     tag = "instance_variable",
     request_body = CreateInstanceVariableRequest,
     responses((status = CREATED, body = InstanceVariableResponse)),
@@ -186,6 +188,7 @@ pub async fn create(
 #[utoipa::path(
     patch,
     path = "/settings/instance-variables/{id}",
+    operation_id = "instance_variable_update",
     tag = "instance_variable",
     params(("id" = String, Path)),
     request_body = UpdateInstanceVariableRequest,
@@ -227,6 +230,7 @@ pub async fn update(
 #[utoipa::path(
     delete,
     path = "/settings/instance-variables/{id}",
+    operation_id = "instance_variable_delete",
     tag = "instance_variable",
     params(("id" = String, Path)),
     responses((status = OK)),

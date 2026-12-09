@@ -149,6 +149,7 @@ pub struct CreateVaultProviderRequest {
 #[utoipa::path(
     post,
     path = "/vault-providers",
+    operation_id = "vault_provider_create_vault_provider",
     tag = "vault_provider",
     request_body = CreateVaultProviderRequest,
     responses((status = OK, body = VaultProviderResponse)),
@@ -188,6 +189,7 @@ pub struct ListVaultProvidersQuery {
 #[utoipa::path(
     get,
     path = "/vault-providers",
+    operation_id = "vault_provider_list_vault_providers",
     tag = "vault_provider",
     params(ListVaultProvidersQuery),
     responses((status = OK, body = Vec<VaultProviderResponse>)),
@@ -211,6 +213,7 @@ pub async fn list_vault_providers(
 #[utoipa::path(
     get,
     path = "/vault-providers/{id}",
+    operation_id = "vault_provider_get_vault_provider",
     tag = "vault_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = VaultProviderResponse)),
@@ -243,6 +246,7 @@ pub struct UpdateVaultProviderRequest {
 #[utoipa::path(
     patch,
     path = "/vault-providers/{id}",
+    operation_id = "vault_provider_update_vault_provider",
     tag = "vault_provider",
     params(("id" = String, Path)),
     request_body = UpdateVaultProviderRequest,
@@ -285,6 +289,7 @@ pub async fn update_vault_provider(
 #[utoipa::path(
     delete,
     path = "/vault-providers/{id}",
+    operation_id = "vault_provider_delete_vault_provider",
     tag = "vault_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -352,6 +357,7 @@ impl From<VaultError> for ApiError {
 #[utoipa::path(
     post,
     path = "/vault-providers/{id}/test-connection",
+    operation_id = "vault_provider_test_vault_provider_connection",
     tag = "vault_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -378,6 +384,7 @@ pub struct SecretNames {
 #[utoipa::path(
     get,
     path = "/vault-providers/{id}/secrets",
+    operation_id = "vault_provider_list_vault_secret_names",
     tag = "vault_provider",
     params(("id" = String, Path)),
     responses((status = OK, body = SecretNames)),

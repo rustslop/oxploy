@@ -95,6 +95,7 @@ impl ListVolumeBackupsQuery {
 #[utoipa::path(
     get,
     path = "/volume-backups",
+    operation_id = "volume_backups_list_volume_backups",
     tag = "volume_backups",
     params(ListVolumeBackupsQuery),
     responses((status = OK, body = PaginatedResponse<VolumeBackupResponse>)),
@@ -186,6 +187,7 @@ fn service_type_of(name: &str) -> ServiceType {
 #[utoipa::path(
     post,
     path = "/volume-backups",
+    operation_id = "volume_backups_create_volume_backup",
     tag = "volume_backups",
     request_body = CreateVolumeBackupRequest,
     responses((status = OK, body = VolumeBackupResponse)),
@@ -250,6 +252,7 @@ pub async fn create_volume_backup(
 #[utoipa::path(
     get,
     path = "/volume-backups/{id}",
+    operation_id = "volume_backups_get_volume_backup",
     tag = "volume_backups",
     params(("id" = String, Path)),
     responses((status = OK, body = VolumeBackupResponse)),
@@ -314,6 +317,7 @@ pub struct UpdateVolumeBackupRequest {
 #[utoipa::path(
     patch,
     path = "/volume-backups/{id}",
+    operation_id = "volume_backups_update_volume_backup",
     tag = "volume_backups",
     params(("id" = String, Path)),
     request_body = UpdateVolumeBackupRequest,
@@ -467,6 +471,7 @@ pub struct RunVolumeBackupResponse {
 #[utoipa::path(
     post,
     path = "/volume-backups/{id}/run",
+    operation_id = "volume_backups_run_volume_backup_manually",
     tag = "volume_backups",
     params(("id" = String, Path)),
     responses((status = ACCEPTED, body = RunVolumeBackupResponse)),
@@ -549,6 +554,7 @@ pub struct RestoreVolumeBackupWithLogsResponse {
 #[utoipa::path(
     post,
     path = "/volume-backups/{id}/restore-with-logs",
+    operation_id = "volume_backups_restore_volume_backup_with_logs",
     tag = "volume_backups",
     params(("id" = String, Path)),
     request_body = RestoreVolumeBackupWithLogsRequest,
@@ -712,6 +718,7 @@ async fn newest_archive(
 #[utoipa::path(
     delete,
     path = "/volume-backups/{id}",
+    operation_id = "volume_backups_delete_volume_backup",
     tag = "volume_backups",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

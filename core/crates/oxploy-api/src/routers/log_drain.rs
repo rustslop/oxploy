@@ -255,6 +255,7 @@ async fn keep(state: &AppState, server_id: &str, drain: Option<&LogDrain>) -> Re
 #[utoipa::path(
     get,
     path = "/servers/{id}/log-drain",
+    operation_id = "log_drain_status",
     tag = "log_drain",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -279,6 +280,7 @@ pub async fn status(
 #[utoipa::path(
     put,
     path = "/servers/{id}/log-drain",
+    operation_id = "log_drain_save",
     tag = "log_drain",
     params(("id" = String, Path)),
     request_body = Object,
@@ -339,6 +341,7 @@ pub async fn save(
 #[utoipa::path(
     delete,
     path = "/servers/{id}/log-drain",
+    operation_id = "log_drain_remove",
     tag = "log_drain",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),

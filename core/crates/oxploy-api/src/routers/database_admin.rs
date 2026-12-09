@@ -563,6 +563,7 @@ fn highest(privileges: &[PrivilegeLevel]) -> PrivilegeLevel {
 #[utoipa::path(
     get,
     path = "/postgres/{id}/databases",
+    operation_id = "database_admin_list_databases",
     tag = "database_admin",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<LogicalDatabase>)),
@@ -583,6 +584,7 @@ pub async fn list_databases<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/databases",
+    operation_id = "database_admin_create_database",
     tag = "database_admin",
     params(("id" = String, Path)),
     request_body = Object,
@@ -628,6 +630,7 @@ pub async fn create_database<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/databases/{name}/drop",
+    operation_id = "database_admin_drop_database",
     tag = "database_admin",
     params(("id" = String, Path), ("name" = String, Path)),
     request_body = DropRequest,
@@ -666,6 +669,7 @@ pub async fn drop_database<S: EngineStore>(
 #[utoipa::path(
     get,
     path = "/postgres/{id}/users",
+    operation_id = "database_admin_list_users",
     tag = "database_admin",
     params(("id" = String, Path)),
     responses((status = OK, body = Vec<LogicalUser>)),
@@ -695,6 +699,7 @@ async fn user_exists(admin: &Admin, name: &str) -> Result<(), ApiError> {
 #[utoipa::path(
     post,
     path = "/postgres/{id}/users",
+    operation_id = "database_admin_create_user",
     tag = "database_admin",
     params(("id" = String, Path)),
     request_body = Object,
@@ -761,6 +766,7 @@ pub async fn create_user<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/users/{name}/privileges",
+    operation_id = "database_admin_grant",
     tag = "database_admin",
     params(("id" = String, Path), ("name" = String, Path)),
     request_body = Object,
@@ -809,6 +815,7 @@ pub async fn grant<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/users/{name}/drop",
+    operation_id = "database_admin_drop_user",
     tag = "database_admin",
     params(("id" = String, Path), ("name" = String, Path)),
     request_body = DropRequest,
@@ -901,6 +908,7 @@ pub struct QueryStats {
 #[utoipa::path(
     get,
     path = "/postgres/{id}/query-stats",
+    operation_id = "database_admin_query_stats",
     tag = "database_admin",
     params(("id" = String, Path)),
     responses((status = OK, body = QueryStats)),

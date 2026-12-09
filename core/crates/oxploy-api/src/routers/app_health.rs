@@ -178,6 +178,7 @@ async fn policy_of(
 #[utoipa::path(
     get,
     path = "/applications/{id}/health-monitor",
+    operation_id = "app_health_status",
     tag = "app_health",
     params(("id" = String, Path)),
     responses((status = OK, body = HealthMonitorResponse)),
@@ -206,6 +207,7 @@ pub async fn status(
 #[utoipa::path(
     put,
     path = "/applications/{id}/health-monitor",
+    operation_id = "app_health_update",
     tag = "app_health",
     params(("id" = String, Path)),
     request_body = UpdateHealthMonitorRequest,
@@ -283,6 +285,7 @@ pub async fn update(
 #[utoipa::path(
     delete,
     path = "/applications/{id}/health-monitor",
+    operation_id = "app_health_remove",
     tag = "app_health",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -313,6 +316,7 @@ pub async fn remove(
 #[utoipa::path(
     get,
     path = "/applications/{id}/health-monitor/results",
+    operation_id = "app_health_results",
     tag = "app_health",
     params(("id" = String, Path), ResultsQuery),
     responses((status = OK, body = Vec<HealthResultResponse>)),

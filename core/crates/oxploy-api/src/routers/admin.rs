@@ -164,6 +164,7 @@ pub struct AdminSetupResponse {
 #[utoipa::path(
     post,
     path = "/admin/setup",
+    operation_id = "admin_admin_setup",
     tag = "admin",
     request_body = AdminSetupRequest,
     responses((status = OK, body = AdminSetupResponse)),
@@ -233,6 +234,7 @@ pub struct BanUserRequest {
 #[utoipa::path(
     post,
     path = "/admin/users/{id}/ban",
+    operation_id = "admin_ban_user",
     tag = "admin",
     params(("id" = String, Path)),
     request_body = BanUserRequest,
@@ -301,6 +303,7 @@ pub async fn ban_user(
 #[utoipa::path(
     post,
     path = "/admin/users/{id}/unban",
+    operation_id = "admin_unban_user",
     tag = "admin",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -354,6 +357,7 @@ pub async fn unban_user(
 #[utoipa::path(
     post,
     path = "/admin/users/{id}/force-password-reset",
+    operation_id = "admin_force_password_reset",
     tag = "admin",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -412,6 +416,7 @@ pub async fn force_password_reset(
 #[utoipa::path(
     post,
     path = "/admin/users/{id}/impersonate",
+    operation_id = "admin_impersonate_user",
     tag = "admin",
     params(("id" = String, Path)),
     responses((status = OK, body = Object)),
@@ -495,6 +500,7 @@ pub async fn impersonate_user(
 #[utoipa::path(
     post,
     path = "/admin/impersonation/stop",
+    operation_id = "admin_stop_impersonation",
     tag = "admin",
     responses((status = OK, body = Object)),
 )]

@@ -6,9 +6,8 @@
 //! `core/crates/oxploy-cli/src/client/generated.rs` equal to it.
 //!
 //! An operation is named from its method and its path, as the TypeScript table of
-//! [`crate::openapi_typescript`] is keyed: the operation ids of the document are not unique
-//! (PLT-028). A body the document types only as an object is `serde_json::Value`, and a success
-//! answer with no body typed at all is `()`.
+//! [`crate::openapi_typescript`] is keyed. A body the document types only as an object is
+//! `serde_json::Value`, and a success answer with no body typed at all is `()`.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;

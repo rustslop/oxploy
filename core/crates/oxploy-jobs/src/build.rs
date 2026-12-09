@@ -66,6 +66,16 @@ pub async fn dispatch_build(
     ctx: &BuildContext,
     cancel: &CancelScope,
 ) -> Result<BuildOutput, JobError> {
+    // Every value this build is given goes to no log (P15.S03).
+    let args = resolve_effective_build_args(ctx);
+    let secrets = parse_build_secrets(&ctx.build_secrets);
+    crate::redact::hide_all(
+        ctx.env_vars
+            .values()
+            .chain(args.values())
+            .chain(secrets.iter().map(|(_, value)| value))
+            .map(String::as_str),
+    );
     warn_when_build_host_is_small(docker, ctx).await;
     match ctx.build_type {
         BuildType::Dockerfile => build_dockerfile(docker, ctx, cancel).await,
@@ -403,22 +413,18 @@ async fn write_context_env_file(ctx: &BuildContext) -> Result<(), JobError> {
 
 /// Append a command's stdout/stderr to the deployment log file so
 /// WebSocket log streaming shows build progress.
+///
+/// The output goes through the redactor of the running deploy first, with
+/// nothing added: the redactor reads the file as one stream, as
+/// [`append_log`] writes it.
 async fn log_command_output(ctx: &BuildContext, output: &std::process::Output) {
-    use tokio::io::AsyncWriteExt;
-    let Some(ref log_path) = ctx.log_path else { return };
-    if log_path.is_empty() {
+    let Some(log_path) = ctx.log_path.as_deref().filter(|path| !path.is_empty()) else {
         return;
-    }
+    };
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
-    if text.is_empty() {
-        return;
-    }
-    if let Ok(mut file) =
-        tokio::fs::OpenOptions::new().create(true).append(true).open(log_path).await
-    {
-        let _ = file.write_all(text.as_bytes()).await;
-    }
+    let text = crate::redact::filter(Path::new(log_path), &text);
+    crate::deploy::write_log_text(Path::new(log_path), &text).await;
 }
 
 /// Run the `docker build` CLI invocation (spawn + wait), isolated so the
@@ -475,6 +481,7 @@ async fn cli_registry_login(
 ) -> Result<Option<(std::path::PathBuf, String)>, JobError> {
     use tokio::io::AsyncWriteExt;
     let Some(ra) = registry_auth else { return Ok(None) };
+    crate::redact::lock(&ra.password);
 
     let host = normalize_registry_address(&ra.registry_url);
     if host.is_empty() {

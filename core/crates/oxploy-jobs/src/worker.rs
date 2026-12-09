@@ -158,7 +158,7 @@ impl QueueDispatcher {
             JobKind::ComposeDeploy => {
                 let payload: ComposeDeployJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid compose_deploy payload: {e}")))?;
-                Ok(output(deploy::run_compose_deploy(db, payload, cancel).await?)?)
+                Ok(output(Box::pin(deploy::run_compose_deploy(db, payload, cancel)).await?)?)
             }
             JobKind::DatabaseDeploy => {
                 let payload: DatabaseDeployJob = serde_json::from_value(job.payload.clone())

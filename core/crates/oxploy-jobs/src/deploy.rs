@@ -150,24 +150,36 @@ impl std::fmt::Debug for RegistryAuth {
 /// Creates the log file's parent directories on demand so that every deploy
 /// has a readable log even when the per-app directory does not exist yet
 /// (wiring-fixes task 13).
+///
+/// The line goes through the redactor of the running deploy first
+/// ([`crate::redact`]), and the redactor sees its line break too, since that
+/// is what the file gets.
 pub(crate) async fn append_log(log_path: &Option<String>, line: &str) {
-    if let Some(path) = log_path {
-        use tokio::io::AsyncWriteExt;
-        if path.is_empty() {
-            return;
-        }
-        let file_path = std::path::Path::new(path);
-        if let Some(parent) = file_path.parent()
-            && let Err(e) = tokio::fs::create_dir_all(parent).await
-        {
-            warn!(path = %parent.display(), error = %e, "could not create deploy log directory");
-            return;
-        }
-        if let Ok(mut file) =
-            tokio::fs::OpenOptions::new().create(true).append(true).open(path).await
-        {
-            let _ = file.write_all(format!("{line}\n").as_bytes()).await;
-        }
+    if let Some(path) = log_path.as_deref().filter(|path| !path.is_empty()) {
+        let text = crate::redact::filter(Path::new(path), &format!("{line}\n"));
+        write_log_text(Path::new(path), &text).await;
+    }
+}
+
+/// Append `text` to a deployment log file as it is, with no line break
+/// added: for what [`append_log`] and the redactor hand on.
+///
+/// Creates the log file's parent directories on demand so that every deploy
+/// has a readable log even when the per-app directory does not exist yet
+/// (wiring-fixes task 13).
+pub(crate) async fn write_log_text(path: &Path, text: &str) {
+    use tokio::io::AsyncWriteExt;
+    if text.is_empty() {
+        return;
+    }
+    if let Some(parent) = path.parent()
+        && let Err(e) = tokio::fs::create_dir_all(parent).await
+    {
+        warn!(path = %parent.display(), error = %e, "could not create deploy log directory");
+        return;
+    }
+    if let Ok(mut file) = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await {
+        let _ = file.write_all(text.as_bytes()).await;
     }
 }
 
@@ -311,7 +323,17 @@ pub async fn run_application_deploy(
     cancel: &crate::cancel::CancelScope,
 ) -> JobResult<DeployResult> {
     info!("starting application deployment");
+    // The log of this deploy is written through a redactor of its own
+    // (P15.S03): what the deploy learns as it runs stays out of the file.
+    crate::redact::scope(run_application_deploy_logged(db, job, cancel)).await
+}
 
+#[allow(clippy::large_futures)]
+async fn run_application_deploy_logged(
+    db: &DatabaseConnection,
+    job: DeployJob,
+    cancel: &crate::cancel::CancelScope,
+) -> JobResult<DeployResult> {
     let deployment_id = job.deployment_id.clone();
     let application_id = job.application_id.clone();
     let log_path = job.log_path.clone();
@@ -395,7 +417,10 @@ pub async fn run_application_deploy(
             crate::notify_event(
                 db,
                 oxploy_notifications::NotificationEvent::AppBuildError,
-                oxploy_notifications::fanout::app_build_error_message(&app_name, &e.to_string()),
+                oxploy_notifications::fanout::app_build_error_message(
+                    &app_name,
+                    &crate::redact::text(&e.to_string()),
+                ),
             )
             .await;
         }
@@ -580,6 +605,8 @@ async fn run_application_deploy_inner(
             )
             .await?
         };
+    // No value of the environment goes to the log, whole or in pieces (P15.S03).
+    crate::redact::hide_all(build_env_vars.values().chain(env_vars.values()).map(String::as_str));
     append_log(
         &Some(job.log_path.clone()),
         &format!("Resolved {} environment variables", env_vars.len()),
@@ -655,6 +682,14 @@ async fn run_application_deploy_inner(
     {
         registry_auth = resolve_inline_docker_registry_auth(&app)?;
     }
+
+    // The password of every registry this deploy logs into (P15.S03).
+    crate::redact::lock_all(
+        registry_auth
+            .iter()
+            .chain(attached_registries.iter())
+            .map(|registry| registry.password.as_str()),
+    );
 
     let (effective_registry_url, effective_image_prefix) = match registry_auth.as_ref() {
         Some(ra) => (ra.registry_url.as_str(), ra.image_prefix.as_deref()),
@@ -1316,7 +1351,18 @@ async fn run_application_deploy_with_contexts(
     compose_id = %job.compose_id,
     app_name = %job.app_name,
 ))]
+#[allow(clippy::large_futures)]
 pub async fn run_compose_deploy(
+    db: &DatabaseConnection,
+    job: ComposeDeployJob,
+    cancel: &crate::cancel::CancelScope,
+) -> JobResult<ComposeDeployResult> {
+    // The log of this deploy is written through a redactor of its own
+    // (P15.S03): what the deploy learns as it runs stays out of the file.
+    crate::redact::scope(run_compose_deploy_logged(db, job, cancel)).await
+}
+
+async fn run_compose_deploy_logged(
     db: &DatabaseConnection,
     job: ComposeDeployJob,
     cancel: &crate::cancel::CancelScope,
@@ -1374,7 +1420,10 @@ pub async fn run_compose_deploy(
             crate::notify_event(
                 db,
                 oxploy_notifications::NotificationEvent::AppBuildError,
-                oxploy_notifications::fanout::app_build_error_message(&app_name, &e.to_string()),
+                oxploy_notifications::fanout::app_build_error_message(
+                    &app_name,
+                    &crate::redact::text(&e.to_string()),
+                ),
             )
             .await;
         }
@@ -1410,6 +1459,13 @@ async fn run_compose_deploy_inner(
             resource_type: "compose".to_owned(),
             id: job.compose_id.clone(),
         })?;
+
+    // No value of the environment of the compose goes to the log (P15.S03).
+    if let Some(env) = crate::compose_builder::decrypt_env_values(compose.env.as_deref())? {
+        crate::redact::hide_all(
+            oxploy_domain::env::parse_stored_env(&env).iter().map(|(_, value)| value.as_str()),
+        );
+    }
 
     // 2a. Resolve the target server context (never falls back to local on error).
     let target_server_id = job.server_id.as_deref().or(compose.server_id.as_deref());
@@ -2133,6 +2189,8 @@ async fn resolve_compose_source(
             password: None,
         },
     };
+    // The token of this clone goes to no log (P15.S03).
+    crate::redact::lock_all(auth.password.as_deref());
     let branch = compose_clone_branch(compose);
     let enable_submodules = compose.enable_submodules;
     let clone_dir = compose_dir.to_path_buf();
@@ -2391,6 +2449,10 @@ async fn mark_deployment_error(
     use oxploy_infra::db::entities::deployment;
     use sea_orm::{ActiveModelTrait, Set};
 
+    // The reason is stored as well as logged: each gets it with every value
+    // of the deploy replaced (P15.S03).
+    let message = crate::redact::text(message);
+    let message = message.as_str();
     append_log(&Some(log_path.to_owned()), &format!("Deployment failed: {message}")).await;
     match deployment::Entity::find_by_id(deployment_id.to_owned()).one(db).await {
         Ok(Some(existing)) => {
@@ -4138,6 +4200,9 @@ pub(crate) async fn clone_and_prepare(
             password: job.git_token.clone(),
         },
     };
+
+    // The token of this clone goes to no log (P15.S03).
+    crate::redact::lock_all(auth.password.as_deref());
 
     // What the clone does beyond a plain one, for the deploy log (P05.S05).
     let clone_notes = clone_notes(job);

@@ -2504,6 +2504,26 @@ pub mod schemas {
         pub password: String,
     }
 
+    #[doc = "One feature of the registry."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct FeatureMaturity {
+        #[doc = "The feature, as `kebab-case`."]
+        pub key: String,
+        #[doc = "What the feature promises."]
+        pub maturity: Maturity,
+        #[doc = "Why the feature has that label."]
+        pub reason: String,
+        #[doc = "The scenarios of the E2E suite (`just e2e <name>`) that cover the feature, each one that must pass. Empty for a feature that is not Stable."]
+        pub scenarios: Vec<String>,
+    }
+
+    #[doc = "What `GET /settings/feature-maturity` answers."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct FeatureMaturityList {
+        #[doc = "Every feature of the registry, the Stable ones first."]
+        pub features: Vec<FeatureMaturity>,
+    }
+
     #[doc = "What `GET /monitoring/fleet` answers."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct FleetResponse {
@@ -3283,6 +3303,17 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub username: Option<String>,
         pub webhook_url: String,
+    }
+
+    #[doc = "What a feature promises about its surface."]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    pub enum Maturity {
+        #[serde(rename = "stable")]
+        Stable,
+        #[serde(rename = "beta")]
+        Beta,
+        #[serde(rename = "experimental")]
+        Experimental,
     }
 
     #[doc = "Request body for the MCP write toggle."]
@@ -36139,6 +36170,23 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /settings/feature-maturity` `GET /settings/feature-maturity`: the registry of this build, for a principal that may read the settings."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSettingsFeatureMaturity;
+    impl Operation for GetSettingsFeatureMaturity {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::FeatureMaturityList;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/settings/feature-maturity";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }

@@ -416,3 +416,13 @@ endpoint inside the panel's own HTTP server rather than a separate process, the
 Streamable HTTP transport written by hand without an SDK, the API token of the
 caller as the credential, read tools by default and writes behind an opt-in. No
 code was taken; the design was read and rebuilt.
+
+The registry of feature maturity labels
+(core/crates/oxploy-api/src/routers/feature_maturity.rs) takes its shape from
+the feature maturity registry of Temps (https://github.com/gotempsh/temps,
+crates/temps-core/src/feature_maturity.rs), Copyright Temps Contributors,
+licensed under the MIT or the Apache License, Version 2.0: one table of a key, a
+label and a reason, the three labels Stable, Beta and Experimental, and an
+endpoint that serves the table. No code was taken; the entries, the reason
+texts and the test that holds a Stable feature to a scenario of the E2E suite
+are Oxploy's.

@@ -95,6 +95,8 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | openapi | --typescript | - | false | - | Print the document as TypeScript types instead of JSON (what `just gen-api` writes to admin/src/lib/api/generated.ts) |
 | openapi | --rust | - | false | - | Print the document as the Rust client of the CLI instead of JSON (what `just gen-api` writes to core/crates/oxploy-cli/src/client/generated.rs). |
 | openapi | --help | - | - | - | Print help |
+| features | --json | - | false | - | Print the registry as JSON, the body `GET /settings/feature-maturity` answers. |
+| features | --help | - | - | - | Print help |
 | panel-port | --container | - | - | required | The container to change |
 | panel-port | --port | - | - | - | The host port to publish the container port on |
 | panel-port | --close | - | false | - | Stop publishing the container port |

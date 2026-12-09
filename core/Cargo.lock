@@ -4651,6 +4651,7 @@ dependencies = [
  "oxploy-auth",
  "oxploy-cloud",
  "oxploy-domain",
+ "oxploy-e2e",
  "oxploy-infra",
  "oxploy-jobs",
  "oxploy-monitoring",

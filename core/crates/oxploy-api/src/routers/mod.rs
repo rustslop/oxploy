@@ -110,6 +110,7 @@ pub mod webhook_delivery;
 
 pub mod license;
 pub mod manual_webhook;
+pub mod mcp;
 pub mod scim;
 pub mod sso;
 pub mod whitelabel;
@@ -1382,6 +1383,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/settings/step-up",
             get(step_up::get_step_up_settings).put(step_up::set_step_up_settings),
         )
+        // Whether the MCP server exposes write tools (PLT-017, P16.S06)
+        .route("/settings/mcp", get(mcp::get_mcp_settings).put(mcp::set_mcp_settings))
         .route(
             "/settings/api-ip-allowlist",
             get(settings::get_api_ip_allowlist).put(settings::set_api_ip_allowlist),

@@ -407,3 +407,12 @@ Inc. and Coolify Contributors, licensed under the Apache License, Version 2.0:
 the endpoint each call makes, the fields of the config of each manager, and how
 a reference names one value of a secret that holds several. No code was taken;
 the behaviour was read and rebuilt.
+
+The MCP server (core/crates/oxploy-api/src/routers/mcp.rs) takes its shape from
+the `temps-mcp-server` crate of Temps (https://github.com/gotempsh/temps,
+crates/temps-mcp-server and docs/adr/039-mcp-server-rebuild.md), Copyright Temps
+Contributors, licensed under the MIT or the Apache License, Version 2.0: an
+endpoint inside the panel's own HTTP server rather than a separate process, the
+Streamable HTTP transport written by hand without an SDK, the API token of the
+caller as the credential, read tools by default and writes behind an opt-in. No
+code was taken; the design was read and rebuilt.

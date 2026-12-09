@@ -2141,6 +2141,10 @@ export interface components {
 			"username"?: string | null;
 			"webhook_url": string;
 		};
+		"McpWriteToggleRequest": {
+			/** Whether MCP clients may call write tools from now on; a write then still needs the `write` scope of the token. */
+			"enabled": boolean;
+		};
 		"MemberResponse": {
 			"created_at": string;
 			"email"?: string | null;
@@ -5208,6 +5212,9 @@ export const operations: Record<string, Operation> = {
 	"post /mariadb/{id}/users": { request: null, response: "LogicalUser" },
 	"post /mariadb/{id}/users/{name}/drop": { request: "DropRequest", response: null },
 	"post /mariadb/{id}/users/{name}/privileges": { request: null, response: null },
+	"delete /mcp": { request: null, response: null },
+	"get /mcp": { request: null, response: null },
+	"post /mcp": { request: null, response: null },
 	"get /metrics": { request: null, response: null },
 	"get /mongo": { request: null, response: "PaginatedResponse_DatabaseResponse" },
 	"post /mongo": { request: null, response: "DatabaseResponse" },
@@ -5780,6 +5787,8 @@ export const operations: Record<string, Operation> = {
 	"patch /settings/instance-variables/{id}": { request: "UpdateInstanceVariableRequest", response: "InstanceVariableResponse" },
 	"get /settings/log-cleanup": { request: null, response: null },
 	"post /settings/log-cleanup": { request: "UpdateLogCleanupRequest", response: null },
+	"get /settings/mcp": { request: null, response: null },
+	"put /settings/mcp": { request: "McpWriteToggleRequest", response: null },
 	"get /settings/middleware-traefik-config": { request: null, response: null },
 	"post /settings/middleware-traefik-config": { request: null, response: null },
 	"get /settings/oauth": { request: null, response: "OAuthProviderSettingResponse[]" },

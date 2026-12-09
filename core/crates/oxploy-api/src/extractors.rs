@@ -863,7 +863,7 @@ fn is_trusted_proxy_peer(ip: IpAddr) -> bool {
 /// spoof `X-Forwarded-For`. When the peer is a local/private reverse proxy (or
 /// absent in in-process tests), `X-Forwarded-For` / `X-Real-Ip` are read
 /// before falling back to the peer IP.
-fn extract_client_ip(parts: &Parts) -> Option<IpAddr> {
+pub(crate) fn extract_client_ip(parts: &Parts) -> Option<IpAddr> {
     let peer = parts
         .extensions
         .get::<ConnectInfo<SocketAddr>>()
@@ -982,6 +982,24 @@ pub(crate) fn resolve_api_key_scopes(
         }
         None => Ok((TokenScopes::root(), true)),
     }
+}
+
+/// Look up the API token of `parts` for the MCP endpoint (PLT-017).
+///
+/// The endpoint carries every call, read or write, in one `POST`, so the method guard is handed
+/// the method of a read: on the `POST` itself it would refuse a `read` token whatever the tool.
+/// What a write needs is held by the endpoint, which knows the tool. The IP allow-list and the
+/// account checks hold as for any other request of a token.
+pub(crate) async fn authenticate_api_token(
+    parts: &Parts,
+    db: &sea_orm::DatabaseConnection,
+) -> Result<Option<AuthUser>, ApiError> {
+    let Some(key) = bearer_credential(parts) else {
+        return Ok(None);
+    };
+    let mut context = ApiKeyRequestContext::from_parts(parts);
+    context.method = Method::GET;
+    authenticate_api_key_inner(db, &key, Some(context)).await
 }
 
 /// Try to extract an API key from the `Sec-WebSocket-Protocol: bearer.{key}` header.

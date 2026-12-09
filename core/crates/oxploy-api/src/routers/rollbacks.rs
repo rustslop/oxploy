@@ -39,9 +39,11 @@ impl From<oxploy_infra::db::entities::rollback::Model> for RollbackResponse {
 }
 
 /// Query parameters for listing rollback snapshots.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ListRollbacksQuery {
     #[serde(flatten)]
+    #[param(ignore)]
     pub pagination: PaginationParams,
     /// Optional filter by owning application ID.
     pub application_id: Option<String>,
@@ -57,6 +59,7 @@ pub struct ListRollbacksQuery {
     path = "/rollbacks",
     operation_id = "rollbacks_list_rollbacks",
     tag = "rollbacks",
+    params(PaginationParams, ListRollbacksQuery),
     responses((status = OK, body = PaginatedResponse<RollbackResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

@@ -157,6 +157,7 @@ fn default_certificate_type() -> String {
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListDomainsQuery {
     pub application_id: Option<String>,
     pub compose_id: Option<String>,
@@ -1049,6 +1050,7 @@ pub async fn generate_traefik_me_domain_route(
 
 /// Query for host validation.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ValidateDomainQuery {
     pub host: String,
 }
@@ -1095,6 +1097,7 @@ pub struct DetectCdnResponse {
 
 /// Query parameters for the CDN detection endpoint.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct DetectCdnQuery {
     /// IPv4 address to check.
     pub ip: String,

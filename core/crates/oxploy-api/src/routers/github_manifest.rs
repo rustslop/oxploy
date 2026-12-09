@@ -400,6 +400,7 @@ pub async fn start_manifest(
 
 /// Query parameters of the callback that makes the App.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ManifestCallbackQuery {
     /// The code GitHub sends in place of the App it made of the manifest.
     pub code: String,
@@ -584,6 +585,7 @@ pub async fn install_url(
 
 /// Query parameters of the callback that tells of the installation.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ManifestInstalledQuery {
     /// The installation, as GitHub numbers it.
     pub installation_id: String,

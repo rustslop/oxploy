@@ -26,6 +26,7 @@ use tracing::{instrument, warn};
 
 /// Query parameters for listing Gitea repositories.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListGiteaReposParams {
     /// Page number (1-based).
     #[serde(default = "default_page")]
@@ -44,6 +45,7 @@ fn default_per_page() -> i64 {
 
 /// Query parameters for listing Gitea branches.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListGiteaBranchesParams {
     /// Gitea repository full name (owner/repo), each of letters, digits, `.`,
     /// `-` and `_`.
@@ -314,7 +316,7 @@ pub async fn list_branches(
     path = "/gitea/{id}/file",
     operation_id = "gitea_read_file",
     tag = "gitea",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), super::repository_file::ReadFileParams),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

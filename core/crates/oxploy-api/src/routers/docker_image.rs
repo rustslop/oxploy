@@ -69,6 +69,7 @@ pub async fn list_images(
 
 /// Query parameters for image config inspection.
 #[derive(Debug, Deserialize, Validate, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ImageConfigParams {
     #[garde(length(min = 1))]
     pub image_ref: String,
@@ -219,6 +220,7 @@ impl From<bollard::models::HistoryResponseItem> for ImageHistoryItem {
 
 /// Query parameters for image history.
 #[derive(Debug, Deserialize, Validate, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ImageHistoryParams {
     #[garde(length(min = 1))]
     pub image_ref: String,

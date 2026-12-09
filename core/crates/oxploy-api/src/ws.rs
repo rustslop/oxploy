@@ -347,6 +347,7 @@ pub struct TerminalQuery {
 
 /// Query parameters for `/ws/drawer-logs`.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct DrawerLogsQuery {
     /// Path to the log file relative to DATA_DIR.
     pub path: String,
@@ -385,7 +386,8 @@ pub struct ComposeServiceLogsQuery {
 }
 
 /// Query parameters for `/ws/docker-container-terminal/{id}`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ContainerTerminalQuery {
     /// Target server ID (optional; resolved from the container's owning resource when omitted).
     #[serde(default)]
@@ -397,6 +399,7 @@ pub struct ContainerTerminalQuery {
     /// `exec`, the default, starts a shell in the container; `attach` joins
     /// the main process of the container (DCK-017).
     #[serde(default)]
+    #[param(value_type = Option<String>)]
     pub mode: Option<ContainerTerminalMode>,
 }
 
@@ -413,6 +416,7 @@ pub enum ContainerTerminalMode {
 
 /// Query parameters for `/ws/listen-docker-stats-monitoring/{id}`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ContainerStatsQuery {
     /// Target server ID (optional; resolved from the container's owning resource when omitted).
     #[serde(default)]
@@ -1270,7 +1274,7 @@ pub async fn compose_service_logs_ws(
     operation_id = "ws_container_terminal_ws",
     tag = "ws",
     servers((url = "/")),
-    params(("id" = String, Path)),
+    params(("id" = String, Path), ContainerTerminalQuery),
     responses((status = SWITCHING_PROTOCOLS, description = "The connection upgrades to the Oxploy WebSocket protocol.")),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

@@ -110,6 +110,7 @@ fn sort_services(projects: &mut BTreeMap<String, DiscoveredProject>) {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct DiscoverQuery {
     /// The server to look at: the local one when not set.
     #[serde(default)]

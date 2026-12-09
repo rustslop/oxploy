@@ -175,6 +175,7 @@ pub struct ServerHealthCheckResponse {
 
 /// Query parameters for `GET /servers/{id}/cleanup-executions`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct CleanupExecutionsQuery {
     /// Maximum number of history rows to return (default 50, max 200).
     pub limit: Option<u64>,

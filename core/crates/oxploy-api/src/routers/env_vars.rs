@@ -134,6 +134,7 @@ pub enum Order {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ScopeQuery {
     /// The preview overlay of an application, instead of its production
     /// variables.
@@ -141,13 +142,16 @@ pub struct ScopeQuery {
 }
 
 /// The query of the list and the export routes.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields, default)]
 pub struct ListQuery {
     /// The preview overlay of an application, instead of its production
     /// variables.
     pub preview: bool,
-    /// The order of the answer.
+    /// The order of the answer: `saved`, the one it was given, or `alpha`,
+    /// by name.
+    #[param(value_type = String)]
     pub order: Order,
 }
 
@@ -251,7 +255,8 @@ pub struct ImportRequest {
 }
 
 /// The query of `DELETE /{resource}/{id}/env-vars/{var_id}`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields, default)]
 pub struct DeleteQuery {
     /// Must be `true`: the variable is forgotten.
@@ -927,6 +932,7 @@ pub async fn export_env(
     path = "/applications/{id}/env-vars",
     operation_id = "env_vars_list_application",
     tag = "env_vars",
+    params(ListQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -985,7 +991,7 @@ pub async fn update_application_variable(
     path = "/applications/{id}/env-vars/{var_id}",
     operation_id = "env_vars_delete_application_variable",
     tag = "env_vars",
-    params(("id" = String, Path), ("var_id" = String, Path)),
+    params(("id" = String, Path), ("var_id" = String, Path), DeleteQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1042,6 +1048,7 @@ pub async fn import_application(
     path = "/applications/{id}/env-vars/export",
     operation_id = "env_vars_export_application",
     tag = "env_vars",
+    params(ListQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1060,6 +1067,7 @@ pub async fn export_application(
     path = "/compose/{id}/env-vars",
     operation_id = "env_vars_list_compose",
     tag = "env_vars",
+    params(ListQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1118,7 +1126,7 @@ pub async fn update_compose_variable(
     path = "/compose/{id}/env-vars/{var_id}",
     operation_id = "env_vars_delete_compose_variable",
     tag = "env_vars",
-    params(("id" = String, Path), ("var_id" = String, Path)),
+    params(("id" = String, Path), ("var_id" = String, Path), DeleteQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1175,6 +1183,7 @@ pub async fn import_compose(
     path = "/compose/{id}/env-vars/export",
     operation_id = "env_vars_export_compose",
     tag = "env_vars",
+    params(ListQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1193,6 +1202,7 @@ pub async fn export_compose(
     path = "/organizations/{id}/env-vars",
     operation_id = "env_vars_list_organization",
     tag = "env_vars",
+    params(ListQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1251,7 +1261,7 @@ pub async fn update_organization_variable(
     path = "/organizations/{id}/env-vars/{var_id}",
     operation_id = "env_vars_delete_organization_variable",
     tag = "env_vars",
-    params(("id" = String, Path), ("var_id" = String, Path)),
+    params(("id" = String, Path), ("var_id" = String, Path), DeleteQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1308,6 +1318,7 @@ pub async fn import_organization(
     path = "/organizations/{id}/env-vars/export",
     operation_id = "env_vars_export_organization",
     tag = "env_vars",
+    params(ListQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1326,6 +1337,7 @@ pub async fn export_organization(
     path = "/servers/{id}/env-vars",
     operation_id = "env_vars_list_server",
     tag = "env_vars",
+    params(ListQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1384,7 +1396,7 @@ pub async fn update_server_variable(
     path = "/servers/{id}/env-vars/{var_id}",
     operation_id = "env_vars_delete_server_variable",
     tag = "env_vars",
-    params(("id" = String, Path), ("var_id" = String, Path)),
+    params(("id" = String, Path), ("var_id" = String, Path), DeleteQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1441,6 +1453,7 @@ pub async fn import_server(
     path = "/servers/{id}/env-vars/export",
     operation_id = "env_vars_export_server",
     tag = "env_vars",
+    params(ListQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

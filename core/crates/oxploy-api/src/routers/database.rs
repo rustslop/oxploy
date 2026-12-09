@@ -624,6 +624,7 @@ pub async fn create<S: EngineStore>(
 
 /// `GET /{engine}/search`: the databases whose name or container name has `q` in it.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SearchParams {
     pub q: Option<String>,
 }

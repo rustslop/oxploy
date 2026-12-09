@@ -7360,9 +7360,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetAiCustomProviders`.
+    /// The query of `GetAiCustomProviders`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAiCustomProvidersParams {
+    pub struct GetAiCustomProvidersQuery {
         pub organization_id: String,
     }
 
@@ -7370,8 +7370,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetAiCustomProviders;
     impl Operation for GetAiCustomProviders {
-        type Params = GetAiCustomProvidersParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetAiCustomProvidersQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -7423,9 +7423,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetAiModels`.
+    /// The query of `GetAiModels`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAiModelsParams {
+    pub struct GetAiModelsQuery {
         pub ai_id: String,
     }
 
@@ -7433,8 +7433,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetAiModels;
     impl Operation for GetAiModels {
-        type Params = GetAiModelsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetAiModelsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -7469,9 +7469,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetAiTestConnection`.
+    /// The query of `GetAiTestConnection`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAiTestConnectionParams {
+    pub struct GetAiTestConnectionQuery {
         pub ai_id: String,
     }
 
@@ -7479,8 +7479,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetAiTestConnection;
     impl Operation for GetAiTestConnection {
-        type Params = GetAiTestConnectionParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetAiTestConnectionQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -7760,9 +7760,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetApplications`.
+    /// The query of `GetApplications`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetApplicationsParams {
+    pub struct GetApplicationsQuery {
         #[doc = "Scope to a project (resolved through its environments)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub project_id: Option<String>,
@@ -7781,8 +7781,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetApplications;
     impl Operation for GetApplications {
-        type Params = GetApplicationsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetApplicationsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_ApplicationResponse;
 
@@ -7868,25 +7868,27 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetApplicationsSearch`.
+    /// The query of `GetApplicationsSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetApplicationsSearchParams {
+    pub struct GetApplicationsSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub project_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub environment_id: Option<String>,
-        pub page: i64,
-        pub per_page: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
     }
 
     #[doc = "`GET /applications/search` Search applications by query string."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetApplicationsSearch;
     impl Operation for GetApplicationsSearch {
-        type Params = GetApplicationsSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetApplicationsSearchQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_ApplicationResponse;
 
@@ -7948,6 +7950,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteApplicationsByIdParams {
         pub id: String,
+    }
+
+    /// The query of `DeleteApplicationsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteApplicationsByIdQuery {
         #[doc = "The server, or `None` for every one of them."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -7958,7 +7965,7 @@ pub mod operations {
     pub struct DeleteApplicationsById;
     impl Operation for DeleteApplicationsById {
         type Params = DeleteApplicationsByIdParams;
-        type Query = ();
+        type Query = DeleteApplicationsByIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -8298,12 +8305,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetApplicationsByIdEnvVars`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetApplicationsByIdEnvVarsQuery {
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+        #[doc = "The order of the answer: `saved`, the one it was given, or `alpha`, by name."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /applications/{id}/env-vars` `GET /applications/{id}/env-vars`."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetApplicationsByIdEnvVars;
     impl Operation for GetApplicationsByIdEnvVars {
         type Params = GetApplicationsByIdEnvVarsParams;
-        type Query = ();
+        type Query = GetApplicationsByIdEnvVarsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -8376,12 +8394,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetApplicationsByIdEnvVarsExport`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetApplicationsByIdEnvVarsExportQuery {
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+        #[doc = "The order of the answer: `saved`, the one it was given, or `alpha`, by name."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /applications/{id}/env-vars/export` `GET /applications/{id}/env-vars/export`."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetApplicationsByIdEnvVarsExport;
     impl Operation for GetApplicationsByIdEnvVarsExport {
         type Params = GetApplicationsByIdEnvVarsExportParams;
-        type Query = ();
+        type Query = GetApplicationsByIdEnvVarsExportQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -8450,8 +8479,14 @@ pub mod operations {
     pub struct PatchApplicationsByIdEnvVarsByVarIdParams {
         pub id: String,
         pub var_id: String,
+    }
+
+    /// The query of `PatchApplicationsByIdEnvVarsByVarId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchApplicationsByIdEnvVarsByVarIdQuery {
         #[doc = "The preview overlay of an application, instead of its production variables."]
-        pub preview: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
     }
 
     #[doc = "`PATCH /applications/{id}/env-vars/{var_id}` `PATCH /applications/{id}/env-vars/{var_id}`."]
@@ -8459,7 +8494,7 @@ pub mod operations {
     pub struct PatchApplicationsByIdEnvVarsByVarId;
     impl Operation for PatchApplicationsByIdEnvVarsByVarId {
         type Params = PatchApplicationsByIdEnvVarsByVarIdParams;
-        type Query = ();
+        type Query = PatchApplicationsByIdEnvVarsByVarIdQuery;
         type Body = schemas::UpdateVariableRequest;
         type Ok = serde_json::Value;
 
@@ -8481,12 +8516,23 @@ pub mod operations {
         pub var_id: String,
     }
 
+    /// The query of `DeleteApplicationsByIdEnvVarsByVarId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteApplicationsByIdEnvVarsByVarIdQuery {
+        #[doc = "Must be `true`: the variable is forgotten."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+    }
+
     #[doc = "`DELETE /applications/{id}/env-vars/{var_id}` `DELETE /applications/{id}/env-vars/{var_id}`."]
     #[derive(Debug, Clone, Copy)]
     pub struct DeleteApplicationsByIdEnvVarsByVarId;
     impl Operation for DeleteApplicationsByIdEnvVarsByVarId {
         type Params = DeleteApplicationsByIdEnvVarsByVarIdParams;
-        type Query = ();
+        type Query = DeleteApplicationsByIdEnvVarsByVarIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -8579,12 +8625,20 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `DeleteApplicationsByIdHealthMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteApplicationsByIdHealthMonitorQuery {
+        #[doc = "Has to be `true`: the policy and the checks of the application are forgotten, and nothing restarts it again."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+    }
+
     #[doc = "`DELETE /applications/{id}/health-monitor` `DELETE /applications/{id}/health-monitor`: take the application from the monitor, and forget its checks."]
     #[derive(Debug, Clone, Copy)]
     pub struct DeleteApplicationsByIdHealthMonitor;
     impl Operation for DeleteApplicationsByIdHealthMonitor {
         type Params = DeleteApplicationsByIdHealthMonitorParams;
-        type Query = ();
+        type Query = DeleteApplicationsByIdHealthMonitorQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -8603,6 +8657,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetApplicationsByIdHealthMonitorResultsParams {
         pub id: String,
+    }
+
+    /// The query of `GetApplicationsByIdHealthMonitorResults`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetApplicationsByIdHealthMonitorResultsQuery {
         #[doc = "How many checks to answer, the newest first; 100 where none is asked."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub limit: Option<i64>,
@@ -8613,7 +8672,7 @@ pub mod operations {
     pub struct GetApplicationsByIdHealthMonitorResults;
     impl Operation for GetApplicationsByIdHealthMonitorResults {
         type Params = GetApplicationsByIdHealthMonitorResultsParams;
-        type Query = ();
+        type Query = GetApplicationsByIdHealthMonitorResultsQuery;
         type Body = ();
         type Ok = Vec<schemas::HealthResultResponse>;
 
@@ -8936,6 +8995,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetApplicationsByIdPatchesRepoDirectoriesParams {
         pub id: String,
+    }
+
+    /// The query of `GetApplicationsByIdPatchesRepoDirectories`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetApplicationsByIdPatchesRepoDirectoriesQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -8947,7 +9011,7 @@ pub mod operations {
     pub struct GetApplicationsByIdPatchesRepoDirectories;
     impl Operation for GetApplicationsByIdPatchesRepoDirectories {
         type Params = GetApplicationsByIdPatchesRepoDirectoriesParams;
-        type Query = ();
+        type Query = GetApplicationsByIdPatchesRepoDirectoriesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -8966,6 +9030,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetApplicationsByIdPatchesRepoFileParams {
         pub id: String,
+    }
+
+    /// The query of `GetApplicationsByIdPatchesRepoFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetApplicationsByIdPatchesRepoFileQuery {
         pub path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub raw: Option<bool>,
@@ -8976,7 +9045,7 @@ pub mod operations {
     pub struct GetApplicationsByIdPatchesRepoFile;
     impl Operation for GetApplicationsByIdPatchesRepoFile {
         type Params = GetApplicationsByIdPatchesRepoFileParams;
-        type Query = ();
+        type Query = GetApplicationsByIdPatchesRepoFileQuery;
         type Body = ();
         type Ok = schemas::RepoFileResponse;
 
@@ -9015,6 +9084,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostApplicationsByIdPauseParams {
         pub id: String,
+    }
+
+    /// The query of `PostApplicationsByIdPause`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdPauseQuery {
         #[doc = "The server, or `None` for every one of them."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -9025,7 +9099,7 @@ pub mod operations {
     pub struct PostApplicationsByIdPause;
     impl Operation for PostApplicationsByIdPause {
         type Params = PostApplicationsByIdPauseParams;
-        type Query = ();
+        type Query = PostApplicationsByIdPauseQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -9173,6 +9247,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostApplicationsByIdReloadParams {
         pub id: String,
+    }
+
+    /// The query of `PostApplicationsByIdReload`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdReloadQuery {
         #[doc = "The server, or `None` for every one of them."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -9183,7 +9262,7 @@ pub mod operations {
     pub struct PostApplicationsByIdReload;
     impl Operation for PostApplicationsByIdReload {
         type Params = PostApplicationsByIdReloadParams;
-        type Query = ();
+        type Query = PostApplicationsByIdReloadQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -9582,6 +9661,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostApplicationsByIdStartParams {
         pub id: String,
+    }
+
+    /// The query of `PostApplicationsByIdStart`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdStartQuery {
         #[doc = "The server, or `None` for every one of them."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -9592,7 +9676,7 @@ pub mod operations {
     pub struct PostApplicationsByIdStart;
     impl Operation for PostApplicationsByIdStart {
         type Params = PostApplicationsByIdStartParams;
-        type Query = ();
+        type Query = PostApplicationsByIdStartQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -9611,6 +9695,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostApplicationsByIdStopParams {
         pub id: String,
+    }
+
+    /// The query of `PostApplicationsByIdStop`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdStopQuery {
         #[doc = "The server, or `None` for every one of them."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -9621,7 +9710,7 @@ pub mod operations {
     pub struct PostApplicationsByIdStop;
     impl Operation for PostApplicationsByIdStop {
         type Params = PostApplicationsByIdStopParams;
-        type Query = ();
+        type Query = PostApplicationsByIdStopQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -9692,6 +9781,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetApplicationsByIdTrafficParams {
         pub id: String,
+    }
+
+    /// The query of `GetApplicationsByIdTraffic`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetApplicationsByIdTrafficQuery {
         #[doc = "`hourly` (the default) or `daily`."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub grain: Option<String>,
@@ -9711,7 +9805,7 @@ pub mod operations {
     pub struct GetApplicationsByIdTraffic;
     impl Operation for GetApplicationsByIdTraffic {
         type Params = GetApplicationsByIdTrafficParams;
-        type Query = ();
+        type Query = GetApplicationsByIdTrafficQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -9730,6 +9824,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostApplicationsByIdUnpauseParams {
         pub id: String,
+    }
+
+    /// The query of `PostApplicationsByIdUnpause`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdUnpauseQuery {
         #[doc = "The server, or `None` for every one of them."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -9740,7 +9839,7 @@ pub mod operations {
     pub struct PostApplicationsByIdUnpause;
     impl Operation for PostApplicationsByIdUnpause {
         type Params = PostApplicationsByIdUnpauseParams;
-        type Query = ();
+        type Query = PostApplicationsByIdUnpauseQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -9781,9 +9880,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetAuditLogs`.
+    /// The query of `GetAuditLogs`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAuditLogsParams {
+    pub struct GetAuditLogsQuery {
         #[doc = "Page number (1-based)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub page: Option<i64>,
@@ -9811,8 +9910,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetAuditLogs;
     impl Operation for GetAuditLogs {
-        type Params = GetAuditLogsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetAuditLogsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_AuditLogResponse;
 
@@ -9824,9 +9923,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetAuditLogsExport`.
+    /// The query of `GetAuditLogsExport`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAuditLogsExportParams {
+    pub struct GetAuditLogsExportQuery {
         #[doc = "Page number (1-based)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub page: Option<i64>,
@@ -9854,8 +9953,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetAuditLogsExport;
     impl Operation for GetAuditLogsExport {
-        type Params = GetAuditLogsExportParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetAuditLogsExportQuery;
         type Body = ();
         type Ok = Vec<schemas::AuditLogResponse>;
 
@@ -10064,9 +10163,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetAuthCliRequest`.
+    /// The query of `GetAuthCliRequest`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAuthCliRequestParams {
+    pub struct GetAuthCliRequestQuery {
         #[doc = "The code the person typed or followed."]
         pub user_code: String,
     }
@@ -10075,8 +10174,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetAuthCliRequest;
     impl Operation for GetAuthCliRequest {
-        type Params = GetAuthCliRequestParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetAuthCliRequestQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -10206,6 +10305,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetAuthOauthByProviderParams {
         pub provider: String,
+    }
+
+    /// The query of `GetAuthOauthByProvider`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAuthOauthByProviderQuery {
         #[doc = "Initiated from an authenticated session: link instead of sign-in."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub link: Option<bool>,
@@ -10216,7 +10320,7 @@ pub mod operations {
     pub struct GetAuthOauthByProvider;
     impl Operation for GetAuthOauthByProvider {
         type Params = GetAuthOauthByProviderParams;
-        type Query = ();
+        type Query = GetAuthOauthByProviderQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -10235,6 +10339,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetAuthOauthByProviderCallbackParams {
         pub provider: String,
+    }
+
+    /// The query of `GetAuthOauthByProviderCallback`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAuthOauthByProviderCallbackQuery {
         pub code: String,
         pub state: String,
     }
@@ -10244,7 +10353,7 @@ pub mod operations {
     pub struct GetAuthOauthByProviderCallback;
     impl Operation for GetAuthOauthByProviderCallback {
         type Params = GetAuthOauthByProviderCallbackParams;
-        type Query = ();
+        type Query = GetAuthOauthByProviderCallbackQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -10447,9 +10556,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetBackups`.
+    /// The query of `GetBackups`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetBackupsParams {
+    pub struct GetBackupsQuery {
         #[doc = "Scope to one service by its app name."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub app_name: Option<String>,
@@ -10468,8 +10577,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetBackups;
     impl Operation for GetBackups {
-        type Params = GetBackupsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetBackupsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_BackupResponse;
 
@@ -10574,6 +10683,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetBackupsByIdDownloadUrlParams {
         pub id: String,
+    }
+
+    /// The query of `GetBackupsByIdDownloadUrl`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetBackupsByIdDownloadUrlQuery {
         #[doc = "The file to link to, as `GET /backups/{id}/files` names it. When empty, the newest file of the backup."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub s3_key: Option<String>,
@@ -10587,7 +10701,7 @@ pub mod operations {
     pub struct GetBackupsByIdDownloadUrl;
     impl Operation for GetBackupsByIdDownloadUrl {
         type Params = GetBackupsByIdDownloadUrlParams;
-        type Query = ();
+        type Query = GetBackupsByIdDownloadUrlQuery;
         type Body = ();
         type Ok = schemas::DownloadLinkResponse;
 
@@ -10603,6 +10717,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetBackupsByIdExecutionsParams {
         pub id: String,
+    }
+
+    /// The query of `GetBackupsByIdExecutions`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetBackupsByIdExecutionsQuery {
         #[doc = "Page number (1-based)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub page: Option<i64>,
@@ -10616,7 +10735,7 @@ pub mod operations {
     pub struct GetBackupsByIdExecutions;
     impl Operation for GetBackupsByIdExecutions {
         type Params = GetBackupsByIdExecutionsParams;
-        type Query = ();
+        type Query = GetBackupsByIdExecutionsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_BackupExecutionResponse;
 
@@ -10632,6 +10751,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetBackupsByIdFilesParams {
         pub id: String,
+    }
+
+    /// The query of `GetBackupsByIdFiles`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetBackupsByIdFilesQuery {
         #[doc = "S3 prefix or search path to filter files under."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -10645,7 +10769,7 @@ pub mod operations {
     pub struct GetBackupsByIdFiles;
     impl Operation for GetBackupsByIdFiles {
         type Params = GetBackupsByIdFilesParams;
-        type Query = ();
+        type Query = GetBackupsByIdFilesQuery;
         type Body = ();
         type Ok = schemas::ListBackupFilesResponse;
 
@@ -10960,6 +11084,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetBackupsByIdRestorePlanParams {
         pub id: String,
+    }
+
+    /// The query of `GetBackupsByIdRestorePlan`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetBackupsByIdRestorePlanQuery {
         #[doc = "The file a restore of a dump would read, as `GET /backups/{id}/files` names it. When empty, the newest file of the backup."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub s3_key: Option<String>,
@@ -10976,7 +11105,7 @@ pub mod operations {
     pub struct GetBackupsByIdRestorePlan;
     impl Operation for GetBackupsByIdRestorePlan {
         type Params = GetBackupsByIdRestorePlanParams;
-        type Query = ();
+        type Query = GetBackupsByIdRestorePlanQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -11140,21 +11269,23 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetBitbucketRepositories`.
+    /// The query of `GetBitbucketRepositories`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetBitbucketRepositoriesParams {
+    pub struct GetBitbucketRepositoriesQuery {
         #[doc = "Page number (1-based)."]
-        pub page: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
         #[doc = "Items per page."]
-        pub per_page: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
     }
 
     #[doc = "`GET /bitbucket/repositories` List Bitbucket repositories accessible to the configured provider."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetBitbucketRepositories;
     impl Operation for GetBitbucketRepositories {
-        type Params = GetBitbucketRepositoriesParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetBitbucketRepositoriesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -11271,6 +11402,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteBitbucketByIdAccountParams {
         pub id: String,
+    }
+
+    /// The query of `DeleteBitbucketByIdAccount`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteBitbucketByIdAccountQuery {
         #[doc = "That the account is to go, credentials and all. The applications and composes that name it clone without its credentials from then on."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub confirm: Option<bool>,
@@ -11281,7 +11417,7 @@ pub mod operations {
     pub struct DeleteBitbucketByIdAccount;
     impl Operation for DeleteBitbucketByIdAccount {
         type Params = DeleteBitbucketByIdAccountParams;
-        type Query = ();
+        type Query = DeleteBitbucketByIdAccountQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -11300,6 +11436,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetBitbucketByIdBranchesParams {
         pub id: String,
+    }
+
+    /// The query of `GetBitbucketByIdBranches`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetBitbucketByIdBranchesQuery {
         #[doc = "Bitbucket repository slug (workspace/repo-slug), each of letters, digits, `.`, `-` and `_`."]
         pub repo: String,
     }
@@ -11309,7 +11450,7 @@ pub mod operations {
     pub struct GetBitbucketByIdBranches;
     impl Operation for GetBitbucketByIdBranches {
         type Params = GetBitbucketByIdBranchesParams;
-        type Query = ();
+        type Query = GetBitbucketByIdBranchesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -11330,12 +11471,24 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetBitbucketByIdFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetBitbucketByIdFileQuery {
+        #[doc = "The repository: `owner/repo` for GitHub, Gitea and Bitbucket, and the path with its namespace for GitLab, as `group/project`."]
+        pub repo: String,
+        #[doc = "The path of the file in the repository."]
+        pub path: String,
+        #[doc = "The branch to read the file at. With none, the default branch of the repository is read."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+    }
+
     #[doc = "`GET /bitbucket/{id}/file` Read a file of a Bitbucket repository (GIT-020)."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetBitbucketByIdFile;
     impl Operation for GetBitbucketByIdFile {
         type Params = GetBitbucketByIdFileParams;
-        type Query = ();
+        type Query = GetBitbucketByIdFileQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -11468,9 +11621,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetBuilds`.
+    /// The query of `GetBuilds`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetBuildsParams {
+    pub struct GetBuildsQuery {
         #[doc = "Only the builds of this environment."]
         #[serde(rename = "environmentId")]
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -11481,8 +11634,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetBuilds;
     impl Operation for GetBuilds {
-        type Params = GetBuildsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetBuildsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -11652,6 +11805,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetBuildsByIdStatsParams {
         pub id: String,
+    }
+
+    /// The query of `GetBuildsByIdStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetBuildsByIdStatsQuery {
         #[doc = "The month, as `2026-12`; the current one when left out."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub month: Option<String>,
@@ -11662,7 +11820,7 @@ pub mod operations {
     pub struct GetBuildsByIdStats;
     impl Operation for GetBuildsByIdStats {
         type Params = GetBuildsByIdStatsParams;
-        type Query = ();
+        type Query = GetBuildsByIdStatsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -11723,9 +11881,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetCertificates`.
+    /// The query of `GetCertificates`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetCertificatesParams {
+    pub struct GetCertificatesQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -11738,8 +11896,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetCertificates;
     impl Operation for GetCertificates {
-        type Params = GetCertificatesParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetCertificatesQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_CertificateResponse;
 
@@ -11902,9 +12060,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetClickhouseSearch`.
+    /// The query of `GetClickhouseSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetClickhouseSearchParams {
+    pub struct GetClickhouseSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -11913,8 +12071,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetClickhouseSearch;
     impl Operation for GetClickhouseSearch {
-        type Params = GetClickhouseSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetClickhouseSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -12378,12 +12536,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetClickhouseByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetClickhouseByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /clickhouse/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetClickhouseByIdQueryStats;
     impl Operation for GetClickhouseByIdQueryStats {
         type Params = GetClickhouseByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetClickhouseByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -12700,9 +12869,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetCloudInitScripts`.
+    /// The query of `GetCloudInitScripts`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetCloudInitScriptsParams {
+    pub struct GetCloudInitScriptsQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
     }
@@ -12711,8 +12880,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetCloudInitScripts;
     impl Operation for GetCloudInitScripts {
-        type Params = GetCloudInitScriptsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetCloudInitScriptsQuery;
         type Body = ();
         type Ok = Vec<schemas::ScriptSummary>;
 
@@ -12833,9 +13002,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetCloudProvidersTokens`.
+    /// The query of `GetCloudProvidersTokens`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetCloudProvidersTokensParams {
+    pub struct GetCloudProvidersTokensQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
     }
@@ -12844,8 +13013,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetCloudProvidersTokens;
     impl Operation for GetCloudProvidersTokens {
-        type Params = GetCloudProvidersTokensParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetCloudProvidersTokensQuery;
         type Body = ();
         type Ok = Vec<schemas::TokenResponse>;
 
@@ -13002,6 +13171,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetCloudProvidersTokensByIdSizesParams {
         pub id: String,
+    }
+
+    /// The query of `GetCloudProvidersTokensByIdSizes`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetCloudProvidersTokensByIdSizesQuery {
         #[doc = "Keep the sizes that can be ordered in this region alone."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub region: Option<String>,
@@ -13012,7 +13186,7 @@ pub mod operations {
     pub struct GetCloudProvidersTokensByIdSizes;
     impl Operation for GetCloudProvidersTokensByIdSizes {
         type Params = GetCloudProvidersTokensByIdSizesParams;
-        type Query = ();
+        type Query = GetCloudProvidersTokensByIdSizesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -13079,9 +13253,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostClusterAddManager`.
+    /// The query of `PostClusterAddManager`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostClusterAddManagerParams {
+    pub struct PostClusterAddManagerQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -13091,8 +13265,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostClusterAddManager;
     impl Operation for PostClusterAddManager {
-        type Params = PostClusterAddManagerParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostClusterAddManagerQuery;
         type Body = schemas::AddManagerRequest;
         type Ok = serde_json::Value;
 
@@ -13127,9 +13301,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostClusterJoin`.
+    /// The query of `PostClusterJoin`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostClusterJoinParams {
+    pub struct PostClusterJoinQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -13139,8 +13313,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostClusterJoin;
     impl Operation for PostClusterJoin {
-        type Params = PostClusterJoinParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostClusterJoinQuery;
         type Body = schemas::JoinClusterRequest;
         type Ok = serde_json::Value;
 
@@ -13155,9 +13329,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetClusterJoinTokens`.
+    /// The query of `GetClusterJoinTokens`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetClusterJoinTokensParams {
+    pub struct GetClusterJoinTokensQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -13167,8 +13341,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetClusterJoinTokens;
     impl Operation for GetClusterJoinTokens {
-        type Params = GetClusterJoinTokensParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetClusterJoinTokensQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -13183,9 +13357,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostClusterLeave`.
+    /// The query of `PostClusterLeave`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostClusterLeaveParams {
+    pub struct PostClusterLeaveQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -13195,8 +13369,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostClusterLeave;
     impl Operation for PostClusterLeave {
-        type Params = PostClusterLeaveParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostClusterLeaveQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -13211,9 +13385,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostClusterNodes`.
+    /// The query of `PostClusterNodes`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostClusterNodesParams {
+    pub struct PostClusterNodesQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -13223,8 +13397,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostClusterNodes;
     impl Operation for PostClusterNodes {
-        type Params = PostClusterNodesParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostClusterNodesQuery;
         type Body = schemas::UpdateNodeRequest;
         type Ok = schemas::UpdatedNode;
 
@@ -13239,10 +13413,16 @@ pub mod operations {
     /// The path parameters of `DeleteClusterNodesByNodeId`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteClusterNodesByNodeIdParams {
-        pub force: bool,
+        pub node_id: String,
+    }
+
+    /// The query of `DeleteClusterNodesByNodeId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteClusterNodesByNodeIdQuery {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub force: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
-        pub node_id: String,
     }
 
     #[doc = "`DELETE /cluster/nodes/{node_id}` Remove a drained worker node from the Swarm."]
@@ -13250,7 +13430,7 @@ pub mod operations {
     pub struct DeleteClusterNodesByNodeId;
     impl Operation for DeleteClusterNodesByNodeId {
         type Params = DeleteClusterNodesByNodeIdParams;
-        type Query = ();
+        type Query = DeleteClusterNodesByNodeIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -13265,9 +13445,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetClusterStatus`.
+    /// The query of `GetClusterStatus`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetClusterStatusParams {
+    pub struct GetClusterStatusQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -13277,8 +13457,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetClusterStatus;
     impl Operation for GetClusterStatus {
-        type Params = GetClusterStatusParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetClusterStatusQuery;
         type Body = ();
         type Ok = schemas::ClusterStatusResponse;
 
@@ -13290,9 +13470,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetCompose`.
+    /// The query of `GetCompose`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetComposeParams {
+    pub struct GetComposeQuery {
         #[doc = "Scope to a project (resolved through its environments)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub project_id: Option<String>,
@@ -13311,8 +13491,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetCompose;
     impl Operation for GetCompose {
-        type Params = GetComposeParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetComposeQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_ComposeResponse;
 
@@ -13427,9 +13607,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetComposeDiscover`.
+    /// The query of `GetComposeDiscover`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetComposeDiscoverParams {
+    pub struct GetComposeDiscoverQuery {
         #[doc = "The server to look at: the local one when not set."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -13439,8 +13619,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetComposeDiscover;
     impl Operation for GetComposeDiscover {
-        type Params = GetComposeDiscoverParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetComposeDiscoverQuery;
         type Body = ();
         type Ok = schemas::DiscoverResponse;
 
@@ -13472,25 +13652,27 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetComposeSearch`.
+    /// The query of `GetComposeSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetComposeSearchParams {
+    pub struct GetComposeSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub project_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub environment_id: Option<String>,
-        pub page: i64,
-        pub per_page: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
     }
 
     #[doc = "`GET /compose/search` Search compose services by query string and filters."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetComposeSearch;
     impl Operation for GetComposeSearch {
-        type Params = GetComposeSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetComposeSearchQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_ComposeResponse;
 
@@ -13502,12 +13684,29 @@ pub mod operations {
         }
     }
 
+    /// The query of `GetComposeTemplates`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetComposeTemplatesQuery {
+        #[doc = "Free text, matched against the id, the name, the description and the tags. Every word of it must match."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub search: Option<String>,
+        #[doc = "Only templates of this category."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub category: Option<String>,
+        #[doc = "Only templates carrying this tag."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub tag: Option<String>,
+        #[doc = "Only templates of this format: `blueprint` or `magic-compose`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub format: Option<String>,
+    }
+
     #[doc = "`GET /compose/templates` List the one catalog, every entry tagged with its format."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetComposeTemplates;
     impl Operation for GetComposeTemplates {
         type Params = ();
-        type Query = ();
+        type Query = GetComposeTemplatesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -13602,12 +13801,22 @@ pub mod operations {
         }
     }
 
+    /// The query of `GetComposeTemplatesTags`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetComposeTemplatesTagsQuery {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub template_id: Option<String>,
+        #[doc = "Which format, when both carry the id: `blueprint` or `magic-compose`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub format: Option<String>,
+    }
+
     #[doc = "`GET /compose/templates/tags` "]
     #[derive(Debug, Clone, Copy)]
     pub struct GetComposeTemplatesTags;
     impl Operation for GetComposeTemplatesTags {
         type Params = ();
-        type Query = ();
+        type Query = GetComposeTemplatesTagsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -13672,10 +13881,17 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteComposeByIdParams {
         pub id: String,
+    }
+
+    /// The query of `DeleteComposeById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteComposeByIdQuery {
         #[doc = "Tear down docker volumes with the stack (upstream `deleteVolumes`). Only a standalone compose can: on a Swarm stack the request is refused (CMP-032), since `docker stack rm` removes no volume."]
-        pub delete_volumes: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub delete_volumes: Option<bool>,
         #[doc = "Says that `delete_volumes` is meant (CMP-024). The teardown deletes every named volume of the stack with its data, so a delete that asks for it without this is refused and removes nothing."]
-        pub confirm_delete_volumes: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm_delete_volumes: Option<bool>,
     }
 
     #[doc = "`DELETE /compose/{id}` Delete a compose service by ID."]
@@ -13683,7 +13899,7 @@ pub mod operations {
     pub struct DeleteComposeById;
     impl Operation for DeleteComposeById {
         type Params = DeleteComposeByIdParams;
-        type Query = ();
+        type Query = DeleteComposeByIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -14055,12 +14271,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetComposeByIdEnvVars`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetComposeByIdEnvVarsQuery {
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+        #[doc = "The order of the answer: `saved`, the one it was given, or `alpha`, by name."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /compose/{id}/env-vars` `GET /compose/{id}/env-vars`."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetComposeByIdEnvVars;
     impl Operation for GetComposeByIdEnvVars {
         type Params = GetComposeByIdEnvVarsParams;
-        type Query = ();
+        type Query = GetComposeByIdEnvVarsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -14133,12 +14360,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetComposeByIdEnvVarsExport`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetComposeByIdEnvVarsExportQuery {
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+        #[doc = "The order of the answer: `saved`, the one it was given, or `alpha`, by name."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /compose/{id}/env-vars/export` `GET /compose/{id}/env-vars/export`."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetComposeByIdEnvVarsExport;
     impl Operation for GetComposeByIdEnvVarsExport {
         type Params = GetComposeByIdEnvVarsExportParams;
-        type Query = ();
+        type Query = GetComposeByIdEnvVarsExportQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -14207,8 +14445,14 @@ pub mod operations {
     pub struct PatchComposeByIdEnvVarsByVarIdParams {
         pub id: String,
         pub var_id: String,
+    }
+
+    /// The query of `PatchComposeByIdEnvVarsByVarId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchComposeByIdEnvVarsByVarIdQuery {
         #[doc = "The preview overlay of an application, instead of its production variables."]
-        pub preview: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
     }
 
     #[doc = "`PATCH /compose/{id}/env-vars/{var_id}` `PATCH /compose/{id}/env-vars/{var_id}`."]
@@ -14216,7 +14460,7 @@ pub mod operations {
     pub struct PatchComposeByIdEnvVarsByVarId;
     impl Operation for PatchComposeByIdEnvVarsByVarId {
         type Params = PatchComposeByIdEnvVarsByVarIdParams;
-        type Query = ();
+        type Query = PatchComposeByIdEnvVarsByVarIdQuery;
         type Body = schemas::UpdateVariableRequest;
         type Ok = serde_json::Value;
 
@@ -14238,12 +14482,23 @@ pub mod operations {
         pub var_id: String,
     }
 
+    /// The query of `DeleteComposeByIdEnvVarsByVarId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteComposeByIdEnvVarsByVarIdQuery {
+        #[doc = "Must be `true`: the variable is forgotten."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+    }
+
     #[doc = "`DELETE /compose/{id}/env-vars/{var_id}` `DELETE /compose/{id}/env-vars/{var_id}`."]
     #[derive(Debug, Clone, Copy)]
     pub struct DeleteComposeByIdEnvVarsByVarId;
     impl Operation for DeleteComposeByIdEnvVarsByVarId {
         type Params = DeleteComposeByIdEnvVarsByVarIdParams;
-        type Query = ();
+        type Query = DeleteComposeByIdEnvVarsByVarIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -14363,6 +14618,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetComposeByIdLoadMountsParams {
         pub id: String,
+    }
+
+    /// The query of `GetComposeByIdLoadMounts`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetComposeByIdLoadMountsQuery {
         pub service: String,
     }
 
@@ -14371,7 +14631,7 @@ pub mod operations {
     pub struct GetComposeByIdLoadMounts;
     impl Operation for GetComposeByIdLoadMounts {
         type Params = GetComposeByIdLoadMountsParams;
-        type Query = ();
+        type Query = GetComposeByIdLoadMountsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -14594,6 +14854,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetComposeByIdPatchesRepoDirectoriesParams {
         pub id: String,
+    }
+
+    /// The query of `GetComposeByIdPatchesRepoDirectories`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetComposeByIdPatchesRepoDirectoriesQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -14605,7 +14870,7 @@ pub mod operations {
     pub struct GetComposeByIdPatchesRepoDirectories;
     impl Operation for GetComposeByIdPatchesRepoDirectories {
         type Params = GetComposeByIdPatchesRepoDirectoriesParams;
-        type Query = ();
+        type Query = GetComposeByIdPatchesRepoDirectoriesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -14624,6 +14889,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetComposeByIdPatchesRepoFileParams {
         pub id: String,
+    }
+
+    /// The query of `GetComposeByIdPatchesRepoFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetComposeByIdPatchesRepoFileQuery {
         pub path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub raw: Option<bool>,
@@ -14634,7 +14904,7 @@ pub mod operations {
     pub struct GetComposeByIdPatchesRepoFile;
     impl Operation for GetComposeByIdPatchesRepoFile {
         type Params = GetComposeByIdPatchesRepoFileParams;
-        type Query = ();
+        type Query = GetComposeByIdPatchesRepoFileQuery;
         type Body = ();
         type Ok = schemas::RepoFileResponse;
 
@@ -15084,6 +15354,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetComposeByIdTrafficParams {
         pub id: String,
+    }
+
+    /// The query of `GetComposeByIdTraffic`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetComposeByIdTrafficQuery {
         #[doc = "`hourly` (the default) or `daily`."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub grain: Option<String>,
@@ -15103,7 +15378,7 @@ pub mod operations {
     pub struct GetComposeByIdTraffic;
     impl Operation for GetComposeByIdTraffic {
         type Params = GetComposeByIdTrafficParams;
-        type Query = ();
+        type Query = GetComposeByIdTrafficQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -15367,9 +15642,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDeployments`.
+    /// The query of `GetDeployments`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDeploymentsParams {
+    pub struct GetDeploymentsQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub application_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -15388,8 +15663,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDeployments;
     impl Operation for GetDeployments {
-        type Params = GetDeploymentsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDeploymentsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_DeploymentResponse;
 
@@ -15424,12 +15699,23 @@ pub mod operations {
         }
     }
 
+    /// The query of `GetDeploymentsCentralized`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDeploymentsCentralizedQuery {
+        #[doc = "Page number (1-based)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[doc = "Items per page."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
+    }
+
     #[doc = "`GET /deployments/centralized` List all deployments across services (centralized view)."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetDeploymentsCentralized;
     impl Operation for GetDeploymentsCentralized {
         type Params = ();
-        type Query = ();
+        type Query = GetDeploymentsCentralizedQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_DeploymentResponse;
 
@@ -15464,9 +15750,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDeploymentsQueue`.
+    /// The query of `GetDeploymentsQueue`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDeploymentsQueueParams {
+    pub struct GetDeploymentsQueueQuery {
         #[doc = "Only jobs that run on this server."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -15483,8 +15769,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDeploymentsQueue;
     impl Operation for GetDeploymentsQueue {
-        type Params = GetDeploymentsQueueParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDeploymentsQueueQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_QueueJobResponse;
 
@@ -15806,9 +16092,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDnsProviders`.
+    /// The query of `GetDnsProviders`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDnsProvidersParams {
+    pub struct GetDnsProvidersQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
     }
@@ -15817,8 +16103,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDnsProviders;
     impl Operation for GetDnsProviders {
-        type Params = GetDnsProvidersParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDnsProvidersQuery;
         type Body = ();
         type Ok = Vec<schemas::DnsProviderResponse>;
 
@@ -15946,6 +16232,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDnsProvidersByIdRecordsParams {
         pub id: String,
+    }
+
+    /// The query of `GetDnsProvidersByIdRecords`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDnsProvidersByIdRecordsQuery {
         pub zone_id: String,
     }
 
@@ -15954,7 +16245,7 @@ pub mod operations {
     pub struct GetDnsProvidersByIdRecords;
     impl Operation for GetDnsProvidersByIdRecords {
         type Params = GetDnsProvidersByIdRecordsParams;
-        type Query = ();
+        type Query = GetDnsProvidersByIdRecordsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -15999,6 +16290,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteDnsProvidersByIdRecordsParams {
         pub id: String,
+    }
+
+    /// The query of `DeleteDnsProvidersByIdRecords`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteDnsProvidersByIdRecordsQuery {
         pub zone_id: String,
         pub record_id: String,
     }
@@ -16008,7 +16304,7 @@ pub mod operations {
     pub struct DeleteDnsProvidersByIdRecords;
     impl Operation for DeleteDnsProvidersByIdRecords {
         type Params = DeleteDnsProvidersByIdRecordsParams;
-        type Query = ();
+        type Query = DeleteDnsProvidersByIdRecordsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16128,9 +16424,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDockerBuildCache`.
+    /// The query of `GetDockerBuildCache`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDockerBuildCacheParams {
+    pub struct GetDockerBuildCacheQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16140,8 +16436,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDockerBuildCache;
     impl Operation for GetDockerBuildCache {
-        type Params = GetDockerBuildCacheParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDockerBuildCacheQuery;
         type Body = ();
         type Ok = Vec<serde_json::Value>;
 
@@ -16153,9 +16449,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostDockerBuildxPrune`.
+    /// The query of `PostDockerBuildxPrune`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostDockerBuildxPruneParams {
+    pub struct PostDockerBuildxPruneQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16165,8 +16461,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostDockerBuildxPrune;
     impl Operation for PostDockerBuildxPrune {
-        type Params = PostDockerBuildxPruneParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostDockerBuildxPruneQuery;
         type Body = schemas::PruneBuildxRequest;
         type Ok = serde_json::Value;
 
@@ -16185,6 +16481,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDockerContainerByIdParams {
         pub id: String,
+    }
+
+    /// The query of `GetDockerContainerById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDockerContainerByIdQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16195,7 +16496,7 @@ pub mod operations {
     pub struct GetDockerContainerById;
     impl Operation for GetDockerContainerById {
         type Params = GetDockerContainerByIdParams;
-        type Query = ();
+        type Query = GetDockerContainerByIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16210,9 +16511,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDockerContainers`.
+    /// The query of `GetDockerContainers`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDockerContainersParams {
+    pub struct GetDockerContainersQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16228,8 +16529,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDockerContainers;
     impl Operation for GetDockerContainers {
-        type Params = GetDockerContainersParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDockerContainersQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_Value;
 
@@ -16241,9 +16542,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDockerContainersByAppLabel`.
+    /// The query of `GetDockerContainersByAppLabel`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDockerContainersByAppLabelParams {
+    pub struct GetDockerContainersByAppLabelQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16257,8 +16558,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDockerContainersByAppLabel;
     impl Operation for GetDockerContainersByAppLabel {
-        type Params = GetDockerContainersByAppLabelParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDockerContainersByAppLabelQuery;
         type Body = ();
         type Ok = Vec<serde_json::Value>;
 
@@ -16270,9 +16571,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDockerContainersByAppName`.
+    /// The query of `GetDockerContainersByAppName`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDockerContainersByAppNameParams {
+    pub struct GetDockerContainersByAppNameQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16284,8 +16585,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDockerContainersByAppName;
     impl Operation for GetDockerContainersByAppName {
-        type Params = GetDockerContainersByAppNameParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDockerContainersByAppNameQuery;
         type Body = ();
         type Ok = Vec<serde_json::Value>;
 
@@ -16301,6 +16602,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDockerContainersServiceByAppNameParams {
         pub app_name: String,
+    }
+
+    /// The query of `GetDockerContainersServiceByAppName`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDockerContainersServiceByAppNameQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16311,7 +16617,7 @@ pub mod operations {
     pub struct GetDockerContainersServiceByAppName;
     impl Operation for GetDockerContainersServiceByAppName {
         type Params = GetDockerContainersServiceByAppNameParams;
-        type Query = ();
+        type Query = GetDockerContainersServiceByAppNameQuery;
         type Body = ();
         type Ok = Vec<serde_json::Value>;
 
@@ -16327,6 +16633,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDockerContainersStackByAppNameParams {
         pub app_name: String,
+    }
+
+    /// The query of `GetDockerContainersStackByAppName`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDockerContainersStackByAppNameQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16337,7 +16648,7 @@ pub mod operations {
     pub struct GetDockerContainersStackByAppName;
     impl Operation for GetDockerContainersStackByAppName {
         type Params = GetDockerContainersStackByAppNameParams;
-        type Query = ();
+        type Query = GetDockerContainersStackByAppNameQuery;
         type Body = ();
         type Ok = Vec<serde_json::Value>;
 
@@ -16353,6 +16664,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDockerContainersByIdParams {
         pub id: String,
+    }
+
+    /// The query of `GetDockerContainersById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDockerContainersByIdQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16363,7 +16679,7 @@ pub mod operations {
     pub struct GetDockerContainersById;
     impl Operation for GetDockerContainersById {
         type Params = GetDockerContainersByIdParams;
-        type Query = ();
+        type Query = GetDockerContainersByIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16382,7 +16698,13 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteDockerContainersByIdParams {
         pub id: String,
-        pub force: bool,
+    }
+
+    /// The query of `DeleteDockerContainersById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteDockerContainersByIdQuery {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub force: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
     }
@@ -16392,7 +16714,7 @@ pub mod operations {
     pub struct DeleteDockerContainersById;
     impl Operation for DeleteDockerContainersById {
         type Params = DeleteDockerContainersByIdParams;
-        type Query = ();
+        type Query = DeleteDockerContainersByIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16411,6 +16733,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDockerContainersByIdFileParams {
         pub id: String,
+    }
+
+    /// The query of `GetDockerContainersByIdFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDockerContainersByIdFileQuery {
         #[doc = "Destination path inside the container."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
@@ -16427,7 +16754,7 @@ pub mod operations {
     pub struct GetDockerContainersByIdFile;
     impl Operation for GetDockerContainersByIdFile {
         type Params = GetDockerContainersByIdFileParams;
-        type Query = ();
+        type Query = GetDockerContainersByIdFileQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16446,6 +16773,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PutDockerContainersByIdFileParams {
         pub id: String,
+    }
+
+    /// The query of `PutDockerContainersByIdFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PutDockerContainersByIdFileQuery {
         #[doc = "Destination path inside the container."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
@@ -16462,7 +16794,7 @@ pub mod operations {
     pub struct PutDockerContainersByIdFile;
     impl Operation for PutDockerContainersByIdFile {
         type Params = PutDockerContainersByIdFileParams;
-        type Query = ();
+        type Query = PutDockerContainersByIdFileQuery;
         type Body = schemas::WriteFileRequest;
         type Ok = serde_json::Value;
 
@@ -16481,6 +16813,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteDockerContainersByIdFileParams {
         pub id: String,
+    }
+
+    /// The query of `DeleteDockerContainersByIdFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteDockerContainersByIdFileQuery {
         #[doc = "Destination path inside the container."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
@@ -16497,7 +16834,7 @@ pub mod operations {
     pub struct DeleteDockerContainersByIdFile;
     impl Operation for DeleteDockerContainersByIdFile {
         type Params = DeleteDockerContainersByIdFileParams;
-        type Query = ();
+        type Query = DeleteDockerContainersByIdFileQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16516,6 +16853,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDockerContainersByIdFilesParams {
         pub id: String,
+    }
+
+    /// The query of `GetDockerContainersByIdFiles`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDockerContainersByIdFilesQuery {
         #[doc = "Destination path inside the container."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
@@ -16532,7 +16874,7 @@ pub mod operations {
     pub struct GetDockerContainersByIdFiles;
     impl Operation for GetDockerContainersByIdFiles {
         type Params = GetDockerContainersByIdFilesParams;
-        type Query = ();
+        type Query = GetDockerContainersByIdFilesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16551,6 +16893,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostDockerContainersByIdKillParams {
         pub id: String,
+    }
+
+    /// The query of `PostDockerContainersByIdKill`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDockerContainersByIdKillQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16561,7 +16908,7 @@ pub mod operations {
     pub struct PostDockerContainersByIdKill;
     impl Operation for PostDockerContainersByIdKill {
         type Params = PostDockerContainersByIdKillParams;
-        type Query = ();
+        type Query = PostDockerContainersByIdKillQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16580,6 +16927,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostDockerContainersByIdPauseParams {
         pub id: String,
+    }
+
+    /// The query of `PostDockerContainersByIdPause`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDockerContainersByIdPauseQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16590,7 +16942,7 @@ pub mod operations {
     pub struct PostDockerContainersByIdPause;
     impl Operation for PostDockerContainersByIdPause {
         type Params = PostDockerContainersByIdPauseParams;
-        type Query = ();
+        type Query = PostDockerContainersByIdPauseQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16609,6 +16961,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostDockerContainersByIdRestartParams {
         pub id: String,
+    }
+
+    /// The query of `PostDockerContainersByIdRestart`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDockerContainersByIdRestartQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16619,7 +16976,7 @@ pub mod operations {
     pub struct PostDockerContainersByIdRestart;
     impl Operation for PostDockerContainersByIdRestart {
         type Params = PostDockerContainersByIdRestartParams;
-        type Query = ();
+        type Query = PostDockerContainersByIdRestartQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16638,6 +16995,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostDockerContainersByIdStartParams {
         pub id: String,
+    }
+
+    /// The query of `PostDockerContainersByIdStart`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDockerContainersByIdStartQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16648,7 +17010,7 @@ pub mod operations {
     pub struct PostDockerContainersByIdStart;
     impl Operation for PostDockerContainersByIdStart {
         type Params = PostDockerContainersByIdStartParams;
-        type Query = ();
+        type Query = PostDockerContainersByIdStartQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16667,6 +17029,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostDockerContainersByIdStopParams {
         pub id: String,
+    }
+
+    /// The query of `PostDockerContainersByIdStop`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDockerContainersByIdStopQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16677,7 +17044,7 @@ pub mod operations {
     pub struct PostDockerContainersByIdStop;
     impl Operation for PostDockerContainersByIdStop {
         type Params = PostDockerContainersByIdStopParams;
-        type Query = ();
+        type Query = PostDockerContainersByIdStopQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16696,6 +17063,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostDockerContainersByIdUnpauseParams {
         pub id: String,
+    }
+
+    /// The query of `PostDockerContainersByIdUnpause`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDockerContainersByIdUnpauseQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16706,7 +17078,7 @@ pub mod operations {
     pub struct PostDockerContainersByIdUnpause;
     impl Operation for PostDockerContainersByIdUnpause {
         type Params = PostDockerContainersByIdUnpauseParams;
-        type Query = ();
+        type Query = PostDockerContainersByIdUnpauseQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16725,6 +17097,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostDockerContainersByIdUploadParams {
         pub id: String,
+    }
+
+    /// The query of `PostDockerContainersByIdUpload`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDockerContainersByIdUploadQuery {
         #[doc = "Destination path inside the container."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
@@ -16741,7 +17118,7 @@ pub mod operations {
     pub struct PostDockerContainersByIdUpload;
     impl Operation for PostDockerContainersByIdUpload {
         type Params = PostDockerContainersByIdUploadParams;
-        type Query = ();
+        type Query = PostDockerContainersByIdUploadQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16756,9 +17133,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDockerEvents`.
+    /// The query of `GetDockerEvents`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDockerEventsParams {
+    pub struct GetDockerEventsQuery {
         #[doc = "Look-back window in seconds (default 300, capped at 3600)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub since: Option<i64>,
@@ -16774,8 +17151,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDockerEvents;
     impl Operation for GetDockerEvents {
-        type Params = GetDockerEventsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDockerEventsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16790,9 +17167,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDockerHealth`.
+    /// The query of `GetDockerHealth`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDockerHealthParams {
+    pub struct GetDockerHealthQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16802,8 +17179,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDockerHealth;
     impl Operation for GetDockerHealth {
-        type Params = GetDockerHealthParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDockerHealthQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16818,9 +17195,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDockerImageConfig`.
+    /// The query of `GetDockerImageConfig`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDockerImageConfigParams {
+    pub struct GetDockerImageConfigQuery {
         pub image_ref: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16830,8 +17207,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDockerImageConfig;
     impl Operation for GetDockerImageConfig {
-        type Params = GetDockerImageConfigParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDockerImageConfigQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -16846,9 +17223,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDockerImageHistory`.
+    /// The query of `GetDockerImageHistory`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDockerImageHistoryParams {
+    pub struct GetDockerImageHistoryQuery {
         pub image_ref: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16858,8 +17235,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDockerImageHistory;
     impl Operation for GetDockerImageHistory {
-        type Params = GetDockerImageHistoryParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDockerImageHistoryQuery;
         type Body = ();
         type Ok = Vec<schemas::ImageHistoryItem>;
 
@@ -16871,9 +17248,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDockerImages`.
+    /// The query of `GetDockerImages`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDockerImagesParams {
+    pub struct GetDockerImagesQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16889,8 +17266,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDockerImages;
     impl Operation for GetDockerImages {
-        type Params = GetDockerImagesParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDockerImagesQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_Value;
 
@@ -16902,9 +17279,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostDockerImagesRemove`.
+    /// The query of `PostDockerImagesRemove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostDockerImagesRemoveParams {
+    pub struct PostDockerImagesRemoveQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16914,8 +17291,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostDockerImagesRemove;
     impl Operation for PostDockerImagesRemove {
-        type Params = PostDockerImagesRemoveParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostDockerImagesRemoveQuery;
         type Body = schemas::RemoveImageRequest;
         type Ok = serde_json::Value;
 
@@ -16930,9 +17307,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDockerNetworks`.
+    /// The query of `GetDockerNetworks`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDockerNetworksParams {
+    pub struct GetDockerNetworksQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16948,8 +17325,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDockerNetworks;
     impl Operation for GetDockerNetworks {
-        type Params = GetDockerNetworksParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDockerNetworksQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_Value;
 
@@ -16961,9 +17338,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDockerVolumes`.
+    /// The query of `GetDockerVolumes`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDockerVolumesParams {
+    pub struct GetDockerVolumesQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -16979,8 +17356,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDockerVolumes;
     impl Operation for GetDockerVolumes {
-        type Params = GetDockerVolumesParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDockerVolumesQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_Value;
 
@@ -16996,7 +17373,13 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteDockerVolumesByNameParams {
         pub name: String,
-        pub force: bool,
+    }
+
+    /// The query of `DeleteDockerVolumesByName`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteDockerVolumesByNameQuery {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub force: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
     }
@@ -17006,7 +17389,7 @@ pub mod operations {
     pub struct DeleteDockerVolumesByName;
     impl Operation for DeleteDockerVolumesByName {
         type Params = DeleteDockerVolumesByNameParams;
-        type Query = ();
+        type Query = DeleteDockerVolumesByNameQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -17025,6 +17408,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDockerVolumesByNameConfigParams {
         pub name: String,
+    }
+
+    /// The query of `GetDockerVolumesByNameConfig`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDockerVolumesByNameConfigQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -17035,7 +17423,7 @@ pub mod operations {
     pub struct GetDockerVolumesByNameConfig;
     impl Operation for GetDockerVolumesByNameConfig {
         type Params = GetDockerVolumesByNameConfigParams;
-        type Query = ();
+        type Query = GetDockerVolumesByNameConfigQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -17054,6 +17442,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDockerVolumesByNameFileParams {
         pub name: String,
+    }
+
+    /// The query of `GetDockerVolumesByNameFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDockerVolumesByNameFileQuery {
         #[doc = "Path inside the volume, from its root (`/`)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
@@ -17070,7 +17463,7 @@ pub mod operations {
     pub struct GetDockerVolumesByNameFile;
     impl Operation for GetDockerVolumesByNameFile {
         type Params = GetDockerVolumesByNameFileParams;
-        type Query = ();
+        type Query = GetDockerVolumesByNameFileQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -17089,6 +17482,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PutDockerVolumesByNameFileParams {
         pub name: String,
+    }
+
+    /// The query of `PutDockerVolumesByNameFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PutDockerVolumesByNameFileQuery {
         #[doc = "Path inside the volume, from its root (`/`)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
@@ -17105,7 +17503,7 @@ pub mod operations {
     pub struct PutDockerVolumesByNameFile;
     impl Operation for PutDockerVolumesByNameFile {
         type Params = PutDockerVolumesByNameFileParams;
-        type Query = ();
+        type Query = PutDockerVolumesByNameFileQuery;
         type Body = schemas::WriteVolumeFileRequest;
         type Ok = serde_json::Value;
 
@@ -17124,6 +17522,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteDockerVolumesByNameFileParams {
         pub name: String,
+    }
+
+    /// The query of `DeleteDockerVolumesByNameFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteDockerVolumesByNameFileQuery {
         #[doc = "Path inside the volume, from its root (`/`)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
@@ -17140,7 +17543,7 @@ pub mod operations {
     pub struct DeleteDockerVolumesByNameFile;
     impl Operation for DeleteDockerVolumesByNameFile {
         type Params = DeleteDockerVolumesByNameFileParams;
-        type Query = ();
+        type Query = DeleteDockerVolumesByNameFileQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -17159,6 +17562,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDockerVolumesByNameFilesParams {
         pub name: String,
+    }
+
+    /// The query of `GetDockerVolumesByNameFiles`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDockerVolumesByNameFilesQuery {
         #[doc = "Path inside the volume, from its root (`/`)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
@@ -17175,7 +17583,7 @@ pub mod operations {
     pub struct GetDockerVolumesByNameFiles;
     impl Operation for GetDockerVolumesByNameFiles {
         type Params = GetDockerVolumesByNameFilesParams;
-        type Query = ();
+        type Query = GetDockerVolumesByNameFilesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -17194,6 +17602,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDockerVolumesByNameSizeParams {
         pub name: String,
+    }
+
+    /// The query of `GetDockerVolumesByNameSize`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDockerVolumesByNameSizeQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -17204,7 +17617,7 @@ pub mod operations {
     pub struct GetDockerVolumesByNameSize;
     impl Operation for GetDockerVolumesByNameSize {
         type Params = GetDockerVolumesByNameSizeParams;
-        type Query = ();
+        type Query = GetDockerVolumesByNameSizeQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -17219,9 +17632,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDomains`.
+    /// The query of `GetDomains`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDomainsParams {
+    pub struct GetDomainsQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub application_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -17236,8 +17649,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDomains;
     impl Operation for GetDomains {
-        type Params = GetDomainsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDomainsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -17272,9 +17685,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDomainsDetectCdn`.
+    /// The query of `GetDomainsDetectCdn`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDomainsDetectCdnParams {
+    pub struct GetDomainsDetectCdnQuery {
         #[doc = "IPv4 address to check."]
         pub ip: String,
     }
@@ -17283,8 +17696,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDomainsDetectCdn;
     impl Operation for GetDomainsDetectCdn {
-        type Params = GetDomainsDetectCdnParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDomainsDetectCdnQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -17339,9 +17752,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDomainsValidate`.
+    /// The query of `GetDomainsValidate`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDomainsValidateParams {
+    pub struct GetDomainsValidateQuery {
         pub host: String,
     }
 
@@ -17349,8 +17762,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDomainsValidate;
     impl Operation for GetDomainsValidate {
-        type Params = GetDomainsValidateParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDomainsValidateQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -17589,9 +18002,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetDragonflySearch`.
+    /// The query of `GetDragonflySearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetDragonflySearchParams {
+    pub struct GetDragonflySearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -17600,8 +18013,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetDragonflySearch;
     impl Operation for GetDragonflySearch {
-        type Params = GetDragonflySearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetDragonflySearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -18065,12 +18478,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetDragonflyByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDragonflyByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /dragonfly/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetDragonflyByIdQueryStats;
     impl Operation for GetDragonflyByIdQueryStats {
         type Params = GetDragonflyByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetDragonflyByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -18387,9 +18811,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetEnvironmentsSearch`.
+    /// The query of `GetEnvironmentsSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetEnvironmentsSearchParams {
+    pub struct GetEnvironmentsSearchQuery {
         pub q: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub project_id: Option<String>,
@@ -18399,8 +18823,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetEnvironmentsSearch;
     impl Operation for GetEnvironmentsSearch {
-        type Params = GetEnvironmentsSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetEnvironmentsSearchQuery;
         type Body = ();
         type Ok = Vec<schemas::EnvironmentResponse>;
 
@@ -18746,21 +19170,23 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetGiteaRepositories`.
+    /// The query of `GetGiteaRepositories`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetGiteaRepositoriesParams {
+    pub struct GetGiteaRepositoriesQuery {
         #[doc = "Page number (1-based)."]
-        pub page: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
         #[doc = "Items per page."]
-        pub per_page: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
     }
 
     #[doc = "`GET /gitea/repositories` List Gitea repositories accessible to the configured provider."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetGiteaRepositories;
     impl Operation for GetGiteaRepositories {
-        type Params = GetGiteaRepositoriesParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetGiteaRepositoriesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -18877,6 +19303,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteGiteaByIdAccountParams {
         pub id: String,
+    }
+
+    /// The query of `DeleteGiteaByIdAccount`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteGiteaByIdAccountQuery {
         #[doc = "That the account is to go, credentials and all. The applications and composes that name it clone without its credentials from then on."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub confirm: Option<bool>,
@@ -18887,7 +19318,7 @@ pub mod operations {
     pub struct DeleteGiteaByIdAccount;
     impl Operation for DeleteGiteaByIdAccount {
         type Params = DeleteGiteaByIdAccountParams;
-        type Query = ();
+        type Query = DeleteGiteaByIdAccountQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -18906,6 +19337,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetGiteaByIdBranchesParams {
         pub id: String,
+    }
+
+    /// The query of `GetGiteaByIdBranches`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetGiteaByIdBranchesQuery {
         #[doc = "Gitea repository full name (owner/repo), each of letters, digits, `.`, `-` and `_`."]
         pub repo: String,
     }
@@ -18915,7 +19351,7 @@ pub mod operations {
     pub struct GetGiteaByIdBranches;
     impl Operation for GetGiteaByIdBranches {
         type Params = GetGiteaByIdBranchesParams;
-        type Query = ();
+        type Query = GetGiteaByIdBranchesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -18936,12 +19372,24 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetGiteaByIdFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetGiteaByIdFileQuery {
+        #[doc = "The repository: `owner/repo` for GitHub, Gitea and Bitbucket, and the path with its namespace for GitLab, as `group/project`."]
+        pub repo: String,
+        #[doc = "The path of the file in the repository."]
+        pub path: String,
+        #[doc = "The branch to read the file at. With none, the default branch of the repository is read."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+    }
+
     #[doc = "`GET /gitea/{id}/file` Read a file of a Gitea repository (GIT-020)."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetGiteaByIdFile;
     impl Operation for GetGiteaByIdFile {
         type Params = GetGiteaByIdFileParams;
-        type Query = ();
+        type Query = GetGiteaByIdFileQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -18988,6 +19436,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetGithubManifestByIdCallbackParams {
         pub id: String,
+    }
+
+    /// The query of `GetGithubManifestByIdCallback`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetGithubManifestByIdCallbackQuery {
         #[doc = "The code GitHub sends in place of the App it made of the manifest."]
         pub code: String,
         #[doc = "The state the manifest was posted with."]
@@ -18999,7 +19452,7 @@ pub mod operations {
     pub struct GetGithubManifestByIdCallback;
     impl Operation for GetGithubManifestByIdCallback {
         type Params = GetGithubManifestByIdCallbackParams;
-        type Query = ();
+        type Query = GetGithubManifestByIdCallbackQuery;
         type Body = ();
         type Ok = schemas::ManifestMade;
 
@@ -19015,6 +19468,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetGithubManifestByIdInstalledParams {
         pub id: String,
+    }
+
+    /// The query of `GetGithubManifestByIdInstalled`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetGithubManifestByIdInstalledQuery {
         #[doc = "The installation, as GitHub numbers it."]
         pub installation_id: String,
         #[doc = "`install` when the App was installed now, `update` when GitHub tells of a change to an installation."]
@@ -19029,7 +19487,7 @@ pub mod operations {
     pub struct GetGithubManifestByIdInstalled;
     impl Operation for GetGithubManifestByIdInstalled {
         type Params = GetGithubManifestByIdInstalledParams;
-        type Query = ();
+        type Query = GetGithubManifestByIdInstalledQuery;
         type Body = ();
         type Ok = schemas::ManifestInstalled;
 
@@ -19061,19 +19519,20 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetGithubRepositories`.
+    /// The query of `GetGithubRepositories`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetGithubRepositoriesParams {
+    pub struct GetGithubRepositoriesQuery {
         #[doc = "Items per page."]
-        pub per_page: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
     }
 
     #[doc = "`GET /github/repositories` List GitHub repositories visible to the configured GitHub App installation (notifications-git task 4 — parity with the other three providers' repo pickers)."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetGithubRepositories;
     impl Operation for GetGithubRepositories {
-        type Params = GetGithubRepositoriesParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetGithubRepositoriesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -19190,6 +19649,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteGithubByIdAccountParams {
         pub id: String,
+    }
+
+    /// The query of `DeleteGithubByIdAccount`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteGithubByIdAccountQuery {
         #[doc = "That the account is to go, credentials and all. The applications and composes that name it clone without its credentials from then on."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub confirm: Option<bool>,
@@ -19200,7 +19664,7 @@ pub mod operations {
     pub struct DeleteGithubByIdAccount;
     impl Operation for DeleteGithubByIdAccount {
         type Params = DeleteGithubByIdAccountParams;
-        type Query = ();
+        type Query = DeleteGithubByIdAccountQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -19219,6 +19683,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetGithubByIdBranchesParams {
         pub id: String,
+    }
+
+    /// The query of `GetGithubByIdBranches`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetGithubByIdBranchesQuery {
         #[doc = "Repository in `owner/repo` form."]
         pub repo: String,
     }
@@ -19228,7 +19697,7 @@ pub mod operations {
     pub struct GetGithubByIdBranches;
     impl Operation for GetGithubByIdBranches {
         type Params = GetGithubByIdBranchesParams;
-        type Query = ();
+        type Query = GetGithubByIdBranchesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -19249,12 +19718,24 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetGithubByIdFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetGithubByIdFileQuery {
+        #[doc = "The repository: `owner/repo` for GitHub, Gitea and Bitbucket, and the path with its namespace for GitLab, as `group/project`."]
+        pub repo: String,
+        #[doc = "The path of the file in the repository."]
+        pub path: String,
+        #[doc = "The branch to read the file at. With none, the default branch of the repository is read."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+    }
+
     #[doc = "`GET /github/{id}/file` Read a file of a GitHub repository (GIT-020)."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetGithubByIdFile;
     impl Operation for GetGithubByIdFile {
         type Params = GetGithubByIdFileParams;
-        type Query = ();
+        type Query = GetGithubByIdFileQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -19372,13 +19853,15 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetGitlabRepositories`.
+    /// The query of `GetGitlabRepositories`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetGitlabRepositoriesParams {
+    pub struct GetGitlabRepositoriesQuery {
         #[doc = "Page number (1-based)."]
-        pub page: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
         #[doc = "Items per page."]
-        pub per_page: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
         #[doc = "Search filter (optional)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -19388,8 +19871,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetGitlabRepositories;
     impl Operation for GetGitlabRepositories {
-        type Params = GetGitlabRepositoriesParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetGitlabRepositoriesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -19506,6 +19989,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteGitlabByIdAccountParams {
         pub id: String,
+    }
+
+    /// The query of `DeleteGitlabByIdAccount`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteGitlabByIdAccountQuery {
         #[doc = "That the account is to go, credentials and all. The applications and composes that name it clone without its credentials from then on."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub confirm: Option<bool>,
@@ -19516,7 +20004,7 @@ pub mod operations {
     pub struct DeleteGitlabByIdAccount;
     impl Operation for DeleteGitlabByIdAccount {
         type Params = DeleteGitlabByIdAccountParams;
-        type Query = ();
+        type Query = DeleteGitlabByIdAccountQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -19535,6 +20023,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetGitlabByIdBranchesParams {
         pub id: String,
+    }
+
+    /// The query of `GetGitlabByIdBranches`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetGitlabByIdBranchesQuery {
         #[doc = "GitLab project path (namespace/project), each segment of letters, digits, `.`, `-` and `_`."]
         pub repo: String,
     }
@@ -19544,7 +20037,7 @@ pub mod operations {
     pub struct GetGitlabByIdBranches;
     impl Operation for GetGitlabByIdBranches {
         type Params = GetGitlabByIdBranchesParams;
-        type Query = ();
+        type Query = GetGitlabByIdBranchesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -19565,12 +20058,24 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetGitlabByIdFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetGitlabByIdFileQuery {
+        #[doc = "The repository: `owner/repo` for GitHub, Gitea and Bitbucket, and the path with its namespace for GitLab, as `group/project`."]
+        pub repo: String,
+        #[doc = "The path of the file in the repository."]
+        pub path: String,
+        #[doc = "The branch to read the file at. With none, the default branch of the repository is read."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+    }
+
     #[doc = "`GET /gitlab/{id}/file` Read a file of a GitLab project (GIT-020)."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetGitlabByIdFile;
     impl Operation for GetGitlabByIdFile {
         type Params = GetGitlabByIdFileParams;
-        type Query = ();
+        type Query = GetGitlabByIdFileQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -19650,9 +20155,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetKeydbSearch`.
+    /// The query of `GetKeydbSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetKeydbSearchParams {
+    pub struct GetKeydbSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -19661,8 +20166,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetKeydbSearch;
     impl Operation for GetKeydbSearch {
-        type Params = GetKeydbSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetKeydbSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -20126,12 +20631,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetKeydbByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetKeydbByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /keydb/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetKeydbByIdQueryStats;
     impl Operation for GetKeydbByIdQueryStats {
         type Params = GetKeydbByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetKeydbByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -20493,9 +21009,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetLibsqlSearch`.
+    /// The query of `GetLibsqlSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetLibsqlSearchParams {
+    pub struct GetLibsqlSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -20504,8 +21020,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetLibsqlSearch;
     impl Operation for GetLibsqlSearch {
-        type Params = GetLibsqlSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetLibsqlSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -20969,12 +21485,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetLibsqlByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetLibsqlByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /libsql/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetLibsqlByIdQueryStats;
     impl Operation for GetLibsqlByIdQueryStats {
         type Params = GetLibsqlByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetLibsqlByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -21416,9 +21943,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetMariadbSearch`.
+    /// The query of `GetMariadbSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetMariadbSearchParams {
+    pub struct GetMariadbSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -21427,8 +21954,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetMariadbSearch;
     impl Operation for GetMariadbSearch {
-        type Params = GetMariadbSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetMariadbSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -21919,12 +22446,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetMariadbByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMariadbByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /mariadb/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetMariadbByIdQueryStats;
     impl Operation for GetMariadbByIdQueryStats {
         type Params = GetMariadbByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetMariadbByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -22358,9 +22896,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetMongoSearch`.
+    /// The query of `GetMongoSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetMongoSearchParams {
+    pub struct GetMongoSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -22369,8 +22907,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetMongoSearch;
     impl Operation for GetMongoSearch {
-        type Params = GetMongoSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetMongoSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -22834,12 +23372,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetMongoByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMongoByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /mongo/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetMongoByIdQueryStats;
     impl Operation for GetMongoByIdQueryStats {
         type Params = GetMongoByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetMongoByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -23156,9 +23705,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetMonitoringAccessLogs`.
+    /// The query of `GetMonitoringAccessLogs`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetMonitoringAccessLogsParams {
+    pub struct GetMonitoringAccessLogsQuery {
         #[doc = "Filter by status code ranges (e.g. `[\"success\",\"client\"]`)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub status: Option<Vec<String>>,
@@ -23193,8 +23742,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetMonitoringAccessLogs;
     impl Operation for GetMonitoringAccessLogs {
-        type Params = GetMonitoringAccessLogsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetMonitoringAccessLogsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -23209,9 +23758,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetMonitoringAccessLogsSummary`.
+    /// The query of `GetMonitoringAccessLogsSummary`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetMonitoringAccessLogsSummaryParams {
+    pub struct GetMonitoringAccessLogsSummaryQuery {
         #[doc = "Filter by status code ranges (e.g. `[\"success\",\"client\"]`)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub status: Option<Vec<String>>,
@@ -23246,8 +23795,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetMonitoringAccessLogsSummary;
     impl Operation for GetMonitoringAccessLogsSummary {
-        type Params = GetMonitoringAccessLogsSummaryParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetMonitoringAccessLogsSummaryQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -23356,9 +23905,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetMounts`.
+    /// The query of `GetMounts`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetMountsParams {
+    pub struct GetMountsQuery {
         #[doc = "Scope to one application."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub application_id: Option<String>,
@@ -23383,8 +23932,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetMounts;
     impl Operation for GetMounts {
-        type Params = GetMountsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetMountsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_MountResponse;
 
@@ -23614,9 +24163,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetMysqlSearch`.
+    /// The query of `GetMysqlSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetMysqlSearchParams {
+    pub struct GetMysqlSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -23625,8 +24174,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetMysqlSearch;
     impl Operation for GetMysqlSearch {
-        type Params = GetMysqlSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetMysqlSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -24117,12 +24666,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetMysqlByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMysqlByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /mysql/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetMysqlByIdQueryStats;
     impl Operation for GetMysqlByIdQueryStats {
         type Params = GetMysqlByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetMysqlByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -24439,9 +24999,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetNetworks`.
+    /// The query of `GetNetworks`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetNetworksParams {
+    pub struct GetNetworksQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -24451,8 +25011,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetNetworks;
     impl Operation for GetNetworks {
-        type Params = GetNetworksParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetNetworksQuery;
         type Body = ();
         type Ok = Vec<schemas::NetworkResponse>;
 
@@ -24484,10 +25044,15 @@ pub mod operations {
     /// The path parameters of `PostNetworksImportByName`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostNetworksImportByNameParams {
+        pub name: String,
+    }
+
+    /// The query of `PostNetworksImportByName`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostNetworksImportByNameQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
-        pub name: String,
     }
 
     #[doc = "`POST /networks/import/{name}` Import an existing Docker network into the managed table."]
@@ -24495,7 +25060,7 @@ pub mod operations {
     pub struct PostNetworksImportByName;
     impl Operation for PostNetworksImportByName {
         type Params = PostNetworksImportByNameParams;
-        type Query = ();
+        type Query = PostNetworksImportByNameQuery;
         type Body = ();
         type Ok = schemas::NetworkResponse;
 
@@ -24507,9 +25072,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostNetworksPrune`.
+    /// The query of `PostNetworksPrune`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostNetworksPruneParams {
+    pub struct PostNetworksPruneQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -24519,8 +25084,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostNetworksPrune;
     impl Operation for PostNetworksPrune {
-        type Params = PostNetworksPruneParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostNetworksPruneQuery;
         type Body = schemas::ConfirmNetworkRequest;
         type Ok = serde_json::Value;
 
@@ -24535,9 +25100,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostNetworksResync`.
+    /// The query of `PostNetworksResync`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostNetworksResyncParams {
+    pub struct PostNetworksResyncQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -24547,8 +25112,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostNetworksResync;
     impl Operation for PostNetworksResync {
-        type Params = PostNetworksResyncParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostNetworksResyncQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -24563,9 +25128,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostNetworksSync`.
+    /// The query of `PostNetworksSync`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostNetworksSyncParams {
+    pub struct PostNetworksSyncQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -24575,8 +25140,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostNetworksSync;
     impl Operation for PostNetworksSync {
-        type Params = PostNetworksSyncParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostNetworksSyncQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -24769,9 +25334,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetNotificationsAlerts`.
+    /// The query of `GetNotificationsAlerts`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetNotificationsAlertsParams {
+    pub struct GetNotificationsAlertsQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub state: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -24792,8 +25357,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetNotificationsAlerts;
     impl Operation for GetNotificationsAlerts {
-        type Params = GetNotificationsAlertsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetNotificationsAlertsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_AlertHistoryResponse;
 
@@ -26292,12 +26857,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetOrganizationsByIdEnvVars`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetOrganizationsByIdEnvVarsQuery {
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+        #[doc = "The order of the answer: `saved`, the one it was given, or `alpha`, by name."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /organizations/{id}/env-vars` `GET /organizations/{id}/env-vars`."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetOrganizationsByIdEnvVars;
     impl Operation for GetOrganizationsByIdEnvVars {
         type Params = GetOrganizationsByIdEnvVarsParams;
-        type Query = ();
+        type Query = GetOrganizationsByIdEnvVarsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -26370,12 +26946,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetOrganizationsByIdEnvVarsExport`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetOrganizationsByIdEnvVarsExportQuery {
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+        #[doc = "The order of the answer: `saved`, the one it was given, or `alpha`, by name."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /organizations/{id}/env-vars/export` `GET /organizations/{id}/env-vars/export`."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetOrganizationsByIdEnvVarsExport;
     impl Operation for GetOrganizationsByIdEnvVarsExport {
         type Params = GetOrganizationsByIdEnvVarsExportParams;
-        type Query = ();
+        type Query = GetOrganizationsByIdEnvVarsExportQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -26421,8 +27008,14 @@ pub mod operations {
     pub struct PatchOrganizationsByIdEnvVarsByVarIdParams {
         pub id: String,
         pub var_id: String,
+    }
+
+    /// The query of `PatchOrganizationsByIdEnvVarsByVarId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchOrganizationsByIdEnvVarsByVarIdQuery {
         #[doc = "The preview overlay of an application, instead of its production variables."]
-        pub preview: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
     }
 
     #[doc = "`PATCH /organizations/{id}/env-vars/{var_id}` `PATCH /organizations/{id}/env-vars/{var_id}`."]
@@ -26430,7 +27023,7 @@ pub mod operations {
     pub struct PatchOrganizationsByIdEnvVarsByVarId;
     impl Operation for PatchOrganizationsByIdEnvVarsByVarId {
         type Params = PatchOrganizationsByIdEnvVarsByVarIdParams;
-        type Query = ();
+        type Query = PatchOrganizationsByIdEnvVarsByVarIdQuery;
         type Body = schemas::UpdateVariableRequest;
         type Ok = serde_json::Value;
 
@@ -26452,12 +27045,23 @@ pub mod operations {
         pub var_id: String,
     }
 
+    /// The query of `DeleteOrganizationsByIdEnvVarsByVarId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteOrganizationsByIdEnvVarsByVarIdQuery {
+        #[doc = "Must be `true`: the variable is forgotten."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+    }
+
     #[doc = "`DELETE /organizations/{id}/env-vars/{var_id}` `DELETE /organizations/{id}/env-vars/{var_id}`."]
     #[derive(Debug, Clone, Copy)]
     pub struct DeleteOrganizationsByIdEnvVarsByVarId;
     impl Operation for DeleteOrganizationsByIdEnvVarsByVarId {
         type Params = DeleteOrganizationsByIdEnvVarsByVarIdParams;
-        type Query = ();
+        type Query = DeleteOrganizationsByIdEnvVarsByVarIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -27063,9 +27667,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetOverviewBackups`.
+    /// The query of `GetOverviewBackups`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetOverviewBackupsParams {
+    pub struct GetOverviewBackupsQuery {
         #[doc = "Only what belongs to the projects of this organization."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
@@ -27075,8 +27679,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetOverviewBackups;
     impl Operation for GetOverviewBackups {
-        type Params = GetOverviewBackupsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetOverviewBackupsQuery;
         type Body = ();
         type Ok = Vec<schemas::OverviewBackup>;
 
@@ -27088,9 +27692,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetOverviewDomains`.
+    /// The query of `GetOverviewDomains`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetOverviewDomainsParams {
+    pub struct GetOverviewDomainsQuery {
         #[doc = "Only what belongs to the projects of this organization."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
@@ -27100,8 +27704,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetOverviewDomains;
     impl Operation for GetOverviewDomains {
-        type Params = GetOverviewDomainsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetOverviewDomainsQuery;
         type Body = ();
         type Ok = Vec<schemas::OverviewDomain>;
 
@@ -27113,9 +27717,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetOverviewServices`.
+    /// The query of `GetOverviewServices`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetOverviewServicesParams {
+    pub struct GetOverviewServicesQuery {
         #[doc = "Only what belongs to the projects of this organization."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
@@ -27125,8 +27729,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetOverviewServices;
     impl Operation for GetOverviewServices {
-        type Params = GetOverviewServicesParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetOverviewServicesQuery;
         type Body = ();
         type Ok = Vec<schemas::OverviewService>;
 
@@ -27345,6 +27949,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetPatchesByIdRepoDirectoriesParams {
         pub id: String,
+    }
+
+    /// The query of `GetPatchesByIdRepoDirectories`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPatchesByIdRepoDirectoriesQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -27356,7 +27965,7 @@ pub mod operations {
     pub struct GetPatchesByIdRepoDirectories;
     impl Operation for GetPatchesByIdRepoDirectories {
         type Params = GetPatchesByIdRepoDirectoriesParams;
-        type Query = ();
+        type Query = GetPatchesByIdRepoDirectoriesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -27375,6 +27984,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetPatchesByIdRepoFileParams {
         pub id: String,
+    }
+
+    /// The query of `GetPatchesByIdRepoFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPatchesByIdRepoFileQuery {
         pub path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub raw: Option<bool>,
@@ -27385,7 +27999,7 @@ pub mod operations {
     pub struct GetPatchesByIdRepoFile;
     impl Operation for GetPatchesByIdRepoFile {
         type Params = GetPatchesByIdRepoFileParams;
-        type Query = ();
+        type Query = GetPatchesByIdRepoFileQuery;
         type Body = ();
         type Ok = schemas::RepoFileResponse;
 
@@ -27443,9 +28057,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetPorts`.
+    /// The query of `GetPorts`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetPortsParams {
+    pub struct GetPortsQuery {
         #[doc = "Scope to one application."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub application_id: Option<String>,
@@ -27461,8 +28075,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetPorts;
     impl Operation for GetPorts {
-        type Params = GetPortsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetPortsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_PortResponse;
 
@@ -27608,9 +28222,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetPostgisSearch`.
+    /// The query of `GetPostgisSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetPostgisSearchParams {
+    pub struct GetPostgisSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -27619,8 +28233,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetPostgisSearch;
     impl Operation for GetPostgisSearch {
-        type Params = GetPostgisSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetPostgisSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -28111,12 +28725,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetPostgisByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgisByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /postgis/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetPostgisByIdQueryStats;
     impl Operation for GetPostgisByIdQueryStats {
         type Params = GetPostgisByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetPostgisByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -28478,9 +29103,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetPostgresSearch`.
+    /// The query of `GetPostgresSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetPostgresSearchParams {
+    pub struct GetPostgresSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -28489,8 +29114,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetPostgresSearch;
     impl Operation for GetPostgresSearch {
-        type Params = GetPostgresSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetPostgresSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -28981,12 +29606,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetPostgresByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgresByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /postgres/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetPostgresByIdQueryStats;
     impl Operation for GetPostgresByIdQueryStats {
         type Params = GetPostgresByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetPostgresByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -29397,9 +30033,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetProjects`.
+    /// The query of `GetProjects`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetProjectsParams {
+    pub struct GetProjectsQuery {
         #[doc = "Scope to one organization."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
@@ -29415,8 +30051,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetProjects;
     impl Operation for GetProjects {
-        type Params = GetProjectsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetProjectsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_ProjectResponse;
 
@@ -29499,9 +30135,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetProjectsSearch`.
+    /// The query of `GetProjectsSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetProjectsSearchParams {
+    pub struct GetProjectsSearchQuery {
         pub q: String,
     }
 
@@ -29509,8 +30145,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetProjectsSearch;
     impl Operation for GetProjectsSearch {
-        type Params = GetProjectsSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetProjectsSearchQuery;
         type Body = ();
         type Ok = Vec<schemas::ProjectResponse>;
 
@@ -30024,9 +30660,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetRedisSearch`.
+    /// The query of `GetRedisSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetRedisSearchParams {
+    pub struct GetRedisSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -30035,8 +30671,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetRedisSearch;
     impl Operation for GetRedisSearch {
-        type Params = GetRedisSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetRedisSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -30500,12 +31136,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetRedisByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRedisByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /redis/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetRedisByIdQueryStats;
     impl Operation for GetRedisByIdQueryStats {
         type Params = GetRedisByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetRedisByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -30822,9 +31469,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetRegistry`.
+    /// The query of `GetRegistry`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetRegistryParams {
+    pub struct GetRegistryQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -30837,8 +31484,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetRegistry;
     impl Operation for GetRegistry {
-        type Params = GetRegistryParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetRegistryQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_RegistryResponse;
 
@@ -30943,6 +31590,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostRegistryByIdTestConnectionParams {
         pub id: String,
+    }
+
+    /// The query of `PostRegistryByIdTestConnection`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRegistryByIdTestConnectionQuery {
         #[doc = "Target server ID to run `docker login` on (defaults to local host)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -30953,7 +31605,7 @@ pub mod operations {
     pub struct PostRegistryByIdTestConnection;
     impl Operation for PostRegistryByIdTestConnection {
         type Params = PostRegistryByIdTestConnectionParams;
-        type Query = ();
+        type Query = PostRegistryByIdTestConnectionQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -30968,9 +31620,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetRepositoriesDetect`.
+    /// The query of `GetRepositoriesDetect`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetRepositoriesDetectParams {
+    pub struct GetRepositoriesDetectQuery {
         #[doc = "The `http` or `https` URL of a git repository, written without a user or a password."]
         pub url: String,
         #[doc = "A git provider the caller may use, asked for the repository when it is not public and stands on the provider's own instance."]
@@ -30982,8 +31634,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetRepositoriesDetect;
     impl Operation for GetRepositoriesDetect {
-        type Params = GetRepositoriesDetectParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetRepositoriesDetectQuery;
         type Body = ();
         type Ok = schemas::DetectedRepository;
 
@@ -31026,12 +31678,29 @@ pub mod operations {
         }
     }
 
+    /// The query of `GetRollbacks`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRollbacksQuery {
+        #[doc = "Page number (1-based)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[doc = "Items per page."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
+        #[doc = "Optional filter by owning application ID."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub application_id: Option<String>,
+        #[doc = "Optional filter by source deployment ID."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub deployment_id: Option<String>,
+    }
+
     #[doc = "`GET /rollbacks` List rollback snapshots, optionally filtered by `application_id` or `deployment_id`."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetRollbacks;
     impl Operation for GetRollbacks {
         type Params = ();
-        type Query = ();
+        type Query = GetRollbacksQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_RollbackResponse;
 
@@ -31180,9 +31849,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetRustfsSearch`.
+    /// The query of `GetRustfsSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetRustfsSearchParams {
+    pub struct GetRustfsSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -31191,8 +31860,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetRustfsSearch;
     impl Operation for GetRustfsSearch {
-        type Params = GetRustfsSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetRustfsSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -31656,12 +32325,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetRustfsByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRustfsByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /rustfs/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetRustfsByIdQueryStats;
     impl Operation for GetRustfsByIdQueryStats {
         type Params = GetRustfsByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetRustfsByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -32204,12 +32884,24 @@ pub mod operations {
         }
     }
 
+    /// The query of `GetScimV2Groups`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetScimV2GroupsQuery {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub filter: Option<String>,
+        #[serde(rename = "startIndex")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub start_index: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub count: Option<i64>,
+    }
+
     #[doc = "`GET /scim/v2/Groups` List the role groups of the provider organization (RFC 7644 §3.4.2 envelope, §3.4.2.4 pagination). Both grantable roles always exist — a role bucket exists even when empty; `owner` rows are not a group."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetScimV2Groups;
     impl Operation for GetScimV2Groups {
         type Params = ();
-        type Query = ();
+        type Query = GetScimV2GroupsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -32320,12 +33012,24 @@ pub mod operations {
         }
     }
 
+    /// The query of `GetScimV2Users`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetScimV2UsersQuery {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub filter: Option<String>,
+        #[serde(rename = "startIndex")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub start_index: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub count: Option<i64>,
+    }
+
     #[doc = "`GET /scim/v2/Users` List users; supports `filter=userName eq \"...\"` (§3.4.2.2) and pagination (§3.4.2.4)."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetScimV2Users;
     impl Operation for GetScimV2Users {
         type Params = ();
-        type Query = ();
+        type Query = GetScimV2UsersQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -32436,9 +33140,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSearch`.
+    /// The query of `GetSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSearchParams {
+    pub struct GetSearchQuery {
         #[doc = "What the name or the description of a resource contains, whatever the case."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
@@ -32448,8 +33152,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSearch;
     impl Operation for GetSearch {
-        type Params = GetSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSearchQuery;
         type Body = ();
         type Ok = schemas::SearchResponse;
 
@@ -32461,9 +33165,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSecurity`.
+    /// The query of `GetSecurity`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSecurityParams {
+    pub struct GetSecurityQuery {
         #[doc = "Scope to one application."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub application_id: Option<String>,
@@ -32479,8 +33183,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSecurity;
     impl Operation for GetSecurity {
-        type Params = GetSecurityParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSecurityQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_SecurityResponse;
 
@@ -32692,9 +33396,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetServersImportCheck`.
+    /// The query of `GetServersImportCheck`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetServersImportCheckParams {
+    pub struct GetServersImportCheckQuery {
         #[doc = "The server the other instance gives away."]
         pub server_id: String,
     }
@@ -32703,8 +33407,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetServersImportCheck;
     impl Operation for GetServersImportCheck {
-        type Params = GetServersImportCheckParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetServersImportCheckQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -32867,6 +33571,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteServersByIdAgentParams {
         pub id: String,
+    }
+
+    /// The query of `DeleteServersByIdAgent`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteServersByIdAgentQuery {
         #[doc = "Has to be `true`: the agent is removed, with what it read that the panel has not taken."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub confirm: Option<bool>,
@@ -32877,7 +33586,7 @@ pub mod operations {
     pub struct DeleteServersByIdAgent;
     impl Operation for DeleteServersByIdAgent {
         type Params = DeleteServersByIdAgentParams;
-        type Query = ();
+        type Query = DeleteServersByIdAgentQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -33197,6 +33906,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetServersByIdCleanupExecutionsParams {
         pub id: String,
+    }
+
+    /// The query of `GetServersByIdCleanupExecutions`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetServersByIdCleanupExecutionsQuery {
         #[doc = "Maximum number of history rows to return (default 50, max 200)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub limit: Option<i64>,
@@ -33207,7 +33921,7 @@ pub mod operations {
     pub struct GetServersByIdCleanupExecutions;
     impl Operation for GetServersByIdCleanupExecutions {
         type Params = GetServersByIdCleanupExecutionsParams;
-        type Query = ();
+        type Query = GetServersByIdCleanupExecutionsQuery;
         type Body = ();
         type Ok = schemas::CleanupExecutionsResponse;
 
@@ -33459,6 +34173,11 @@ pub mod operations {
     pub struct GetServersByIdContainersByContainerMetricsParams {
         pub id: String,
         pub container: String,
+    }
+
+    /// The query of `GetServersByIdContainersByContainerMetrics`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetServersByIdContainersByContainerMetricsQuery {
         #[doc = "The first reading answered, in milliseconds since the epoch."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub from: Option<i64>,
@@ -33472,7 +34191,7 @@ pub mod operations {
     pub struct GetServersByIdContainersByContainerMetrics;
     impl Operation for GetServersByIdContainersByContainerMetrics {
         type Params = GetServersByIdContainersByContainerMetricsParams;
-        type Query = ();
+        type Query = GetServersByIdContainersByContainerMetricsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -33571,12 +34290,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetServersByIdEnvVars`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetServersByIdEnvVarsQuery {
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+        #[doc = "The order of the answer: `saved`, the one it was given, or `alpha`, by name."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /servers/{id}/env-vars` `GET /servers/{id}/env-vars`."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetServersByIdEnvVars;
     impl Operation for GetServersByIdEnvVars {
         type Params = GetServersByIdEnvVarsParams;
-        type Query = ();
+        type Query = GetServersByIdEnvVarsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -33649,12 +34379,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetServersByIdEnvVarsExport`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetServersByIdEnvVarsExportQuery {
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+        #[doc = "The order of the answer: `saved`, the one it was given, or `alpha`, by name."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /servers/{id}/env-vars/export` `GET /servers/{id}/env-vars/export`."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetServersByIdEnvVarsExport;
     impl Operation for GetServersByIdEnvVarsExport {
         type Params = GetServersByIdEnvVarsExportParams;
-        type Query = ();
+        type Query = GetServersByIdEnvVarsExportQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -33700,8 +34441,14 @@ pub mod operations {
     pub struct PatchServersByIdEnvVarsByVarIdParams {
         pub id: String,
         pub var_id: String,
+    }
+
+    /// The query of `PatchServersByIdEnvVarsByVarId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchServersByIdEnvVarsByVarIdQuery {
         #[doc = "The preview overlay of an application, instead of its production variables."]
-        pub preview: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
     }
 
     #[doc = "`PATCH /servers/{id}/env-vars/{var_id}` `PATCH /servers/{id}/env-vars/{var_id}`."]
@@ -33709,7 +34456,7 @@ pub mod operations {
     pub struct PatchServersByIdEnvVarsByVarId;
     impl Operation for PatchServersByIdEnvVarsByVarId {
         type Params = PatchServersByIdEnvVarsByVarIdParams;
-        type Query = ();
+        type Query = PatchServersByIdEnvVarsByVarIdQuery;
         type Body = schemas::UpdateVariableRequest;
         type Ok = serde_json::Value;
 
@@ -33731,12 +34478,23 @@ pub mod operations {
         pub var_id: String,
     }
 
+    /// The query of `DeleteServersByIdEnvVarsByVarId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteServersByIdEnvVarsByVarIdQuery {
+        #[doc = "Must be `true`: the variable is forgotten."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+        #[doc = "The preview overlay of an application, instead of its production variables."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub preview: Option<bool>,
+    }
+
     #[doc = "`DELETE /servers/{id}/env-vars/{var_id}` `DELETE /servers/{id}/env-vars/{var_id}`."]
     #[derive(Debug, Clone, Copy)]
     pub struct DeleteServersByIdEnvVarsByVarId;
     impl Operation for DeleteServersByIdEnvVarsByVarId {
         type Params = DeleteServersByIdEnvVarsByVarIdParams;
-        type Query = ();
+        type Query = DeleteServersByIdEnvVarsByVarIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -33956,12 +34714,20 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `DeleteServersByIdLogDrain`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteServersByIdLogDrainQuery {
+        #[doc = "Has to be `true`: the drain is removed from the server, and its settings, with their keys, are forgotten."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+    }
+
     #[doc = "`DELETE /servers/{id}/log-drain` `DELETE /servers/{id}/log-drain`: remove the drain from the server, then forget its settings, with their keys."]
     #[derive(Debug, Clone, Copy)]
     pub struct DeleteServersByIdLogDrain;
     impl Operation for DeleteServersByIdLogDrain {
         type Params = DeleteServersByIdLogDrainParams;
-        type Query = ();
+        type Query = DeleteServersByIdLogDrainQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -33980,6 +34746,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetServersByIdLogsParams {
         pub id: String,
+    }
+
+    /// The query of `GetServersByIdLogs`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetServersByIdLogsQuery {
         #[doc = "The unit, as `GET /servers/{id}/logs/units` names it: one of a fixed allow-list. Any other unit is a `422`."]
         pub unit: String,
         #[doc = "How many lines to read, the last ones: 200 where left out, 1000 at most."]
@@ -33992,7 +34763,7 @@ pub mod operations {
     pub struct GetServersByIdLogs;
     impl Operation for GetServersByIdLogs {
         type Params = GetServersByIdLogsParams;
-        type Query = ();
+        type Query = GetServersByIdLogsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -34089,6 +34860,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetServersByIdProcessesParams {
         pub id: String,
+    }
+
+    /// The query of `GetServersByIdProcesses`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetServersByIdProcessesQuery {
         #[doc = "How many processes to read, the ones that used the most CPU first: 200 where left out, 1000 at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub limit: Option<i64>,
@@ -34099,7 +34875,7 @@ pub mod operations {
     pub struct GetServersByIdProcesses;
     impl Operation for GetServersByIdProcesses {
         type Params = GetServersByIdProcessesParams;
-        type Query = ();
+        type Query = GetServersByIdProcessesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -34355,6 +35131,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetServersByIdProxyDiscoveryParams {
         pub id: String,
+    }
+
+    /// The query of `GetServersByIdProxyDiscovery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetServersByIdProxyDiscoveryQuery {
         #[doc = "The Traefik container. The one Oxploy makes when not set."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub container: Option<String>,
@@ -34368,7 +35149,7 @@ pub mod operations {
     pub struct GetServersByIdProxyDiscovery;
     impl Operation for GetServersByIdProxyDiscovery {
         type Params = GetServersByIdProxyDiscoveryParams;
-        type Query = ();
+        type Query = GetServersByIdProxyDiscoveryQuery;
         type Body = ();
         type Ok = schemas::DiscoveryResponse;
 
@@ -35773,9 +36554,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSettingsChangelog`.
+    /// The query of `GetSettingsChangelog`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSettingsChangelogParams {
+    pub struct GetSettingsChangelogQuery {
         #[doc = "How many releases to list, at most 50. 20 when left out."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub limit: Option<i64>,
@@ -35785,8 +36566,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSettingsChangelog;
     impl Operation for GetSettingsChangelog {
-        type Params = GetSettingsChangelogParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSettingsChangelogQuery;
         type Body = ();
         type Ok = schemas::Changelog;
 
@@ -35798,9 +36579,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostSettingsCleanAll`.
+    /// The query of `PostSettingsCleanAll`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostSettingsCleanAllParams {
+    pub struct PostSettingsCleanAllQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -35810,8 +36591,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostSettingsCleanAll;
     impl Operation for PostSettingsCleanAll {
-        type Params = PostSettingsCleanAllParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostSettingsCleanAllQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -35846,9 +36627,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostSettingsCleanDockerBuilder`.
+    /// The query of `PostSettingsCleanDockerBuilder`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostSettingsCleanDockerBuilderParams {
+    pub struct PostSettingsCleanDockerBuilderQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -35858,8 +36639,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostSettingsCleanDockerBuilder;
     impl Operation for PostSettingsCleanDockerBuilder {
-        type Params = PostSettingsCleanDockerBuilderParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostSettingsCleanDockerBuilderQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -35874,9 +36655,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostSettingsCleanDockerPrune`.
+    /// The query of `PostSettingsCleanDockerPrune`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostSettingsCleanDockerPruneParams {
+    pub struct PostSettingsCleanDockerPruneQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -35886,8 +36667,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostSettingsCleanDockerPrune;
     impl Operation for PostSettingsCleanDockerPrune {
-        type Params = PostSettingsCleanDockerPruneParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostSettingsCleanDockerPruneQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -35942,9 +36723,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostSettingsCleanStoppedContainers`.
+    /// The query of `PostSettingsCleanStoppedContainers`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostSettingsCleanStoppedContainersParams {
+    pub struct PostSettingsCleanStoppedContainersQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -35954,8 +36735,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostSettingsCleanStoppedContainers;
     impl Operation for PostSettingsCleanStoppedContainers {
-        type Params = PostSettingsCleanStoppedContainersParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostSettingsCleanStoppedContainersQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -35970,9 +36751,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostSettingsCleanUnusedImages`.
+    /// The query of `PostSettingsCleanUnusedImages`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostSettingsCleanUnusedImagesParams {
+    pub struct PostSettingsCleanUnusedImagesQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -35982,8 +36763,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostSettingsCleanUnusedImages;
     impl Operation for PostSettingsCleanUnusedImages {
-        type Params = PostSettingsCleanUnusedImagesParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostSettingsCleanUnusedImagesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -35998,9 +36779,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostSettingsCleanUnusedVolumes`.
+    /// The query of `PostSettingsCleanUnusedVolumes`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostSettingsCleanUnusedVolumesParams {
+    pub struct PostSettingsCleanUnusedVolumesQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -36010,8 +36791,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostSettingsCleanUnusedVolumes;
     impl Operation for PostSettingsCleanUnusedVolumes {
-        type Params = PostSettingsCleanUnusedVolumesParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostSettingsCleanUnusedVolumesQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -36126,9 +36907,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSettingsDockerDiskUsage`.
+    /// The query of `GetSettingsDockerDiskUsage`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSettingsDockerDiskUsageParams {
+    pub struct GetSettingsDockerDiskUsageQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -36138,8 +36919,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSettingsDockerDiskUsage;
     impl Operation for GetSettingsDockerDiskUsage {
-        type Params = GetSettingsDockerDiskUsageParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSettingsDockerDiskUsageQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -36251,9 +37032,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSettingsInfrastructureHealth`.
+    /// The query of `GetSettingsInfrastructureHealth`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSettingsInfrastructureHealthParams {
+    pub struct GetSettingsInfrastructureHealthQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -36263,8 +37044,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSettingsInfrastructureHealth;
     impl Operation for GetSettingsInfrastructureHealth {
-        type Params = GetSettingsInfrastructureHealthParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSettingsInfrastructureHealthQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -36345,12 +37126,20 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `DeleteSettingsInstanceVariablesById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteSettingsInstanceVariablesByIdQuery {
+        #[doc = "Must be `true`: the variable is forgotten."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+    }
+
     #[doc = "`DELETE /settings/instance-variables/{id}` `DELETE /settings/instance-variables/{id}`."]
     #[derive(Debug, Clone, Copy)]
     pub struct DeleteSettingsInstanceVariablesById;
     impl Operation for DeleteSettingsInstanceVariablesById {
         type Params = DeleteSettingsInstanceVariablesByIdParams;
-        type Query = ();
+        type Query = DeleteSettingsInstanceVariablesByIdQuery;
         type Body = ();
         type Ok = ();
 
@@ -36829,9 +37618,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostSettingsReloadTraefik`.
+    /// The query of `PostSettingsReloadTraefik`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostSettingsReloadTraefikParams {
+    pub struct PostSettingsReloadTraefikQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -36841,8 +37630,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostSettingsReloadTraefik;
     impl Operation for PostSettingsReloadTraefik {
-        type Params = PostSettingsReloadTraefikParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostSettingsReloadTraefikQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -36957,9 +37746,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSettingsStats`.
+    /// The query of `GetSettingsStats`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSettingsStatsParams {
+    pub struct GetSettingsStatsQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub page: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -36970,8 +37759,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSettingsStats;
     impl Operation for GetSettingsStats {
-        type Params = GetSettingsStatsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSettingsStatsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -36986,9 +37775,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSettingsStatsLogs`.
+    /// The query of `GetSettingsStatsLogs`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSettingsStatsLogsParams {
+    pub struct GetSettingsStatsLogsQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub page: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -36999,8 +37788,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSettingsStatsLogs;
     impl Operation for GetSettingsStatsLogs {
-        type Params = GetSettingsStatsLogsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSettingsStatsLogsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -37195,9 +37984,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSettingsTraefikFile`.
+    /// The query of `GetSettingsTraefikFile`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSettingsTraefikFileParams {
+    pub struct GetSettingsTraefikFileQuery {
         pub path: String,
     }
 
@@ -37205,8 +37994,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSettingsTraefikFile;
     impl Operation for GetSettingsTraefikFile {
-        type Params = GetSettingsTraefikFileParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSettingsTraefikFileQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -37241,9 +38030,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `DeleteSettingsTraefikFile`.
+    /// The query of `DeleteSettingsTraefikFile`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct DeleteSettingsTraefikFileParams {
+    pub struct DeleteSettingsTraefikFileQuery {
         pub path: String,
     }
 
@@ -37251,8 +38040,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct DeleteSettingsTraefikFile;
     impl Operation for DeleteSettingsTraefikFile {
-        type Params = DeleteSettingsTraefikFileParams;
-        type Query = ();
+        type Params = ();
+        type Query = DeleteSettingsTraefikFileQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -37503,9 +38292,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSqliteSearch`.
+    /// The query of `GetSqliteSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSqliteSearchParams {
+    pub struct GetSqliteSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -37514,8 +38303,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSqliteSearch;
     impl Operation for GetSqliteSearch {
-        type Params = GetSqliteSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSqliteSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -37979,12 +38768,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetSqliteByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSqliteByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /sqlite/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetSqliteByIdQueryStats;
     impl Operation for GetSqliteByIdQueryStats {
         type Params = GetSqliteByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetSqliteByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -38301,9 +39101,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSshKeys`.
+    /// The query of `GetSshKeys`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSshKeysParams {
+    pub struct GetSshKeysQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -38316,8 +39116,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSshKeys;
     impl Operation for GetSshKeys {
-        type Params = GetSshKeysParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSshKeysQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_SshKeyResponse;
 
@@ -38683,6 +39483,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSsoByProviderIdCallbackParams {
         pub provider_id: String,
+    }
+
+    /// The query of `GetSsoByProviderIdCallback`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSsoByProviderIdCallbackQuery {
         pub code: String,
         pub state: String,
     }
@@ -38692,7 +39497,7 @@ pub mod operations {
     pub struct GetSsoByProviderIdCallback;
     impl Operation for GetSsoByProviderIdCallback {
         type Params = GetSsoByProviderIdCallbackParams;
-        type Query = ();
+        type Query = GetSsoByProviderIdCallbackQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -38711,6 +39516,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSsoByProviderIdLoginParams {
         pub provider_id: String,
+    }
+
+    /// The query of `GetSsoByProviderIdLogin`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSsoByProviderIdLoginQuery {
         #[doc = "When set, the flow links the provider account to the *authenticated* caller instead of signing in. The linking user id never comes from the query string (defer #24) — it is resolved server-side from the session cookie and carried inside the signed state or pending DB row."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub link: Option<String>,
@@ -38721,7 +39531,7 @@ pub mod operations {
     pub struct GetSsoByProviderIdLogin;
     impl Operation for GetSsoByProviderIdLogin {
         type Params = GetSsoByProviderIdLoginParams;
-        type Query = ();
+        type Query = GetSsoByProviderIdLoginQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -38763,10 +39573,15 @@ pub mod operations {
     /// The path parameters of `GetSwarmAppsByServiceId`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSwarmAppsByServiceIdParams {
+        pub service_id: String,
+    }
+
+    /// The query of `GetSwarmAppsByServiceId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSwarmAppsByServiceIdQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
-        pub service_id: String,
     }
 
     #[doc = "`GET /swarm/apps/{service_id}` Inspect a Swarm application (service): spec + task states + slots."]
@@ -38774,7 +39589,7 @@ pub mod operations {
     pub struct GetSwarmAppsByServiceId;
     impl Operation for GetSwarmAppsByServiceId {
         type Params = GetSwarmAppsByServiceIdParams;
-        type Query = ();
+        type Query = GetSwarmAppsByServiceIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -38792,10 +39607,15 @@ pub mod operations {
     /// The path parameters of `GetSwarmAppsByServiceIdStats`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSwarmAppsByServiceIdStatsParams {
+        pub service_id: String,
+    }
+
+    /// The query of `GetSwarmAppsByServiceIdStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSwarmAppsByServiceIdStatsQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
-        pub service_id: String,
     }
 
     #[doc = "`GET /swarm/apps/{service_id}/stats` Get container stats for a Swarm application's running tasks."]
@@ -38803,7 +39623,7 @@ pub mod operations {
     pub struct GetSwarmAppsByServiceIdStats;
     impl Operation for GetSwarmAppsByServiceIdStats {
         type Params = GetSwarmAppsByServiceIdStatsParams;
-        type Query = ();
+        type Query = GetSwarmAppsByServiceIdStatsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -38818,9 +39638,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSwarmConfigs`.
+    /// The query of `GetSwarmConfigs`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSwarmConfigsParams {
+    pub struct GetSwarmConfigsQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -38833,8 +39653,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSwarmConfigs;
     impl Operation for GetSwarmConfigs {
-        type Params = GetSwarmConfigsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSwarmConfigsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_ConfigSummary;
 
@@ -38846,9 +39666,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostSwarmConfigs`.
+    /// The query of `PostSwarmConfigs`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostSwarmConfigsParams {
+    pub struct PostSwarmConfigsQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -38858,8 +39678,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostSwarmConfigs;
     impl Operation for PostSwarmConfigs {
-        type Params = PostSwarmConfigsParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostSwarmConfigsQuery;
         type Body = schemas::CreateConfigRequest;
         type Ok = schemas::ConfigSummary;
 
@@ -38875,6 +39695,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSwarmConfigsByIdParams {
         pub id: String,
+    }
+
+    /// The query of `GetSwarmConfigsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSwarmConfigsByIdQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -38885,7 +39710,7 @@ pub mod operations {
     pub struct GetSwarmConfigsById;
     impl Operation for GetSwarmConfigsById {
         type Params = GetSwarmConfigsByIdParams;
-        type Query = ();
+        type Query = GetSwarmConfigsByIdQuery;
         type Body = ();
         type Ok = schemas::ConfigSummary;
 
@@ -38901,6 +39726,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PatchSwarmConfigsByIdParams {
         pub id: String,
+    }
+
+    /// The query of `PatchSwarmConfigsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchSwarmConfigsByIdQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -38911,7 +39741,7 @@ pub mod operations {
     pub struct PatchSwarmConfigsById;
     impl Operation for PatchSwarmConfigsById {
         type Params = PatchSwarmConfigsByIdParams;
-        type Query = ();
+        type Query = PatchSwarmConfigsByIdQuery;
         type Body = schemas::UpdateConfigRequest;
         type Ok = schemas::ConfigSummary;
 
@@ -38929,12 +39759,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `DeleteSwarmConfigsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteSwarmConfigsByIdQuery {
+        #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
+        #[doc = "For a removal: has to be `true`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+    }
+
     #[doc = "`DELETE /swarm/configs/{id}` `DELETE /swarm/configs/{id}`: remove a config nothing uses."]
     #[derive(Debug, Clone, Copy)]
     pub struct DeleteSwarmConfigsById;
     impl Operation for DeleteSwarmConfigsById {
         type Params = DeleteSwarmConfigsByIdParams;
-        type Query = ();
+        type Query = DeleteSwarmConfigsByIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -38953,6 +39794,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostSwarmConfigsByIdRotateParams {
         pub id: String,
+    }
+
+    /// The query of `PostSwarmConfigsByIdRotate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostSwarmConfigsByIdRotateQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -38963,7 +39809,7 @@ pub mod operations {
     pub struct PostSwarmConfigsByIdRotate;
     impl Operation for PostSwarmConfigsByIdRotate {
         type Params = PostSwarmConfigsByIdRotateParams;
-        type Query = ();
+        type Query = PostSwarmConfigsByIdRotateQuery;
         type Body = schemas::RotateConfigRequest;
         type Ok = schemas::ConfigRotationResponse;
 
@@ -38975,9 +39821,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostSwarmDeploy`.
+    /// The query of `PostSwarmDeploy`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostSwarmDeployParams {
+    pub struct PostSwarmDeployQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -38987,8 +39833,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostSwarmDeploy;
     impl Operation for PostSwarmDeploy {
-        type Params = PostSwarmDeployParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostSwarmDeployQuery;
         type Body = schemas::DeploySwarmRequest;
         type Ok = serde_json::Value;
 
@@ -39003,9 +39849,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSwarmNodes`.
+    /// The query of `GetSwarmNodes`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSwarmNodesParams {
+    pub struct GetSwarmNodesQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -39018,8 +39864,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSwarmNodes;
     impl Operation for GetSwarmNodes {
-        type Params = GetSwarmNodesParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSwarmNodesQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_SwarmNodeSummary;
 
@@ -39034,10 +39880,15 @@ pub mod operations {
     /// The path parameters of `GetSwarmNodesByNodeId`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSwarmNodesByNodeIdParams {
+        pub node_id: String,
+    }
+
+    /// The query of `GetSwarmNodesByNodeId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSwarmNodesByNodeIdQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
-        pub node_id: String,
     }
 
     #[doc = "`GET /swarm/nodes/{node_id}` Inspect a single Swarm node (status, role, resources, labels)."]
@@ -39045,7 +39896,7 @@ pub mod operations {
     pub struct GetSwarmNodesByNodeId;
     impl Operation for GetSwarmNodesByNodeId {
         type Params = GetSwarmNodesByNodeIdParams;
-        type Query = ();
+        type Query = GetSwarmNodesByNodeIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -39063,10 +39914,15 @@ pub mod operations {
     /// The path parameters of `GetSwarmNodesByNodeIdApps`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSwarmNodesByNodeIdAppsParams {
+        pub node_id: String,
+    }
+
+    /// The query of `GetSwarmNodesByNodeIdApps`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSwarmNodesByNodeIdAppsQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
-        pub node_id: String,
     }
 
     #[doc = "`GET /swarm/nodes/{node_id}/apps` List the Swarm services currently running on a node (via its tasks)."]
@@ -39074,7 +39930,7 @@ pub mod operations {
     pub struct GetSwarmNodesByNodeIdApps;
     impl Operation for GetSwarmNodesByNodeIdApps {
         type Params = GetSwarmNodesByNodeIdAppsParams;
-        type Query = ();
+        type Query = GetSwarmNodesByNodeIdAppsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -39089,9 +39945,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSwarmSecrets`.
+    /// The query of `GetSwarmSecrets`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSwarmSecretsParams {
+    pub struct GetSwarmSecretsQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -39104,8 +39960,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSwarmSecrets;
     impl Operation for GetSwarmSecrets {
-        type Params = GetSwarmSecretsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSwarmSecretsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_SecretSummary;
 
@@ -39117,9 +39973,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostSwarmSecrets`.
+    /// The query of `PostSwarmSecrets`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostSwarmSecretsParams {
+    pub struct PostSwarmSecretsQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -39129,8 +39985,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct PostSwarmSecrets;
     impl Operation for PostSwarmSecrets {
-        type Params = PostSwarmSecretsParams;
-        type Query = ();
+        type Params = ();
+        type Query = PostSwarmSecretsQuery;
         type Body = schemas::CreateSecretRequest;
         type Ok = schemas::SecretSummary;
 
@@ -39146,6 +40002,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSwarmSecretsByIdParams {
         pub id: String,
+    }
+
+    /// The query of `GetSwarmSecretsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSwarmSecretsByIdQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -39156,7 +40017,7 @@ pub mod operations {
     pub struct GetSwarmSecretsById;
     impl Operation for GetSwarmSecretsById {
         type Params = GetSwarmSecretsByIdParams;
-        type Query = ();
+        type Query = GetSwarmSecretsByIdQuery;
         type Body = ();
         type Ok = schemas::SecretSummary;
 
@@ -39172,6 +40033,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PatchSwarmSecretsByIdParams {
         pub id: String,
+    }
+
+    /// The query of `PatchSwarmSecretsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchSwarmSecretsByIdQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -39182,7 +40048,7 @@ pub mod operations {
     pub struct PatchSwarmSecretsById;
     impl Operation for PatchSwarmSecretsById {
         type Params = PatchSwarmSecretsByIdParams;
-        type Query = ();
+        type Query = PatchSwarmSecretsByIdQuery;
         type Body = schemas::UpdateSecretRequest;
         type Ok = schemas::SecretSummary;
 
@@ -39200,12 +40066,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `DeleteSwarmSecretsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteSwarmSecretsByIdQuery {
+        #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
+        #[doc = "For a removal: has to be `true`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+    }
+
     #[doc = "`DELETE /swarm/secrets/{id}` `DELETE /swarm/secrets/{id}`: remove a secret nothing uses."]
     #[derive(Debug, Clone, Copy)]
     pub struct DeleteSwarmSecretsById;
     impl Operation for DeleteSwarmSecretsById {
         type Params = DeleteSwarmSecretsByIdParams;
-        type Query = ();
+        type Query = DeleteSwarmSecretsByIdQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -39224,6 +40101,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostSwarmSecretsByIdRotateParams {
         pub id: String,
+    }
+
+    /// The query of `PostSwarmSecretsByIdRotate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostSwarmSecretsByIdRotateQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -39234,7 +40116,7 @@ pub mod operations {
     pub struct PostSwarmSecretsByIdRotate;
     impl Operation for PostSwarmSecretsByIdRotate {
         type Params = PostSwarmSecretsByIdRotateParams;
-        type Query = ();
+        type Query = PostSwarmSecretsByIdRotateQuery;
         type Body = schemas::RotateSecretRequest;
         type Ok = schemas::SecretRotationResponse;
 
@@ -39246,9 +40128,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSwarmServices`.
+    /// The query of `GetSwarmServices`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSwarmServicesParams {
+    pub struct GetSwarmServicesQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -39261,8 +40143,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSwarmServices;
     impl Operation for GetSwarmServices {
-        type Params = GetSwarmServicesParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSwarmServicesQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_SwarmServiceSummary;
 
@@ -39278,6 +40160,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSwarmServicesByNameParams {
         pub name: String,
+    }
+
+    /// The query of `GetSwarmServicesByName`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSwarmServicesByNameQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -39288,7 +40175,7 @@ pub mod operations {
     pub struct GetSwarmServicesByName;
     impl Operation for GetSwarmServicesByName {
         type Params = GetSwarmServicesByNameParams;
-        type Query = ();
+        type Query = GetSwarmServicesByNameQuery;
         type Body = ();
         type Ok = schemas::ServiceDetail;
 
@@ -39306,12 +40193,23 @@ pub mod operations {
         pub name: String,
     }
 
+    /// The query of `DeleteSwarmServicesByName`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteSwarmServicesByNameQuery {
+        #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
+        #[doc = "For a removal: has to be `true`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+    }
+
     #[doc = "`DELETE /swarm/services/{name}` `DELETE /swarm/services/{name}`: remove a service."]
     #[derive(Debug, Clone, Copy)]
     pub struct DeleteSwarmServicesByName;
     impl Operation for DeleteSwarmServicesByName {
         type Params = DeleteSwarmServicesByNameParams;
-        type Query = ();
+        type Query = DeleteSwarmServicesByNameQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -39330,6 +40228,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSwarmServicesByNameTasksParams {
         pub name: String,
+    }
+
+    /// The query of `GetSwarmServicesByNameTasks`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSwarmServicesByNameTasksQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -39346,7 +40249,7 @@ pub mod operations {
     pub struct GetSwarmServicesByNameTasks;
     impl Operation for GetSwarmServicesByNameTasks {
         type Params = GetSwarmServicesByNameTasksParams;
-        type Query = ();
+        type Query = GetSwarmServicesByNameTasksQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_TaskDetail;
 
@@ -39358,9 +40261,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSwarmStacks`.
+    /// The query of `GetSwarmStacks`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSwarmStacksParams {
+    pub struct GetSwarmStacksQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -39373,8 +40276,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSwarmStacks;
     impl Operation for GetSwarmStacks {
-        type Params = GetSwarmStacksParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSwarmStacksQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_StackListItem;
 
@@ -39390,6 +40293,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSwarmStacksByNameParams {
         pub name: String,
+    }
+
+    /// The query of `GetSwarmStacksByName`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSwarmStacksByNameQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -39400,7 +40308,7 @@ pub mod operations {
     pub struct GetSwarmStacksByName;
     impl Operation for GetSwarmStacksByName {
         type Params = GetSwarmStacksByNameParams;
-        type Query = ();
+        type Query = GetSwarmStacksByNameQuery;
         type Body = ();
         type Ok = schemas::StackResponse;
 
@@ -39416,6 +40324,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct DeleteSwarmStacksByNameParams {
         pub name: String,
+    }
+
+    /// The query of `DeleteSwarmStacksByName`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteSwarmStacksByNameQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -39426,7 +40339,7 @@ pub mod operations {
     pub struct DeleteSwarmStacksByName;
     impl Operation for DeleteSwarmStacksByName {
         type Params = DeleteSwarmStacksByNameParams;
-        type Query = ();
+        type Query = DeleteSwarmStacksByNameQuery;
         type Body = ();
         type Ok = schemas::StackRemovalResponse;
 
@@ -39438,9 +40351,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetSwarmTasks`.
+    /// The query of `GetSwarmTasks`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSwarmTasksParams {
+    pub struct GetSwarmTasksQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -39465,8 +40378,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetSwarmTasks;
     impl Operation for GetSwarmTasks {
-        type Params = GetSwarmTasksParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetSwarmTasksQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_TaskDetail;
 
@@ -39482,6 +40395,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSwarmTasksByIdParams {
         pub id: String,
+    }
+
+    /// The query of `GetSwarmTasksById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSwarmTasksByIdQuery {
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -39492,7 +40410,7 @@ pub mod operations {
     pub struct GetSwarmTasksById;
     impl Operation for GetSwarmTasksById {
         type Params = GetSwarmTasksByIdParams;
-        type Query = ();
+        type Query = GetSwarmTasksByIdQuery;
         type Body = ();
         type Ok = schemas::TaskDetail;
 
@@ -39817,9 +40735,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetTasks`.
+    /// The query of `GetTasks`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetTasksParams {
+    pub struct GetTasksQuery {
         #[doc = "Only tasks in this state: `queued`, `running`, `cancel_requested`, `done`, `failed`, `cancelled` or `interrupted`."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub status: Option<String>,
@@ -39847,8 +40765,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetTasks;
     impl Operation for GetTasks {
-        type Params = GetTasksParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetTasksQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -40202,9 +41120,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetTerminals`.
+    /// The query of `GetTerminals`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetTerminalsParams {
+    pub struct GetTerminalsQuery {
         #[doc = "Only the sessions on this server: shells on it, and containers in it."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -40217,8 +41135,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetTerminals;
     impl Operation for GetTerminals {
-        type Params = GetTerminalsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetTerminalsQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -40365,9 +41283,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetTimescaledbSearch`.
+    /// The query of `GetTimescaledbSearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetTimescaledbSearchParams {
+    pub struct GetTimescaledbSearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -40376,8 +41294,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetTimescaledbSearch;
     impl Operation for GetTimescaledbSearch {
-        type Params = GetTimescaledbSearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetTimescaledbSearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -40868,12 +41786,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetTimescaledbByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetTimescaledbByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /timescaledb/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetTimescaledbByIdQueryStats;
     impl Operation for GetTimescaledbByIdQueryStats {
         type Params = GetTimescaledbByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetTimescaledbByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -41190,9 +42119,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetTlsAsk`.
+    /// The query of `GetTlsAsk`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetTlsAskParams {
+    pub struct GetTlsAskQuery {
         #[doc = "The host a proxy is asked to get a certificate for."]
         pub domain: String,
     }
@@ -41201,8 +42130,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetTlsAsk;
     impl Operation for GetTlsAsk {
-        type Params = GetTlsAskParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetTlsAskQuery;
         type Body = ();
         type Ok = ();
 
@@ -41215,9 +42144,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetTransfers`.
+    /// The query of `GetTransfers`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetTransfersParams {
+    pub struct GetTransfersQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub resource_type: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -41236,8 +42165,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetTransfers;
     impl Operation for GetTransfers {
-        type Params = GetTransfersParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetTransfersQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -41853,9 +42782,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetValkeySearch`.
+    /// The query of `GetValkeySearch`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetValkeySearchParams {
+    pub struct GetValkeySearchQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub q: Option<String>,
     }
@@ -41864,8 +42793,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetValkeySearch;
     impl Operation for GetValkeySearch {
-        type Params = GetValkeySearchParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetValkeySearchQuery;
         type Body = ();
         type Ok = serde_json::Value;
 
@@ -42329,12 +43258,23 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetValkeyByIdQueryStats`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetValkeyByIdQueryStatsQuery {
+        #[doc = "How many queries at most."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub limit: Option<i64>,
+        #[doc = "What makes a query one of the top: `total_time`, the default, `calls`, `mean_time` or `rows`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub order: Option<String>,
+    }
+
     #[doc = "`GET /valkey/{id}/query-stats` `GET /{engine}/{id}/query-stats`: the top queries of a PostgreSQL database from `pg_stat_statements` (P07.S07, DBS-034), or how to turn that on when it is not."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetValkeyByIdQueryStats;
     impl Operation for GetValkeyByIdQueryStats {
         type Params = GetValkeyByIdQueryStatsParams;
-        type Query = ();
+        type Query = GetValkeyByIdQueryStatsQuery;
         type Body = ();
         type Ok = schemas::QueryStats;
 
@@ -42651,9 +43591,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetVaultProviders`.
+    /// The query of `GetVaultProviders`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetVaultProvidersParams {
+    pub struct GetVaultProvidersQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
     }
@@ -42662,8 +43602,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetVaultProviders;
     impl Operation for GetVaultProviders {
-        type Params = GetVaultProvidersParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetVaultProvidersQuery;
         type Body = ();
         type Ok = Vec<schemas::VaultProviderResponse>;
 
@@ -42813,9 +43753,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetVolumeBackups`.
+    /// The query of `GetVolumeBackups`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetVolumeBackupsParams {
+    pub struct GetVolumeBackupsQuery {
         #[doc = "Scope to one application."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub application_id: Option<String>,
@@ -42834,8 +43774,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetVolumeBackups;
     impl Operation for GetVolumeBackups {
-        type Params = GetVolumeBackupsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetVolumeBackupsQuery;
         type Body = ();
         type Ok = schemas::PaginatedResponse_VolumeBackupResponse;
 
@@ -42991,6 +43931,18 @@ pub mod operations {
         #[doc = "Items per page."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub per_page: Option<i64>,
+        #[doc = "Only the deliveries of one host: `github`, `gitlab`, `gitea`, `bitbucket` or `soft-serve`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub provider: Option<String>,
+        #[doc = "Only the deliveries taken one way: `success`, `rejected`, `invalid` or `failed`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub status: Option<String>,
+        #[doc = "Only the deliveries that came to one thing: `triggered`, `skipped`, `ignored`, `closed` or `pong`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub outcome: Option<String>,
+        #[doc = "Only the deliveries that name one repository, as `owner/repository`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub repository: Option<String>,
     }
 
     #[doc = "`GET /webhook-deliveries` `GET /webhook-deliveries`: the webhook delivery history (GIT-019), the newest first."]
@@ -43215,12 +44167,29 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `GetWsDockerContainerTerminalById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetWsDockerContainerTerminalByIdQuery {
+        #[doc = "Target server ID (optional; resolved from the container's owning resource when omitted)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
+        #[doc = "Initial terminal width in columns."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cols: Option<i64>,
+        #[doc = "Initial terminal height in rows."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rows: Option<i64>,
+        #[doc = "`exec`, the default, starts a shell in the container; `attach` joins the main process of the container (DCK-017)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub mode: Option<String>,
+    }
+
     #[doc = "`GET /ws/docker-container-terminal/{id}` Upgrade HTTP to WebSocket for interactive container terminal."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetWsDockerContainerTerminalById;
     impl Operation for GetWsDockerContainerTerminalById {
         type Params = GetWsDockerContainerTerminalByIdParams;
-        type Query = ();
+        type Query = GetWsDockerContainerTerminalByIdQuery;
         type Body = ();
         type Ok = ();
 
@@ -43233,9 +44202,9 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `GetWsDrawerLogs`.
+    /// The query of `GetWsDrawerLogs`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetWsDrawerLogsParams {
+    pub struct GetWsDrawerLogsQuery {
         #[doc = "Path to the log file relative to DATA_DIR."]
         pub path: String,
     }
@@ -43244,8 +44213,8 @@ pub mod operations {
     #[derive(Debug, Clone, Copy)]
     pub struct GetWsDrawerLogs;
     impl Operation for GetWsDrawerLogs {
-        type Params = GetWsDrawerLogsParams;
-        type Query = ();
+        type Params = ();
+        type Query = GetWsDrawerLogsQuery;
         type Body = ();
         type Ok = ();
 
@@ -43286,6 +44255,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetWsListenDockerStatsMonitoringByIdParams {
         pub id: String,
+    }
+
+    /// The query of `GetWsListenDockerStatsMonitoringById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetWsListenDockerStatsMonitoringByIdQuery {
         #[doc = "Target server ID (optional; resolved from the container's owning resource when omitted)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -43296,7 +44270,7 @@ pub mod operations {
     pub struct GetWsListenDockerStatsMonitoringById;
     impl Operation for GetWsListenDockerStatsMonitoringById {
         type Params = GetWsListenDockerStatsMonitoringByIdParams;
-        type Query = ();
+        type Query = GetWsListenDockerStatsMonitoringByIdQuery;
         type Body = ();
         type Ok = ();
 

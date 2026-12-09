@@ -114,6 +114,7 @@ pub enum CliPollResponse {
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct CliUserCodeRequest {
     /// The code the person typed or followed.
     #[garde(length(min = 1, max = 24))]

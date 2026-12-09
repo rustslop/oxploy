@@ -47,6 +47,7 @@ impl From<oxploy_infra::db::entities::registry::Model> for RegistryResponse {
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListRegistryQuery {
     pub organization_id: Option<String>,
     #[serde(default)]
@@ -266,6 +267,7 @@ pub async fn update_registry(
 
 /// Query parameters for testing a registry connection on a specific server.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct TestRegistryConnectionQuery {
     /// Target server ID to run `docker login` on (defaults to local host).
     pub server_id: Option<String>,

@@ -197,6 +197,7 @@ pub async fn create_dns_provider(
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListDnsProvidersQuery {
     pub organization_id: Option<String>,
 }
@@ -473,6 +474,7 @@ pub async fn list_dns_zones(
 
 /// Query for DNS record listing.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListRecordsQuery {
     pub zone_id: String,
 }
@@ -580,6 +582,7 @@ pub async fn create_dns_record(
 
 /// Query for DNS record deletion.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct DeleteRecordQuery {
     pub zone_id: String,
     pub record_id: String,

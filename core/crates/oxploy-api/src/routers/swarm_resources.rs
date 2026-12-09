@@ -46,7 +46,8 @@ type Ask<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>> + Send + 'a>>
 
 /// The parameters of a route that removes something: the server, and the
 /// `confirm` the request has to carry.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct RemoveQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
@@ -401,7 +402,7 @@ pub async fn inspect_secret(
     path = "/swarm/secrets/{id}",
     operation_id = "swarm_resources_delete_secret",
     tag = "swarm_resources",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), RemoveQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -758,7 +759,7 @@ pub async fn inspect_config(
     path = "/swarm/configs/{id}",
     operation_id = "swarm_resources_delete_config",
     tag = "swarm_resources",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), RemoveQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1282,7 +1283,7 @@ pub async fn inspect_service(
     path = "/swarm/services/{name}",
     operation_id = "swarm_resources_remove_service",
     tag = "swarm_resources",
-    params(("name" = String, Path)),
+    params(("name" = String, Path), RemoveQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1382,6 +1383,7 @@ fn task_detail(task: &bollard::models::Task) -> TaskDetail {
 #[derive(Debug, Default, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListTasksQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[garde(skip)]
@@ -1481,6 +1483,7 @@ pub async fn inspect_task(
 
 /// The query of `GET /swarm/services/{name}/tasks`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ServiceTasksQuery {
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]

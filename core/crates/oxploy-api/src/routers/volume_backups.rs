@@ -70,6 +70,7 @@ impl From<oxploy_infra::db::entities::volume_backup::Model> for VolumeBackupResp
 /// mirroring the domains list pattern; without filters the behavior is
 /// unchanged.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListVolumeBackupsQuery {
     /// Scope to one application.
     pub application_id: Option<String>,

@@ -64,7 +64,8 @@ pub struct UpdateInstanceVariableRequest {
 }
 
 /// The query of `DELETE /settings/instance-variables/{id}`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields, default)]
 pub struct DeleteQuery {
     /// Must be `true`: the variable is forgotten.
@@ -232,7 +233,7 @@ pub async fn update(
     path = "/settings/instance-variables/{id}",
     operation_id = "instance_variable_delete",
     tag = "instance_variable",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), DeleteQuery),
     responses((status = OK)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

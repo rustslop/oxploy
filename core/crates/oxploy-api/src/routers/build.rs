@@ -156,6 +156,7 @@ pub struct UpdateBuildRequest {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListBuildsQuery {
     /// Only the builds of this environment.
     pub environment_id: Option<String>,
@@ -163,6 +164,7 @@ pub struct ListBuildsQuery {
 
 /// The query of `GET /builds/{id}/stats`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct StatsQuery {
     /// The month, as `2026-12`; the current one when left out.
     pub month: Option<String>,

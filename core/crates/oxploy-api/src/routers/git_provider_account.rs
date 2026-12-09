@@ -229,6 +229,7 @@ pub struct GithubAccountRequest {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct DeleteAccountQuery {
     /// That the account is to go, credentials and all. The applications and
     /// composes that name it clone without its credentials from then on.

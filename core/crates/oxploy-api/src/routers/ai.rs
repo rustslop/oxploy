@@ -375,6 +375,7 @@ pub async fn save_custom_providers(
 
 /// Query for organization-scoped reads.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct OrganizationQuery {
     pub organization_id: String,
 }
@@ -754,6 +755,7 @@ impl AiClient {
 
 /// Query for AI model listing / testing.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct AiQuery {
     pub ai_id: String,
 }

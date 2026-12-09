@@ -1335,6 +1335,7 @@ pub async fn have_traefik_dashboard_port_enabled(
 
 /// Query parameters for reading a specific Traefik file.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ReadTraefikFileQuery {
     pub path: String,
 }
@@ -2476,6 +2477,7 @@ pub async fn toggle_requests(
 
 /// Query parameters for paginated stats/logs queries.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct StatsPaginationQuery {
     pub page: Option<u64>,
     pub per_page: Option<u64>,

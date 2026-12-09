@@ -140,6 +140,7 @@ pub(crate) async fn with_parts(
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListDeploymentsQuery {
     pub application_id: Option<String>,
     pub compose_id: Option<String>,
@@ -320,6 +321,7 @@ pub async fn list_by_server(
     path = "/deployments/centralized",
     operation_id = "deployment_list_centralized",
     tag = "deployment",
+    params(crate::pagination::PaginationParams),
     responses((status = OK, body = PaginatedResponse<DeploymentResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -341,6 +343,7 @@ pub async fn list_centralized(
 
 /// A query on the deployment queue listing.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct QueueQuery {
     /// Only jobs that run on this server.
     pub server_id: Option<String>,

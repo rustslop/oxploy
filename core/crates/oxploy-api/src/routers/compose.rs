@@ -153,6 +153,7 @@ async fn compose_responses(
 /// `project_id` scopes through the project's environments;
 /// `environment_id` scopes to one environment.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListComposesQuery {
     /// Scope to a project (resolved through its environments).
     pub project_id: Option<String>,
@@ -976,6 +977,7 @@ pub async fn update_compose(
 
 /// Query parameters for deleting a compose service.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct DeleteComposeParams {
     /// Tear down docker volumes with the stack (upstream `deleteVolumes`).
     /// Only a standalone compose can: on a Swarm stack the request is refused
@@ -3459,6 +3461,7 @@ pub async fn disconnect_git_provider(
 
 /// Query parameters for compose search.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SearchComposesParams {
     pub q: Option<String>,
     pub project_id: Option<String>,
@@ -3803,6 +3806,7 @@ pub async fn load_mounts_by_service(
 
 /// Query parameters for load mounts.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct LoadMountsParams {
     pub service: String,
 }
@@ -4245,6 +4249,12 @@ fn registry_unreachable(remote: &RemoteSource) -> ApiError {
     path = "/compose/templates",
     operation_id = "compose_templates",
     tag = "compose",
+    params(
+        ("search" = Option<String>, Query, description = "Free text, matched against the id, the name, the description and the tags. Every word of it must match."),
+        ("category" = Option<String>, Query, description = "Only templates of this category."),
+        ("tag" = Option<String>, Query, description = "Only templates carrying this tag."),
+        ("format" = Option<String>, Query, description = "Only templates of this format: `blueprint` or `magic-compose`.")
+    ),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -4329,10 +4339,12 @@ fn local_catalog(state: &AppState) -> Result<Vec<CatalogEntry>, ApiError> {
 /// when the registry could not be reached and no cached list exists, an id
 /// outside the bundled catalog is an upstream error, never a silent empty
 /// list (TPL-012).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct GetTagsParams {
     pub template_id: Option<String>,
-    /// Which format, when both carry the id.
+    /// Which format, when both carry the id: `blueprint` or `magic-compose`.
+    #[param(value_type = Option<String>)]
     pub format: Option<TemplateFormat>,
 }
 
@@ -4342,6 +4354,7 @@ pub struct GetTagsParams {
     path = "/compose/templates/tags",
     operation_id = "compose_get_tags",
     tag = "compose",
+    params(GetTagsParams),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

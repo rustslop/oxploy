@@ -158,6 +158,7 @@ pub async fn overview(
 /// What a view of the overview is about: everything, or the projects of one
 /// organization.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct OverviewQuery {
     /// Only what belongs to the projects of this organization.
     pub organization_id: Option<String>,

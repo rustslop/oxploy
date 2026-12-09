@@ -137,7 +137,8 @@ pub struct UpdateHealthMonitorRequest {
 }
 
 /// The query of `DELETE /applications/{id}/health-monitor`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveQuery {
     /// Has to be `true`: the policy and the checks of the application are
@@ -149,6 +150,7 @@ pub struct RemoveQuery {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ResultsQuery {
     /// How many checks to answer, the newest first; 100 where none is asked.
     pub limit: Option<u64>,
@@ -287,7 +289,7 @@ pub async fn update(
     path = "/applications/{id}/health-monitor",
     operation_id = "app_health_remove",
     tag = "app_health",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), RemoveQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

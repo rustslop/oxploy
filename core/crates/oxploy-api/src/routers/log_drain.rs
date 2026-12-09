@@ -63,7 +63,8 @@ pub struct LogDrainStatus {
 }
 
 /// The query of `DELETE /servers/{id}/log-drain`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveQuery {
     /// Has to be `true`: the drain is removed from the server, and its
@@ -343,7 +344,7 @@ pub async fn save(
     path = "/servers/{id}/log-drain",
     operation_id = "log_drain_remove",
     tag = "log_drain",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), RemoveQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

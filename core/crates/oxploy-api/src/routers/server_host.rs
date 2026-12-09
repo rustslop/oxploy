@@ -213,6 +213,7 @@ const DEFAULT_PROCESSES: usize = 200;
 
 /// Query parameters of the process list.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ProcessesQuery {
     /// How many processes to read, the ones that used the most CPU first:
     /// 200 where left out, 1000 at most.
@@ -280,6 +281,7 @@ const DEFAULT_LOG_LINES: usize = 200;
 
 /// Query parameters of the journal of a unit.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct UnitLogsQuery {
     /// The unit, as `GET /servers/{id}/logs/units` names it: one of a fixed
     /// allow-list. Any other unit is a `422`.

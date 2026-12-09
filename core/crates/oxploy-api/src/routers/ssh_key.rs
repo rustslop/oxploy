@@ -40,6 +40,7 @@ impl From<oxploy_infra::db::entities::ssh_key::Model> for SshKeyResponse {
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListSshKeysQuery {
     pub organization_id: Option<String>,
     #[serde(default)]

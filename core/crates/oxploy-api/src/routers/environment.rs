@@ -290,6 +290,7 @@ pub async fn delete_environment(
 
 /// Query for environment search.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SearchEnvironmentsQuery {
     pub q: String,
     pub project_id: Option<String>,

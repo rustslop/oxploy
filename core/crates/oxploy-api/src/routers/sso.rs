@@ -405,6 +405,7 @@ pub async fn delete_provider(
 
 /// Query parameters for the SSO login start.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SsoLoginQuery {
     /// When set, the flow links the provider account to the *authenticated*
     /// caller instead of signing in. The linking user id never comes from
@@ -893,6 +894,7 @@ async fn find_user_by_email_ci(
 
 /// Query parameters for the SSO callback.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SsoCallbackQuery {
     pub code: String,
     pub state: String,

@@ -259,6 +259,7 @@ pub async fn create_token(
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListTokensQuery {
     pub organization_id: Option<String>,
 }
@@ -457,6 +458,7 @@ pub async fn list_regions(
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SizesQuery {
     /// Keep the sizes that can be ordered in this region alone.
     pub region: Option<String>,
@@ -616,6 +618,7 @@ fn script_of(row: &script::Model, state: &AppState) -> Result<ScriptResponse, Ap
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListScriptsQuery {
     pub organization_id: Option<String>,
 }

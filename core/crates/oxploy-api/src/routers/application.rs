@@ -489,6 +489,7 @@ fn attach_servers(
 /// `environment_id` scopes to a single environment. Without filters the
 /// behavior is unchanged (whole-table pagination, domain.rs list pattern).
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListApplicationsQuery {
     /// Scope to a project (resolved through its environments).
     pub project_id: Option<String>,
@@ -3182,6 +3183,7 @@ pub async fn update_application(
 /// application: the one server to act on. Without it the request acts on
 /// every server the application deploys to (RUN-025).
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ServerScope {
     /// The server, or `None` for every one of them.
     pub server_id: Option<String>,
@@ -6079,6 +6081,7 @@ pub async fn deploy_nginx_quickstart(
 
 /// Query parameters for application search.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SearchApplicationsParams {
     pub q: Option<String>,
     pub project_id: Option<String>,

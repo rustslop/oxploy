@@ -59,6 +59,7 @@ impl From<oxploy_infra::db::entities::audit_log::Model> for AuditLogResponse {
 
 /// Query parameters for listing audit logs.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct AuditLogQuery {
     /// Page number (1-based).
     #[serde(default)]

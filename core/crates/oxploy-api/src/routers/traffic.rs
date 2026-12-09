@@ -147,6 +147,7 @@ pub struct UpdateTrafficRequest {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct TrafficQuery {
     /// `hourly` (the default) or `daily`.
     pub grain: Option<String>,

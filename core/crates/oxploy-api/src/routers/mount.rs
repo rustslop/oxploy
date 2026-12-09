@@ -66,6 +66,7 @@ impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
 /// Scoping query for the mounts list (J-17, run 6; extended in P04.S01 to
 /// support `service_type` + `service_id` across all database and app kinds).
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListMountsQuery {
     /// Scope to one application.
     pub application_id: Option<String>,

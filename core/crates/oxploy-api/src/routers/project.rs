@@ -47,6 +47,7 @@ impl From<oxploy_infra::db::entities::project::Model> for ProjectResponse {
 /// Projects view) instead of always returning all rows. Without the filter
 /// the behavior is unchanged.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListProjectsQuery {
     /// Scope to one organization.
     pub organization_id: Option<String>,
@@ -344,6 +345,7 @@ pub async fn duplicate_project(
 
 /// Query for project search.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SearchProjectsQuery {
     pub q: String,
 }

@@ -24,6 +24,7 @@ use tracing::instrument;
 
 /// Query parameters for listing Bitbucket repositories.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListBitbucketReposParams {
     /// Page number (1-based).
     #[serde(default = "default_page")]
@@ -42,6 +43,7 @@ fn default_per_page() -> i64 {
 
 /// Query parameters for listing Bitbucket branches.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListBitbucketBranchesParams {
     /// Bitbucket repository slug (workspace/repo-slug), each of letters,
     /// digits, `.`, `-` and `_`.
@@ -320,7 +322,7 @@ pub async fn list_branches(
     path = "/bitbucket/{id}/file",
     operation_id = "bitbucket_read_file",
     tag = "bitbucket",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), super::repository_file::ReadFileParams),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

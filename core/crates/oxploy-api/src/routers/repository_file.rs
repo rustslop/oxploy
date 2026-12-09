@@ -24,7 +24,8 @@ use crate::routers::github;
 use crate::state::AppState;
 
 /// The query of `GET /{host}/{id}/file`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ReadFileParams {
     /// The repository: `owner/repo` for GitHub, Gitea and Bitbucket, and the
     /// path with its namespace for GitLab, as `group/project`.

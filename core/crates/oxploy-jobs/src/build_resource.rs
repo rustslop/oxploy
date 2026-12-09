@@ -372,7 +372,19 @@ struct Run<'a> {
 /// [`JobError::NotFound`] when the build no longer exists, and what the
 /// source, the builder and the push return.
 #[instrument(skip_all, fields(build_id = %payload.build_id, build_name = %payload.build_name))]
+#[allow(clippy::large_futures)]
 pub async fn run_build(
+    db: &DatabaseConnection,
+    run_id: &str,
+    payload: BuildJob,
+    attempt: i32,
+    cancel: &CancelScope,
+) -> JobResult<BuildRunResult> {
+    // The log of the run is written through a redactor of its own (P15.S03).
+    crate::redact::scope(run_build_logged(db, run_id, payload, attempt, cancel)).await
+}
+
+async fn run_build_logged(
     db: &DatabaseConnection,
     run_id: &str,
     payload: BuildJob,

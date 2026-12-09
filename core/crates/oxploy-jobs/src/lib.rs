@@ -36,6 +36,7 @@ pub mod proxy_watchdog;
 pub mod queue;
 pub mod reconcile;
 pub mod recovery;
+pub mod redact;
 pub mod restore;
 pub mod restore_plan;
 pub mod rollback;

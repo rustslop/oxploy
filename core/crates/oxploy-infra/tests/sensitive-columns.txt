@@ -1,0 +1,121 @@
+# The audit of sensitive columns (P15.S03, SEC-003).
+#
+# One line per column of an entity whose name looks sensitive:
+#     <table>.<column>\t<kind>\t<note>
+# tests/sensitive_columns_tests.rs reads this file and fails when a column
+# that looks sensitive has no line, when a line names no column, or when a
+# line is not yet a decision.
+#
+# Kinds:
+#   encrypted   sealed with the data key before it is stored
+#   hashed      a one-way hash of the value is stored
+#   public      not a secret by what it holds: a time, a flag, an id, a name
+#   reference   the id of the row that holds the secret
+#   plain       stored as it is: the note is the exception, written down
+#   unconfirmed not read yet: the note says what to read
+#
+# Paths are under core/crates.
+
+# Read: what each holds was read in the code that writes or opens it.
+account.access_token_expires_at	public	when a token ends, not the token
+account.refresh_token_expires_at	public	when a token ends, not the token
+account.resetPasswordExpiresAt	public	when a token ends, not the token
+ai.api_key	encrypted	opened with the data key when it is used: routers/ai.rs:705
+application.refresh_token	hashed	a hash of the token is stored: routers/application.rs:5352 and :5377
+builder.credentials	encrypted	what is stored is sealed: routers/builder.rs:401
+certificate.private_key	encrypted	sealed with the data key before it is stored: routers/certificate.rs:220
+ci_token.ciTokenId	reference	the id of a token row
+cli_login_request.api_key_id	reference	the id of an api key row
+cloud_provider_token.cloudProviderTokenId	reference	the id of a token row
+compose.refresh_token	hashed	a hash of the token is stored: routers/compose.rs:3160 and :3186
+destination.access_key	encrypted	sealed with the data key before it is stored: routers/destination.rs:140
+destination.secret_access_key	encrypted	sealed with the data key before it is stored: routers/destination.rs:143
+env_var.key	public	the name of a variable
+gitea.client_secret	encrypted	sealed before it is stored: routers/git_provider_account.rs:510
+github.github_client_secret	encrypted	sealed before the write of :248: routers/github_manifest.rs:466
+github.github_private_key	encrypted	sealed before the write of :249: routers/github_manifest.rs:466 and routers/git_provider_account.rs:607
+github.github_webhook_secret	encrypted	sealed before the write of :250: routers/github_manifest.rs:466 and routers/git_provider_account.rs:614
+notification.api_token_expiring	public	a flag that says a token is about to end
+passkey.credential_id	public	the id a passkey sends in clear when it signs in
+passkey.public_key	public	the half of a key pair that is meant to be shared
+postgres.database_password	encrypted	opened with the data key when a backup connects: routers/backup.rs:1098
+registry.password	encrypted	opened with decrypt_stored when a deploy logs in: oxploy-jobs/src/deploy.rs:2761
+scim_provider.scim_token	hashed	a hash of the token is stored: routers/scim.rs:117
+server.agentTokenIssuedAt	public	when a token was issued, not the token
+server.cloud_provider_token_id	reference	the id of a token row
+ssh_key.private_key	encrypted	sealed with the data key before it is stored: routers/ssh_key.rs:144 and :206
+ssh_key.public_key	public	the half of a key pair that is meant to be shared
+traffic_rollup.value	public	a counted number
+user.force_password_reset	public	a flag
+
+# Not read yet.
+account.access_token	unconfirmed	oxploy-infra/src/db/services/infra.rs:2899 and oxploy-jobs/src/git_token.rs:276 store what the provider gave; read whether it is sealed first
+account.confirmationToken	unconfirmed	read where it is written
+account.id_token	unconfirmed	the one write seen sets it to NULL: oxploy-infra/src/db/services/auth.rs:474; read every other
+account.password	unconfirmed	read where it is written
+account.refresh_token	unconfirmed	oxploy-infra/src/db/services/infra.rs:2921 and oxploy-jobs/src/git_token.rs:289 store what the provider gave; read whether it is sealed first
+account.resetPasswordToken	unconfirmed	read where it is written: routers/auth.rs
+apikey.key	unconfirmed	read where it is written: oxploy-infra/src/db/services/infra.rs:2374 and :2431
+application.build_secrets	unconfirmed	read where it is written: routers/application.rs:2121, :2983 and :4663
+application.env	unconfirmed	read where it is written and what P15.S02 left in it
+application.manualWebhookSecretBitbucket	unconfirmed	read routers/manual_webhook.rs
+application.manualWebhookSecretGitea	unconfirmed	read routers/manual_webhook.rs
+application.manualWebhookSecretGithub	unconfirmed	read routers/manual_webhook.rs
+application.manualWebhookSecretGitlab	unconfirmed	read routers/manual_webhook.rs
+application.manualWebhookSecretSoftServe	unconfirmed	read routers/manual_webhook.rs
+application.password	unconfirmed	read where it is written
+application.preview_build_secrets	unconfirmed	read where it is written: oxploy-infra/src/db/services/core.rs:411
+application.preview_env	unconfirmed	read where it is written and what P15.S02 left in it
+backup_execution.file_key	unconfirmed	read what the column holds: the name of an object, or a key
+bitbucket.api_token	unconfirmed	read routers/git_provider_account.rs
+bitbucket.app_password	unconfirmed	read routers/git_provider_account.rs
+ci_token.tokenHash	unconfirmed	read where it is written and with what hash
+cloud_provider_token.token	unconfirmed	read routers/cloud.rs
+compose.env	unconfirmed	the deploy opens each value (oxploy-jobs/src/compose_builder.rs:253); read where a value is sealed
+compose_service_database.databasePassword	unconfirmed	read routers/compose_databases.rs
+cron_entry.key	unconfirmed	read what the column holds
+domain.unique_config_key	unconfirmed	read what the column holds: routers/domain.rs
+email.password	unconfirmed	read where it is written
+engine_database.database_password	unconfirmed	the engines share routers/database.rs; read the create call of this one
+engine_database.env	unconfirmed	read where it is written
+env_var.value	unconfirmed	sealed per record by P15.S02 (oxploy-infra/src/db/services/env_var.rs:102); read the path that has no key
+environment.env	unconfirmed	read where it is written and what P15.S02 left in it
+gitea.access_token	unconfirmed	read routers/git_provider_account.rs
+gitea.refresh_token	unconfirmed	read routers/git_provider_account.rs
+gitlab.access_token	unconfirmed	read routers/git_provider_account.rs
+gitlab.refresh_token	unconfirmed	read routers/git_provider_account.rs
+gitlab.secret	unconfirmed	read routers/git_provider_account.rs
+gotify.app_token	unconfirmed	read where it is written: oxploy-infra/src/db/services/infra.rs:2857 and :2879
+instance_signing_key.privateKey	unconfirmed	read where it is written
+libsql.database_password	unconfirmed	the engines share routers/database.rs; read the create call of this one
+libsql.env	unconfirmed	read where it is written
+mariadb.database_password	unconfirmed	the engines share routers/database.rs; read the create call of this one
+mariadb.env	unconfirmed	read where it is written
+mariadb.rootPassword	unconfirmed	read where it is written
+mongo.database_password	unconfirmed	the engines share routers/database.rs; read the create call of this one
+mongo.env	unconfirmed	read where it is written
+mysql.database_password	unconfirmed	the engines share routers/database.rs; read the create call of this one
+mysql.env	unconfirmed	read where it is written
+mysql.rootPassword	unconfirmed	read where it is written
+ntfy.access_token	unconfirmed	read where it is written: oxploy-infra/src/db/services/infra.rs:2818 and :2838
+postgres.env	unconfirmed	read where it is written
+project.env	unconfirmed	read where it is written and what P15.S02 left in it
+pushover.api_token	unconfirmed	read where it is written: oxploy-infra/src/db/services/infra.rs
+pushover.user_key	unconfirmed	read where it is written: oxploy-infra/src/db/services/infra.rs:3061 and :3085
+redirect.unique_config_key	unconfirmed	read what the column holds: routers/domain.rs
+redis.env	unconfirmed	read where it is written
+redis.password	unconfirmed	read where it is written
+resend.api_key	unconfirmed	read where it is written: oxploy-infra/src/db/services/infra.rs
+saml_replay_entry.cache_key	unconfirmed	read what the column holds: routers/sso.rs
+security.password	unconfirmed	read where it is written
+server.agentTokenHash	unconfirmed	read where it is written and with what hash
+server.cloudflare_tunnel_token	unconfirmed	routers/cloudflare_tunnel.rs has a seal helper; read the write of :361
+server_certificate.private_key	unconfirmed	oxploy-infra/src/server/ca.rs:383 seals a key; read that it is this table
+server_import.privateKey	unconfirmed	oxploy-infra/src/server/transfer.rs:294 and :762 seal; read that it is this table
+session.token	unconfirmed	read where it is written and with what hash
+setup_token.token_hash	unconfirmed	read where it is written and with what hash
+step_up_grant.token_hash	unconfirmed	read where it is written and with what hash
+telegram.bot_token	unconfirmed	read where it is written: oxploy-infra/src/db/services/infra.rs:2696 and :2718
+two_factor.secret	unconfirmed	read where it is written
+verification.value	unconfirmed	read where it is written and with what hash
+web_server_settings.ssh_private_key	unconfirmed	read whether the value of routers/settings.rs:2566 was sealed before

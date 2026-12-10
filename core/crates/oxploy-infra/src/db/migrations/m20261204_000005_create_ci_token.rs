@@ -68,15 +68,24 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum CiToken {
     Table,
+    #[sea_orm(iden = "ciTokenId")]
     CiTokenId,
+    #[sea_orm(iden = "applicationId")]
     ApplicationId,
     Name,
+    #[sea_orm(iden = "tokenHash")]
     TokenHash,
     Prefix,
+    #[sea_orm(iden = "createdBy")]
     CreatedBy,
+    #[sea_orm(iden = "createdAt")]
     CreatedAt,
+    #[sea_orm(iden = "updatedAt")]
     UpdatedAt,
+    #[sea_orm(iden = "lastUsedAt")]
     LastUsedAt,
+    #[sea_orm(iden = "expiresAt")]
     ExpiresAt,
+    #[sea_orm(iden = "revokedAt")]
     RevokedAt,
 }

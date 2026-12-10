@@ -46,9 +46,14 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Github {
     Table,
+    #[sea_orm(iden = "githubAppPermissions")]
     GithubAppPermissions,
+    #[sea_orm(iden = "githubAppEvents")]
     GithubAppEvents,
+    #[sea_orm(iden = "githubMissingPermissions")]
     GithubMissingPermissions,
+    #[sea_orm(iden = "githubPermissionsSyncedAt")]
     GithubPermissionsSyncedAt,
+    #[sea_orm(iden = "githubPermissionsSyncError")]
     GithubPermissionsSyncError,
 }

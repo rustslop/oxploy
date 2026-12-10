@@ -45,7 +45,10 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Compose {
     Table,
+    #[sea_orm(iden = "composeFiles")]
     ComposeFiles,
+    #[sea_orm(iden = "onlyIfChanged")]
     OnlyIfChanged,
+    #[sea_orm(iden = "serviceHashes")]
     ServiceHashes,
 }

@@ -97,32 +97,51 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Build {
     Table,
+    #[sea_orm(iden = "buildId")]
     BuildId,
     Name,
     Description,
+    #[sea_orm(iden = "environmentId")]
     EnvironmentId,
+    #[sea_orm(iden = "buildServerId")]
     BuildServerId,
+    #[sea_orm(iden = "registryId")]
     RegistryId,
+    #[sea_orm(iden = "imageName")]
     ImageName,
     Config,
+    #[sea_orm(iden = "imageTag")]
     ImageTag,
+    #[sea_orm(iden = "includeVersionTags")]
     IncludeVersionTags,
+    #[sea_orm(iden = "includeLatestTag")]
     IncludeLatestTag,
+    #[sea_orm(iden = "includeCommitTag")]
     IncludeCommitTag,
+    #[sea_orm(iden = "versionMajor")]
     VersionMajor,
+    #[sea_orm(iden = "versionMinor")]
     VersionMinor,
+    #[sea_orm(iden = "versionPatch")]
     VersionPatch,
+    #[sea_orm(iden = "autoIncrement")]
     AutoIncrement,
     Platforms,
+    #[sea_orm(iden = "latestVersion")]
     LatestVersion,
+    #[sea_orm(iden = "latestImage")]
     LatestImage,
+    #[sea_orm(iden = "latestCommit")]
     LatestCommit,
+    #[sea_orm(iden = "createdAt")]
     CreatedAt,
+    #[sea_orm(iden = "updatedAt")]
     UpdatedAt,
 }
 
 #[derive(DeriveIden)]
 enum Application {
     Table,
+    #[sea_orm(iden = "buildId")]
     BuildId,
 }

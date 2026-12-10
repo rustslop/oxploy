@@ -55,9 +55,14 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Application {
     Table,
+    #[sea_orm(iden = "manualWebhookSecretGithub")]
     ManualWebhookSecretGithub,
+    #[sea_orm(iden = "manualWebhookSecretGitlab")]
     ManualWebhookSecretGitlab,
+    #[sea_orm(iden = "manualWebhookSecretGitea")]
     ManualWebhookSecretGitea,
+    #[sea_orm(iden = "manualWebhookSecretBitbucket")]
     ManualWebhookSecretBitbucket,
+    #[sea_orm(iden = "manualWebhookSecretSoftServe")]
     ManualWebhookSecretSoftServe,
 }

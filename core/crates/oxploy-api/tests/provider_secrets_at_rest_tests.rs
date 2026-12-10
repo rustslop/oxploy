@@ -1,4 +1,10 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::expect_used,
+    clippy::items_after_statements,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::unwrap_used
+)]
 //! Secrets sealed at rest (P15.S03): the provider, notification and
 //! registry credentials the audit found stored in the clear.
 //!

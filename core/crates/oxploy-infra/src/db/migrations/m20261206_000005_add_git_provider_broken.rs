@@ -39,6 +39,8 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum GitProvider {
     Table,
+    #[sea_orm(iden = "brokenReason")]
     BrokenReason,
+    #[sea_orm(iden = "brokenAt")]
     BrokenAt,
 }

@@ -64,7 +64,7 @@ pub async fn step_up(
             .ok_or(ApiError::Unauthorized)?;
         // Open the sealed TOTP seed first (legacy plaintext passes through).
         crate::crypto::decrypt_value(state.encryption_key.as_deref(), &factor.secret)
-            .map_or(false, |secret| oxploy_auth::verify_totp(&secret, code).unwrap_or(false))
+            .is_ok_and(|secret| oxploy_auth::verify_totp(&secret, code).unwrap_or(false))
     } else {
         return Err(ApiError::Forbidden(
             "send a password or a 2FA code to confirm with".to_owned(),

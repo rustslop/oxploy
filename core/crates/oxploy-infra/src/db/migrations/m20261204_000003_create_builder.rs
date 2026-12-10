@@ -73,18 +73,23 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Builder {
     Table,
+    #[sea_orm(iden = "builderId")]
     BuilderId,
     Name,
     Description,
+    #[sea_orm(iden = "builderType")]
     BuilderType,
     Config,
     Credentials,
+    #[sea_orm(iden = "createdAt")]
     CreatedAt,
+    #[sea_orm(iden = "updatedAt")]
     UpdatedAt,
 }
 
 #[derive(DeriveIden)]
 enum Build {
     Table,
+    #[sea_orm(iden = "builderId")]
     BuilderId,
 }

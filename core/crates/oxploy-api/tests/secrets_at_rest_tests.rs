@@ -214,7 +214,7 @@ fn base32_decode(text: &str) -> Vec<u8> {
         bits += 5;
         if bits >= 8 {
             bits -= 8;
-            out.push(u8::try_from(buffer >> bits).unwrap_or_default());
+            out.push(u8::try_from((buffer >> bits) & 0xFF).expect("a base32 byte"));
         }
     }
     out

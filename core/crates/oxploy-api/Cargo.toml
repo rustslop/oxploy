@@ -18,7 +18,6 @@ oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-templates = { path = "../oxploy-templates" }
 oxploy-providers = { path = "../oxploy-providers" }
 oxploy-proxy = { path = "../oxploy-proxy" }
-ring = { workspace = true }
 rsa = { workspace = true }
 bollard = { workspace = true }
 reqwest = { workspace = true }

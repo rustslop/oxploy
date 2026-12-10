@@ -30,7 +30,7 @@ The full story, including what was and was not tested, is in [evidence](status/e
 | Pier | 108 | 56 | 33 | 19 | 52% |
 | Temps | 129 | 34 | 35 | 60 | 26% |
 | Ployer | 38 | 20 | 18 | 0 | 53% |
-| Oxploy engineering (O) | 307 | 75 | 202 | 30 | 24% |
+| Oxploy engineering (O) | 308 | 76 | 202 | 30 | 25% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -42,7 +42,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P01 | [Test harness](plans/01-test-harness.md) | 21 | 28 | 18 | 6 | 4 | 64% | 17 | P00 |
 | P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 4 | 29 | 0 | 12% | 36 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 18 | 0 | 10% | 35 | P00, P01, P02 |
-| P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 38 | 7 | 31 | 0 | 18% | 51 | P00, P01, P02, P03 |
+| P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 39 | 8 | 31 | 0 | 21% | 51 | P00, P01, P02, P03 |
 | P05 | [Applications and builds](plans/05-applications.md) | 31 | 91 | 29 | 62 | 0 | 32% | 87 | P00, P01, P02, P03, P04, P10 |
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 16 | 40 | 0 | 29% | 43 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 22 | 49 | 12 | 35 | 2 | 24% | 69 | P00, P01, P02, P03, P04, P09 |

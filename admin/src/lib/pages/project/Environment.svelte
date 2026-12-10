@@ -185,13 +185,13 @@
 			result.push({
 				id: a.id,
 				name: a.name,
-				appName: a.app_name,
-				description: a.description,
+				appName: a.app_name ?? null,
+				description: a.description ?? null,
 				type: "application",
-				status: a.application_status,
-				serverId: a.server_id,
-				serverName: serverName(a.server_id),
-				createdAt: a.created_at,
+				status: a.application_status ?? null,
+				serverId: a.server_id ?? null,
+				serverName: serverName(a.server_id ?? null),
+				createdAt: a.created_at ?? null,
 			});
 		}
 

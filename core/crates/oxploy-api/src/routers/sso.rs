@@ -1294,27 +1294,6 @@ pub struct TrustedOriginsRequest {
     pub origins: Vec<String>,
 }
 
-/// Defaults merged into every response: the web-server host + server IP,
-/// so the panel's own addresses are always trusted.
-async fn default_origins(state: &AppState) -> Vec<String> {
-    let settings = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await
-        .ok()
-        .flatten();
-    let mut defaults = Vec::new();
-    if let Some(host) = settings.as_ref().and_then(|s| s.host.clone())
-        && !host.is_empty()
-    {
-        defaults.push(format!("https://{host}"));
-    }
-    if let Some(ip) = settings.as_ref().and_then(|s| s.server_ip.clone())
-        && !ip.is_empty()
-    {
-        defaults.push(format!("https://{ip}"));
-    }
-    defaults
-}
-
 /// List trusted origins (defaults + stored extras).
 #[instrument(skip_all)]
 #[utoipa::path(
@@ -1330,19 +1309,8 @@ pub async fn get_trusted_origins(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-    let stored: Vec<String> =
-        user.trusted_origins.and_then(|j| serde_json::from_value(j).ok()).unwrap_or_default();
-
-    let mut merged = default_origins(&state).await;
-    for origin in stored {
-        if !merged.contains(&origin) {
-            merged.push(origin);
-        }
-    }
-    Ok(Json(serde_json::json!({ "origins": merged })))
+    let origins = crate::middleware::trusted_origins::trusted_origins(&state).await?;
+    Ok(Json(serde_json::json!({ "origins": origins })))
 }
 
 /// Replace the stored trusted-origins extras.
@@ -1364,25 +1332,46 @@ pub async fn set_trusted_origins(
     auth.require_admin()?;
     body.validate()?;
     for origin in &body.origins {
-        let valid = origin.starts_with("https://")
-            || origin.starts_with("http://")
-            || origin.parse::<std::net::IpAddr>().is_ok();
-        if !valid {
+        if !crate::middleware::trusted_origins::Origin::is_list_entry(origin) {
             return Err(ApiError::BadRequest(format!(
-                "origin '{origin}' must be an http(s) URL or bare IP"
+                "origin '{origin}' must be an http(s) origin or a bare IP"
             )));
         }
     }
 
-    let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-    use oxploy_infra::db::entities::user;
-    let mut active: user::ActiveModel = user.into();
+    use oxploy_infra::db::entities::web_server_settings;
+    use sea_orm::ActiveModelTrait;
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let mut active: web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => {
+            web_server_settings::ActiveModel { id: Set("default".to_owned()), ..Default::default() }
+        }
+    };
     active.trusted_origins = Set(Some(serde_json::Value::Array(
         body.origins.iter().map(|o| serde_json::Value::String(o.clone())).collect(),
     )));
-    active.update(&state.db).await?;
+    if creating {
+        active.insert(&state.db).await?;
+    } else {
+        active.update(&state.db).await?;
+    }
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "settings.trusted_origins",
+        "settings",
+        Some("default"),
+        None,
+        Some(body.origins.join(" ").as_str()),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({"ok": true})))
 }

@@ -93,6 +93,9 @@ pub struct Model {
     /// turns it on, and a write then still needs the `write` scope of the
     /// token (PLT-017).
     pub is_mcp_write_enabled: bool,
+    /// JSONB array of the origins a browser may write from next to the
+    /// panel's own addresses (IAM-040, P14.S12). `None` or empty: none.
+    pub trusted_origins: Option<Json>,
 }
 
 /// This table relates to no other entity.

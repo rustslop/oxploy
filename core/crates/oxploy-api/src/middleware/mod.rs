@@ -15,6 +15,8 @@
 
 mod audit;
 mod request_metrics;
+pub(crate) mod trusted_origins;
 
 pub use audit::audit_middleware_with_state;
 pub use request_metrics::record_request_metrics;
+pub use trusted_origins::trusted_origins_middleware_with_state;

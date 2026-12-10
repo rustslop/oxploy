@@ -143,6 +143,10 @@ pub(crate) fn build_app(state: state::AppState, with_mcp: bool) -> axum::Router 
             state.clone(),
             middleware::audit_middleware_with_state,
         ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::trusted_origins_middleware_with_state,
+        ))
         .layer(cors)
         .layer(compression)
         .layer(trace)

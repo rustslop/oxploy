@@ -52,7 +52,6 @@ async fn insert_admin(db: &sea_orm::DatabaseConnection) {
         servers_quantity: Set(0),
         send_invoice_notifications: Set(false),
         is_enterprise_cloud: Set(false),
-        trusted_origins: Set(None),
         bookmarked_templates: Set(None),
         onboarding_completed_at: Set(None),
         force_password_reset: Set(false),

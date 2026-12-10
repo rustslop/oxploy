@@ -1341,7 +1341,6 @@ pub(crate) fn merged_proxy_env_from(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use oxploy_domain::traefik::{TraefikDynamicConfig, TraefikHttpConfig, TraefikMiddleware};

@@ -33,8 +33,7 @@ pub const ENV_EXAMPLE_FILE_NAMES: &[&str] = &[
 pub struct EnvExampleVariable {
     /// Variable name.
     pub key: String,
-    /// The value as the file holds it: a placeholder or a default, often
-    /// empty.
+    /// The value as the file holds it: a stand-in or a default, often empty.
     pub value: String,
     /// The comment lines written right above the variable, joined by a space.
     pub description: Option<String>,

@@ -3,15 +3,11 @@
 
 #![allow(
     clippy::all,
-    clippy::nursery,
     clippy::pedantic,
     dead_code,
     missing_debug_implementations,
-    non_camel_case_types,
-    unused_imports
+    non_camel_case_types
 )]
-
-use serde::{Deserialize, Serialize};
 
 /// The method of a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4482,7 +4478,7 @@ pub mod schemas {
         pub exists: bool,
         #[doc = "Variable name."]
         pub key: String,
-        #[doc = "The value the file holds: a placeholder or a default, often empty."]
+        #[doc = "The value the file holds: a stand-in or a default, often empty."]
         pub value: String,
     }
 

@@ -237,11 +237,20 @@ fn annotation(text: &[u8], line: usize) -> Option<(Vec<String>, String)> {
     let before = &text[..line];
     let at = before.windows(15).rposition(|w| w == b"#[utoipa::path(")?;
     let end = closer(text, at + 14)?;
-    let mut j = end + 1;
+    // The `]` that closes the attribute stands right after the `)` found
+    // above, and only whitespace may stand between it and the line of the
+    // handler. (The check this replaces asked for the `]` one byte before
+    // that line, which no formatted file satisfies: rustfmt puts a newline
+    // between `)]` and the handler, so every annotated handler read as
+    // unannotated.)
+    if text.get(end + 1) != Some(&b']') {
+        return None;
+    }
+    let mut j = end + 2;
     while j < line && text[j].is_ascii_whitespace() {
         j += 1;
     }
-    if j + 1 != line || text[j] != b']' {
+    if j != line {
         return None;
     }
     let inner = std::str::from_utf8(&text[at + 15..end]).ok()?;

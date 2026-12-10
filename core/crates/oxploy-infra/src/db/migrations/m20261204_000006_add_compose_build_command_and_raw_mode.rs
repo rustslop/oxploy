@@ -42,6 +42,8 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Compose {
     Table,
+    #[sea_orm(iden = "buildCommand")]
     BuildCommand,
+    #[sea_orm(iden = "rawMode")]
     RawMode,
 }

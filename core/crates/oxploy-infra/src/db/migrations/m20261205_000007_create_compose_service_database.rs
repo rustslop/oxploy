@@ -78,13 +78,20 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum ComposeServiceDatabase {
     Table,
+    #[sea_orm(iden = "serviceDatabaseId")]
     ServiceDatabaseId,
+    #[sea_orm(iden = "composeId")]
     ComposeId,
+    #[sea_orm(iden = "serviceName")]
     ServiceName,
     Engine,
     Image,
+    #[sea_orm(iden = "databaseName")]
     DatabaseName,
+    #[sea_orm(iden = "databaseUser")]
     DatabaseUser,
+    #[sea_orm(iden = "databasePassword")]
     DatabasePassword,
+    #[sea_orm(iden = "createdAt")]
     CreatedAt,
 }

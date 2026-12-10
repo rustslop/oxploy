@@ -118,7 +118,9 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum ResourceStatus {
     Table,
+    #[sea_orm(iden = "resourceType")]
     ResourceType,
+    #[sea_orm(iden = "resourceId")]
     ResourceId,
     RestartCount,
     RestartLimitReached,

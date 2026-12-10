@@ -214,12 +214,13 @@ fn base32_decode(text: &str) -> Vec<u8> {
         bits += 5;
         if bits >= 8 {
             bits -= 8;
-            out.push((buffer >> bits) as u8);
+            out.push(u8::try_from(buffer >> bits).unwrap_or_default());
         }
     }
     out
 }
 
+#[allow(clippy::cast_possible_truncation)] // the shift masks the byte to 8 bits
 fn totp_code(secret_base32: &str) -> String {
     let key = base32_decode(secret_base32);
     let counter =
@@ -254,7 +255,7 @@ async fn two_factor_secret_is_sealed_at_rest_and_verifies() {
         call(&state, "POST", "/auth/2fa/enroll", Some(json!({"password": PASSWORD}))).await;
     assert_eq!(status, StatusCode::OK, "{enrolled}");
     let plaintext_secret = enrolled["secret"].as_str().unwrap().to_owned();
-    assert!(!plaintext_secret.is_empty());
+    assert_ne!(plaintext_secret, "");
     assert!(!plaintext_secret.starts_with("enc:"), "the response is the seed the user copies");
 
     // At rest the seed is sealed, and opens back to the enrolled plaintext.

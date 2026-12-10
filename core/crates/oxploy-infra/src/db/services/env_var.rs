@@ -342,12 +342,13 @@ pub fn reveal_env_text(key: Option<&[u8]>, text: &str) -> Result<String, DbErr> 
     Ok(revealed.join("\n"))
 }
 
-/// Seal a database's extra environment text (P15.S03): every line's value as
-/// `enc:...`, the value as [`extra_env_pairs`](crate::databases::extra_env_pairs)
-/// reads it — trimmed, with no quoting read into it — so opening each value
-/// with [`reveal`] gives the pair back whole. A line with no `=` is
-/// kept as it is, as the deploy ignores it. With no key the text is returned
-/// as it is.
+/// Seal a database's extra environment text (P15.S03).
+///
+/// Every line's value becomes `enc:...`, the value as
+/// [`extra_env_pairs`](crate::databases::extra_env_pairs) reads it — trimmed,
+/// with no quoting read into it — so opening each value with [`reveal`] gives
+/// the pair back whole. A line with no `=` is kept as it is, as the deploy
+/// ignores it. With no key the text is returned as it is.
 ///
 /// # Errors
 ///

@@ -29,12 +29,15 @@ account.resetPasswordExpiresAt	public	when a token ends, not the token
 account.resetPasswordToken	hashed	a SHA-256 hash of the token is stored: routers/auth.rs:850 (oxploy-auth/src/reset.rs:38)
 ai.api_key	encrypted	opened with the data key when it is used: routers/ai.rs:705
 apikey.key	hashed	a SHA-256 hash of the key is stored: routers/api_key.rs:226 and :238
+application.build_secrets	encrypted	sealed whole with the data key before it is stored: sealed_build_secrets at routers/application.rs:1867 (written at :2152, :3035, :4818); opened with decrypt_stored before parsing at oxploy-jobs/src/build.rs:375
+application.env	encrypted	every value sealed as KEY=enc:... before it is stored: sealed_export_text at oxploy-infra/src/db/services/env_var.rs:285 (routers/env_vars.rs:403; seal_env_text at routers/application.rs:3007); opened by env_var::variables (oxploy-infra/src/db/services/env_var.rs:190) and reveal_env at routers/application.rs:4768
 application.manualWebhookSecretBitbucket	encrypted	sealed with the data key before it is stored: routers/manual_webhook.rs:714 (assigned at :606)
 application.manualWebhookSecretGitea	encrypted	sealed with the data key before it is stored: routers/manual_webhook.rs:714 (assigned at :605)
 application.manualWebhookSecretGithub	encrypted	sealed with the data key before it is stored: routers/manual_webhook.rs:714 (assigned at :603)
 application.manualWebhookSecretGitlab	encrypted	sealed with the data key before it is stored: routers/manual_webhook.rs:714 (assigned at :604)
 application.manualWebhookSecretSoftServe	encrypted	sealed with the data key before it is stored: routers/manual_webhook.rs:714 (assigned at :607)
 application.preview_build_secrets	public	never written with a value: the only write sets NULL at create (oxploy-infra/src/db/services/core.rs:411) and no other write or read names it
+application.preview_env	encrypted	every value sealed as KEY=enc:... before it is stored: sealed_export_text at oxploy-infra/src/db/services/env_var.rs:285 (routers/env_vars.rs:406); opened by env_var::variables (oxploy-infra/src/db/services/env_var.rs:190)
 application.refresh_token	hashed	a hash of the token is stored: routers/application.rs:5352 and :5377
 backup_execution.file_key	public	the name (s3_key) of the object a run uploaded, not a credential: oxploy-jobs/src/queue.rs:1593
 bitbucket.api_token	encrypted	sealed with the data key before it is stored: routers/git_provider_account.rs:540 (seal at :337)
@@ -46,6 +49,7 @@ ci_token.tokenHash	hashed	a SHA-256 hash of the token is stored: routers/ci_toke
 cli_login_request.api_key_id	reference	the id of an api key row
 cloud_provider_token.cloudProviderTokenId	reference	the id of a token row
 cloud_provider_token.token	encrypted	sealed with the data key before it is stored: routers/cloud.rs:246 and :364
+compose.env	encrypted	every value sealed as KEY=enc:... before it is stored: sealed_env_text at routers/compose.rs:1775 over sealed_export_text (oxploy-infra/src/db/services/env_var.rs:285), template envs sealed at routers/compose.rs:4698; opened by reveal_env at routers/compose.rs:1732 and decrypt_env_values at oxploy-jobs/src/compose_builder.rs:256
 compose.refresh_token	hashed	a hash of the token is stored: routers/compose.rs:3160 and :3186
 compose_service_database.databasePassword	encrypted	sealed with the data key before it is stored: routers/compose_databases.rs:139 and :336
 cron_entry.key	public	the scheduler key of an entry (a schedule id, backup:{id} or cleanup:{server_id}), not a secret: oxploy-jobs/src/catchup.rs:124
@@ -53,6 +57,7 @@ destination.access_key	encrypted	sealed with the data key before it is stored: r
 destination.secret_access_key	encrypted	sealed with the data key before it is stored: routers/destination.rs:143
 domain.unique_config_key	public	a small integer that names the Traefik config of a domain: routers/compose.rs:1699
 engine_database.database_password	encrypted	starts empty (oxploy-infra/src/db/services/infra.rs:2290); the only later write seals it: routers/database.rs:1950
+engine_database.env	encrypted	every extra value sealed as KEY=enc:... before it is stored: seal_extra_env_text at oxploy-infra/src/db/services/env_var.rs:355 (routers/database.rs:1009, written by set_env at oxploy-infra/src/databases/store.rs:220); opened with decrypt_stored at oxploy-jobs/src/db_deploy.rs:130 before the container starts
 env_var.key	public	the name of a variable
 env_var.value	encrypted	sealed per record before it is stored: oxploy-infra/src/db/services/env_var.rs:244 (seal at :102); stored as it is where there is no key
 environment.env	public	never written with a value: writes are the empty string at create and a copy on duplicate (oxploy-infra/src/db/services/core.rs:283 and :333); no route sets it
@@ -65,17 +70,23 @@ instance_signing_key.privateKey	encrypted	sealed with the data key before it is 
 instance_variable.is_secret	public	a flag that says the value is a secret, not the value
 instance_variable.value	encrypted	sealed with the data key before it is stored by oxploy-infra/src/db/services/instance_variable.rs, and a secret is refused where there is no key; a value that is not a secret is stored as it is where there is none
 libsql.database_password	encrypted	sealed with the data key before it is stored: routers/database.rs:545 (the create handler seals every engine password)
+libsql.env	encrypted	every extra value sealed as KEY=enc:... before it is stored: seal_extra_env_text at oxploy-infra/src/db/services/env_var.rs:355 (routers/database.rs:1009, written by set_env at oxploy-infra/src/databases/store.rs:220); opened with decrypt_stored at oxploy-jobs/src/db_deploy.rs:130 before the container starts
 mariadb.database_password	encrypted	sealed with the data key before it is stored: routers/database.rs:545 (the create handler seals every engine password)
+mariadb.env	encrypted	every extra value sealed as KEY=enc:... before it is stored: seal_extra_env_text at oxploy-infra/src/db/services/env_var.rs:355 (routers/database.rs:1009, written by set_env at oxploy-infra/src/databases/store.rs:220); opened with decrypt_stored at oxploy-jobs/src/db_deploy.rs:130 before the container starts
 mariadb.rootPassword	encrypted	sealed with the data key before it is stored: routers/database.rs:547 (the create handler seals the root password)
 mongo.database_password	encrypted	sealed with the data key before it is stored: routers/database.rs:545 (the create handler seals every engine password)
+mongo.env	encrypted	every extra value sealed as KEY=enc:... before it is stored: seal_extra_env_text at oxploy-infra/src/db/services/env_var.rs:355 (routers/database.rs:1009, written by set_env at oxploy-infra/src/databases/store.rs:220); opened with decrypt_stored at oxploy-jobs/src/db_deploy.rs:130 before the container starts
 mysql.database_password	encrypted	sealed with the data key before it is stored: routers/database.rs:545 (the create handler seals every engine password)
+mysql.env	encrypted	every extra value sealed as KEY=enc:... before it is stored: seal_extra_env_text at oxploy-infra/src/db/services/env_var.rs:355 (routers/database.rs:1009, written by set_env at oxploy-infra/src/databases/store.rs:220); opened with decrypt_stored at oxploy-jobs/src/db_deploy.rs:130 before the container starts
 mysql.rootPassword	encrypted	sealed with the data key before it is stored: routers/database.rs:547 (the create handler seals the root password)
 notification.api_token_expiring	public	a flag that says a token is about to end
 passkey.credential_id	public	the id a passkey sends in clear when it signs in
 passkey.public_key	public	the half of a key pair that is meant to be shared
 postgres.database_password	encrypted	opened with the data key when a backup connects: routers/backup.rs:1098
+postgres.env	encrypted	every extra value sealed as KEY=enc:... before it is stored: seal_extra_env_text at oxploy-infra/src/db/services/env_var.rs:355 (routers/database.rs:1009, written by set_env at oxploy-infra/src/databases/store.rs:220); opened with decrypt_stored at oxploy-jobs/src/db_deploy.rs:130 before the container starts
 project.env	public	never written with a value: writes are the empty string at create and a copy on duplicate (oxploy-infra/src/db/services/core.rs:184 and :366)
 redirect.unique_config_key	public	a small integer (or NULL) that names the Traefik middleware of a redirect: oxploy-traefik/src/middleware.rs:294
+redis.env	encrypted	every extra value sealed as KEY=enc:... before it is stored: seal_extra_env_text at oxploy-infra/src/db/services/env_var.rs:355 (routers/database.rs:1009, written by set_env at oxploy-infra/src/databases/store.rs:220); opened with decrypt_stored at oxploy-jobs/src/db_deploy.rs:130 before the container starts
 redis.password	encrypted	sealed with the data key before it is stored: routers/database.rs:545 (the create handler seals every engine password)
 registry.password	encrypted	opened with decrypt_stored when a deploy logs in: oxploy-jobs/src/deploy.rs:2761
 saml_replay_entry.cache_key	public	the response_id:/assertion_id: key of a consumed SAML message, inserted at routers/sso.rs:716; an identifier, not a secret
@@ -97,27 +108,16 @@ verification.value	hashed	a SHA-256 hash of the code is stored: routers/user.rs:
 
 # Read, but a real secret is stored in the clear: left unconfirmed as a security
 # finding for the orchestrator (no written exception was found in code or docs).
-application.build_secrets	unconfirmed	SECURITY FINDING: BuildKit secret values are stored unsealed: routers/application.rs:2140, :3021 and :4801 write the request value as it is; the name/value pairs are read at oxploy-jobs/src/build.rs:371
-application.env	unconfirmed	SECURITY FINDING: the blob holds the values in the clear: routers/application.rs:2993 and routers/env_vars.rs:403 write export_text of the clear records; only the env_var rows are sealed (oxploy-infra/src/db/services/env_var.rs:244)
 application.password	unconfirmed	SECURITY FINDING: a Docker registry password is stored unsealed: routers/application.rs:5251 writes body.password as it is; it is read raw at oxploy-jobs/src/deploy.rs:3073
-application.preview_env	unconfirmed	SECURITY FINDING: the blob holds the values in the clear: routers/env_vars.rs:406 writes export_text of the clear records; only the env_var rows are sealed
-compose.env	unconfirmed	SECURITY FINDING: mostly stored in the clear: routers/compose.rs:1777 (sealed_env_text) re-seals only lines the stored blob held sealed and writes the rest as .env text, and :4716 writes template envs as they are
 email.password	unconfirmed	SECURITY FINDING: an SMTP password is stored unsealed: oxploy-infra/src/db/services/infra.rs:2780 and :2806 write it as it is; it is read raw at oxploy-notifications/src/fanout.rs:268
-engine_database.env	unconfirmed	SECURITY FINDING: extra environment lines are stored as they are: routers/database.rs:1002 (set_env at oxploy-infra/src/databases/store.rs:220); lines naming the engine's own variables are refused (routers/database.rs:941) but no line is sealed
 gitea.access_token	unconfirmed	SECURITY FINDING: the OAuth access token is stored unsealed: oxploy-jobs/src/git_token.rs:288 writes what the provider gave (the store at :264)
 gitea.refresh_token	unconfirmed	SECURITY FINDING: the OAuth refresh token is stored unsealed: oxploy-jobs/src/git_token.rs:289 writes what the provider gave (the store at :264)
 gitlab.access_token	unconfirmed	SECURITY FINDING: the OAuth access token is stored unsealed: oxploy-jobs/src/git_token.rs:276 writes what the provider gave (the store at :264)
 gitlab.refresh_token	unconfirmed	SECURITY FINDING: the OAuth refresh token is stored unsealed: oxploy-jobs/src/git_token.rs:277 writes what the provider gave (the store at :264)
 gotify.app_token	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:2862 and :2884 write the request value unsealed
-libsql.env	unconfirmed	SECURITY FINDING: extra environment lines are stored as they are: routers/database.rs:1002 (set_env at oxploy-infra/src/databases/store.rs:220); lines naming the engine's own variables are refused (routers/database.rs:941) but no line is sealed
-mariadb.env	unconfirmed	SECURITY FINDING: extra environment lines are stored as they are: routers/database.rs:1002 (set_env at oxploy-infra/src/databases/store.rs:220); lines naming the engine's own variables are refused (routers/database.rs:941) but no line is sealed
-mongo.env	unconfirmed	SECURITY FINDING: extra environment lines are stored as they are: routers/database.rs:1002 (set_env at oxploy-infra/src/databases/store.rs:220); lines naming the engine's own variables are refused (routers/database.rs:941) but no line is sealed
-mysql.env	unconfirmed	SECURITY FINDING: extra environment lines are stored as they are: routers/database.rs:1002 (set_env at oxploy-infra/src/databases/store.rs:220); lines naming the engine's own variables are refused (routers/database.rs:941) but no line is sealed
 ntfy.access_token	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:2904 and :2926 write the request value unsealed
-postgres.env	unconfirmed	SECURITY FINDING: extra environment lines are stored as they are: routers/database.rs:1002 (set_env at oxploy-infra/src/databases/store.rs:220); lines naming the engine's own variables are refused (routers/database.rs:941) but no line is sealed
 pushover.api_token	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:3067 and :3091 write the request value unsealed
 pushover.user_key	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:3066 and :3090 write the request value unsealed
-redis.env	unconfirmed	SECURITY FINDING: extra environment lines are stored as they are: routers/database.rs:1002 (set_env at oxploy-infra/src/databases/store.rs:220); lines naming the engine's own variables are refused (routers/database.rs:941) but no line is sealed
 resend.api_key	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:2823 and :2843 write the request value unsealed
 security.password	unconfirmed	SECURITY FINDING: a basic-auth password is stored unsealed: routers/security.rs:196 and oxploy-infra/src/db/services/infra.rs:886 write it as it is
 telegram.bot_token	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:2701 and :2723 write the request value unsealed

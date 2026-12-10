@@ -268,6 +268,106 @@ where
     Ok(records)
 }
 
+/// The sealed `.env` text of a list of variables (P15.S03, P15.S08): every
+/// value as `KEY=enc:...`, sealing the value itself (see
+/// [`oxploy_domain::env::sealable_env_value`]) so a reveal reads it back whole.
+///
+/// With no key there is nothing to seal with, and the text is [`export_text`]
+/// as it was before the blob was sealed.
+///
+/// The records hold values in the clear — a record read from a sealed row or
+/// blob was revealed by [`variables`] — so sealing them encrypts each value
+/// once, never a ciphertext again.
+///
+/// # Errors
+///
+/// [`DbErr::Custom`] when the key cannot seal a value.
+pub fn sealed_export_text(key: Option<&[u8]>, records: &[EnvVarRecord]) -> Result<String, DbErr> {
+    let Some(key) = key else {
+        return Ok(export_text(records));
+    };
+    let mut lines = Vec::with_capacity(records.len());
+    for record in records {
+        let value = oxploy_domain::env::sealable_env_value(&record.value);
+        lines.push(format!("{}={}", record.key, seal(Some(key), &value)?));
+    }
+    Ok(lines.join("\n"))
+}
+
+/// Seal a plaintext `.env` text (P15.S03, P15.S08): every variable of the text
+/// as `KEY=enc:...`, as [`sealed_export_text`] writes a list.
+///
+/// The text is fresh plaintext — a request's normalized environment, a
+/// template's envs, an adopted container's environment — parsed with
+/// [`parse_stored_env`], so a quoted or multi-line value is sealed as the
+/// value it encodes. With no key the text is returned as it is.
+///
+/// # Errors
+///
+/// [`DbErr::Custom`] when the key cannot seal a value.
+pub fn seal_env_text(key: Option<&[u8]>, text: &str) -> Result<String, DbErr> {
+    let Some(key) = key else {
+        return Ok(text.to_owned());
+    };
+    let mut lines = Vec::new();
+    for (name, value) in parse_stored_env(text) {
+        let value = oxploy_domain::env::sealable_env_value(&value);
+        lines.push(format!("{name}={}", seal(Some(key), &value)?));
+    }
+    Ok(lines.join("\n"))
+}
+
+/// A stored env blob with its sealed values in the clear (P15.S03, P15.S08):
+/// every `KEY=enc:...` line opened, every other line as it was written, so a
+/// legacy plaintext blob is returned unchanged.
+///
+/// # Errors
+///
+/// [`DbErr::Custom`] when a sealed value cannot be opened, or there is no key
+/// to open it with.
+pub fn reveal_env_text(key: Option<&[u8]>, text: &str) -> Result<String, DbErr> {
+    let mut revealed = Vec::new();
+    for line in text.lines() {
+        let Some((name, value)) =
+            line.split_once('=').filter(|(_, value)| value.starts_with(ENC_PREFIX))
+        else {
+            revealed.push(line.to_owned());
+            continue;
+        };
+        let plain = oxploy_domain::env::sealed_env_value(&reveal(key, value)?);
+        // Written as `.env` text writes a value, so a value a parser would
+        // read differently — quoted, spaced, or over lines — comes back whole.
+        revealed.push(oxploy_domain::env::format_env_line(name, &plain, false));
+    }
+    Ok(revealed.join("\n"))
+}
+
+/// Seal a database's extra environment text (P15.S03): every line's value as
+/// `enc:...`, the value as [`extra_env_pairs`](crate::databases::extra_env_pairs)
+/// reads it — trimmed, with no quoting read into it — so opening each value
+/// with [`reveal`] gives the pair back whole. A line with no `=` is
+/// kept as it is, as the deploy ignores it. With no key the text is returned
+/// as it is.
+///
+/// # Errors
+///
+/// [`DbErr::Custom`] when the key cannot seal a value.
+pub fn seal_extra_env_text(key: Option<&[u8]>, text: &str) -> Result<String, DbErr> {
+    let Some(key) = key else {
+        return Ok(text.to_owned());
+    };
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        match line.split_once('=') {
+            Some((name, value)) => {
+                lines.push(format!("{}={}", name.trim(), seal(Some(key), value.trim())?));
+            }
+            None => lines.push(line.to_owned()),
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
 /// The `.env` text of a list of variables.
 #[must_use]
 pub fn export_text(records: &[EnvVarRecord]) -> String {
@@ -626,4 +726,92 @@ where
         .exec(db)
         .await
         .map(|_| ())
+}
+
+#[cfg(test)]
+mod sealed_blob_tests {
+    use super::*;
+
+    fn key() -> Vec<u8> {
+        oxploy_auth::parse_key(&oxploy_auth::generate_key()).unwrap()
+    }
+
+    fn record(key: &str, value: &str) -> EnvVarRecord {
+        EnvVarRecord {
+            id: None,
+            key: key.to_owned(),
+            value: value.to_owned(),
+            is_build_time: true,
+            is_runtime: true,
+            is_multiline: value.contains('\n'),
+            is_literal: false,
+            sort_order: 0,
+        }
+    }
+
+    #[test]
+    fn sealed_export_holds_no_plaintext_and_reveals_back() {
+        let key = key();
+        let records = vec![
+            record("SECRET", "s3cr3t-value"),
+            record("MULTI", "one\ntwo"),
+            record("Q", "\"quoted\""),
+        ];
+        let sealed = sealed_export_text(Some(&key), &records).unwrap();
+        assert!(sealed.contains("SECRET=enc:"), "{sealed}");
+        assert!(sealed.contains("MULTI=enc:"), "{sealed}");
+        assert!(!sealed.contains("s3cr3t-value"), "{sealed}");
+        assert!(!sealed.contains("one\ntwo"), "{sealed}");
+        let revealed = reveal_env_text(Some(&key), &sealed).unwrap();
+        let pairs = parse_stored_env(&revealed);
+        assert_eq!(
+            pairs,
+            vec![
+                ("SECRET".to_owned(), "s3cr3t-value".to_owned()),
+                ("MULTI".to_owned(), "one\ntwo".to_owned()),
+                ("Q".to_owned(), "\"quoted\"".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn seal_env_text_roundtrips_and_legacy_plaintext_passes_through() {
+        let key = key();
+        let sealed = seal_env_text(Some(&key), "A=1\nB=\"two words\"").unwrap();
+        assert!(sealed.contains("A=enc:") && sealed.contains("B=enc:"), "{sealed}");
+        assert!(!sealed.contains("two words"), "{sealed}");
+        let revealed = reveal_env_text(Some(&key), &sealed).unwrap();
+        assert_eq!(
+            parse_stored_env(&revealed),
+            vec![("A".to_owned(), "1".to_owned()), ("B".to_owned(), "two words".to_owned())]
+        );
+        // Legacy plaintext blob: revealed as it is, sealed as it is with no key.
+        assert_eq!(reveal_env_text(Some(&key), "A=plain").unwrap(), "A=plain");
+        assert_eq!(seal_env_text(None, "A=plain").unwrap(), "A=plain");
+        assert_eq!(sealed_export_text(None, &[record("A", "plain")]).unwrap(), "A=plain");
+    }
+
+    #[test]
+    fn extra_env_seals_raw_values_and_reveals_pairs() {
+        let key = key();
+        let sealed = seal_extra_env_text(Some(&key), "EXTRA=va lue\nQUOTED=\"x\"").unwrap();
+        assert!(sealed.contains("EXTRA=enc:") && sealed.contains("QUOTED=enc:"), "{sealed}");
+        assert!(!sealed.contains("va lue"), "{sealed}");
+        let opened: Vec<(String, String)> = sealed
+            .lines()
+            .map(|line| {
+                let (name, value) = line.split_once('=').unwrap();
+                (name.to_owned(), reveal(Some(&key), value).unwrap())
+            })
+            .collect();
+        assert_eq!(
+            opened,
+            vec![
+                ("EXTRA".to_owned(), "va lue".to_owned()),
+                ("QUOTED".to_owned(), "\"x\"".to_owned()),
+            ]
+        );
+        // Legacy plaintext values pass through `reveal` as they are.
+        assert_eq!(reveal(Some(&key), "plain").unwrap(), "plain");
+    }
 }

@@ -24,8 +24,6 @@ use tracing::instrument;
 use oxploy_infra::db::entities::dns_provider as entity;
 use oxploy_infra::db::entities::enums::DnsProviderType;
 
-const CLOUDFLARE_API: &str = "https://api.cloudflare.com/client/v4";
-
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DnsProviderResponse {
     pub id: String,
@@ -363,13 +361,19 @@ pub async fn delete_dns_provider(
 // Cloudflare API helpers
 // ---------------------------------------------------------------------------
 
-async fn cloudflare_get(path: &str, token: &str) -> Result<serde_json::Value, ApiError> {
+/// Asks the Cloudflare API, or the stand-in a test sets ([`AppState::dns_api_base`]), with the
+/// token of a provider.
+async fn cloudflare_get(
+    base: &str,
+    path: &str,
+    token: &str,
+) -> Result<serde_json::Value, ApiError> {
     let client = reqwest::Client::builder()
         .use_rustls_tls()
         .build()
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let resp = client
-        .get(format!("{CLOUDFLARE_API}{path}"))
+        .get(format!("{base}{path}"))
         .bearer_auth(token)
         .send()
         .await
@@ -431,7 +435,7 @@ pub async fn test_dns_provider_connection(
     match provider.provider_type {
         DnsProviderType::Cloudflare => {
             let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
-            let body = cloudflare_get("/zones?per_page=1", &token).await?;
+            let body = cloudflare_get(&state.dns_api_base(), "/zones?per_page=1", &token).await?;
             let ok = body.pointer("/success").and_then(|s| s.as_bool()).unwrap_or(false);
             Ok(Json(serde_json::json!({ "ok": ok })))
         }
@@ -462,7 +466,7 @@ pub async fn list_dns_zones(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
     let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
-    let body = cloudflare_get("/zones?per_page=50", &token).await?;
+    let body = cloudflare_get(&state.dns_api_base(), "/zones?per_page=50", &token).await?;
     let zones: Vec<serde_json::Value> =
         body.pointer("/result").and_then(|r| r.as_array()).cloned().unwrap_or_default();
     let trimmed: Vec<serde_json::Value> = zones
@@ -501,7 +505,12 @@ pub async fn list_dns_records(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
     let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
-    let body = cloudflare_get(&format!("/zones/{}/dns_records", query.zone_id), &token).await?;
+    let body = cloudflare_get(
+        &state.dns_api_base(),
+        &format!("/zones/{}/dns_records", query.zone_id),
+        &token,
+    )
+    .await?;
     Ok(Json(
         serde_json::json!({ "records": body.pointer("/result").cloned().unwrap_or(serde_json::Value::Null) }),
     ))
@@ -557,7 +566,7 @@ pub async fn create_dns_record(
         "proxied": body.proxied.unwrap_or(false),
     });
     let resp = client
-        .post(format!("{CLOUDFLARE_API}/zones/{}/dns_records", body.zone_id))
+        .post(format!("{}/zones/{}/dns_records", state.dns_api_base(), body.zone_id))
         .bearer_auth(token)
         .json(&payload)
         .send()
@@ -616,7 +625,12 @@ pub async fn delete_dns_record(
         .build()
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let resp = client
-        .delete(format!("{CLOUDFLARE_API}/zones/{}/dns_records/{}", query.zone_id, query.record_id))
+        .delete(format!(
+            "{}/zones/{}/dns_records/{}",
+            state.dns_api_base(),
+            query.zone_id,
+            query.record_id
+        ))
         .bearer_auth(token)
         .send()
         .await

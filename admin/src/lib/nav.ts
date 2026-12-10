@@ -25,6 +25,7 @@ import {
 	Package,
 	PieChart,
 	Rocket,
+	Route,
 	Server,
 	Shield,
 	ShieldCheck,
@@ -66,6 +67,7 @@ export const navGroups: NavGroup[] = [
 		items: [
 			{ title: "Servers", url: "/dashboard/settings/servers", icon: Server },
 			{ title: "Web Server", url: "/dashboard/settings/server", icon: Activity, feature: "proxy-and-domains" },
+			{ title: "Proxy", url: "/dashboard/settings/proxy", icon: Route, feature: "proxy-and-domains" },
 			{ title: "Docker", url: "/dashboard/docker", icon: Blocks },
 			{ title: "Monitoring", url: "/dashboard/monitoring", icon: BarChart3, feature: "monitoring" },
 			{ title: "Swarm", url: "/dashboard/swarm", icon: PieChart },

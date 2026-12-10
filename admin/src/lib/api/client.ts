@@ -1409,11 +1409,49 @@ export type DnsProvider = Schema<"DnsProviderResponse">;
 
 export const DNS_PROVIDER_TYPES = ["cloudflare", "route53", "porkbun", "infomaniak"] as const;
 
+export type DnsProviderType = (typeof DNS_PROVIDER_TYPES)[number];
+
 export interface DnsZone {
 	id: string;
 	name: string;
 	status: string;
 }
+
+/** The zones a zone sync stored and the records Oxploy tracks for a provider. */
+export type ManagedDnsOverview = Schema<"ManagedDnsOverview">;
+
+export type StoredZone = Schema<"StoredZone">;
+
+export type StoredRecord = Schema<"StoredRecord">;
+
+/** The URL that makes the record of a domain's host where the user signs in to the DNS provider. */
+export type DomainConnect = Schema<"DomainConnectResponse">;
+
+/** A record as Cloudflare answers it (`GET /dns-providers/{id}/records`). */
+export interface DnsRecord {
+	id: string;
+	type: string;
+	name: string;
+	content: string;
+	ttl: number | null;
+	proxied: boolean | null;
+	comment?: string | null;
+}
+
+/** The keys of the credentials a DNS provider reads, by its type (`dns_challenge_env` in `core/crates/oxploy-api/src/routers/proxy_sync.rs`). */
+export const DNS_CREDENTIAL_KEYS: Record<DnsProviderType, { key: string; label: string; secret: boolean; required?: boolean }[]> = {
+	cloudflare: [{ key: "dnsApiToken", label: "API token", secret: true, required: true }],
+	route53: [
+		{ key: "awsAccessKey", label: "Access key ID", secret: true, required: true },
+		{ key: "awsSecretKey", label: "Secret access key", secret: true, required: true },
+		{ key: "awsRegion", label: "Region", secret: false },
+	],
+	porkbun: [
+		{ key: "porkbunApiKey", label: "API key", secret: true, required: true },
+		{ key: "porkbunSecretApiKey", label: "Secret API key", secret: true, required: true },
+	],
+	infomaniak: [{ key: "infomaniakToken", label: "API token", secret: true, required: true }],
+};
 
 export const dnsProvidersApi = {
 	list: () => apiFetchList<DnsProvider>("/dns-providers"),
@@ -1436,6 +1474,36 @@ export const dnsProvidersApi = {
 		apiFetch<{ ok: boolean }>(`/dns-providers/${id}/test-connection`, { method: "POST" }),
 
 	zones: (id: string) => apiFetch<{ zones: DnsZone[] }>(`/dns-providers/${id}/zones`),
+
+	/** Reads every zone the token of a Cloudflare provider reaches and stores them, so a domain under one of them gets its record made. */
+	syncZones: (id: string) =>
+		apiFetch<{ synced: number; zones_synced_at: string }>(`/dns-providers/${id}/sync-zones`, {
+			method: "POST",
+		}),
+
+	/** The zones a zone sync stored and the records Oxploy tracks, which follow a move of a server. */
+	managedDns: (id: string) => apiFetch<ManagedDnsOverview>(`/dns-providers/${id}/managed-dns`),
+
+	records: (id: string, zoneId: string) =>
+		apiFetch<{ records: DnsRecord[] | null }>(`/dns-providers/${id}/records?zone_id=${encodeURIComponent(zoneId)}`),
+
+	createRecord: (id: string, body: { zone_id: string; type: string; name: string; content: string; ttl?: number; proxied?: boolean }) =>
+		apiFetch<{ record: DnsRecord }>(`/dns-providers/${id}/records`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Changes only the fields it names at the provider; a tracked record is brought up to date with the answer. */
+	updateRecord: (id: string, recordId: string, body: { zone_id: string; name?: string; content?: string; ttl?: number; proxied?: boolean; comment?: string }) =>
+		apiFetch<{ record: DnsRecord }>(`/dns-providers/${id}/records/${encodeURIComponent(recordId)}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	deleteRecord: (id: string, zoneId: string, recordId: string) =>
+		apiFetch<{ ok: boolean }>(`/dns-providers/${id}/records?zone_id=${encodeURIComponent(zoneId)}&record_id=${encodeURIComponent(recordId)}`, {
+			method: "DELETE",
+		}),
 };
 
 // ── Overview (servers-monitoring task 13) ───────────────────────────────
@@ -1606,6 +1674,26 @@ export const gitProvidersApi = {
 
 	delete: (id: string) =>
 		apiFetchRaw(`/git-providers/${id}`, { method: "DELETE" }),
+
+	/** Asks the host for the repositories the stored credentials may read. The answer is always `200`: the failure of the connection is the result of the test. */
+	test: (id: string) => apiFetch<Schema<"GitProviderTestResponse">>(`/git-providers/${id}/test`, {
+		method: "POST",
+	}),
+
+	// The GitHub App manifest flow (GIT-010, `core/crates/oxploy-api/src/routers/github_manifest.rs`):
+	// the answer of `start` is what a form posts to GitHub from the browser. GitHub then sends the
+	// browser to the API's own callback, which stores the App and answers where it is installed.
+	startManifest: (id: string, body: Schema<"StartManifestRequest">) =>
+		apiFetch<Schema<"ManifestStart">>(`/github/${id}/manifest`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Where the App of a GitHub provider is installed, for a member who left the flow before installing it. */
+	manifestInstallUrl: (id: string) => apiFetch<Schema<"ManifestInstall">>(`/github/${id}/manifest/install`),
+
+	/** What GitHub last said the App of a provider may do, and the permissions Oxploy needs that it lacks. */
+	appPermissions: (id: string) => apiFetch<Schema<"GitHubAppPermissions">>(`/github/${id}/permissions`),
 };
 
 // ── Git Source (Repositories, Branches, Provider Forms) ────────────
@@ -1727,13 +1815,31 @@ export const gitSourceApi = {
 
 // ── Certificates ───────────────────────────────────────────────────
 
-export interface Certificate {
+/** An uploaded certificate, as `core/crates/oxploy-api/src/routers/certificate.rs` answers it: paths and ids alone. */
+export type Certificate = Schema<"CertificateResponse">;
+
+/** A certificate Let's Encrypt issued, as Traefik's `acme.json` holds it (`AcmeCertificate`, `core/crates/oxploy-traefik/src/acme.rs`). */
+export interface AcmeCertificate {
 	id: string;
-	name: string;
-	certificate_type: string;
+	resolver: string;
+	main_domain: string;
+	sans: string[];
+	store: string | null;
+	not_before: string | null;
 	expires_at: string | null;
-	organization_id: string;
-	created_at: string;
+	expires_in_days: number | null;
+	expired: boolean;
+	expiring_soon: boolean;
+	issuer: string | null;
+	serial_number: string | null;
+	in_use: boolean | null;
+}
+
+/** What `GET /servers/{id}/proxy/acme/certificates` answers. */
+export interface AcmeCertificates {
+	server_id: string | null;
+	acme_file_exists: boolean;
+	certificates: AcmeCertificate[];
 }
 
 export const certificatesApi = {
@@ -1757,8 +1863,206 @@ export const certificatesApi = {
 			body: JSON.stringify(body),
 		}),
 
+	/** Replaces the chain and the key together, or changes the name or `auto_renew` (DOM-005). */
+	update: (id: string, body: Schema<"UpdateCertificateRequest">) =>
+		apiFetch<Certificate>(`/certificates/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
 	delete: (id: string) =>
 		apiFetchRaw(`/certificates/${id}`, { method: "DELETE" }),
+};
+
+// ── The proxy of a server, its tunnel and its auth service ────────────
+
+export type ProxyType = "traefik" | "caddy" | "none";
+
+/** What one proxy can honour (`ProxyCapabilities`, `core/crates/oxploy-proxy/src/lib.rs`). */
+export interface ProxyCapabilities {
+	redirects: boolean;
+	basic_auth: boolean;
+	path_prefix: boolean;
+	strip_path: boolean;
+	internal_path: boolean;
+	plain_http: boolean;
+	wildcard_host: boolean;
+	lets_encrypt: boolean;
+	custom_certificate: boolean;
+	custom_cert_resolver: boolean;
+	custom_entrypoint: boolean;
+	extra_middlewares: boolean;
+	forward_auth: boolean;
+	force_https: boolean;
+	www_redirect: boolean;
+	gzip: boolean;
+	add_path_prefix: boolean;
+}
+
+/** The proxy a server routes through (`ProxyStatus`, `core/crates/oxploy-api/src/routers/proxy_sync.rs`): `traefik`, `caddy` or `none`. */
+export interface ProxyStatus {
+	proxy_type: ProxyType;
+	capabilities: ProxyCapabilities;
+	/** Set when the proxy is `none`: nothing is written on that server. */
+	warning: string | null;
+	/** The features, as `ProxyFeature` names them, that the proxy cannot honour. */
+	unsupported: string[];
+}
+
+/** An application of the server whose routes a switch of proxy wrote again, and why it could not when it could not. */
+export interface SwitchedApplication {
+	application_id: string;
+	app_name: string;
+	error: string | null;
+}
+
+/** A running preview of the server, as `SwitchedApplication` names an application. */
+export interface SwitchedPreview extends SwitchedApplication {
+	preview_deployment_id: string;
+}
+
+/** The routes of the auth service of forward auth after a switch of proxy. */
+export interface SwitchedForwardAuth {
+	auth_domain: string;
+	error: string | null;
+}
+
+/** What a switch of proxy did on a server (`ProxySwitch`). */
+export interface ProxySwitch {
+	previous: ProxyType;
+	proxy_type: ProxyType;
+	changed: boolean;
+	applications: SwitchedApplication[];
+	previews: SwitchedPreview[];
+	panel: { error: string | null } | null;
+	forward_auth: SwitchedForwardAuth | null;
+	proxy_container_replaced: boolean | null;
+	/** What is left to do by hand, when something is. */
+	note: string | null;
+}
+
+/** The Cloudflare Tunnel of a server (`TunnelResponse`, `core/crates/oxploy-api/src/routers/cloudflare_tunnel.rs`). */
+export interface CloudflareTunnel {
+	server_id: string;
+	enabled: boolean;
+	ssh_via_tunnel: boolean;
+	ssh_hostname: string | null;
+	container: {
+		name: string;
+		image: string | null;
+		running: boolean;
+		status: string | null;
+		health: string | null;
+		restart_count: number;
+		started_at: string | null;
+		exit_code: number | null;
+	} | null;
+	tunnel: {
+		id: string;
+		name: string;
+		account_id: string | null;
+		dns_provider_id: string | null;
+		hostname: { hostname: string; record_id: string | null } | null;
+	} | null;
+	/** What did not go as asked: a connector that could not be read, or a record Cloudflare kept. */
+	warning: string | null;
+	/** What a request did. */
+	message: string | null;
+}
+
+/** How the auth service of a server stands (`ForwardAuthStatus`, `core/crates/oxploy-api/src/routers/forward_auth.rs`). */
+export interface ForwardAuthStatus {
+	configured: boolean;
+	auth_domain: string | null;
+	base_domain: string | null;
+	https: boolean;
+	certificate_type: string | null;
+	certificate_id: string | null;
+	custom_cert_resolver: string | null;
+	/** The slug of the SSO provider that signs users in. */
+	provider_id: string | null;
+	sign_in_url: string | null;
+	container_status: string | null;
+	image: string;
+	proxy_type: ProxyType;
+	protected_domains: { domain_id: string; host: string; application_id: string }[];
+	error: string | null;
+	dns_check: DnsCheck | null;
+}
+
+/** An SSO provider, as `GET /forward-auth/providers` answers it. */
+export interface SsoProvider {
+	id: string;
+	provider_id: string;
+	protocol: string;
+	issuer: string;
+	domain: string;
+	organization_id: string | null;
+	created_at: string;
+}
+
+export const serverProxyApi = {
+	/** `local` names the local host. */
+	get: (serverId: string) => apiFetch<ProxyStatus>(`/servers/${encodeURIComponent(serverId)}/proxy`),
+
+	/** Stores the choice, rewrites the routes of everything on the server and replaces the proxy container. `confirm` must be `true`. */
+	switch: (serverId: string, body: Schema<"SwitchProxyRequest">) =>
+		apiFetch<ProxySwitch>(`/servers/${encodeURIComponent(serverId)}/proxy`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** The certificates Let's Encrypt issued, which only a server that routes through Traefik holds. */
+	acmeCertificates: (serverId: string) =>
+		apiFetch<AcmeCertificates>(`/servers/${encodeURIComponent(serverId)}/proxy/acme/certificates`),
+
+	/** Deletes one issued certificate: `acme.json` is snapshotted, written again, and Traefik is reloaded. */
+	deleteAcmeCertificate: (serverId: string, certId: string) =>
+		apiFetch<{ deleted: AcmeCertificate[]; proxy_reloaded: boolean; warning?: string }>(
+			`/servers/${encodeURIComponent(serverId)}/proxy/acme/certificates/${encodeURIComponent(certId)}`,
+			{
+				method: "DELETE",
+				body: JSON.stringify({ confirm: true }),
+			},
+		),
+
+	tunnel: (serverId: string) => apiFetch<CloudflareTunnel>(`/servers/${encodeURIComponent(serverId)}/cloudflare-tunnel`),
+
+	/** Starts `cloudflared` on the server from a token Cloudflare gives, or has Oxploy make the tunnel at Cloudflare through a DNS provider. */
+	enableTunnel: (serverId: string, body: Schema<"EnableTunnelRequest">) =>
+		apiFetch<CloudflareTunnel>(`/servers/${encodeURIComponent(serverId)}/cloudflare-tunnel/enable`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	updateTunnel: (serverId: string) =>
+		apiFetch<CloudflareTunnel>(`/servers/${encodeURIComponent(serverId)}/cloudflare-tunnel/update`, {
+			method: "POST",
+		}),
+
+	/** Removes the connector and the token, and a tunnel Oxploy made at Cloudflare. */
+	disableTunnel: (serverId: string) =>
+		apiFetch<CloudflareTunnel>(`/servers/${encodeURIComponent(serverId)}/cloudflare-tunnel/disable`, {
+			method: "POST",
+		}),
+
+	forwardAuth: (serverId: string) => apiFetch<ForwardAuthStatus>(`/servers/${encodeURIComponent(serverId)}/forward-auth`),
+
+	forwardAuthProviders: () => apiFetch<SsoProvider[]>("/forward-auth/providers"),
+
+	/** Starts the auth service on the server and routes the auth domain to it. A service already there is replaced. */
+	deployForwardAuth: (serverId: string, body: Schema<"DeployForwardAuthRequest">) =>
+		apiFetch<ForwardAuthStatus>(`/servers/${encodeURIComponent(serverId)}/forward-auth/deploy`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Removes the auth service: every domain it protected on the server is open to everyone from then on. */
+	removeForwardAuth: (serverId: string) =>
+		apiFetch<ForwardAuthStatus>(`/servers/${encodeURIComponent(serverId)}/forward-auth`, {
+			method: "DELETE",
+			body: JSON.stringify({ confirm: true }),
+		}),
 };
 
 // ── Networks (servers-monitoring task 12) ──────────────────────────────
@@ -2221,6 +2525,33 @@ export const databaseApis: Record<DatabaseServiceType, ReturnType<typeof createD
 
 // ── Domains ────────────────────────────────────────────────────────────
 
+/** The DNS pre-check of a host against the server it is deployed on (`DnsCheck`, `core/crates/oxploy-domain/src/dns_check.rs`). */
+export interface DnsCheck {
+	host: string;
+	/** `points_to_server`, `points_elsewhere`, `no_record`, `lookup_failed` or `skipped`. */
+	status: string;
+	resolved: string[];
+	expected: string[];
+	cdn: string | null;
+	message: string;
+	/** `message` again when the result is a warning, else `null`. */
+	warning: string | null;
+}
+
+/** What became of the DNS record of a host at a DNS provider whose zone covers it (`ManagedDns`, `core/crates/oxploy-domain/src/managed_dns.rs`). */
+export interface ManagedDns {
+	host: string;
+	/** `created`, `updated`, `adopted`, `referenced`, `conflict`, `deleted`, `already_gone`, `changed_externally`, `not_owned`, `in_use`, `failed` or `skipped`. */
+	status: string;
+	message: string;
+	provider: string | null;
+	zone: string | null;
+	record_type: string | null;
+	content: string | null;
+	/** Whether Oxploy created the record. */
+	owned: boolean | null;
+}
+
 export interface Domain {
 	id: string;
 	host: string;
@@ -2231,6 +2562,10 @@ export interface Domain {
 	application_id: string | null;
 	compose_id: string | null;
 	created_at: string;
+	/** Answered by a create, an update and a toggle alone: `null` when the proxy of the server asks for no certificate. */
+	dns_check?: DnsCheck | null;
+	/** Answered by a create, by an update that changes the host and by a delete: `null` when no zone covers the host. */
+	managed_dns?: ManagedDns | null;
 }
 
 export const domainsApi = {
@@ -2242,11 +2577,14 @@ export const domainsApi = {
 	listByCompose: (composeId: string) =>
 		apiFetchList<Domain>(`/domains?compose_id=${composeId}`),
 
-	create: (body: { host: string; path?: string; port: number; https?: boolean; certificate_type?: string; application_id?: string; compose_id?: string }) =>
+	create: (body: { host: string; path?: string; port: number; https?: boolean; certificate_type?: string; application_id?: string; compose_id?: string; forward_auth_enabled?: boolean }) =>
 		apiFetch<Domain>("/domains", {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
+
+	/** Where the user signs in to the DNS provider and approves the record of a domain's host. */
+	domainConnect: (id: string) => apiFetch<DomainConnect>(`/domains/${id}/domain-connect`),
 
 	delete: (id: string) =>
 		apiFetchRaw(`/domains/${id}`, { method: "DELETE" }),

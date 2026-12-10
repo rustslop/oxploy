@@ -70,6 +70,7 @@
 	} from "$lib/api/client";
 	import TerminalComponent from "$lib/components/Terminal.svelte";
 	import ComposeServices from "./ComposeServices.svelte";
+	import DomainDnsNote from "$lib/components/shared/DomainDnsNote.svelte";
 
 	let { params }: { params: { projectId: string; envId: string; serviceId: string } } = $props();
 	const projectId = $derived(params.projectId);
@@ -87,6 +88,8 @@ let showDelete = $state(false);
 
 	// Domains tab state
 	let showAddDomain = $state(false);
+	// The last domain the form stored, with what the API answered about its DNS.
+	let addedDomain = $state<Domain | null>(null);
 	let domainHost = $state("");
 	let domainPort = $state(80);
 	let domainPath = $state("");
@@ -335,14 +338,11 @@ volumes:
 				compose_id: serviceId,
 			}),
 		{
-			onSuccess: () => {
+			// The form stays open: its answer says how the DNS of the host stands.
+			onSuccess: (domain) => {
+				addedDomain = domain;
 				domainsQuery.refetch();
-				showAddDomain = false;
-				domainHost = "";
-				domainPort = 80;
-				domainPath = "";
-				domainHttps = true;
-				domainCertType = "none";
+				resetDomainForm();
 			},
 		},
 	);
@@ -666,6 +666,12 @@ volumes:
 		domainPath = "";
 		domainHttps = true;
 		domainCertType = "none";
+	}
+
+	function openAddDomain() {
+		resetDomainForm();
+		addedDomain = null;
+		showAddDomain = true;
 	}
 </script>
 
@@ -999,7 +1005,7 @@ volumes:
 						<Globe class="size-4 text-muted-foreground" />
 						Domains
 					</CardTitle>
-					<Button size="sm" onclick={() => (showAddDomain = true)}>
+					<Button size="sm" onclick={openAddDomain}>
 						<Plus class="mr-1 size-3" />
 						Add Domain
 					</Button>
@@ -1015,7 +1021,7 @@ volumes:
 						<div class="flex flex-col items-center justify-center gap-3 py-16 text-center text-sm text-muted-foreground">
 							<Globe class="size-8 opacity-40" />
 							<span>No domains configured for this compose service.</span>
-							<Button size="sm" variant="outline" onclick={() => (showAddDomain = true)}>
+							<Button size="sm" variant="outline" onclick={openAddDomain}>
 								<Plus class="mr-1 size-3" />
 								Add your first domain
 							</Button>
@@ -1536,8 +1542,9 @@ volumes:
 				</div>
 			</div>
 		</div>
+		<DomainDnsNote domain={addedDomain} />
 		<DialogFooter>
-			<Button variant="outline" onclick={() => { showAddDomain = false; resetDomainForm(); }}>Cancel</Button>
+			<Button variant="outline" onclick={() => { showAddDomain = false; resetDomainForm(); addedDomain = null; }}>Cancel</Button>
 			<Button onclick={() => createDomainMut.mutate()} disabled={createDomainMut.isPending || !domainHost.trim()}>
 				{createDomainMut.isPending ? "Adding..." : "Add Domain"}
 			</Button>

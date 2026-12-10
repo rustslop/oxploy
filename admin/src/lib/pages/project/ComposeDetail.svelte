@@ -52,7 +52,6 @@
 	} from "$lib/components/ui/dropdown-menu";
 	import {
 		composeApi,
-		parseEnvLines,
 		deploymentsApi,
 		destinationsApi,
 		dockerApi,
@@ -71,6 +70,7 @@
 	import TerminalComponent from "$lib/components/Terminal.svelte";
 	import ComposeServices from "./ComposeServices.svelte";
 	import DomainDnsNote from "$lib/components/shared/DomainDnsNote.svelte";
+	import EnvVars from "$lib/components/shared/EnvVars.svelte";
 
 	let { params }: { params: { projectId: string; envId: string; serviceId: string } } = $props();
 	const projectId = $derived(params.projectId);
@@ -95,15 +95,6 @@ let showDelete = $state(false);
 	let domainPath = $state("");
 	let domainHttps = $state(true);
 	let domainCertType = $state("none");
-
-	// Environment tab state
-	let envVars = $state<Array<{ key: string; value: string }>>([]);
-	let envEditingIndex = $state<number | null>(null);
-	let envEditKey = $state("");
-	let envEditValue = $state("");
-	let showAddEnv = $state(false);
-	let newEnvKey = $state("");
-	let newEnvValue = $state("");
 
 	// Logs tab state
 	let selectedLogDeploymentId = $state<string | null>(null);
@@ -427,38 +418,9 @@ volumes:
 		{ onSuccess: () => volumeBackupsQuery.refetch() },
 	);
 
-	// Environment
-	// Saved variables load once per service. Without this, the tab opens empty,
-	// and saving replaces everything with only what was typed.
-	$effect(() => {
-		const id = serviceId;
-		composeApi
-			.getEnvironment(id)
-			.then(({ env }) => {
-				if (id !== serviceId) return;
-				envVars = Object.entries(parseEnvLines(env)).map(([key, value]) => ({ key, value }));
-			})
-			.catch((e) => console.error("Failed to load environment variables", e));
-	});
-
-	const saveEnvMut = useMutation(
-		(_v: void) => {
-			const obj: Record<string, string> = {};
-			for (const pair of envVars) {
-				if (pair.key.trim()) {
-					obj[pair.key] = pair.value;
-				}
-			}
-			// J-26 companion: BE UpdateComposeRequest has NO env_vars — compose
-			// env saves go through POST /compose/{id}/save-environment
-			// (routers/compose.rs save_environment), otherwise serde silently
-			// drops the field and the save is a no-op.
-			return composeApi.saveEnvironment(serviceId, obj);
-		},
-		{
-			onSuccess: () => composeQuery.refetch(),
-		},
-	);
+	// Environment: the variables are one table of their own (`EnvVars.svelte`), which reads them
+	// from the API and changes one at a time.
+	const onEnvWritten = () => composeQuery.refetch();
 
 	// Logs
 	function fetchLogs(deploymentId: string) {
@@ -622,42 +584,6 @@ volumes:
 		} catch {
 			return dateStr;
 		}
-	}
-
-	// Environment helpers
-	function addEnvVar() {
-		if (!newEnvKey.trim()) return;
-		envVars = [...envVars, { key: newEnvKey.trim(), value: newEnvValue }];
-		newEnvKey = "";
-		newEnvValue = "";
-		showAddEnv = false;
-	}
-
-	function removeEnvVar(index: number) {
-		envVars = envVars.filter((_, i) => i !== index);
-		if (envEditingIndex === index) {
-			envEditingIndex = null;
-		} else if (envEditingIndex !== null && envEditingIndex > index) {
-			envEditingIndex = envEditingIndex - 1;
-		}
-	}
-
-	function startEditEnv(index: number) {
-		envEditingIndex = index;
-		envEditKey = envVars[index].key;
-		envEditValue = envVars[index].value;
-	}
-
-	function saveEditEnv() {
-		if (envEditingIndex === null) return;
-		const updated = [...envVars];
-		updated[envEditingIndex] = { key: envEditKey.trim(), value: envEditValue };
-		envVars = updated;
-		envEditingIndex = null;
-	}
-
-	function cancelEditEnv() {
-		envEditingIndex = null;
 	}
 
 	function resetDomainForm() {
@@ -1066,90 +992,14 @@ volumes:
 
 		<TabsPrimitive.Content value="environment" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
 			<Card>
-				<CardHeader class="flex flex-row items-center justify-between">
+				<CardHeader>
 					<CardTitle class="text-base flex items-center gap-2">
 						<Variable class="size-4 text-muted-foreground" />
 						Environment Variables
 					</CardTitle>
-					<div class="flex items-center gap-2">
-						<Button size="sm" variant="outline" onclick={() => (showAddEnv = true)}>
-							<Plus class="mr-1 size-3" />
-							Add
-						</Button>
-						<Button size="sm" onclick={() => saveEnvMut.mutate()} disabled={saveEnvMut.isPending}>
-							<Save class="mr-1 size-3" />
-							{saveEnvMut.isPending ? "Saving..." : "Save"}
-						</Button>
-					</div>
 				</CardHeader>
 				<CardContent>
-					{#if envVars.length === 0}
-						<div class="flex flex-col items-center justify-center gap-3 py-16 text-center text-sm text-muted-foreground">
-							<Variable class="size-8 opacity-40" />
-							<span>No environment variables set.</span>
-							<Button size="sm" variant="outline" onclick={() => (showAddEnv = true)}>
-								<Plus class="mr-1 size-3" />
-								Add environment variable
-							</Button>
-						</div>
-					{:else}
-						<div class="rounded-xl border">
-							<table class="w-full text-sm">
-								<thead>
-									<tr class="border-b bg-muted/30">
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Key</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Value</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground w-24">Actions</th>
-									</tr>
-								</thead>
-								<tbody class="divide-y">
-									{#each envVars as env, i (i)}
-										<tr class="hover:bg-muted/40 transition-colors">
-											{#if envEditingIndex === i}
-												<td class="px-4 py-2">
-													<Input
-															value={envEditKey}
-															oninput={(e) => (envEditKey = e.currentTarget.value)}
-															class="h-8 text-sm font-mono"
-														/>
-													</td>
-													<td class="px-4 py-2">
-														<Input
-																value={envEditValue}
-																oninput={(e) => (envEditValue = e.currentTarget.value)}
-																class="h-8 text-sm font-mono"
-															/>
-													</td>
-													<td class="px-4 py-2">
-														<div class="flex gap-1">
-															<Button size="sm" variant="ghost" onclick={saveEditEnv}>
-																	<Save class="size-4" />
-																</Button>
-															<Button size="sm" variant="ghost" onclick={cancelEditEnv}>
-																	<Square class="size-3" />
-																</Button>
-														</div>
-													</td>
-											{:else}
-												<td class="px-4 py-2 font-mono text-sm">{env.key}</td>
-												<td class="px-4 py-2 font-mono text-sm text-muted-foreground">{env.value}</td>
-												<td class="px-4 py-2">
-													<div class="flex gap-1">
-														<Button size="sm" variant="ghost" onclick={() => startEditEnv(i)}>
-															<Save class="size-4" />
-														</Button>
-														<Button size="sm" variant="ghost" class="text-destructive hover:text-destructive" onclick={() => removeEnvVar(i)}>
-															<Trash2 class="size-4" />
-														</Button>
-													</div>
-												</td>
-											{/if}
-										</tr>
-									{/each}
-								</tbody>
-							</table>
-						</div>
-					{/if}
+					<EnvVars scope="compose" id={serviceId} onwritten={onEnvWritten} />
 				</CardContent>
 			</Card>
 		</TabsPrimitive.Content>
@@ -1547,42 +1397,6 @@ volumes:
 			<Button variant="outline" onclick={() => { showAddDomain = false; resetDomainForm(); addedDomain = null; }}>Cancel</Button>
 			<Button onclick={() => createDomainMut.mutate()} disabled={createDomainMut.isPending || !domainHost.trim()}>
 				{createDomainMut.isPending ? "Adding..." : "Add Domain"}
-			</Button>
-		</DialogFooter>
-	</DialogContent>
-</Dialog>
-
-<!-- Add Environment Variable -->
-<Dialog open={showAddEnv} onOpenChange={(v) => showAddEnv = v}>
-	<DialogContent class="sm:max-w-md">
-		<DialogHeader>
-			<DialogTitle>Add Environment Variable</DialogTitle>
-			<DialogDescription>
-				Add a new key-value pair to the compose environment.
-			</DialogDescription>
-		</DialogHeader>
-		<div class="space-y-4 py-2">
-			<div class="space-y-2">
-				<Label class="text-sm font-medium">Key</Label>
-				<Input
-					placeholder="DATABASE_URL"
-					value={newEnvKey}
-					oninput={(e) => (newEnvKey = e.currentTarget.value)}
-				/>
-			</div>
-			<div class="space-y-2">
-				<Label class="text-sm font-medium">Value</Label>
-				<Input
-					placeholder="postgres://user:pass@host:5432/db"
-					value={newEnvValue}
-					oninput={(e) => (newEnvValue = e.currentTarget.value)}
-				/>
-			</div>
-		</div>
-		<DialogFooter>
-			<Button variant="outline" onclick={() => { showAddEnv = false; newEnvKey = ""; newEnvValue = ""; }}>Cancel</Button>
-			<Button onclick={addEnvVar} disabled={!newEnvKey.trim()}>
-				Add Variable
 			</Button>
 		</DialogFooter>
 	</DialogContent>

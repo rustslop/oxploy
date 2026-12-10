@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { z } from "zod";
-	import { push } from "svelte-spa-router";
+	import { push, router } from "svelte-spa-router";
 	import OnboardingLayout from "$lib/layouts/OnboardingLayout.svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
 	import { Button } from "$lib/components/ui/button/index.js";
@@ -15,6 +15,7 @@
 	import { Input } from "$lib/components/ui/input/index.js";
 	import { Label } from "$lib/components/ui/label/index.js";
 	import { authApi } from "$lib/api/client.js";
+	import { requestOptions, signed } from "$lib/webauthn";
 	import { AlertTriangle } from "lucide-svelte";
 
 	// ---------------------------------------------------------------------------
@@ -37,6 +38,8 @@
 	let isLoginLoading = $state(false);
 	let isTwoFactorLoading = $state(false);
 	let isBackupCodeLoading = $state(false);
+	let passkeyEnabled = $state(false);
+	let isPasskeyLoading = $state(false);
 	let twoFactorCode = $state("");
 	let isBackupCodeModalOpen = $state(false);
 	let backupCode = $state("");
@@ -50,6 +53,16 @@
 	// ---------------------------------------------------------------------------
 	// Helpers
 	// ---------------------------------------------------------------------------
+
+	// Where a sign-in goes: the page asked for with `?next=`, when it is a page of this app.
+	function whereTo(): string {
+		const next = new URLSearchParams(router.querystring).get("next");
+		return next && next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
+	}
+
+	// Sign-in with a passkey is offered where the instance has it on (IAM-021).
+	authApi.passkeyStatus().then((status) => (passkeyEnabled = status.enabled)).catch(() => {});
+
 
 	function validateField(field: keyof LoginValues): string | undefined {
 		const result = loginSchema.shape[field].safeParse(formValues[field]);
@@ -93,11 +106,43 @@
 				view = "twofa";
 				return;
 			}
-			push("/dashboard");
+			push(whereTo());
 		} catch (err) {
 			error = err instanceof Error ? err.message : "An error occurred while logging in";
 		} finally {
 			isLoginLoading = false;
+		}
+	}
+
+	// ---------------------------------------------------------------------------
+	// Passkey
+	// ---------------------------------------------------------------------------
+
+	// The passkeys of the account of the email typed above: the challenge names them, and the
+	// browser asks for one.
+	async function handlePasskey() {
+		const email = formValues.email.trim();
+		if (!email) {
+			error = "Enter your email to sign in with a passkey";
+			return;
+		}
+		error = null;
+		isPasskeyLoading = true;
+		try {
+			const started = await authApi.passkeyLoginStart(email);
+			const credential = await navigator.credentials.get({
+				publicKey: requestOptions(started.options.publicKey),
+			});
+			if (!credential) throw new Error("No passkey was chosen");
+			await authApi.passkeyLoginFinish({
+				challenge_id: started.challenge_id,
+				credential: signed(credential as PublicKeyCredential),
+			});
+			push(whereTo());
+		} catch (err) {
+			error = err instanceof Error ? err.message : "An error occurred while signing in with a passkey";
+		} finally {
+			isPasskeyLoading = false;
 		}
 	}
 
@@ -115,7 +160,7 @@
 		isTwoFactorLoading = true;
 		try {
 			await authApi.challenge2FA({ code: twoFactorCode.replace(/\s/g, ""), email: loginEmail });
-			push("/dashboard");
+			push(whereTo());
 		} catch (err) {
 			error = err instanceof Error ? err.message : "An error occurred while verifying 2FA code";
 		} finally {
@@ -136,7 +181,7 @@
 			// (challenge_2fa tries TOTP first, then argon2-verifies recovery
 			// codes) — there is no separate /challenge/backup route.
 			await authApi.challenge2FA({ code: backupCode.trim(), email: loginEmail });
-			push("/dashboard");
+			push(whereTo());
 		} catch (err) {
 			error = err instanceof Error ? err.message : "An error occurred while verifying backup code";
 		} finally {
@@ -228,6 +273,11 @@
 				<Button class="w-full" type="submit" disabled={isLoginLoading}>
 					{isLoginLoading ? "Logging in..." : "Login"}
 				</Button>
+				{#if passkeyEnabled}
+					<Button variant="outline" class="w-full" type="button" disabled={isPasskeyLoading} onclick={handlePasskey}>
+						{isPasskeyLoading ? "Waiting for your passkey..." : "Sign in with a passkey"}
+					</Button>
+				{/if}
 			</form>
 		{:else}
 			<!-- 2FA form -->

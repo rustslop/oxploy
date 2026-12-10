@@ -2,7 +2,8 @@
 # REP-001), which runs every check: advisories, bans, licenses and sources.
 # Every identifier below was chosen by examining what the dependency
 # tree actually carries; anything not listed is rejected. Copyleft licenses are
-# intentionally absent: r-efi's "MIT OR Apache-2.0 OR LGPL-2.1-or-later"
+# intentionally absent except MPL-2.0 (see the licenses section): r-efi's
+# "MIT OR Apache-2.0 OR LGPL-2.1-or-later"
 # resolves through MIT, so LGPL never needs an entry.
 
 [advisories]
@@ -76,6 +77,7 @@ allow = [
     "ISC",
     "MIT",
     "MIT-0",
+    "MPL-2.0",
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
@@ -85,6 +87,10 @@ allow = [
 # CDLA-Permissive-2.0: webpki-roots ships Mozilla's CA bundle as data.
 # MIT-0: attribution-free MIT variant (aws-lc-sys, constant_time_eq, dunce).
 # Unicode-3.0: Unicode data and terms (ICU4X crates).
-# MPL-2.0 and OpenSSL are absent on purpose: nothing in the tree carries them
-# today, and cargo-deny warns about unused allowances. Add them back, with a
-# reason, when a crate actually brings that license in.
+# MPL-2.0: allowed because the passkey crates (webauthn-rs, webauthn-rs-core,
+# webauthn-rs-proto, webauthn-attestation-ca, base64urlsafedata) carry it, the
+# product as a whole is open source, and MPL-2.0 is file-level copyleft;
+# owner decision of 2026-12-10 (D-22).
+# OpenSSL stays absent on purpose: nothing in the tree carries it today, and
+# cargo-deny warns about unused allowances. Add it back, with a reason, when a
+# crate actually brings that license in.

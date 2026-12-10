@@ -22,7 +22,7 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
 
 const ADMIN_TOKEN: &str = "test-session-token-for-secrets-tests";
-const USER_ID: &str = "secrets-admin-user";
+const USER_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV"; // a ULID: AuthContext parses the session user id
 const EMAIL: &str = "admin@secrets.test";
 const PASSWORD: &str = "testpassword123";
 

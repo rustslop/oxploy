@@ -1500,6 +1500,7 @@ pub async fn create_web_server_settings(
         auto_update_window: Set(None),
         is_backup_before_update_enabled: Set(true),
         is_mcp_write_enabled: Set(false),
+        trusted_origins: Set(None),
     };
     model.insert(db).await
 }

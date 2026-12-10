@@ -30,7 +30,7 @@ The full story, including what was and was not tested, is in [evidence](status/e
 | Pier | 108 | 56 | 32 | 20 | 52% |
 | Temps | 129 | 34 | 34 | 61 | 26% |
 | Ployer | 38 | 20 | 17 | 1 | 53% |
-| Oxploy engineering (O) | 302 | 71 | 200 | 31 | 24% |
+| Oxploy engineering (O) | 302 | 71 | 201 | 30 | 24% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -52,7 +52,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 17 | 59 | 19 | 40 | 0 | 32% | 71 | P00, P01, P02, P03, P13 |
 | P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 26 | 42 | 8 | 34 | 0 | 19% | 50 | P00, P01, P02, P03, P13 |
 | P13 | [Notifications](plans/13-notifications.md) | 5 | 32 | 11 | 21 | 0 | 34% | 9 | P00, P01, P02 |
-| P14 | [Identity and access](plans/14-identity-access.md) | 12 | 40 | 18 | 21 | 1 | 45% | 43 | P00, P01, P13 |
+| P14 | [Identity and access](plans/14-identity-access.md) | 12 | 40 | 18 | 22 | 0 | 45% | 43 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 7 | 17 | 0 | 29% | 31 | P00, P01, P02, P03 |
 | P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 34 | 14 | 20 | 0 | 41% | 55 | P00, P01, P02, P03, P08, P14 |
 | P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 25 | 43 | 3 | 21 | 19 | 7% | 58 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |

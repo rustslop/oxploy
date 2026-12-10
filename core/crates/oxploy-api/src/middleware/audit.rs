@@ -158,7 +158,7 @@ pub async fn audit_middleware_with_state(
 // ---------------------------------------------------------------------------
 
 /// Check if the request is a WebSocket upgrade.
-fn is_ws_upgrade(headers: &HeaderMap) -> bool {
+pub(super) fn is_ws_upgrade(headers: &HeaderMap) -> bool {
     headers
         .get(http::header::CONNECTION)
         .and_then(|v| v.to_str().ok())

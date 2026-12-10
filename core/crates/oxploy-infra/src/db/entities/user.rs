@@ -80,9 +80,6 @@ pub struct Model {
     /// Whether this is an enterprise cloud user.
     #[sea_orm(column_name = "isEnterpriseCloud")]
     pub is_enterprise_cloud: bool,
-    /// Trusted origins (JSON array of strings).
-    #[sea_orm(column_name = "trustedOrigins")]
-    pub trusted_origins: Option<Json>,
     /// Bookmarked templates (JSON array of strings).
     #[sea_orm(column_name = "bookmarkedTemplates")]
     pub bookmarked_templates: Option<Json>,

@@ -1558,7 +1558,6 @@ mod oauth_tests {
             servers_quantity: 1,
             send_invoice_notifications: false,
             is_enterprise_cloud: false,
-            trusted_origins: None,
             bookmarked_templates: None,
             onboarding_completed_at: None,
             force_password_reset: false,

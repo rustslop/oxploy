@@ -92,7 +92,7 @@ scim_provider.scim_token	hashed	a hash of the token is stored: routers/scim.rs:1
 security.password	encrypted	sealed with the data key before it is stored: routers/security.rs:141 and :205 (crypto::encrypt_value); opened with decrypt_value at routers/security.rs:311 and with decrypt_stored at oxploy-jobs/src/proxy_routes.rs:466, because Traefik (htpasswd SHA-1) and Caddy (bcrypt) each hash the plaintext per proxy, so a one-way hash at rest could not serve both
 server.agentTokenHash	hashed	a SHA-256 hash of the agent token is stored: oxploy-infra/src/server/agent.rs:166 and :234
 server.agentTokenIssuedAt	public	when a token was issued, not the token
-server.cloud_provider_token_id	reference	the id of a token row
+server.cloudProviderTokenId	reference	the id of a token row
 server.cloudflare_tunnel_token	encrypted	sealed with the data key before it is stored: routers/cloudflare_tunnel.rs:526 and :588 (written at :362)
 server_certificate.private_key	encrypted	sealed with the data key before it is stored: oxploy-infra/src/server/ca.rs:383
 server_import.privateKey	encrypted	sealed with the data key before it is stored: oxploy-infra/src/server/transfer.rs:762 (seal at :246)

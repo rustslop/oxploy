@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { open } from "./stack";
 
-// What each page of the Settings group is called in the sidebar, and the
-// heading it opens with.
+// What each page under /dashboard/settings is called in the sidebar (the Servers
+// and the Settings group hold them), and the heading it opens with.
 const SETTINGS: readonly (readonly [string, string])[] = [
 	["Web Server", "Web Server"],
 	["Profile", "Profile"],
@@ -31,7 +31,7 @@ const SETTINGS: readonly (readonly [string, string])[] = [
 test("every settings page opens from the sidebar", async ({ page }) => {
 	await open(page, "dashboard");
 	for (const [item, heading] of SETTINGS) {
-		// "Deployments" is in both groups of the sidebar: the one of Settings comes last.
+		// "Deployments" is in two groups of the sidebar: the one of Settings comes last.
 		const button = page.getByRole("button", { name: item, exact: true });
 		await (item === "Deployments" ? button.last() : button).click();
 		await expect.soft(

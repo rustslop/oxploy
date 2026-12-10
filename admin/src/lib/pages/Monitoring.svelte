@@ -509,7 +509,7 @@
 		});
 	}
 
-	function formatPair(used: number | null, total: number | null): string {
+	function formatPair(used: number | null | undefined, total: number | null | undefined): string {
 		return `${formatBytes(used)} / ${formatBytes(total)}`;
 	}
 </script>
@@ -735,7 +735,7 @@
 										<td class="px-3 py-3 text-right">{formatPercent(server.cpu_percent)}</td>
 										<td class="px-3 py-3 text-right">{formatPair(server.memory_used_bytes, server.memory_total_bytes)}</td>
 										<td class="px-3 py-3 text-right">{formatPercent(server.disk_percent)}</td>
-										<td class="px-3 py-3 text-right">{server.load_1 === null ? "—" : server.load_1.toFixed(2)}</td>
+										<td class="px-3 py-3 text-right">{server.load_1 == null ? "—" : server.load_1.toFixed(2)}</td>
 										<td class="px-5 py-3 text-right">{server.containers ?? "—"}</td>
 									</tr>
 								{/each}

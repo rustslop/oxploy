@@ -53,7 +53,6 @@ const KNOWN_FIELDS: { type: string; fields: string[]; why: string }[] = [
 	{ type: "Schedule", fields: ["description"], why: "ScheduleResponse sends no description." },
 	{ type: "Backup", fields: ["service_id", "created_at", "updated_at"], why: "BackupResponse names its service by app_name and service_type alone." },
 	{ type: "Registry", fields: ["created_at"], why: "the registry answer sends no created_at." },
-	{ type: "Certificate", fields: ["certificate_type", "expires_at", "created_at"], why: "the certificate answer holds paths and ids alone." },
 	{ type: "{ deploymentId?: string }", fields: ["deploymentId"], why: "the API names the field deployment_id." },
 	{ type: "{ nodes: number; managers: number; workers: number }", fields: ["nodes"], why: "GET /cluster/status counts managers and workers." },
 ];

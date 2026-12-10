@@ -20,7 +20,6 @@
 		Hammer,
 		Copy,
 		Link,
-		Shield,
 		Terminal,
 		HardDrive,
 		Radio,
@@ -71,6 +70,7 @@
 	import MaturityLabel from "$lib/components/shared/MaturityLabel.svelte";
 	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
 	import SettingsForm from "$lib/components/shared/SettingsForm.svelte";
+	import DomainDnsNote from "$lib/components/shared/DomainDnsNote.svelte";
 	import { previewDeploymentApi, rollbackApi, volumeBackupApi, type PreviewDeployment, type Rollback, type VolumeBackup } from "$lib/api/client";
 	import {
 		applicationsApi,
@@ -125,12 +125,48 @@
 	const tabContentClass =
 		"mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
-	// Domain form state
-	let newDomainHost = $state("");
-	let newDomainPort = $state(80);
-	let newDomainPath = $state("/");
-	let newDomainHttps = $state(false);
-	let newDomainCertType = $state("none");
+	// Domain form state. A number field holds `null` while its input is empty.
+	type NewDomain = {
+		host: string;
+		port: number | null;
+		path: string;
+		https: boolean;
+		certificate_type: string;
+		forward_auth_enabled: boolean;
+	};
+	const emptyDomain: NewDomain = {
+		host: "",
+		port: 80,
+		path: "/",
+		https: false,
+		certificate_type: "none",
+		forward_auth_enabled: false,
+	};
+	let newDomain = $state<NewDomain>({ ...emptyDomain });
+	const newDomainFields: Field<NewDomain>[] = [
+		{ kind: "text", name: "host", label: "Host", required: true, placeholder: "example.com" },
+		{ kind: "number", name: "port", label: "Port", min: 1, max: 65535 },
+		{ kind: "text", name: "path", label: "Path", placeholder: "/" },
+		{ kind: "toggle", name: "https", label: "HTTPS" },
+		{
+			kind: "select",
+			name: "certificate_type",
+			label: "Certificate",
+			options: [
+				{ value: "none", label: "None" },
+				{ value: "letsencrypt", label: "Let's Encrypt" },
+				{ value: "custom", label: "An uploaded certificate, or a named resolver" },
+			],
+		},
+		{
+			kind: "toggle",
+			name: "forward_auth_enabled",
+			label: "Forward auth: the auth service of the server asks every request to sign in",
+			help: "The auth service is deployed on the Proxy page; the API refuses the domain while there is none.",
+		},
+	];
+	// The last domain the form stored, with what the API answered about its DNS.
+	let addedDomain = $state<Domain | null>(null);
 
 	// Env vars editor state
 	let envVarKey = $state("");
@@ -316,21 +352,20 @@
 	const addDomainMut = useMutation(
 		(_v: void) =>
 			domainsApi.create({
-				host: newDomainHost,
-				port: newDomainPort,
-				path: newDomainPath || "/",
-				https: newDomainHttps,
+				host: newDomain.host.trim(),
+				port: newDomain.port ?? 80,
+				path: newDomain.path.trim() || "/",
+				https: newDomain.https,
+				certificate_type: newDomain.certificate_type,
+				forward_auth_enabled: newDomain.forward_auth_enabled,
 				application_id: serviceId,
 			}),
 		{
-			onSuccess: () => {
+			// The form stays open: its answer says how the DNS of the host stands.
+			onSuccess: (domain) => {
+				addedDomain = domain;
+				newDomain = { ...emptyDomain };
 				domainsQuery.refetch();
-				showAddDomain = false;
-				newDomainHost = "";
-				newDomainPort = 80;
-				newDomainPath = "/";
-				newDomainHttps = false;
-				newDomainCertType = "none";
 			},
 		},
 	);
@@ -1779,13 +1814,17 @@
 					</div>
 					<Button
 						size="sm"
-						onclick={() => (showAddDomain = true)}
+						onclick={() => {
+							addedDomain = null;
+							showAddDomain = true;
+						}}
 					>
 						<Plus class="mr-1 size-3" />
 						Add Domain
 					</Button>
 				</CardHeader>
-				<CardContent>
+				<CardContent class="flex flex-col gap-3">
+					<DomainDnsNote domain={addedDomain} />
 					{#if domains.length === 0}
 						<div class="flex flex-col items-center justify-center py-12 text-center">
 							<Globe class="size-10 text-muted-foreground mb-3" />
@@ -2783,7 +2822,7 @@
 </Dialog>
 
 <!-- Add Domain Dialog -->
-<Dialog open={showAddDomain} onOpenChange={(v) => showAddDomain = v}>
+<Dialog open={showAddDomain} onOpenChange={(v) => (showAddDomain = v)}>
 	<DialogContent class="sm:max-w-md">
 		<DialogHeader>
 			<DialogTitle>Add Domain</DialogTitle>
@@ -2791,67 +2830,18 @@
 				Add a custom domain to access this application.
 			</DialogDescription>
 		</DialogHeader>
-		<div class="space-y-4 py-2">
-			<div class="space-y-2">
-				<Label for="domain-host">Host</Label>
-				<Input
-					id="domain-host"
-					placeholder="example.com"
-					bind:value={newDomainHost}
-				/>
-			</div>
-			<div class="grid grid-cols-2 gap-4">
-				<div class="space-y-2">
-					<Label for="domain-port">Port</Label>
-					<Input
-						id="domain-port"
-						type="number"
-						placeholder="80"
-						bind:value={newDomainPort}
-					/>
-				</div>
-				<div class="space-y-2">
-					<Label for="domain-path">Path</Label>
-					<Input
-						id="domain-path"
-						placeholder="/"
-						bind:value={newDomainPath}
-					/>
-				</div>
-			</div>
-			<div class="flex items-center justify-between">
-				<Label for="domain-https">HTTPS</Label>
-				<Button
-					id="domain-https"
-					variant={newDomainHttps ? "default" : "outline"}
-					size="sm"
-					onclick={() => (newDomainHttps = !newDomainHttps)}
-				>
-					<Shield class="mr-1 size-3" />
-					{newDomainHttps ? "Enabled" : "Disabled"}
-				</Button>
-			</div>
-			<div class="space-y-2">
-				<Label>Certificate Type</Label>
-				<select
-					class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-					bind:value={newDomainCertType}
-				>
-					<option value="none">None</option>
-					<option value="letsencrypt">Let's Encrypt</option>
-					<option value="custom">Custom</option>
-				</select>
-			</div>
-		</div>
-		<DialogFooter>
-			<Button variant="outline" onclick={() => (showAddDomain = false)}>Cancel</Button>
-			<Button
-				onclick={() => addDomainMut.mutate()}
-				disabled={addDomainMut.isPending || !newDomainHost.trim()}
-			>
-				{addDomainMut.isPending ? "Adding..." : "Add Domain"}
-			</Button>
-		</DialogFooter>
+		<ResourceForm
+			fields={newDomainFields}
+			bind:values={newDomain}
+			submitLabel="Add Domain"
+			pendingLabel="Adding…"
+			pending={addDomainMut.isPending}
+			error={addDomainMut.error}
+			fieldErrors={addDomainMut.fields}
+			onsubmit={() => addDomainMut.mutate()}
+			oncancel={() => (showAddDomain = false)}
+		/>
+		<DomainDnsNote domain={addedDomain} />
 	</DialogContent>
 </Dialog>
 

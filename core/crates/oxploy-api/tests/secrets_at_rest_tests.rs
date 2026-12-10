@@ -220,7 +220,6 @@ fn base32_decode(text: &str) -> Vec<u8> {
     out
 }
 
-#[allow(clippy::cast_possible_truncation)] // the shift masks the byte to 8 bits
 fn totp_code(secret_base32: &str) -> String {
     let key = base32_decode(secret_base32);
     let counter =

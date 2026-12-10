@@ -1449,6 +1449,197 @@ export interface ContainerHistory {
 	history: { id: string; name: string; points: ContainerPoint[] };
 }
 
+// ── The log drain of a server (OBS-014 to OBS-017) ──────────────────────
+//
+// The document types each answer below only as an object, so their types are declared here
+// from `routers/log_drain.rs` and `oxploy_infra::server::log_drain`.
+
+/** Which drain a server sends to. `none` saves no drain and runs no container. */
+export type LogDrainKind = "none" | "axiom" | "newrelic" | "cloudwatch" | "custom";
+
+/** A container Oxploy manages on a server, as its Docker daemon describes it. */
+export interface ManagedContainer {
+	name: string;
+	image: string | null;
+	running: boolean;
+	status: string | null;
+	restart_count: number;
+	started_at: string | null;
+	exit_code: number | null;
+}
+
+/** What `GET`, `PUT` and `DELETE /servers/{id}/log-drain` answer. */
+export interface LogDrainStatus {
+	server_id: string;
+	kind: LogDrainKind;
+	/** The settings of the drain as saved, under the name of its kind; each key is whether there is one. `null` where none are saved. */
+	settings: Record<string, Record<string, string | boolean | null>> | null;
+	/** The drain container as last read; `null` where there is none, or where the server could not be reached to read it. */
+	container: ManagedContainer | null;
+	/** The label a service of a compose file opts in with, set to `true`. */
+	resource_label: string;
+	/** What did not go as asked: the settings are saved, but the drain may not run. */
+	warning: string | null;
+	/** What a save or a removal did. */
+	message: string | null;
+}
+
+/** The settings of one kind of drain, by the name the API refuses a field under, as `kind.field`. */
+export type LogDrainSettings = Record<string, string>;
+
+export const LOG_DRAIN_KINDS: { value: LogDrainKind; label: string }[] = [
+	{ value: "none", label: "None: send nothing and run no drain" },
+	{ value: "axiom", label: "Axiom" },
+	{ value: "newrelic", label: "New Relic Logs" },
+	{ value: "cloudwatch", label: "Amazon CloudWatch Logs" },
+	{ value: "custom", label: "A Fluent Bit config of my own" },
+];
+
+export const logDrainApi = {
+	status: (serverId: string) =>
+		apiFetch<LogDrainStatus>(`/servers/${encodeURIComponent(serverId)}/log-drain`),
+
+	/** Saves the drain and runs it from its settings. A key left out of `settings` keeps the one saved. */
+	save: (serverId: string, kind: LogDrainKind, settings: LogDrainSettings) =>
+		apiFetch<LogDrainStatus>(`/servers/${encodeURIComponent(serverId)}/log-drain`, {
+			method: "PUT",
+			body: JSON.stringify(kind === "none" ? { kind } : { kind, [kind]: settings }),
+		}),
+
+	/** Removes the drain from the server, then forgets its settings, with their keys. */
+	remove: (serverId: string) =>
+		apiFetch<LogDrainStatus>(`/servers/${encodeURIComponent(serverId)}/log-drain?confirm=true`, {
+			method: "DELETE",
+		}),
+};
+
+// ── Telemetry providers (OBS-018) ───────────────────────────────────────
+//
+// Declared by hand, as above, from `routers/telemetry_provider.rs`.
+
+export type TelemetryKind =
+	| "otlp"
+	| "loki"
+	| "prometheus_remote_write"
+	| "new_relic"
+	| "influxdb"
+	| "datadog"
+	| "aws_cloudwatch"
+	| "splunk_hec"
+	| "elasticsearch"
+	| "betterstack";
+
+export type TelemetrySignal = "logs" | "metrics";
+
+/** Whether a field of the settings of a backend is needed: always, only with a signal, or never. */
+export type TelemetryNeeded = "always" | "logs" | "metrics" | "never";
+
+export interface TelemetryField {
+	/** The name of the field, as the request spells it and as the API names it when it refuses it. */
+	name: string;
+	label: string;
+	needed: TelemetryNeeded;
+	/** The field holds a key: it is encrypted at rest, and an answer only says whether there is one. */
+	key: boolean;
+}
+
+/** One kind of backend, and what its settings are (`GET /telemetry/providers/types`). */
+export interface TelemetryType {
+	kind: TelemetryKind;
+	label: string;
+	signals: TelemetrySignal[];
+	key_fields: string[];
+	fields: TelemetryField[];
+}
+
+export interface TelemetryProvider {
+	id: string;
+	organization_id: string;
+	name: string;
+	kind: TelemetryKind;
+	signals: TelemetrySignal[];
+	/** Whether the provider ships. */
+	enabled: boolean;
+	/** The settings as saved, with each key replaced by whether there is one. */
+	settings: Record<string, string | boolean | null>;
+	created_at: number;
+}
+
+/** A provider, and what changing or removing it did to the collectors that sent to it. */
+export interface TelemetryChange extends TelemetryProvider {
+	warning: string | null;
+	/** Whether the collector of a server was started again from the change. */
+	reapplied: boolean;
+}
+
+/** How the collector of a server is (`GET /telemetry/providers/servers`, `PUT` and `DELETE /servers/{id}/telemetry`). */
+export interface TelemetryServer {
+	server_id: string;
+	name: string;
+	ip_address: string;
+	telemetry_provider_ids: string[];
+	/** `running`, `not-running`, `stopped` (there is none), or `unknown` (the server could not be asked). */
+	status: "running" | "not-running" | "stopped" | "unknown";
+	container: ManagedContainer | null;
+	warning: string | null;
+	message: string | null;
+}
+
+export interface TelemetryProviderBody {
+	name: string;
+	kind: TelemetryKind;
+	signals: TelemetrySignal[];
+	enabled: boolean;
+	/** The settings of the backend; a key left out keeps the one saved. */
+	settings: Record<string, string>;
+}
+
+export const telemetryApi = {
+	types: () => apiFetchList<TelemetryType>("/telemetry/providers/types"),
+	list: () => apiFetchList<TelemetryProvider>("/telemetry/providers"),
+
+	create: (body: TelemetryProviderBody) =>
+		apiFetch<TelemetryProvider>("/telemetry/providers", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	update: (id: string, body: TelemetryProviderBody) =>
+		apiFetch<TelemetryChange>(`/telemetry/providers/${encodeURIComponent(id)}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	remove: (id: string) =>
+		apiFetch<TelemetryChange>(`/telemetry/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+	/** Every server and how its collector is. Each server is asked, so the answer waits for it. */
+	servers: () => apiFetchList<TelemetryServer>("/telemetry/providers/servers"),
+
+	/** Asks a backend whether it takes what would be sent to it, before the provider is saved. */
+	test: (body: { kind: TelemetryKind; signals: TelemetrySignal[]; settings: Record<string, string> }) =>
+		apiFetch<Schema<"TestResponse">>("/telemetry/providers/test", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	testSaved: (id: string) =>
+		apiFetch<Schema<"TestResponse">>(`/telemetry/providers/${encodeURIComponent(id)}/test`, {
+			method: "POST",
+		}),
+
+	/** Chooses the providers a server sends to, and runs its collector from them. */
+	deploy: (serverId: string, providerIds: string[]) =>
+		apiFetch<TelemetryServer>(`/servers/${encodeURIComponent(serverId)}/telemetry`, {
+			method: "PUT",
+			body: JSON.stringify({ provider_ids: providerIds }),
+		}),
+
+	/** Stops a server sending: its collector is removed, and its choice forgotten. */
+	removeOnServer: (serverId: string) =>
+		apiFetch<TelemetryServer>(`/servers/${encodeURIComponent(serverId)}/telemetry`, { method: "DELETE" }),
+};
+
 // ── Access Logs ─────────────────────────────────────────────────────────
 
 export interface AccessLog {
@@ -1790,33 +1981,17 @@ export const volumeBackupApi = {
 
 // ── Notifications ─────────────────────────────────────────────────────
 
-export interface Notification {
+/** The name of an event a channel can be turned on for, which is the name of its flag. */
+export type NotificationEventKey = keyof Schema<"EventFlags">;
+
+/** Which events a channel receives. Present on every list, detail and PATCH answer, so the page shows what is saved. */
+export type NotificationEventFlags = { [Key in NotificationEventKey]: boolean };
+
+export interface Notification extends NotificationEventFlags {
 	id: string;
 	name: string;
 	notification_type: string;
-	/** Per-event flags — present on every list/detail/PATCH response
-	 * (backend-gaps round 28). Required so the edit dialog always prefills
-	 * actual values, never defaults. */
-	app_deploy: boolean;
-	app_build_error: boolean;
-	database_backup: boolean;
-	volume_backup: boolean;
-	server_restart: boolean;
-	server_backup: boolean;
-	docker_cleanup: boolean;
-	server_threshold: boolean;
 	created_at: string;
-}
-
-export interface NotificationEventFlags {
-	app_deploy: boolean;
-	app_build_error: boolean;
-	database_backup: boolean;
-	volume_backup: boolean;
-	server_restart: boolean;
-	server_backup: boolean;
-	docker_cleanup: boolean;
-	server_threshold: boolean;
 }
 
 /** Per-channel create bodies — mirror the typed ChannelRequest structs in
@@ -1986,13 +2161,13 @@ export const vaultProvidersApi = {
 export const notificationsApi = {
 	list: () => apiFetchList<Notification>("/notifications"),
 
-	/** Typed per-channel create — returns the notification id so event flags
-	 * can be patched right after (create-time event flags, plan task 4). */
-	createChannel: (body: NotificationChannelBody) => {
+	/** Typed per-channel create, with the events the channel receives. Without `events` the
+	 * API gives the channel its own choice of events, so the page sends every flag. */
+	createChannel: (body: NotificationChannelBody, events?: NotificationEventFlags) => {
 		const { type, ...fields } = body;
 		return apiFetch<{ notification_id: string; channel_id: string }>(
 			`/notifications/${type}`,
-			{ method: "POST", body: JSON.stringify(fields) },
+			{ method: "POST", body: JSON.stringify(events ? { ...fields, events } : fields) },
 		);
 	},
 

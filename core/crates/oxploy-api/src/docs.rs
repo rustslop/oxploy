@@ -1200,6 +1200,7 @@ use crate::state::AppState;
         crate::routers::database::flush,
         crate::routers::database::download_ca,
         crate::routers::database::connection,
+        crate::routers::database::describe_engines,
 
         crate::routers::database_admin::list_databases,
         crate::routers::database_admin::create_database,

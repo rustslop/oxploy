@@ -1500,6 +1500,42 @@ export interface components {
 		"EnforceSsoRequest": {
 			"enabled": boolean;
 		};
+		"EngineDescription": {
+			/** Whether the server has logical databases and users to list, make, grant and drop. */
+			"admin": boolean;
+			/** Whether `POST /backups` takes the engine as its `service_type`. */
+			"backup": boolean;
+			/** Where the engine mounts its configuration file, where it has one. */
+			"config_path"?: string | null;
+			/** The image a database of the engine runs when none was chosen. */
+			"default_image": string;
+			/** Whether every key of the database can be flushed. */
+			"flush": boolean;
+			/** Whether the engine keeps extra arguments for its container. */
+			"has_args": boolean;
+			/** Whether a database of the engine has a database of its own. */
+			"has_database_name": boolean;
+			/** Whether a database of the engine has an application user. */
+			"has_database_user": boolean;
+			/** Whether the image makes a superuser beside the application user. */
+			"has_root_password": boolean;
+			/** Whether a dump is imported into a database of the engine. */
+			"import": boolean;
+			/** The file ends the image runs as init scripts on its first start, where it runs any. */
+			"init_script_extensions"?: string[] | null;
+			/** The port the engine listens on inside its container, which a published port is forwarded to. Left out where the engine is a file and has none. */
+			"internal_port"?: number | null;
+			/** The engine as its name is written for people. */
+			"label": string;
+			/** Whether the top queries of the database can be read. */
+			"query_stats": boolean;
+			/** The name of the engine on the wire: its route is `/{slug}/{id}`. */
+			"slug": string;
+			/** Whether the server can be made to speak TLS. */
+			"tls": boolean;
+			/** Whether a backup of the database can keep a continuous archive of WAL. */
+			"wal_archiving": boolean;
+		};
 		"EngineRestoreRequest": {
 			/** Whether to replace what the database holds. Without it, a restore into a database that is not empty is refused before anything changes. */
 			"overwrite"?: boolean | null;
@@ -4960,6 +4996,7 @@ export const operations: Record<string, Operation> = {
 	"get /custom-roles/{id}/members": { request: null, response: "MemberSummary[]" },
 	"get /custom-roles/{id}/permissions": { request: null, response: "RolePermissionsResponse" },
 	"put /custom-roles/{id}/permissions": { request: "UpdatePermissionsRequest", response: "RolePermissionsResponse" },
+	"get /database-engines": { request: null, response: "EngineDescription[]" },
 	"post /deploy": { request: "DeployRequest", response: "DeployResponse" },
 	"post /deploy/{refresh_token}": { request: null, response: null },
 	"get /deployments": { request: null, response: "PaginatedResponse_DeploymentResponse" },

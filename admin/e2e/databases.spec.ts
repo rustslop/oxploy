@@ -12,6 +12,8 @@ test("a database's page opens with its sections", async ({ page }) => {
 		"Connection",
 		"Logs",
 		"Advanced",
+		"Import",
+		"Databases",
 		"Backups",
 	]) {
 		await expect.soft(

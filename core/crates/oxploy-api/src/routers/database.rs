@@ -2535,6 +2535,87 @@ pub async fn connection<S: EngineStore>(
     })))
 }
 
+/// What the one page of a database needs to know about its engine (P17.S05). Every engine has
+/// an entry, so a database of an engine added since is served by the same page.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct EngineDescription {
+    /// The name of the engine on the wire: its route is `/{slug}/{id}`.
+    pub slug: String,
+    /// The engine as its name is written for people.
+    pub label: String,
+    /// The image a database of the engine runs when none was chosen.
+    pub default_image: String,
+    /// The port the engine listens on inside its container, which a published port is
+    /// forwarded to. Left out where the engine is a file and has none.
+    pub internal_port: Option<u16>,
+    /// Whether a database of the engine has a database of its own.
+    pub has_database_name: bool,
+    /// Whether a database of the engine has an application user.
+    pub has_database_user: bool,
+    /// Whether the image makes a superuser beside the application user.
+    pub has_root_password: bool,
+    /// Whether the engine keeps extra arguments for its container.
+    pub has_args: bool,
+    /// Where the engine mounts its configuration file, where it has one.
+    pub config_path: Option<&'static str>,
+    /// The file ends the image runs as init scripts on its first start, where it runs any.
+    pub init_script_extensions: Option<Vec<&'static str>>,
+    /// Whether the server can be made to speak TLS.
+    pub tls: bool,
+    /// Whether every key of the database can be flushed.
+    pub flush: bool,
+    /// Whether a dump is imported into a database of the engine.
+    pub import: bool,
+    /// Whether `POST /backups` takes the engine as its `service_type`.
+    pub backup: bool,
+    /// Whether the server has logical databases and users to list, make, grant and drop.
+    pub admin: bool,
+    /// Whether the top queries of the database can be read.
+    pub query_stats: bool,
+    /// Whether a backup of the database can keep a continuous archive of WAL.
+    pub wal_archiving: bool,
+}
+
+/// `engine` as [`EngineDescription`] says it.
+fn describe(engine: Engine) -> EngineDescription {
+    EngineDescription {
+        slug: engine.slug().to_owned(),
+        label: engine.label().to_owned(),
+        default_image: engine.default_image().to_owned(),
+        internal_port: engine.internal_port(),
+        has_database_name: engine.has_database_name(),
+        has_database_user: engine.has_database_user(),
+        has_root_password: engine.has_root_password(),
+        has_args: engine.has_args(),
+        config_path: engine.config().map(|config| config.path),
+        init_script_extensions: engine
+            .init_directory()
+            .map(|directory| directory.extensions.to_vec()),
+        tls: engine.tls().is_some(),
+        flush: flush_command(engine).is_ok(),
+        import: refuse_without_dump_tool(engine).is_ok(),
+        backup: engine.dump().is_some(),
+        admin: super::database_admin::Family::of(engine).is_ok(),
+        query_stats: engine.is_postgres(),
+        wal_archiving: engine == Engine::Postgres,
+    }
+}
+
+/// `GET /database-engines`: every engine as its databases' one page shows them (P17.S05). The
+/// answer holds nothing of any tenant, so it takes a signed-in caller and no right.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/database-engines",
+    operation_id = "database_describe_engines",
+    tag = "database",
+    responses((status = OK, body = Vec<EngineDescription>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn describe_engines(_auth: AuthUser) -> Result<Json<Vec<EngineDescription>>, ApiError> {
+    Ok(Json(Engine::ALL.into_iter().map(describe).collect()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

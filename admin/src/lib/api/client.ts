@@ -445,34 +445,52 @@ export interface AppMonitoringSample {
 	network_tx_bytes: number;
 }
 
-export interface Application {
-	id: string;
-	name: string;
-	app_name: string;
-	description: string | null;
-	environment_id: string;
-	server_id: string | null;
-	build_type: string;
-	source_type: string;
-	application_status: string;
-	repo_url: string | null;
-	branch: string | null;
-	// J-45: aligned to BE ApplicationResponse (routers/application.rs:28) —
-	// the response does NOT serialize build_secrets; the field only exists
-	// on UpdateApplicationRequest, so it stays optional here (PATCH-only).
+/**
+ * An application as `GET /applications/{id}` answers it. The limits (J-16) are strings on the
+ * wire, never numbers. `build_secrets` is the one field the answer does not send (UI-028): only
+ * a request carries it.
+ */
+export type Application = Schema<"ApplicationResponse"> & {
 	build_secrets?: string | null;
-	docker_image: string | null;
-	registry_url: string | null;
-	// J-45/J-16: the BE stores resource limits as plain string columns and
-	// UpdateApplicationRequest carries them as Option<String> — they travel
-	// the wire as STRINGS, never numbers.
-	cpu_limit: string | null;
-	memory_limit: string | null;
-	// restart_policy / health_check_path / privileged / network_mode have no
-	// backing columns (backend drops them on PATCH — defer R-client-partial);
-	// they are NOT part of the view model anymore.
-	created_at: string;
-	updated_at: string;
+};
+
+/**
+ * The body of `PATCH /applications/{id}`: `UpdateApplicationRequest` of
+ * `core/crates/oxploy-api/src/routers/application.rs`, which the document types only as an
+ * object. A field left out keeps the stored value.
+ */
+export type UpdateApplicationRequest = Partial<Application> & {
+	owner?: string;
+	repository?: string;
+	custom_git_url?: string;
+	custom_git_branch?: string;
+	is_preview_deployments_active?: boolean;
+	/** `null` is no limit; `0` keeps no preview. */
+	preview_limit?: number | null;
+	preview_require_collaborator_permissions?: boolean;
+	is_pr_deployments_public_enabled?: boolean;
+	preview_url_template?: string | null;
+};
+
+/** The body of `POST /applications/{id}/clone` (`CloneResourceRequest`), which the document gives no schema. */
+export interface CloneApplicationBody {
+	name?: string;
+	app_name?: string;
+	target_environment_id?: string;
+	target_server_id?: string;
+	target_network_id?: string;
+	copy_volume_data?: boolean;
+}
+
+/**
+ * The transfer `POST /applications/{id}/move-server` answers with. The document types the answer
+ * only as an object, so the fields the application page shows are declared here.
+ */
+export interface TransferSummary {
+	id: string;
+	status: string;
+	phase: string;
+	error?: string | null;
 }
 
 export const applicationsApi = {
@@ -501,7 +519,8 @@ export const applicationsApi = {
 			body: JSON.stringify(body),
 		}),
 
-	update: (id: string, body: Partial<Application>) =>
+	/** Changes the settings and answers with the application as it is stored. */
+	update: (id: string, body: UpdateApplicationRequest) =>
 		apiFetch<Application>(`/applications/${id}`, {
 			method: "PATCH",
 			body: JSON.stringify(body),
@@ -509,6 +528,27 @@ export const applicationsApi = {
 
 	delete: (id: string) =>
 		apiFetchRaw(`/applications/${id}`, { method: "DELETE" }),
+
+	/** Makes a copy of the application (APP-006): its configuration and its mounts, with no domain. */
+	clone: (id: string, body: CloneApplicationBody) =>
+		apiFetch<Schema<"CloneResourceResponse">>(`/applications/${id}/clone`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Moves the application to another environment (APP-004). */
+	move: (id: string, targetEnvironmentId: string) =>
+		apiFetch<Application>(`/applications/${id}/move`, {
+			method: "POST",
+			body: JSON.stringify({ target_environment_id: targetEnvironmentId }),
+		}),
+
+	/** Moves the application to another server, with its data (APP-005). Answers with the transfer it queued. */
+	moveServer: (id: string, body: Schema<"MoveServerRequest">) =>
+		apiFetch<TransferSummary>(`/applications/${id}/move-server`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
 
 	deploy: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/applications/${id}/deploy`, { method: "POST" }),
@@ -528,11 +568,25 @@ export const applicationsApi = {
 	getEnvironment: (id: string) =>
 		apiFetch<{ env: string }>(`/applications/${id}/environment`),
 
-	saveEnvironment: (id: string, envVars: Record<string, string>) =>
-		apiFetch<{ ok: boolean }>(`/applications/${id}/save-environment`, {
-			method: "POST",
-			body: JSON.stringify({ env_vars: envVars }),
-		}),
+		saveEnvironment: (id: string, envVars: Record<string, string>) =>
+			apiFetch<{ ok: boolean }>(`/applications/${id}/save-environment`, {
+				method: "POST",
+				body: JSON.stringify({ env_vars: envVars }),
+			}),
+};
+
+// ── Builds ────────────────────────────────────────────────────────────
+
+/** A build as `GET /builds` lists it. The document types the answer only as an object, so the two fields the application page reads are declared here. */
+export interface BuildSummary {
+	id: string;
+	name: string;
+}
+
+export const buildsApi = {
+	/** The builds of one environment. */
+	listByEnv: (environmentId: string) =>
+		apiFetchList<BuildSummary>(`/builds?environment_id=${environmentId}`),
 };
 
 // ── Compose ────────────────────────────────────────────────────────────
@@ -2308,12 +2362,21 @@ export const previewDeploymentApi = {
 		apiFetch<{ ok: boolean }>(`/preview-deployments/${id}`, {
 			method: "DELETE",
 		}),
+
+	/** Builds the head of the pull request again (PRV-005). */
+	redeploy: (appId: string, previewId: string) =>
+		apiFetch<{ status: string }>(`/applications/${appId}/preview-deploy/${previewId}/redeploy`, {
+			method: "POST",
+		}),
 };
 
 export type Rollback = Schema<"RollbackResponse">;
 
 export const rollbackApi = {
 	list: () => apiFetchList<Rollback>("/rollbacks"),
+
+	/** The snapshots of one application. */
+	listByApp: (appId: string) => apiFetchList<Rollback>(`/rollbacks?application_id=${appId}`),
 
 	create: (body: { deployment_id: string; version?: number; image?: string }) =>
 		apiFetch<Rollback>("/rollbacks", {

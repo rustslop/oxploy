@@ -7,6 +7,8 @@ test("an application's page opens with its sections", async ({ page }) => {
 	await expect(page).toHaveURL(/\/application\/[^/]+$/);
 	await expect(page.getByRole("tab")).toHaveText([
 		"General",
+		"Source",
+		"Build",
 		"Domains",
 		"Environment",
 		"Secrets",
@@ -14,6 +16,9 @@ test("an application's page opens with its sections", async ({ page }) => {
 		"Ports",
 		"Security",
 		"Resources",
+		"Health Check",
+		"Swarm",
+		"Hooks",
 		"Deployments",
 		"Preview",
 		"Rollbacks",

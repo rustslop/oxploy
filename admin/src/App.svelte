@@ -67,6 +67,7 @@
 			import("./lib/pages/project/Environment.svelte"),
 		),
 		"/dashboard/deployments": lazy(() => import("./lib/pages/Deployments.svelte")),
+		"/dashboard/deployments/queue": lazy(() => import("./lib/pages/DeploymentQueue.svelte")),
 		"/dashboard/docker": lazy(() => import("./lib/pages/Docker.svelte")),
 		"/dashboard/monitoring": lazy(() => import("./lib/pages/Monitoring.svelte")),
 		"/dashboard/schedules": lazy(() => import("./lib/pages/Schedules.svelte")),

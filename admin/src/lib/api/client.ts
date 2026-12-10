@@ -867,6 +867,14 @@ export const applicationsApi = {
 	reload: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/applications/${id}/reload`, { method: "POST" }),
 
+	/** Cancel every deployment of the application still queued. One a worker is running is left alone. */
+	cleanQueues: (id: string) =>
+		apiFetch<CleanQueuesResult>(`/applications/${id}/clean-queues`, { method: "POST" }),
+
+	/** Delete every deployment of the application but the newest; a queued one among them has its job cancelled first. */
+	clearDeployments: (id: string) =>
+		apiFetch<ClearDeploymentsResult>(`/applications/${id}/clear-deployments`, { method: "POST" }),
+
 	getEnvironment: (id: string) =>
 		apiFetch<{ env: string }>(`/applications/${id}/environment`),
 
@@ -1171,6 +1179,14 @@ export const composeApi = {
 	deploy: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/compose/${id}/deploy`, { method: "POST" }),
 
+	/** Cancel every deployment of the compose still queued. One a worker is running is left alone. */
+	cleanQueues: (id: string) =>
+		apiFetch<CleanQueuesResult>(`/compose/${id}/clean-queues`, { method: "POST" }),
+
+	/** Delete every deployment of the compose but the newest; a queued one among them has its job cancelled first. */
+	clearDeployments: (id: string) =>
+		apiFetch<ClearDeploymentsResult>(`/compose/${id}/clear-deployments`, { method: "POST" }),
+
 	stop: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/compose/${id}/stop`, { method: "POST" }),
 
@@ -1273,8 +1289,40 @@ export interface Deployment {
 	error_message: string | null;
 }
 
+/** One job of the deployment queue (`QueueJobResponse`): a deployment waiting for a worker, or one a worker is running. Its payload is not sent. */
+export type QueueJob = Schema<"QueueJobResponse">;
+
+/** What `POST /applications/{id}/clean-queues` and its compose twin answer: how many queued jobs were cancelled. The document types the answer only as an object. */
+export interface CleanQueuesResult {
+	ok: boolean;
+	cleaned: number;
+}
+
+/** What a `clear-deployments` route answers: the queued jobs cancelled for the rows it deleted, and the rows it deleted. */
+export interface ClearDeploymentsResult {
+	ok: boolean;
+	cancelled: number;
+	deleted: number;
+}
+
+/** What `POST /settings/clean-deployment-queue` answers. */
+export interface CleanDeploymentQueueResult {
+	status: string;
+	cancelled: number;
+	message: string;
+}
+
 export const deploymentsApi = {
 	list: () => apiFetchList<Deployment>("/deployments"),
+
+	/** The deployment queue, oldest first, narrowed by server or application where given. */
+	queue: (params?: { server_id?: string; application_id?: string }) => {
+		const qs = new URLSearchParams();
+		if (params?.server_id) qs.set("server_id", params.server_id);
+		if (params?.application_id) qs.set("application_id", params.application_id);
+		const query = qs.toString();
+		return apiFetchList<QueueJob>(`/deployments/queue${query ? `?${query}` : ""}`);
+	},
 
 	listByApp: (appId: string) =>
 		apiFetchList<Deployment>(`/deployments?application_id=${appId}`),
@@ -4061,6 +4109,10 @@ export const serverSettingsApi = {
 			method: "POST",
 			body: JSON.stringify({ enabled }),
 		}),
+
+	/** Cancel every deployment job still queued, on every server. One a worker is running is left alone. */
+	cleanDeploymentQueue: () =>
+		apiFetch<CleanDeploymentQueueResult>("/settings/clean-deployment-queue", { method: "POST" }),
 
 	getLogCleanup: () =>
 		apiFetch<{ active: boolean; cron: string }>("/settings/log-cleanup"),

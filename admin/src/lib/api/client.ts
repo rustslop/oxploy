@@ -781,6 +781,51 @@ export interface Server {
 	swarm_active: boolean | null;
 	last_connected_at: string | null;
 	created_at: string;
+	/** The cloud provider that made the server; absent for one added by its address. */
+	cloud?: Schema<"CloudSummary"> | null;
+}
+
+/** One check of a validation (`POST /servers/{id}/validate`), with what it saw. */
+export interface ServerCheck {
+	name: string;
+	passed: boolean;
+	/** Why it passed, why it failed, or that it was not run. */
+	detail: string;
+}
+
+export interface ServerValidation {
+	ssh: boolean;
+	docker: boolean;
+	valid: boolean;
+	checks: ServerCheck[];
+	/** Why a deploy cannot run on the server, where one cannot. */
+	message?: string;
+}
+
+/** The audit of a server (SRV-005): what each of its checks says, and its findings. */
+export interface ServerSecurityAudit {
+	firewall_active: boolean;
+	/** What the firewall said, as its status command printed it. */
+	firewall_detail: string;
+	ssh_password_auth: boolean;
+	ssh_root_login: boolean;
+	fail2ban: boolean;
+	unattended_upgrades: boolean;
+	non_root_sudo: boolean;
+	findings: string[];
+}
+
+/** What the API answers when it puts a job on the queue for a server. */
+export interface ServerJob {
+	job_id: string;
+	status: string;
+	server_id: string | null;
+}
+
+/** The log of a job of a server and its status, read again while the job runs. */
+export interface ServerJobLog {
+	logs: string;
+	status: string;
 }
 
 export const serversApi = {
@@ -816,11 +861,23 @@ export const serversApi = {
 			body: JSON.stringify(body),
 		}),
 
-	delete: (id: string) =>
-		apiFetchRaw(`/servers/${id}`, { method: "DELETE" }),
+	// A server a cloud provider made is deleted there only where the body says so (CLD-007);
+	// the API refuses the request, with the reason, where the body leaves it out.
+	delete: (id: string, body?: { delete_cloud_server: boolean }) =>
+		apiFetch<{ ok: boolean; cloud_server_deleted: boolean; cloud_server_note: string | null }>(
+			`/servers/${id}`,
+			{ method: "DELETE", ...(body ? { body: JSON.stringify(body) } : {}) },
+		),
 
 	testConnection: (id: string) =>
 		apiFetch<{ ok: boolean; docker_version: string | null }>(`/servers/${id}/test`, { method: "POST" }),
+
+	// Each check of the server on its own (SRV-004).
+	validate: (id: string) =>
+		apiFetch<ServerValidation>(`/servers/${encodeURIComponent(id)}/validate`, { method: "POST" }),
+
+	securityAudit: (id: string) =>
+		apiFetch<ServerSecurityAudit>(`/servers/${encodeURIComponent(id)}/security`),
 
 	// Per-server builds concurrency (servers-monitoring task 6; GET added in
 	// backend-gaps round 28)
@@ -832,6 +889,386 @@ export const serversApi = {
 			method: "PATCH",
 			body: JSON.stringify({ builds_concurrency: buildsConcurrency }),
 		}),
+};
+
+// ── The security and the patching of a server (SRV-006 to SRV-012, SRV-020) ──
+//
+// The document types each answer below only as an object, so their types are declared here.
+
+export interface Fail2banConfig {
+	bantime: number;
+	findtime: number;
+	maxretry: number;
+	/** Addresses and networks never banned. */
+	ignoreip: string[];
+}
+
+export interface Fail2banJail {
+	name: string;
+	currently_failed: number;
+	currently_banned: number;
+	total_banned: number;
+}
+
+export interface Fail2banBan {
+	ip: string;
+	jail: string;
+	/** When it was banned, as fail2ban writes it. */
+	banned_at: string | null;
+	/** When the ban ends; `null` for a permanent ban or where unknown. */
+	expires_at: string | null;
+	permanent: boolean;
+}
+
+export interface Fail2banStatus {
+	installed: boolean;
+	active: boolean;
+	/** Whether the configuration of fail2ban is the one saved from Oxploy. */
+	managed_by_oxploy: boolean;
+	config: Fail2banConfig;
+	jails: Fail2banJail[];
+	bans: Fail2banBan[];
+	/** Why there is nothing to show, where that is so. */
+	message: string | null;
+}
+
+export interface ExposedPort {
+	protocol: string;
+	port: number;
+	addresses: string[];
+	process: string | null;
+	/** The container of Docker that publishes the port, where one does. */
+	docker_name: string | null;
+	/** What the port serves, where it is a known one. */
+	label: string | null;
+	/** `critical`, `high`, `medium` or `info`. */
+	risk: string;
+}
+
+export interface ExposedPorts {
+	/** The riskiest first. */
+	ports: ExposedPort[];
+	ufw: { installed: boolean; active: boolean; default_incoming: string | null };
+}
+
+export interface SshSettings {
+	password_authentication: boolean;
+	/** `yes`, `prohibit-password` or `no`. */
+	permit_root_login: string;
+	max_auth_tries: number;
+}
+
+export interface AuthorizedKey {
+	line: number;
+	bits: number;
+	fingerprint: string;
+	comment: string;
+	key_type: string;
+	/** Whether it is the key Oxploy reaches this server with; that one cannot be removed. */
+	used_by_oxploy: boolean;
+}
+
+export interface SshSecurity {
+	username: string;
+	port: number;
+	/** The settings as sshd applies them now. */
+	settings: SshSettings;
+	pubkey_authentication: boolean;
+	/** Whether the settings come from the file Oxploy wrote. */
+	managed_by_oxploy: boolean;
+	authorized_keys: AuthorizedKey[];
+}
+
+export interface ActiveSession {
+	user: string;
+	terminal: string;
+	since: string;
+	from: string | null;
+}
+
+export interface RecentLogin {
+	user: string;
+	terminal: string;
+	from: string;
+	when: string;
+}
+
+export interface ServerActivity {
+	active_sessions: ActiveSession[];
+	recent_logins: RecentLogin[];
+	failed_logins: { ip: string; attempts: number }[];
+	failed_logins_total: number;
+	failed_logins_unique_ips: number;
+	/** What the failures were read from: 24 hours of the journal, or the end of a log file. */
+	failed_logins_window: string;
+}
+
+export interface PendingUpdate {
+	name: string;
+	installed: string | null;
+	candidate: string;
+	/** Whether the update comes from a security repository; `null` where the manager does not tell. */
+	security: boolean | null;
+}
+
+export interface PendingUpdates {
+	supported: boolean;
+	/** `apt`, `dnf`, `zypper`, `pacman` or `apk`. */
+	package_manager: string | null;
+	os_id: string;
+	reboot_required: boolean;
+	check_succeeded: boolean;
+	error: string | null;
+	/** When the check ran, as a Unix time in seconds. */
+	checked_at: number | null;
+	pending_security_updates: string[];
+	reboot_required_by: string[];
+	updates: PendingUpdate[];
+	total_updates: number;
+	/** The packages held back, which an update leaves alone. */
+	held: string[];
+}
+
+export interface AutomaticSecurityUpdates {
+	/** Whether it can be configured on this server. */
+	supported: boolean;
+	enabled: boolean;
+	/** The time of day it runs, as `HH:MM`; `null` where the timer of the distribution keeps its own. */
+	time: string | null;
+}
+
+export const serverSecurityApi = {
+	fail2ban: (serverId: string) =>
+		apiFetch<Fail2banStatus>(`/servers/${encodeURIComponent(serverId)}/security/fail2ban`),
+
+	configureFail2ban: (serverId: string, body: Schema<"ConfigureFail2banRequest">) =>
+		apiFetch<{ ok: boolean }>(`/servers/${encodeURIComponent(serverId)}/security/fail2ban`, {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+
+	setFail2banEnabled: (serverId: string, enabled: boolean) =>
+		apiFetch<{ ok: boolean }>(`/servers/${encodeURIComponent(serverId)}/security/fail2ban/enabled`, {
+			method: "POST",
+			body: JSON.stringify({ enabled }),
+		}),
+
+	// A ban by hand never ends by itself: on every port, until `unban` lifts it.
+	ban: (serverId: string, ip: string) =>
+		apiFetch<{ ok: boolean }>(`/servers/${encodeURIComponent(serverId)}/security/fail2ban/ban`, {
+			method: "POST",
+			body: JSON.stringify({ ip }),
+		}),
+
+	unban: (serverId: string, jail: string, ip: string) =>
+		apiFetch<{ ok: boolean }>(`/servers/${encodeURIComponent(serverId)}/security/fail2ban/unban`, {
+			method: "POST",
+			body: JSON.stringify({ jail, ip }),
+		}),
+
+	exposedPorts: (serverId: string) =>
+		apiFetch<ExposedPorts>(`/servers/${encodeURIComponent(serverId)}/security/exposed-ports`),
+
+	ssh: (serverId: string) => apiFetch<SshSecurity>(`/servers/${encodeURIComponent(serverId)}/security/ssh`),
+
+	// The change is committed only by a session opened after it that reaches the server again.
+	updateSshSettings: (serverId: string, body: SshSettings) =>
+		apiFetch<{ ok: boolean }>(`/servers/${encodeURIComponent(serverId)}/security/ssh/settings`, {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+
+	removeAuthorizedKey: (serverId: string, fingerprint: string) =>
+		apiFetch<{ ok: boolean }>(
+			`/servers/${encodeURIComponent(serverId)}/security/ssh/authorized-keys/${encodeURIComponent(fingerprint)}`,
+			{ method: "DELETE" },
+		),
+
+	// Reads the updates waiting, after the lists of packages are refreshed.
+	updates: (serverId: string) =>
+		apiFetch<PendingUpdates>(`/servers/${encodeURIComponent(serverId)}/security/updates`),
+
+	// Each of the three below puts a job on the queue; its log is read with `jobLog`.
+	updatePackage: (serverId: string, packageName: string) =>
+		apiFetch<ServerJob>(`/servers/${encodeURIComponent(serverId)}/security/updates/package`, {
+			method: "POST",
+			body: JSON.stringify({ package: packageName }),
+		}),
+
+	updateAllPackages: (serverId: string) =>
+		apiFetch<ServerJob>(`/servers/${encodeURIComponent(serverId)}/security/updates/all`, { method: "POST" }),
+
+	reboot: (serverId: string) =>
+		apiFetch<ServerJob>(`/servers/${encodeURIComponent(serverId)}/security/reboot`, {
+			method: "POST",
+			body: JSON.stringify({ confirm: true }),
+		}),
+
+	jobLog: (serverId: string, jobId: string) =>
+		apiFetch<ServerJobLog>(`/servers/${encodeURIComponent(serverId)}/security/jobs/${encodeURIComponent(jobId)}/logs`),
+
+	automaticUpdates: (serverId: string) =>
+		apiFetch<AutomaticSecurityUpdates>(`/servers/${encodeURIComponent(serverId)}/security/updates/automatic`),
+
+	configureAutomaticUpdates: (serverId: string, body: Schema<"ConfigureAutomaticUpdatesRequest">) =>
+		apiFetch<{ ok: boolean }>(`/servers/${encodeURIComponent(serverId)}/security/updates/automatic`, {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+
+	activity: (serverId: string) =>
+		apiFetch<ServerActivity>(`/servers/${encodeURIComponent(serverId)}/security/activity`),
+
+	disconnectSession: (serverId: string, terminal: string, banIp: string | null) =>
+		apiFetch<{ ok: boolean }>(
+			`/servers/${encodeURIComponent(serverId)}/security/sessions/${encodeURIComponent(terminal)}/disconnect`,
+			{ method: "POST", body: JSON.stringify({ banIp }) },
+		),
+
+	terminalControls: (serverId: string) =>
+		apiFetch<Schema<"TerminalControls">>(`/servers/${encodeURIComponent(serverId)}/security/terminal`),
+
+	updateTerminalControls: (serverId: string, body: Schema<"UpdateTerminalControlsRequest">) =>
+		apiFetch<Schema<"TerminalControls">>(`/servers/${encodeURIComponent(serverId)}/security/terminal`, {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+};
+
+// ── Cloud providers (CLD-001 to CLD-007) ───────────────────────────────
+
+/** What the provider can be asked through a token (P17.S07); the document types these answers only as an object. */
+export interface CloudRegion {
+	name: string;
+	city: string;
+	country: string;
+}
+
+export interface CloudServerSize {
+	name: string;
+	cores: number;
+	memory_mb: number;
+	disk_gb: number;
+	architecture: string;
+	regions: string[];
+}
+
+export interface CloudImage {
+	name: string;
+	os: string;
+	version: string | null;
+	architecture: string;
+}
+
+export interface CloudProviderSshKey {
+	id: string;
+	name: string;
+	public_key: string;
+}
+
+/** What the provider says of a server it made (`GET /servers/{id}/cloud`). */
+export interface ServerCloud {
+	server_id: string;
+	provider: string | null;
+	provider_server_id: string | null;
+	region: string | null;
+	size: string | null;
+	image: string | null;
+	cloud_init_script_id: string | null;
+	/** `creating`, `provisioning`, `ready` or `failed`. */
+	provision_status: string | null;
+	provision_error: string | null;
+	status: string | null;
+	/** In seconds since the epoch. */
+	status_checked_at: number | null;
+	name_at_provider: string | null;
+	ipv4: string | null;
+	created_at_provider: string | null;
+	/** Why the provider could not be asked now, where it could not. */
+	check_error: string | null;
+}
+
+export const CLOUD_PROVIDERS: { value: string; label: string }[] = [
+	{ value: "hetzner", label: "Hetzner" },
+	{ value: "vultr", label: "Vultr" },
+	{ value: "digitalocean", label: "DigitalOcean" },
+	{ value: "hostinger", label: "Hostinger" },
+];
+
+export const cloudProvidersApi = {
+	tokens: () => apiFetch<Schema<"TokenResponse">[]>("/cloud-providers/tokens"),
+
+	// The provider is asked of the token before it is stored, so a refused one comes back under `token`.
+	createToken: (body: Schema<"CreateTokenRequest">) =>
+		apiFetch<Schema<"TokenResponse">>("/cloud-providers/tokens", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	updateToken: (id: string, body: Schema<"UpdateTokenRequest">) =>
+		apiFetch<Schema<"TokenResponse">>(`/cloud-providers/tokens/${encodeURIComponent(id)}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	deleteToken: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/cloud-providers/tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+	validateToken: (id: string) =>
+		apiFetch<{ id: string; provider: string; valid: boolean }>(
+			`/cloud-providers/tokens/${encodeURIComponent(id)}/validate`,
+			{ method: "POST" },
+		),
+
+	regions: (id: string) =>
+		apiFetch<CloudRegion[]>(`/cloud-providers/tokens/${encodeURIComponent(id)}/regions`),
+
+	sizes: (id: string, region: string) =>
+		apiFetch<CloudServerSize[]>(`/cloud-providers/tokens/${encodeURIComponent(id)}/sizes?region=${encodeURIComponent(region)}`),
+
+	images: (id: string) =>
+		apiFetch<CloudImage[]>(`/cloud-providers/tokens/${encodeURIComponent(id)}/images`),
+
+	sshKeys: (id: string) =>
+		apiFetch<CloudProviderSshKey[]>(`/cloud-providers/tokens/${encodeURIComponent(id)}/ssh-keys`),
+
+	// Answers `202` with the job that makes the server and provisions it.
+	createServer: (body: Schema<"CreateCloudServerRequest">) =>
+		apiFetch<{ job_id: string; server: { id: string; name: string } }>("/cloud-providers/servers", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	serverCloud: (serverId: string) =>
+		apiFetch<ServerCloud>(`/servers/${encodeURIComponent(serverId)}/cloud`),
+
+	// Starts making the server one of Oxploy's again, where that failed.
+	retryProvision: (serverId: string) =>
+		apiFetch<{ job_id: string }>(`/servers/${encodeURIComponent(serverId)}/cloud/provision`, { method: "POST" }),
+
+	provisionLog: (serverId: string, jobId: string) =>
+		apiFetch<ServerJobLog>(`/servers/${encodeURIComponent(serverId)}/cloud/jobs/${encodeURIComponent(jobId)}/logs`),
+
+	initScripts: () => apiFetch<Schema<"ScriptSummary">[]>("/cloud-init-scripts"),
+
+	// With the script, for the form that edits it.
+	getInitScript: (id: string) =>
+		apiFetch<Schema<"ScriptResponse">>(`/cloud-init-scripts/${encodeURIComponent(id)}`),
+
+	createInitScript: (body: Schema<"CreateInitScriptRequest">) =>
+		apiFetch<Schema<"ScriptResponse">>("/cloud-init-scripts", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	updateInitScript: (id: string, body: Schema<"UpdateInitScriptRequest">) =>
+		apiFetch<Schema<"ScriptResponse">>(`/cloud-init-scripts/${encodeURIComponent(id)}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	deleteInitScript: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/cloud-init-scripts/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 // ── Docker ──────────────────────────────────────────────────────────────

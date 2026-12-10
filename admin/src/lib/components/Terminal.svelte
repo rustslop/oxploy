@@ -34,6 +34,7 @@
 
 		ws.onopen = () => {
 			status = "connected";
+			sendResize();
 		};
 
 		ws.onmessage = (event) => {

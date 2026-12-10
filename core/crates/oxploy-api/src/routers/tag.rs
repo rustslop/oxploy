@@ -2,7 +2,7 @@
 //!
 //! Maps to: dokploy/packages/server/src/routes/tag.ts
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+#![allow(missing_docs)]
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use garde::Validate;
@@ -16,7 +16,7 @@ use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
 
 /// Response for tag resources.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct TagResponse {
     pub id: String,
     pub name: String,
@@ -39,6 +39,15 @@ impl From<oxploy_infra::db::entities::tag::Model> for TagResponse {
 
 /// List all tags, optionally filtered by organization.
 #[instrument(skip(state))]
+#[utoipa::path(
+    get,
+    path = "/tags",
+    operation_id = "tag_list_tags",
+    tag = "tag",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<TagResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_tags(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -56,6 +65,7 @@ pub async fn list_tags(
 /// Request body for creating a tag.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateTagRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -67,6 +77,15 @@ pub struct CreateTagRequest {
 
 /// Create a new tag.
 #[instrument(skip(state))]
+#[utoipa::path(
+    post,
+    path = "/tags",
+    operation_id = "tag_create_tag",
+    tag = "tag",
+    request_body = CreateTagRequest,
+    responses((status = OK, body = TagResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_tag(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -86,6 +105,15 @@ pub async fn create_tag(
 
 /// Delete a tag by ID.
 #[instrument(skip(state))]
+#[utoipa::path(
+    delete,
+    path = "/tags/{id}",
+    operation_id = "tag_delete_tag",
+    tag = "tag",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_tag(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -101,6 +129,15 @@ pub async fn delete_tag(
 
 /// Get a tag by ID.
 #[instrument(skip(state))]
+#[utoipa::path(
+    get,
+    path = "/tags/{id}",
+    operation_id = "tag_get_tag",
+    tag = "tag",
+    params(("id" = String, Path)),
+    responses((status = OK, body = TagResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_tag(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -116,6 +153,7 @@ pub async fn get_tag(
 /// Request body for renaming / recoloring a tag.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateTagRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -125,6 +163,16 @@ pub struct UpdateTagRequest {
 
 /// Rename a tag (proxy-domains task 10).
 #[instrument(skip(state))]
+#[utoipa::path(
+    patch,
+    path = "/tags/{id}",
+    operation_id = "tag_update_tag",
+    tag = "tag",
+    params(("id" = String, Path)),
+    request_body = UpdateTagRequest,
+    responses((status = OK, body = TagResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_tag(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -152,12 +200,23 @@ pub async fn update_tag(
 /// Request body for bulk-assigning a tag to projects.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BulkAssignTagRequest {
     pub project_ids: Vec<String>,
 }
 
 /// Assign a tag to many projects at once (proxy-domains task 10).
 #[instrument(skip(state))]
+#[utoipa::path(
+    post,
+    path = "/tags/{id}/bulk-assign",
+    operation_id = "tag_bulk_assign_tag",
+    tag = "tag",
+    params(("id" = String, Path)),
+    request_body = BulkAssignTagRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn bulk_assign_tag(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -196,12 +255,23 @@ pub async fn bulk_assign_tag(
 /// Request body for assigning a tag to a project.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AssignTagRequest {
     pub project_id: String,
 }
 
 /// Assign a tag to a project.
 #[instrument(skip(state))]
+#[utoipa::path(
+    post,
+    path = "/tags/{id}/assign",
+    operation_id = "tag_assign_tag",
+    tag = "tag",
+    params(("id" = String, Path)),
+    request_body = AssignTagRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn assign_tag(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -226,12 +296,23 @@ pub async fn assign_tag(
 /// Request body for unassigning a tag from a project.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UnassignTagRequest {
     pub project_id: String,
 }
 
 /// Unassign a tag from a project.
 #[instrument(skip(state))]
+#[utoipa::path(
+    post,
+    path = "/tags/{id}/unassign",
+    operation_id = "tag_unassign_tag",
+    tag = "tag",
+    params(("id" = String, Path)),
+    request_body = UnassignTagRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn unassign_tag(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -250,7 +331,6 @@ pub async fn unassign_tag(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

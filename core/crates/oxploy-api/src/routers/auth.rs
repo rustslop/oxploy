@@ -1,6 +1,6 @@
 //! Authentication endpoints: login, logout, 2FA enrollment/verification, password reset.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::format_collect)]
+#![allow(missing_docs, clippy::format_collect)]
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -22,12 +22,12 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
-use std::fmt::Write as _;
 use tracing::instrument;
 
 /// Login request body.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct LoginRequest {
     /// User email.
     #[garde(email, length(min = 1, max = 255))]
@@ -38,14 +38,26 @@ pub struct LoginRequest {
 }
 
 /// Login response body.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct LoginResponse {
     /// Whether 2FA is required.
     pub mfa_required: bool,
+    /// Whether the user must change their password before accessing other
+    /// endpoints (IAM-027).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub force_password_reset: bool,
 }
 
 /// Login handler.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/login",
+    operation_id = "auth_login",
+    tag = "auth",
+    request_body = LoginRequest,
+    responses((status = OK, body = LoginResponse)),
+)]
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -93,7 +105,13 @@ pub async fn login(
     if user_model.two_factor_enabled == Some(true) {
         let tf = auth_service::find_two_factor_by_user(&state.db, &user_model.id).await?;
         if tf.is_some() {
-            return Ok((HeaderMap::new(), Json(LoginResponse { mfa_required: true })));
+            return Ok((
+                HeaderMap::new(),
+                Json(LoginResponse {
+                    mfa_required: true,
+                    force_password_reset: user_model.force_password_reset,
+                }),
+            ));
         }
     }
 
@@ -111,7 +129,8 @@ pub async fn login(
     )
     .await;
 
-    create_session_and_cookie(&state, &headers, user_model.id).await
+    create_session_and_cookie(&state, &headers, user_model.id, user_model.force_password_reset)
+        .await
 }
 
 /// Reject when `enforceSSO` is enabled platform-wide (auth-org task 4).
@@ -119,12 +138,18 @@ pub async fn login(
 /// Blocks password, passkey, and social sign-in alike — only SSO flows
 /// remain (upstream auth.ts:137-145; self-hosted, not cloud-gated).
 async fn reject_enforced_sso(state: &AppState) -> Result<(), ApiError> {
+    reject_non_sso_sign_in(state, "password").await
+}
+
+/// Reject a sign-in that is not SSO while `enforceSSO` is on. `method` names
+/// the one asked for in the refusal, so the answer is true for each of them.
+pub(crate) async fn reject_non_sso_sign_in(state: &AppState, method: &str) -> Result<(), ApiError> {
     let settings =
         oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
     if settings.is_some_and(|s| s.enforce_sso) {
-        return Err(ApiError::Forbidden(
-            "password sign-in is disabled: SSO is enforced on this instance".into(),
-        ));
+        return Err(ApiError::Forbidden(format!(
+            "{method} sign-in is disabled: SSO is enforced on this instance"
+        )));
     }
     Ok(())
 }
@@ -174,6 +199,7 @@ pub(crate) fn ensure_not_banned(user: &user::Model) -> Result<(), ApiError> {
 /// Registration request body.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RegisterRequest {
     /// User email.
     #[garde(email, length(min = 1, max = 255))]
@@ -187,10 +213,28 @@ pub struct RegisterRequest {
     /// Last name.
     #[garde(length(max = 100))]
     pub last_name: Option<String>,
+    /// Optional organization invitation token; allows registration when public
+    /// registration is disabled (IAM-026) and joins the invited organization.
+    #[serde(default)]
+    #[garde(length(min = 1, max = 128))]
+    pub invitation_token: Option<String>,
+    /// The setup token the panel printed once when it first started (IAM-037).
+    /// Only its holder can register the first administrator.
+    #[serde(default)]
+    #[garde(length(min = 1, max = 128))]
+    pub setup_token: Option<String>,
 }
 
 /// Register a new user and create a session.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/register",
+    operation_id = "auth_register",
+    tag = "auth",
+    request_body = RegisterRequest,
+    responses((status = OK, body = LoginResponse)),
+)]
 pub async fn register(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -198,50 +242,185 @@ pub async fn register(
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     body.validate()?;
     reject_enforced_sso(&state).await?;
+
+    // On a fresh panel the first registration makes the administrator, and
+    // only the holder of the setup token can make it (IAM-037).
+    if oxploy_infra::setup::is_first_run(&state.db)
+        .await
+        .map_err(crate::routers::admin::setup_error)?
+    {
+        return register_first_admin(&state, &headers, body).await;
+    }
+
+    // Validate any provided invitation token, and enforce the registration
+    // toggle (IAM-026).
+    use oxploy_infra::db::entities::invitation;
+    let valid_invitation = if let Some(ref raw_token) = body.invitation_token {
+        let found = invitation::Entity::find_by_id(oxploy_auth::hash_token(raw_token.trim()))
+            .one(&state.db)
+            .await?;
+        let now = chrono::Utc::now().naive_utc();
+        found.filter(|inv| {
+            inv.status == "pending"
+                && inv.expires_at >= now
+                && inv.email.eq_ignore_ascii_case(&body.email)
+        })
+    } else {
+        None
+    };
+
+    let registration_enabled = crate::routers::settings::is_registration_enabled(&state.db).await?;
+    if !registration_enabled && valid_invitation.is_none() {
+        return Err(ApiError::Forbidden("public registration is disabled".into()));
+    }
+    if body.invitation_token.is_some() && valid_invitation.is_none() {
+        return Err(ApiError::BadRequest("invalid or expired invitation".into()));
+    }
+
     // Check if user already exists
     if auth_service::find_user_by_email(&state.db, &body.email).await?.is_some() {
         return Err(ApiError::Conflict("Email already registered".into()));
     }
 
-    // First registered user is automatically admin.
-    let user_count = auth_service::count_users(&state.db).await?;
-    let is_admin = user_count == 0;
-
-    // Create the user
-    let user = auth_service::create_user(&state.db, body.email.clone(), is_admin).await?;
-
-    // Create credentials account with hashed password
     let password_hash =
         hash_password(&body.password).map_err(|e| ApiError::Internal(e.to_string()))?;
 
+    use sea_orm::{ActiveModelTrait, TransactionTrait};
+    let txn = state.db.begin().await?;
+
+    let mut created = auth_service::create_user(&txn, body.email.clone(), false).await?;
+    if body.first_name.is_some() || body.last_name.is_some() {
+        let mut active: user::ActiveModel = created.into();
+        if let Some(first_name) = body.first_name {
+            active.first_name = Set(first_name);
+        }
+        if let Some(last_name) = body.last_name {
+            active.last_name = Set(last_name);
+        }
+        created = active.update(&txn).await?;
+    }
+
     auth_service::create_account(
-        &state.db,
-        user.id.clone(),
+        &txn,
+        created.id.clone(),
         "credentials".to_string(),
         body.email,
         Some(password_hash),
     )
     .await?;
 
+    if let Some(inv) = valid_invitation {
+        crate::routers::organization::create_member_row_in_txn(
+            &txn,
+            &inv.organization_id,
+            &created.id,
+            inv.role.as_deref().unwrap_or("member"),
+        )
+        .await?;
+        let mut used: invitation::ActiveModel = inv.into();
+        used.status = Set("accepted".to_owned());
+        used.update(&txn).await?;
+    }
+
+    txn.commit().await?;
+
     crate::routers::admin::record_auth_audit(
         &state.db,
         None,
-        Some(&user.id),
-        &user.email,
-        &user.role,
+        Some(&created.id),
+        &created.email,
+        &created.role,
         "auth.register",
         "user",
-        Some(&user.id),
+        Some(&created.id),
         None,
         None,
     )
     .await;
 
-    create_session_and_cookie(&state, &headers, user.id).await
+    create_session_and_cookie(&state, &headers, created.id, false).await
+}
+
+/// Register the first administrator of a fresh panel (IAM-037).
+///
+/// The setup token is required and is spent with the administrator, who owns
+/// the default organization, all in one transaction.
+#[instrument(skip_all)]
+async fn register_first_admin(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: RegisterRequest,
+) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    use crate::routers::admin::{SETUP_TOKEN_REQUIRED, setup_error};
+    use sea_orm::ActiveModelTrait;
+
+    if auth_service::find_user_by_email(&state.db, &body.email).await?.is_some() {
+        return Err(ApiError::Conflict("Email already registered".into()));
+    }
+    let RegisterRequest {
+        email,
+        password,
+        first_name,
+        last_name,
+        invitation_token: _,
+        setup_token,
+    } = body;
+    let Some(token) = setup_token.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
+        return Err(ApiError::Forbidden(SETUP_TOKEN_REQUIRED.to_owned()));
+    };
+
+    let password_hash = hash_password(&password).map_err(|e| ApiError::Internal(e.to_string()))?;
+    let created = oxploy_infra::setup::create_admin_user(
+        &state.db,
+        email,
+        password_hash,
+        oxploy_infra::setup::DEFAULT_ORGANIZATION_NAME,
+        Some(token),
+    )
+    .await
+    .map_err(setup_error)?;
+
+    if first_name.is_some() || last_name.is_some() {
+        let stored = auth_service::find_user_by_id(&state.db, &created.user_id)
+            .await?
+            .ok_or(ApiError::Unauthorized)?;
+        let mut active: user::ActiveModel = stored.into();
+        if let Some(first_name) = first_name {
+            active.first_name = Set(first_name);
+        }
+        if let Some(last_name) = last_name {
+            active.last_name = Set(last_name);
+        }
+        active.update(&state.db).await?;
+    }
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        Some(&created.organization_id),
+        Some(&created.user_id),
+        &created.email,
+        "admin",
+        "auth.register",
+        "user",
+        Some(&created.user_id),
+        None,
+        None,
+    )
+    .await;
+
+    create_session_and_cookie(state, headers, created.user_id, false).await
 }
 
 /// Logout handler: revoke the session carried by the cookie, then clear it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/logout",
+    operation_id = "auth_logout",
+    tag = "auth",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -249,30 +428,26 @@ pub async fn logout(
 ) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
     // Revoke the session server-side (cookie clearing alone would leave the
     // token valid until expiry).
-    if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok()) {
-        if let Some(token) = oxploy_auth::extract_session_token(cookie_header) {
-            if let Some(session) = auth_service::find_session_by_token(
-                &state.db,
-                &oxploy_auth::hash_session_token(token),
-            )
-            .await?
-            {
-                auth_service::revoke_session(&state.db, &session.id).await?;
-                crate::routers::admin::record_auth_audit(
-                    &state.db,
-                    session.active_organization_id.as_deref(),
-                    Some(&session.user_id),
-                    "",
-                    "",
-                    "auth.logout",
-                    "session",
-                    Some(&session.id),
-                    None,
-                    None,
-                )
-                .await;
-            }
-        }
+    if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok())
+        && let Some(token) = oxploy_auth::extract_session_token(cookie_header)
+        && let Some(session) =
+            auth_service::find_session_by_token(&state.db, &oxploy_auth::hash_session_token(token))
+                .await?
+    {
+        auth_service::revoke_session(&state.db, &session.id).await?;
+        crate::routers::admin::record_auth_audit(
+            &state.db,
+            session.active_organization_id.as_deref(),
+            Some(&session.user_id),
+            "",
+            "",
+            "auth.logout",
+            "session",
+            Some(&session.id),
+            None,
+            None,
+        )
+        .await;
     }
 
     let clear_cookie = create_clear_cookie();
@@ -287,6 +462,7 @@ pub async fn logout(
 /// 2FA enrollment request.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct Enroll2faRequest {
     /// User password for verification.
     #[garde(length(min = 1))]
@@ -294,7 +470,7 @@ pub struct Enroll2faRequest {
 }
 
 /// 2FA enrollment response.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct Enroll2faResponse {
     /// Base32 TOTP secret.
     pub secret: String,
@@ -306,6 +482,15 @@ pub struct Enroll2faResponse {
 
 /// Start 2FA enrollment.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/2fa/enroll",
+    operation_id = "auth_enroll_2fa",
+    tag = "auth",
+    request_body = Enroll2faRequest,
+    responses((status = OK, body = Enroll2faResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn enroll_2fa(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -352,6 +537,7 @@ pub async fn enroll_2fa(
 /// Verify 2FA code and enable TOTP.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct Verify2faRequest {
     /// TOTP code.
     #[garde(length(min = 6, max = 8))]
@@ -360,6 +546,15 @@ pub struct Verify2faRequest {
 
 /// Verify and enable 2FA.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/2fa/verify",
+    operation_id = "auth_verify_2fa",
+    tag = "auth",
+    request_body = Verify2faRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn verify_2fa(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -389,6 +584,7 @@ pub async fn verify_2fa(
 /// 2FA challenge (during login).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct Challenge2faRequest {
     /// TOTP code or recovery code.
     #[garde(length(min = 1))]
@@ -400,6 +596,14 @@ pub struct Challenge2faRequest {
 
 /// Respond to 2FA challenge.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/2fa/challenge",
+    operation_id = "auth_challenge_2fa",
+    tag = "auth",
+    request_body = Challenge2faRequest,
+    responses((status = OK, body = LoginResponse)),
+)]
 pub async fn challenge_2fa(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -421,7 +625,13 @@ pub async fn challenge_2fa(
     if verify_totp(&tf.secret, &body.code).unwrap_or(false) {
         // Ban status only after the code proves credential possession.
         ensure_not_banned(&user_model)?;
-        return create_session_and_cookie(&state, &headers, user_model.id).await;
+        return create_session_and_cookie(
+            &state,
+            &headers,
+            user_model.id,
+            user_model.force_password_reset,
+        )
+        .await;
     }
 
     // Try recovery code — single-use AND atomic: the consumption is a
@@ -457,7 +667,13 @@ pub async fn challenge_2fa(
                     return Err(ApiError::Unauthorized);
                 }
             }
-            return create_session_and_cookie(&state, &headers, user_model.id).await;
+            return create_session_and_cookie(
+                &state,
+                &headers,
+                user_model.id,
+                user_model.force_password_reset,
+            )
+            .await;
         }
     }
 
@@ -469,6 +685,7 @@ pub async fn challenge_2fa(
 /// Disable 2FA request.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct Disable2faRequest {
     /// User password for verification.
     #[garde(length(min = 1))]
@@ -477,6 +694,15 @@ pub struct Disable2faRequest {
 
 /// Disable 2FA for current user.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/2fa/disable",
+    operation_id = "auth_disable_2fa",
+    tag = "auth",
+    request_body = Disable2faRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn disable_2fa(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -516,10 +742,11 @@ pub async fn disable_2fa(
 /// Create a session and return it as a cookie header.
 ///
 /// Records the client IP and user agent on the session row (auth-org task 5).
-async fn create_session_and_cookie(
+pub(crate) async fn create_session_and_cookie(
     state: &AppState,
     headers: &HeaderMap,
     user_id: String,
+    force_password_reset: bool,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     let (token, _expires_at) = crate::routers::admin::create_full_session(
         &state.db,
@@ -540,7 +767,7 @@ async fn create_session_and_cookie(
         cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
     );
 
-    Ok((headers, Json(LoginResponse { mfa_required: false })))
+    Ok((headers, Json(LoginResponse { mfa_required: false, force_password_reset })))
 }
 
 /// Generate a random 8-character recovery code.
@@ -583,6 +810,7 @@ mod recovery_code_tests {
 /// Request password reset (forgot password).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ForgotPasswordRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -595,6 +823,14 @@ pub struct ForgotPasswordRequest {
 /// HTTP response to prevent leakage through logs, browser history, or
 /// refer(r)er headers.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/forgot-password",
+    operation_id = "auth_forgot_password",
+    tag = "auth",
+    request_body = ForgotPasswordRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn forgot_password(
     State(state): State<AppState>,
     Json(body): Json<ForgotPasswordRequest>,
@@ -634,6 +870,7 @@ pub async fn forgot_password(
 /// Reset password with token.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ResetPasswordRequest {
     #[garde(length(min = 1))]
     pub token: String,
@@ -645,6 +882,14 @@ pub struct ResetPasswordRequest {
 ///
 /// Verifies the reset token and updates the user's password.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/reset-password",
+    operation_id = "auth_reset_password",
+    tag = "auth",
+    request_body = ResetPasswordRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn reset_password(
     State(state): State<AppState>,
     Json(body): Json<ResetPasswordRequest>,
@@ -675,7 +920,9 @@ pub async fn reset_password(
     let (acct, confirmation) =
         found.ok_or_else(|| ApiError::BadRequest("Invalid or expired reset token".into()))?;
 
-    // Update password on the account
+    // Update password on the account and clear any pending forced reset.
+    use sea_orm::TransactionTrait;
+    let txn = state.db.begin().await?;
     let update = account::ActiveModel {
         id: Set(acct.id.clone()),
         password: Set(Some(confirmation.new_password_hash)),
@@ -683,7 +930,14 @@ pub async fn reset_password(
         reset_password_expires_at: Set(None),
         ..Default::default()
     };
-    auth_service::update_credentials_account(&state.db, update).await?;
+    auth_service::update_credentials_account(&txn, update).await?;
+    let user_update = user::ActiveModel {
+        id: Set(acct.user_id.clone()),
+        force_password_reset: Set(false),
+        ..Default::default()
+    };
+    auth_service::update_user(&txn, &acct.user_id, user_update).await?;
+    txn.commit().await?;
 
     tracing::info!(user_id = %acct.user_id, "password reset completed");
 
@@ -693,6 +947,7 @@ pub async fn reset_password(
 /// Request email verification.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SendVerificationRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -704,6 +959,14 @@ pub struct SendVerificationRequest {
 /// sends the verification URL via email. Always returns the same generic
 /// response to prevent user enumeration.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/send-verification",
+    operation_id = "auth_send_verification",
+    tag = "auth",
+    request_body = SendVerificationRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn send_verification(
     State(state): State<AppState>,
     Json(body): Json<SendVerificationRequest>,
@@ -745,6 +1008,7 @@ pub async fn send_verification(
 /// Verify email address with token.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct VerifyEmailRequest {
     #[garde(length(min = 1))]
     pub token: String,
@@ -752,6 +1016,14 @@ pub struct VerifyEmailRequest {
 
 /// Confirm email verification.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/verify-email",
+    operation_id = "auth_verify_email",
+    tag = "auth",
+    request_body = VerifyEmailRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn verify_email(
     State(state): State<AppState>,
     Json(body): Json<VerifyEmailRequest>,
@@ -795,6 +1067,7 @@ pub async fn verify_email(
 /// Generate backup codes for 2FA.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BackupCodesRequest {
     #[garde(length(min = 1))]
     pub password: String,
@@ -802,6 +1075,15 @@ pub struct BackupCodesRequest {
 
 /// Regenerate backup codes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/2fa/backup-codes",
+    operation_id = "auth_generate_backup_codes",
+    tag = "auth",
+    request_body = BackupCodesRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn generate_backup_codes(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -846,57 +1128,12 @@ fn parse_expiry(s: &str) -> Result<time::OffsetDateTime, ApiError> {
 }
 
 // ---------------------------------------------------------------------------
-// Social OAuth sign-in & account linking (auth-org plan task 7)
+// Social OAuth sign-in & account linking (IAM-014, IAM-015)
 // ---------------------------------------------------------------------------
 
-/// Endpoints for a supported social provider, configured via env:
-/// `OXPLOY_OAUTH_{PROVIDER}_CLIENT_ID` / `OXPLOY_OAUTH_{PROVIDER}_CLIENT_SECRET`.
-struct SocialProvider {
-    authorize_url: &'static str,
-    token_url: &'static str,
-    userinfo_url: &'static str,
-    scopes: &'static str,
-}
-
-fn social_provider(name: &str) -> Result<Option<SocialProvider>, ApiError> {
-    let p = match name.to_ascii_lowercase().as_str() {
-        "github" => SocialProvider {
-            authorize_url: "https://github.com/login/oauth/authorize",
-            token_url: "https://github.com/login/oauth/access_token",
-            userinfo_url: "https://api.github.com/user",
-            scopes: "read:user user:email",
-        },
-        "google" => SocialProvider {
-            authorize_url: "https://accounts.google.com/o/oauth2/v2/auth",
-            token_url: "https://oauth2.googleapis.com/token",
-            userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo",
-            scopes: "openid email profile",
-        },
-        _ => return Err(ApiError::BadRequest(format!("unsupported OAuth provider '{name}'"))),
-    };
-    Ok(Some(p))
-}
-
-fn social_credentials(name: &str) -> Option<(String, String)> {
-    let upper = name.to_ascii_uppercase();
-    let client_id = std::env::var(format!("OXPLOY_OAUTH_{upper}_CLIENT_ID")).ok()?;
-    let client_secret = std::env::var(format!("OXPLOY_OAUTH_{upper}_CLIENT_SECRET")).ok()?;
-    if client_id.is_empty() || client_secret.is_empty() {
-        None
-    } else {
-        Some((client_id, client_secret))
-    }
-}
-
-fn oauth_redirect_uri(state: &AppState, provider: &str) -> String {
-    format!(
-        "{}/api/v1/auth/oauth/{provider}/callback",
-        state.config.admin_url().trim_end_matches('/')
-    )
-}
-
 /// Query params for starting an OAuth flow.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct OAuthAuthorizeQuery {
     /// Initiated from an authenticated session: link instead of sign-in.
     pub link: Option<bool>,
@@ -904,11 +1141,19 @@ pub struct OAuthAuthorizeQuery {
 
 /// Start a social OAuth flow: returns the provider authorization URL.
 ///
-/// The `state` is HMAC-signed and carries the provider (and the linking user
-/// id when `?link=true` and the caller is authenticated), so the public
-/// callback cannot be redirected to another provider or used to link an
+/// The `state` is HMAC-signed and carries the canonical provider slug (and the
+/// linking user id when `?link=true` and the caller is authenticated), so the
+/// public callback cannot be redirected to another provider or used to link an
 /// arbitrary account.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/auth/oauth/{provider}",
+    operation_id = "auth_oauth_authorize",
+    tag = "auth",
+    params(("provider" = String, Path), OAuthAuthorizeQuery),
+    responses((status = OK, body = Object)),
+)]
 pub async fn oauth_authorize(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -916,28 +1161,21 @@ pub async fn oauth_authorize(
     Query(query): Query<OAuthAuthorizeQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     reject_enforced_sso(&state).await?;
-    let provider = name_and_provider(&provider_name)?;
-    let Some((client_id, _secret)) = social_credentials(&provider_name) else {
-        return Err(ApiError::Unavailable(format!(
-            "OAuth provider '{provider_name}' is not configured (set OXPLOY_OAUTH_{}_CLIENT_ID/SECRET)",
-            provider_name.to_ascii_uppercase()
-        )));
-    };
+    let active =
+        crate::routers::oauth_settings::resolve_active_provider(&state, &provider_name).await?;
 
     let mut link_user_id = None;
     if query.link.unwrap_or(false) {
         // Only authenticated users can start a link flow.
-        if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok()) {
-            if let Some(token) = oxploy_auth::extract_session_token(cookie_header) {
-                if let Some(session) = auth_service::find_session_by_token(
-                    &state.db,
-                    &oxploy_auth::hash_session_token(token),
-                )
-                .await?
-                {
-                    link_user_id = Some(session.user_id);
-                }
-            }
+        if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok())
+            && let Some(token) = oxploy_auth::extract_session_token(cookie_header)
+            && let Some(session) = auth_service::find_session_by_token(
+                &state.db,
+                &oxploy_auth::hash_session_token(token),
+            )
+            .await?
+        {
+            link_user_id = Some(session.user_id);
         }
         if link_user_id.is_none() {
             return Err(ApiError::Unauthorized);
@@ -945,111 +1183,134 @@ pub async fn oauth_authorize(
     }
 
     let state_token = oxploy_auth::sign_state(&oxploy_auth::SsoStatePayload::new(
-        provider_name.clone(),
+        active.spec.id.to_owned(),
         link_user_id,
     ));
-    let redirect_uri = oauth_redirect_uri(&state, &provider_name);
+    let redirect_uri = active.config.redirect_uri.clone().unwrap_or_else(|| {
+        crate::routers::oauth_settings::default_redirect_uri(&state, active.spec.id)
+    });
 
-    let mut url = format!(
-        "{}?client_id={}&redirect_uri={}&response_type=code&state={}",
-        provider.authorize_url,
-        urlencode(&client_id),
-        urlencode(&redirect_uri),
-        urlencode(&state_token),
+    let url = oxploy_domain::oauth::build_authorize_url(
+        &active.endpoints,
+        &active.client_id,
+        &redirect_uri,
+        &state_token,
     );
-    url.push_str("&scope=");
-    url.push_str(&urlencode(provider.scopes));
 
     Ok(Json(serde_json::json!({"redirect_url": url})))
 }
 
-fn name_and_provider(provider_name: &str) -> Result<SocialProvider, ApiError> {
-    social_provider(provider_name)?
-        .ok_or_else(|| ApiError::BadRequest(format!("unsupported provider '{provider_name}'")))
-}
-
-fn urlencode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => {
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
-    }
-    out
-}
-
 /// Query params for the OAuth callback.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct OAuthCallbackQuery {
     pub code: String,
     pub state: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct SocialUserInfo {
-    id: serde_json::Value,
-    email: Option<String>,
-}
+async fn resolve_verified_oauth_email(
+    http: &reqwest::Client,
+    active: &crate::routers::oauth_settings::ActiveOAuthProvider,
+    access_token: &str,
+    raw_userinfo: &serde_json::Value,
+) -> Result<String, ApiError> {
+    use oxploy_domain::oauth::{
+        BitbucketEmailsResponse, EmailVerificationStrategy, GitHubEmailEntry, OAuthEmailError,
+        extract_verified_email_from_userinfo, pick_primary_verified_bitbucket_email,
+        pick_primary_verified_github_email,
+    };
 
-/// One entry of GitHub's `GET /user/emails` payload.
-#[derive(Debug, Deserialize)]
-struct GitHubEmailEntry {
-    email: String,
-    primary: Option<bool>,
-    verified: Option<bool>,
-}
-
-/// Pick the primary AND verified address from GitHub's email list (defer #25).
-fn pick_primary_verified_github_email(entries: &[GitHubEmailEntry]) -> Option<&str> {
-    entries
-        .iter()
-        .find(|e| e.primary.unwrap_or(false) && e.verified.unwrap_or(false))
-        .map(|e| e.email.as_str())
-}
-
-/// Read the OIDC `email_verified` claim (bool, or the string spelling some
-/// IdPs emit) from a Google userinfo payload (defer #25).
-fn google_email_verified(userinfo: &serde_json::Value) -> bool {
-    match userinfo.get("email_verified") {
-        Some(serde_json::Value::Bool(b)) => *b,
-        Some(serde_json::Value::String(s)) => s.eq_ignore_ascii_case("true"),
-        _ => false,
+    match active.spec.email_verification {
+        EmailVerificationStrategy::GitHubEmails => {
+            let emails_url = active
+                .endpoints
+                .emails_url
+                .as_deref()
+                .ok_or_else(|| ApiError::Internal("github emails endpoint missing".into()))?;
+            let emails: Vec<GitHubEmailEntry> = http
+                .get(emails_url)
+                .bearer_auth(access_token)
+                .header("User-Agent", "oxploy")
+                .header(reqwest::header::ACCEPT, "application/json")
+                .send()
+                .await
+                .map_err(|e| ApiError::Upstream(format!("github emails fetch failed: {e}")))?
+                .error_for_status()
+                .map_err(|e| ApiError::Upstream(format!("github emails fetch failed: {e}")))?
+                .json()
+                .await
+                .map_err(|e| ApiError::Upstream(format!("github emails parse failed: {e}")))?;
+            pick_primary_verified_github_email(&emails).ok_or_else(|| {
+                ApiError::Forbidden(
+                    "GitHub reports no verified primary email — verify an email address on GitHub first"
+                        .into(),
+                )
+            })
+        }
+        EmailVerificationStrategy::BitbucketEmails => {
+            let emails_url =
+                active.endpoints.emails_url.as_deref().ok_or_else(|| {
+                    ApiError::Internal("bitbucket emails endpoint missing".into())
+                })?;
+            let payload: BitbucketEmailsResponse = http
+                .get(emails_url)
+                .bearer_auth(access_token)
+                .header("User-Agent", "oxploy")
+                .header(reqwest::header::ACCEPT, "application/json")
+                .send()
+                .await
+                .map_err(|e| ApiError::Upstream(format!("bitbucket emails fetch failed: {e}")))?
+                .error_for_status()
+                .map_err(|e| ApiError::Upstream(format!("bitbucket emails fetch failed: {e}")))?
+                .json()
+                .await
+                .map_err(|e| ApiError::Upstream(format!("bitbucket emails parse failed: {e}")))?;
+            pick_primary_verified_bitbucket_email(&payload).ok_or_else(|| {
+                ApiError::Forbidden(
+                    "Bitbucket reports no verified primary email — verify an email address on Bitbucket first"
+                        .into(),
+                )
+            })
+        }
+        EmailVerificationStrategy::OidcEmailVerified
+        | EmailVerificationStrategy::DiscordVerified
+        | EmailVerificationStrategy::GitLabConfirmedAt
+        | EmailVerificationStrategy::AzureUpnOrVerified => {
+            extract_verified_email_from_userinfo(active.spec, raw_userinfo).map_err(|err| match err
+            {
+                OAuthEmailError::Unverified => ApiError::Forbidden(err.to_string()),
+                OAuthEmailError::Missing => ApiError::Upstream(err.to_string()),
+                OAuthEmailError::RequiresEmailsEndpoint => ApiError::Internal(err.to_string()),
+            })
+        }
     }
 }
 
-/// Fetch GitHub's email list and require a primary+verified entry (defer #25).
-async fn match_verified_github_email(
-    http: &reqwest::Client,
-    access_token: &str,
-) -> Result<String, ApiError> {
-    let emails: Vec<GitHubEmailEntry> = http
-        .get("https://api.github.com/user/emails")
-        .bearer_auth(access_token)
-        .header("User-Agent", "oxploy")
-        .send()
+async fn find_user_by_email_ci(
+    db: &sea_orm::DatabaseConnection,
+    email_lower: &str,
+) -> Result<Option<user::Model>, sea_orm::DbErr> {
+    if let Some(found) = auth_service::find_user_by_email(db, email_lower).await? {
+        return Ok(Some(found));
+    }
+    use sea_orm::sea_query::{Expr, Func};
+    user::Entity::find()
+        .filter(Expr::expr(Func::lower(Expr::col(user::Column::Email))).eq(email_lower))
+        .one(db)
         .await
-        .map_err(|e| ApiError::Upstream(format!("github emails fetch failed: {e}")))?
-        .error_for_status()
-        .map_err(|e| ApiError::Upstream(format!("github emails fetch failed: {e}")))?
-        .json()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("github emails parse failed: {e}")))?;
-    pick_primary_verified_github_email(&emails).map(str::to_owned).ok_or_else(|| {
-        ApiError::Forbidden(
-            "GitHub reports no verified primary email — verify an email address on GitHub first"
-                .into(),
-        )
-    })
 }
 
-/// Handle the OAuth callback: exchange the code, find-or-create/link the
-/// account, and issue a session cookie.
+/// Handle the OAuth callback: exchange the code, verify the provider-attested
+/// email, find-or-create/link the account, and issue a session cookie.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/auth/oauth/{provider}/callback",
+    operation_id = "auth_oauth_callback",
+    tag = "auth",
+    params(("provider" = String, Path), OAuthCallbackQuery),
+    responses((status = OK, body = Object)),
+)]
 pub async fn oauth_callback(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1057,27 +1318,26 @@ pub async fn oauth_callback(
     Query(query): Query<OAuthCallbackQuery>,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
     reject_enforced_sso(&state).await?;
-    let provider = name_and_provider(&provider_name)?;
-    let Some((client_id, client_secret)) = social_credentials(&provider_name) else {
-        return Err(ApiError::Unavailable(format!(
-            "OAuth provider '{provider_name}' is not configured"
-        )));
-    };
+    let active =
+        crate::routers::oauth_settings::resolve_active_provider(&state, &provider_name).await?;
 
-    let payload = oxploy_auth::verify_state(&query.state, &provider_name)
+    let payload = oxploy_auth::verify_state(&query.state, active.spec.id)
         .map_err(|_| ApiError::BadRequest("invalid or expired state".into()))?;
-    let redirect_uri = oauth_redirect_uri(&state, &provider_name);
+    let redirect_uri = active.config.redirect_uri.clone().unwrap_or_else(|| {
+        crate::routers::oauth_settings::default_redirect_uri(&state, active.spec.id)
+    });
 
     let http = reqwest::Client::new();
     let token_resp = http
-        .post(provider.token_url)
+        .post(&active.endpoints.token_url)
         .header(reqwest::header::ACCEPT, "application/json")
+        .header("User-Agent", "oxploy")
         .form(&[
             ("grant_type", "authorization_code"),
             ("code", query.code.as_str()),
             ("redirect_uri", redirect_uri.as_str()),
-            ("client_id", client_id.as_str()),
-            ("client_secret", client_secret.as_str()),
+            ("client_id", active.client_id.as_str()),
+            ("client_secret", active.client_secret.as_str()),
         ])
         .send()
         .await
@@ -1095,9 +1355,10 @@ pub async fn oauth_callback(
         .ok_or_else(|| ApiError::Upstream("no access_token in token response".into()))?;
 
     let raw_userinfo: serde_json::Value = http
-        .get(provider.userinfo_url)
+        .get(&active.endpoints.userinfo_url)
         .bearer_auth(access_token)
         .header("User-Agent", "oxploy")
+        .header(reqwest::header::ACCEPT, "application/json")
         .send()
         .await
         .map_err(|e| ApiError::Upstream(format!("userinfo fetch failed: {e}")))?
@@ -1106,49 +1367,70 @@ pub async fn oauth_callback(
         .json()
         .await
         .map_err(|e| ApiError::Upstream(format!("userinfo parse failed: {e}")))?;
-    let info = SocialUserInfo {
-        id: raw_userinfo.get("id").cloned().unwrap_or(serde_json::Value::Null),
-        email: raw_userinfo.get("email").and_then(|v| v.as_str()).map(str::to_owned),
-    };
 
-    // Email verification (defer #25): only a provider-VERIFIED address may
-    // drive find-or-create — an unverified email would let anyone claim an
-    // account by setting it on the IdP side.
-    let email = if provider_name.eq_ignore_ascii_case("github") {
-        match_verified_github_email(&http, access_token).await?
-    } else {
-        // Google (OIDC): honor the email_verified claim.
-        if !google_email_verified(&raw_userinfo) {
-            return Err(ApiError::Forbidden(
-                "identity provider did not verify this email address".into(),
-            ));
-        }
-        info.email
-            .clone()
-            .filter(|e| !e.is_empty())
-            .ok_or_else(|| ApiError::Upstream("provider did not return an email address".into()))?
-    };
+    let provider_user_id =
+        oxploy_domain::oauth::extract_provider_user_id(active.spec, &raw_userinfo).ok_or_else(
+            || ApiError::Upstream("provider did not return a user identifier".into()),
+        )?;
 
-    // Link mode: attach the provider identity to the authenticated user from
-    // the signed state; otherwise find-or-create by email.
-    let user_model = if let Some(link_user_id) = payload.user_id {
-        auth_service::find_user_by_id(&state.db, &link_user_id)
-            .await?
-            .ok_or(ApiError::Unauthorized)?
-    } else {
-        match auth_service::find_user_by_email(&state.db, &email).await? {
-            Some(u) => u,
-            None => auth_service::create_user(&state.db, email.clone(), false).await?,
-        }
-    };
-    ensure_not_banned(&user_model)?;
+    if active.spec.id == "google"
+        && !oxploy_domain::oauth::google_workspace_allowed(
+            active.config.tenant.as_deref(),
+            &raw_userinfo,
+        )
+    {
+        return Err(ApiError::Forbidden(
+            "Google account is not in the configured Workspace".into(),
+        ));
+    }
 
-    // Persist the provider-account link (idempotent — one row per identity).
-    let provider_account_id = format!("oauth:{provider_name}:{}", info.id);
+    // Strict email verification (IAM-015): only a provider-VERIFIED address
+    // may link to an existing account or create one, preventing account
+    // takeover via an unverified email on the IdP.
+    let email = resolve_verified_oauth_email(&http, &active, access_token, &raw_userinfo).await?;
+
+    let provider_account_id =
+        oxploy_domain::oauth::identity_key(active.spec, &active.config, &provider_user_id);
     let existing_link = account::Entity::find()
         .filter(account::Column::ProviderId.eq(&provider_account_id))
         .one(&state.db)
         .await?;
+
+    // Link mode: attach the provider identity to the authenticated user from
+    // the signed state; otherwise look up an existing link first, then
+    // find-or-create by verified email.
+    let user_model = if let Some(link_user_id) = payload.user_id {
+        if let Some(ref link) = existing_link
+            && link.user_id != link_user_id
+        {
+            return Err(ApiError::Conflict(
+                "this OAuth identity is already linked to another account".into(),
+            ));
+        }
+        auth_service::find_user_by_id(&state.db, &link_user_id)
+            .await?
+            .ok_or(ApiError::Unauthorized)?
+    } else if let Some(ref link) = existing_link {
+        auth_service::find_user_by_id(&state.db, &link.user_id)
+            .await?
+            .ok_or(ApiError::Unauthorized)?
+    } else if let Some(u) = find_user_by_email_ci(&state.db, &email).await? {
+        u
+    } else {
+        let user_count = auth_service::count_users(&state.db).await?;
+        let is_admin = user_count == 0;
+        if !is_admin && !crate::routers::settings::is_registration_enabled(&state.db).await? {
+            return Err(ApiError::Forbidden("public registration is disabled".into()));
+        }
+        let created = auth_service::create_user(&state.db, email.clone(), is_admin).await?;
+        let mut active_user: user::ActiveModel = created.into();
+        active_user.email_verified = Set(true);
+        use sea_orm::ActiveModelTrait;
+        active_user.update(&state.db).await?
+    };
+    ensure_not_banned(&user_model)?;
+
+    // Persist the provider-account link (idempotent — one row per identity).
     if existing_link.is_none() {
         auth_service::create_account(
             &state.db,
@@ -1179,7 +1461,7 @@ pub async fn oauth_callback(
         "auth.oauth_login",
         "user",
         Some(&user_model.id),
-        Some(&provider_name),
+        Some(active.spec.id),
         None,
     )
     .await;
@@ -1190,34 +1472,39 @@ pub async fn oauth_callback(
         SET_COOKIE,
         cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
     );
-    Ok((out, Json(serde_json::json!({"ok": true, "user_id": user_model.id}))))
+    Ok((
+        out,
+        Json(serde_json::json!({"ok": true, "user_id": user_model.id, "provider": active.spec.id})),
+    ))
 }
 
-/// urlencode tests mirror oxploy-domain::sso but kept local (private helper).
+/// OAuth unit tests kept in sync with the table-driven registry in `oxploy-domain::oauth`.
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod oauth_tests {
     use super::*;
 
     #[test]
     fn urlencode_encodes_specials() {
-        assert_eq!(urlencode("a b/c?d=e&f"), "a%20b%2Fc%3Fd%3De%26f");
-        assert_eq!(urlencode("plain-1_2.3~4"), "plain-1_2.3~4");
+        assert_eq!(oxploy_domain::oauth::urlencode("a b/c?d=e&f"), "a%20b%2Fc%3Fd%3De%26f");
+        assert_eq!(oxploy_domain::oauth::urlencode("plain-1_2.3~4"), "plain-1_2.3~4");
     }
 
     #[test]
     fn unsupported_provider_rejected() {
-        assert!(social_provider("nope").is_err());
-        assert!(social_provider("github").unwrap().is_some());
-        assert!(social_provider("google").unwrap().is_some());
+        assert!(oxploy_domain::oauth::find_oauth_provider("nope").is_none());
+        assert!(oxploy_domain::oauth::find_oauth_provider("github").is_some());
+        assert!(oxploy_domain::oauth::find_oauth_provider("google").is_some());
     }
 
     #[test]
     fn social_user_info_parse_github_shape() {
-        let info: SocialUserInfo =
+        let spec = oxploy_domain::oauth::find_oauth_provider("github").unwrap();
+        let raw: serde_json::Value =
             serde_json::from_str(r#"{"id":12345,"email":"o@GitHub.com"}"#).unwrap();
-        assert_eq!(info.email.as_deref(), Some("o@GitHub.com"));
-        assert_eq!(info.id, serde_json::json!(12345));
+        assert_eq!(
+            oxploy_domain::oauth::extract_provider_user_id(spec, &raw).as_deref(),
+            Some("12345")
+        );
     }
 
     #[test]
@@ -1271,9 +1558,9 @@ mod oauth_tests {
             servers_quantity: 1,
             send_invoice_notifications: false,
             is_enterprise_cloud: false,
-            trusted_origins: None,
             bookmarked_templates: None,
             onboarding_completed_at: None,
+            force_password_reset: false,
         }
     }
 }
@@ -1380,7 +1667,6 @@ async fn send_verification_email_helper(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -1458,7 +1744,7 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_mfa_not_required() {
-        let resp = LoginResponse { mfa_required: false };
+        let resp = LoginResponse { mfa_required: false, force_password_reset: false };
         let json = serde_json::to_string(&resp).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["mfa_required"], false);
@@ -1466,7 +1752,7 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_mfa_required() {
-        let resp = LoginResponse { mfa_required: true };
+        let resp = LoginResponse { mfa_required: true, force_password_reset: false };
         let json = serde_json::to_string(&resp).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["mfa_required"], true);
@@ -1474,7 +1760,7 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_roundtrip() {
-        let resp = LoginResponse { mfa_required: true };
+        let resp = LoginResponse { mfa_required: true, force_password_reset: false };
         let json = serde_json::to_value(&resp).unwrap();
         // LoginResponse is Serialize-only; verify structure via Value
         assert_eq!(json["mfa_required"], true);
@@ -1482,7 +1768,7 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_only_has_mfa_required() {
-        let resp = LoginResponse { mfa_required: false };
+        let resp = LoginResponse { mfa_required: false, force_password_reset: false };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json.as_object().unwrap().len(), 1);
         assert!(json.get("mfa_required").is_some());
@@ -1938,7 +2224,9 @@ mod tests {
     #[test]
     fn test_response_types_produce_valid_json() {
         // LoginResponse
-        let login = serde_json::to_value(LoginResponse { mfa_required: true }).unwrap();
+        let login =
+            serde_json::to_value(LoginResponse { mfa_required: true, force_password_reset: false })
+                .unwrap();
         assert!(login.is_object());
 
         // Enroll2faResponse
@@ -1953,6 +2241,7 @@ mod tests {
 
     #[test]
     fn github_verified_primary_email_selection() {
+        use oxploy_domain::oauth::{GitHubEmailEntry, pick_primary_verified_github_email};
         let entries = vec![
             GitHubEmailEntry {
                 email: "unverified@x.com".into(),
@@ -1970,7 +2259,7 @@ mod tests {
                 verified: Some(true),
             },
         ];
-        assert_eq!(pick_primary_verified_github_email(&entries), Some("ok@x.com"));
+        assert_eq!(pick_primary_verified_github_email(&entries).as_deref(), Some("ok@x.com"));
         // None primary+verified -> sign-in refused
         let bad = vec![GitHubEmailEntry {
             email: "unverified@x.com".into(),
@@ -1986,10 +2275,13 @@ mod tests {
 
     #[test]
     fn google_email_verified_claim_shapes() {
-        assert!(google_email_verified(&serde_json::json!({"email_verified": true})));
-        assert!(google_email_verified(&serde_json::json!({"email_verified": "true"})));
-        assert!(!google_email_verified(&serde_json::json!({"email_verified": false})));
-        assert!(!google_email_verified(&serde_json::json!({"email_verified": "false"})));
-        assert!(!google_email_verified(&serde_json::json!({})));
+        use oxploy_domain::oauth::claim_is_true;
+        assert!(claim_is_true(serde_json::json!({"email_verified": true}).get("email_verified")));
+        assert!(claim_is_true(serde_json::json!({"email_verified": "true"}).get("email_verified")));
+        assert!(!claim_is_true(serde_json::json!({"email_verified": false}).get("email_verified")));
+        assert!(!claim_is_true(
+            serde_json::json!({"email_verified": "false"}).get("email_verified")
+        ));
+        assert!(!claim_is_true(serde_json::json!({}).get("email_verified")));
     }
 }

@@ -1,7 +1,5 @@
 //! Dockerfile template generation.
 
-#![allow(clippy::needless_raw_string_hashes)]
-
 /// Generate a Dockerfile for a Node.js application.
 pub fn node_dockerfile(node_version: &str, build_cmd: &str, start_cmd: &str, port: u16) -> String {
     format!(
@@ -72,7 +70,6 @@ CMD ["nginx", "-g", "daemon off;"]
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

@@ -1,37 +1,127 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import { KeyRound, Plus, Copy, Check, Ban, Trash2 } from "lucide-svelte";
+	import { Check, Copy, Pencil, Plus, Trash2 } from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
-	import { Input } from "$lib/components/ui/input";
-	import { Label } from "$lib/components/ui/label";
-	import {
-		Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, DialogClose,
-	} from "$lib/components/ui/dialog";
-	import { apiKeysApi, type CreatedApiKey } from "$lib/api/client";
+	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
+	import ResourceTable, { type Column } from "$lib/components/shared/ResourceTable.svelte";
+	import SettingsForm from "$lib/components/shared/SettingsForm.svelte";
+	import { apiKeysApi, TOKEN_SCOPES, type ApiKey, type CreatedApiKey, type TokenScope } from "$lib/api/client";
+
+	// What a key may do is its scopes (IAM-012), one toggle each; a key never exceeds the rights of
+	// its owner, and a key made before scopes existed has `root` and says so.
+	type Scopes = Record<TokenScope, boolean>;
+	type KeyValues = Scopes & { name: string; expires_in_days: number | null };
+	type EditValues = KeyValues & { enabled: boolean };
+
+	const scopeFields: Field<KeyValues>[] = TOKEN_SCOPES.map((scope) => ({
+		kind: "toggle" as const,
+		name: scope.value,
+		label: scope.label,
+		help: scope.help,
+	}));
+
+	const createFields: Field<KeyValues>[] = [
+		{ kind: "text", name: "name", label: "Name", placeholder: "ci-pipeline" },
+		{
+			kind: "number",
+			name: "expires_in_days",
+			label: "Expires in (days)",
+			placeholder: "30",
+			min: 1,
+			help: "Leave empty for a key that never expires.",
+		},
+		...scopeFields,
+	];
+
+	const editFields: Field<EditValues>[] = [
+		{ kind: "text", name: "name", label: "Name" },
+		{ kind: "toggle", name: "enabled", label: "Enabled" },
+		{
+			kind: "number",
+			name: "expires_in_days",
+			label: "Expires in (days from now)",
+			min: 1,
+			help: "Leave empty to keep the expiry the key has.",
+		},
+		...scopeFields,
+	];
+
+	const columns: Column<ApiKey>[] = [
+		{ label: "Name", value: (key) => key.name, class: "font-medium" },
+		{
+			label: "Scopes",
+			value: (key) => key.scopes.map((scope) => TOKEN_SCOPES.find((entry) => entry.value === scope)?.label ?? scope).join(", "),
+		},
+		{ label: "State", value: (key) => (key.enabled === false ? "Revoked" : "Enabled") },
+		{ label: "Prefix", value: (key) => key.prefix, class: "font-mono text-xs" },
+		{ label: "Created", value: (key) => when(key.created_at) },
+		{ label: "Expires", value: (key) => (key.expires_at ? when(key.expires_at) : "Never") },
+	];
+
+	const empty: KeyValues = {
+		name: "",
+		expires_in_days: null,
+		read: true,
+		"read:sensitive": false,
+		write: false,
+		deploy: false,
+		root: false,
+	};
 
 	const keys = useQuery(() => apiKeysApi.list());
 
-	let createOpen = $state(false);
-	let newName = $state("");
-	let newExpiryDays = $state("");
-	let created: CreatedApiKey | null = $state(null);
+	let showCreate = $state(false);
+	let values = $state<KeyValues>({ ...empty });
+	let created = $state<CreatedApiKey | null>(null);
+	let scopeError = $state("");
 	let copied = $state(false);
+	let editing = $state<ApiKey | null>(null);
+
+	function scopesOf(typed: Scopes): TokenScope[] {
+		return TOKEN_SCOPES.filter((scope) => typed[scope.value]).map((scope) => scope.value);
+	}
 
 	const createMut = useMutation(
-		() =>
+		(scopes: TokenScope[]) =>
 			apiKeysApi.create({
-				name: newName.trim() || undefined,
-				expires_in_days: newExpiryDays.trim() ? Number(newExpiryDays) : undefined,
+				name: values.name.trim() || undefined,
+				expires_in_days: values.expires_in_days ?? undefined,
+				scopes,
 			}),
 		{
 			onSuccess: (key) => {
 				created = key;
 				keys.refetch();
+				values = { ...empty };
 			},
 		},
 	);
+
+	function submitCreate() {
+		const scopes = scopesOf(values);
+		if (scopes.length === 0) {
+			scopeError = "Choose at least one scope.";
+			return;
+		}
+		scopeError = "";
+		createMut.mutate(scopes);
+	}
+
+	function closeCreate() {
+		showCreate = false;
+		created = null;
+		scopeError = "";
+		createMut.reset();
+	}
+
+	async function copy() {
+		if (!created) return;
+		await navigator.clipboard.writeText(created.key).catch(() => {});
+		copied = true;
+		setTimeout(() => (copied = false), 2000);
+	}
 
 	const revokeMut = useMutation(
 		(id: string) => apiKeysApi.revoke(id),
@@ -40,160 +130,145 @@
 
 	const deleteMut = useMutation(
 		(id: string) => apiKeysApi.delete(id),
-		{ onSuccess: () => keys.refetch() },
+		{
+			onSuccess: (_: unknown, id: string) => {
+				if (editing?.id === id) editing = null;
+				keys.refetch();
+			},
+		},
 	);
 
-	function resetCreate() {
-		createOpen = false;
-		created = null;
-		newName = "";
-		newExpiryDays = "";
-	}
-
-	async function copyKey(key: string) {
-		try {
-			await navigator.clipboard.writeText(key);
-			copied = true;
-			setTimeout(() => (copied = false), 2000);
-		} catch (e) {
-			console.error("Failed to copy API key", e);
-		}
-	}
-
-	function formatDate(value: string | null): string {
-		if (!value) return "-";
-		return new Date(value).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+	function when(iso: string): string {
+		const date = new Date(iso);
+		return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 	}
 </script>
 
 <div class="w-full">
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
 		<div class="rounded-xl bg-background shadow-md p-6 flex flex-col gap-6 h-full">
-			<div class="flex items-center justify-between">
+			<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 				<div class="flex flex-col gap-1">
 					<h1 class="text-2xl font-semibold tracking-tight">API Keys</h1>
 					<p class="text-sm text-muted-foreground">
 						Create and manage API keys for programmatic access to the Oxploy API.
 					</p>
 				</div>
-				<Dialog open={createOpen} onOpenChange={(v) => { createOpen = v; if (!v) resetCreate(); }}>
-					<DialogTrigger>
-						<Button>
-							<Plus class="size-4" />
-							Create API Key
-						</Button>
-					</DialogTrigger>
-					<DialogContent class="sm:max-w-md">
-						<DialogHeader>
-							<DialogTitle>Create API Key</DialogTitle>
-							<DialogDescription>
-								Generate a new API key. The full key is shown only once — copy it before closing.
-							</DialogDescription>
-						</DialogHeader>
-						{#if created}
-							<div class="flex flex-col gap-3 py-4">
-								<div class="rounded-lg border bg-muted/40 p-3 font-mono text-xs break-all">
-									{created.key}
-								</div>
-								<Button variant="outline" onclick={() => copyKey(created!.key)}>
-									{#if copied}
-										<Check class="size-4" />
-										Copied
-									{:else}
-										<Copy class="size-4" />
-										Copy key
-									{/if}
-								</Button>
-								<Button onclick={resetCreate}>Done</Button>
-							</div>
-						{:else}
-							<div class="flex flex-col gap-4 py-4">
-								<div class="flex flex-col gap-2">
-									<Label for="apikey-name">Name</Label>
-									<Input id="apikey-name" placeholder="ci-pipeline" bind:value={newName} />
-								</div>
-								<div class="flex flex-col gap-2">
-									<Label for="apikey-expiry">Expires in (days, optional)</Label>
-									<Input id="apikey-expiry" type="number" placeholder="30" bind:value={newExpiryDays} />
-								</div>
-							</div>
-							<DialogFooter>
-								<DialogClose>
-									<Button variant="outline">Cancel</Button>
-								</DialogClose>
-								<Button onclick={() => createMut.mutate()} disabled={createMut.isPending}>
-									{createMut.isPending ? "Creating..." : "Create"}
-								</Button>
-							</DialogFooter>
-						{/if}
-					</DialogContent>
-				</Dialog>
+				<Button onclick={() => (showCreate ? closeCreate() : (showCreate = true))}>
+					<Plus class="size-4" />
+					Create API Key
+				</Button>
 			</div>
 
-			{#if keys.isLoading}
-				<div class="animate-pulse flex flex-col gap-3">
-					{#each Array(3) as _}
-						<div class="h-16 bg-muted rounded-lg"></div>
-					{/each}
+			{#if showCreate}
+				<div class="flex flex-col gap-3 rounded-lg border p-4 max-w-md">
+					{#if created}
+						<h2 class="text-sm font-semibold">Copy your API key now</h2>
+						<p class="text-sm text-muted-foreground">
+							The full key is shown only once. It may do: {created.scopes.map((scope) => TOKEN_SCOPES.find((entry) => entry.value === scope)?.label ?? scope).join(", ")}.
+						</p>
+						<code class="rounded-lg border bg-muted/40 p-3 font-mono text-xs break-all">{created.key}</code>
+						<div class="flex items-center gap-2">
+							<Button variant="outline" onclick={copy}>
+								{#if copied}<Check class="size-4" />{:else}<Copy class="size-4" />{/if}
+								{copied ? "Copied" : "Copy key"}
+							</Button>
+							<Button onclick={closeCreate}>Done</Button>
+						</div>
+					{:else}
+						<ResourceForm
+							fields={createFields}
+							bind:values
+							title="Create API Key"
+							description="The key is shown once, after it is made."
+							submitLabel="Create"
+							pendingLabel="Creating…"
+							pending={createMut.isPending}
+							error={scopeError || createMut.error}
+							fieldErrors={createMut.fields}
+							onsubmit={submitCreate}
+							oncancel={closeCreate}
+						/>
+					{/if}
 				</div>
-			{:else if !keys.data?.length}
-				<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-					<KeyRound class="size-10 text-muted-foreground/40" />
-					<p class="text-sm text-muted-foreground">No API keys yet.</p>
-				</div>
-			{:else}
-				<div class="rounded-xl border overflow-hidden">
-					<div class="grid grid-cols-[1fr_140px_140px_140px_120px] gap-4 px-5 py-3 border-b text-xs text-muted-foreground font-medium uppercase tracking-wider bg-muted/40">
-						<span>Name</span>
-						<span>Prefix</span>
-						<span>Created</span>
-						<span>Expires</span>
-						<span class="text-right">Actions</span>
-					</div>
-					<div class="divide-y">
-						{#each keys.data as key (key.id)}
-							<div class="grid grid-cols-[1fr_140px_140px_140px_120px] gap-4 px-5 py-3.5 items-center hover:bg-muted/40 transition-colors">
-								<span class="text-sm font-medium truncate">{key.name ?? "-"}</span>
-								<span class="text-sm text-muted-foreground font-mono truncate">{key.prefix ?? "-"}...</span>
-								<span class="text-sm text-muted-foreground">{formatDate(key.created_at)}</span>
-								<span class="text-sm text-muted-foreground">
-									{#if key.expires_at}
-										{formatDate(key.expires_at)}
-									{:else}
-										Never
-									{/if}
-								</span>
-								<span class="flex justify-end gap-1">
-									{#if key.enabled}
-										<Button
-											variant="ghost"
-											size="icon"
-											class="size-8"
-											disabled={revokeMut.isPending}
-											onclick={() => revokeMut.mutate(key.id)}
-											aria-label="Revoke API key"
-											title="Revoke"
-										>
-											<Ban class="size-4 text-red-500" />
-										</Button>
-									{/if}
-									<Button
-										variant="ghost"
-										size="icon"
-										class="size-8"
-										disabled={deleteMut.isPending}
-										onclick={() => deleteMut.mutate(key.id)}
-										aria-label="Delete API key"
-										title="Delete"
-									>
-										<Trash2 class="size-4 text-destructive" />
-									</Button>
-								</span>
-							</div>
-						{/each}
+			{/if}
+
+			{#if editing}
+				<div class="flex flex-col gap-3 rounded-lg border p-4 max-w-md">
+					{#if editing.warning}
+						<p role="alert" class="text-sm text-destructive">{editing.warning}</p>
+					{/if}
+					<SettingsForm
+						fields={editFields}
+						resource={editing}
+						title="Edit {editing.name ?? editing.id}"
+						read={(key) => ({
+							name: key.name ?? "",
+							enabled: key.enabled !== false,
+							expires_in_days: null,
+							read: key.scopes.includes("read"),
+							"read:sensitive": key.scopes.includes("read:sensitive"),
+							write: key.scopes.includes("write"),
+							deploy: key.scopes.includes("deploy"),
+							root: key.scopes.includes("root"),
+						})}
+						write={(typed) => {
+							const scopes = scopesOf(typed);
+							if (scopes.length === 0) throw new Error("Choose at least one scope.");
+							return apiKeysApi.update(editing!.id, {
+								name: typed.name.trim(),
+								enabled: typed.enabled,
+								scopes,
+								...(typed.expires_in_days === null ? {} : { expires_in_days: typed.expires_in_days }),
+							});
+						}}
+						onSaved={(key) => {
+							editing = key;
+							keys.refetch();
+						}}
+					/>
+					<div>
+						<Button variant="outline" onclick={() => (editing = null)}>Done</Button>
 					</div>
 				</div>
 			{/if}
+
+			<ResourceTable
+				{columns}
+				rows={keys.data}
+				loading={keys.isLoading}
+				error={keys.error}
+				emptyText="No API keys yet"
+				onRetry={() => keys.refetch()}
+			>
+				{#snippet actions(key)}
+					<Button variant="ghost" size="sm" onclick={() => (editing = key)} aria-label="Edit {key.name ?? key.id}" title="Edit scopes and expiry">
+						<Pencil class="size-4" />
+					</Button>
+					{#if key.enabled !== false}
+						<Button
+							variant="ghost"
+							size="sm"
+							disabled={revokeMut.isPending}
+							onclick={() => revokeMut.mutate(key.id)}
+							aria-label="Revoke API key"
+							title="Revoke"
+						>
+							<Trash2 class="size-4 text-muted-foreground" />
+						</Button>
+					{/if}
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={deleteMut.isPending}
+						onclick={() => deleteMut.mutate(key.id)}
+						aria-label="Delete API key"
+						title="Delete"
+					>
+						<Trash2 class="size-4 text-destructive" />
+					</Button>
+				{/snippet}
+			</ResourceTable>
 		</div>
 	</Card>
 </div>

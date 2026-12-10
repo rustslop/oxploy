@@ -1,25 +1,43 @@
-//! SSO (Single Sign-On) provider management and sign-in flows.
+//! SSO (Single Sign-On) provider management and sign-in flows (OIDC and SAML 2.0).
 //!
-//! Self-hosted (NOT cloud-gated, auth-org plan task 3): providers persist in
-//! the `sso_provider` table, the login/callback routes are public, and the
-//! OIDC authorization-code exchange is performed for real. Enterprise extras
-//! (SCIM, forward-auth) stay behind `cfg(feature = "cloud")`.
+//! Self-hosted (never cloud-gated, auth-org plan task 3): providers persist
+//! in the `sso_provider` table, the login/callback/metadata/ACS routes are
+//! public, OIDC uses the authorization-code exchange, and SAML 2.0 implements
+//! SP-initiated Web Browser SSO via `saml-rs` + `bergshamra` (`aws-lc`). The
+//! forward-auth status below also ships in every build since IAM-025
+//! (P14.S02) removed the cloud gate. Deploying the auth service itself is
+//! `routers::forward_auth` (P09.S04).
 //!
-//! Maps to: dokploy/packages/server/src/db/schema/sso.ts,
-//! dokploy/packages/server/src/lib/auth.ts (`sso()` plugin),
-//! dokploy/routers/proprietary/sso.ts
+//! Derived from public behaviour only (decision D-12): OIDC follows RFC 6749
+//! §4.1 + OpenID Connect userinfo, SAML 2.0 follows OASIS SAML 2.0 Core /
+//! Bindings / Profiles / Metadata, the provider/secret storage shape follows
+//! the Apache-licensed `dokploy/packages/server/src/db/schema/sso.ts`
+//! (credited in NOTICE), and the REST surface is ours (decision D-17).
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
-    Json,
+    Form, Json,
     extract::{Path, Query, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode, header},
 };
 use garde::Validate;
+use oxploy_auth::saml::{
+    SamlAuthError, SamlOutbound, SamlServiceProvider, SerializedPendingAuthnRequest,
+};
 use oxploy_domain::permissions::{Action, ResourceType};
-use oxploy_domain::sso::{SsoOidcConfig, build_oidc_authorize_url};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use oxploy_domain::sso::{
+    SsoOidcConfig, SsoProtocol, SsoSamlConfig, build_oidc_authorize_url, default_saml_acs_url,
+    default_saml_metadata_url, default_sp_entity_id, email_matches_domain,
+    extract_saml_display_name, extract_saml_email, saml_account_provider_id,
+};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, Set,
+    Statement, TransactionTrait,
+    sea_query::{Expr, Func},
+};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -34,33 +52,67 @@ pub struct SsoProviderResponse {
     pub id: String,
     /// Unique provider slug used in login/callback URLs.
     pub provider_id: String,
+    /// Protocol configured for this provider (`oidc` or `saml`).
+    pub protocol: SsoProtocol,
     pub issuer: String,
     pub domain: String,
     pub organization_id: Option<String>,
+    /// SAML SP Entity ID (populated for SAML providers).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sp_entity_id: Option<String>,
+    /// SAML Assertion Consumer Service (ACS) HTTP-POST URL (populated for SAML providers).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acs_url: Option<String>,
+    /// Public SAML SP Metadata XML URL (populated for SAML providers).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata_url: Option<String>,
     pub created_at: String,
 }
 
-impl From<oxploy_infra::db::entities::sso_provider::Model> for SsoProviderResponse {
-    fn from(m: oxploy_infra::db::entities::sso_provider::Model) -> Self {
+impl SsoProviderResponse {
+    fn from_model(m: oxploy_infra::db::entities::sso_provider::Model, admin_url: &str) -> Self {
+        let is_saml = m.saml_config.is_some() && m.oidc_config.is_none();
+        let (protocol, sp_entity_id, acs_url, metadata_url) = if is_saml {
+            let custom_entity_id = m
+                .saml_config
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<SsoSamlConfig>(raw).ok())
+                .and_then(|cfg| cfg.sp_entity_id)
+                .filter(|v| !v.trim().is_empty());
+            let entity_id =
+                custom_entity_id.unwrap_or_else(|| default_sp_entity_id(admin_url, &m.provider_id));
+            (
+                SsoProtocol::Saml,
+                Some(entity_id),
+                Some(default_saml_acs_url(admin_url, &m.provider_id)),
+                Some(default_saml_metadata_url(admin_url, &m.provider_id)),
+            )
+        } else {
+            (SsoProtocol::Oidc, None, None, None)
+        };
         Self {
             id: m.id,
             provider_id: m.provider_id,
+            protocol,
             issuer: m.issuer,
             domain: m.domain,
             organization_id: m.organization_id,
+            sp_entity_id,
+            acs_url,
+            metadata_url,
             created_at: m.created_at.and_utc().to_rfc3339(),
         }
     }
 }
 
-/// Request body for creating an SSO provider.
+/// Request body for creating an SSO provider (either OIDC or SAML 2.0).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateSsoProviderRequest {
     /// Unique slug ([a-z0-9-]) used in the login/callback URLs.
     #[garde(length(min = 1, max = 100))]
     pub provider_id: String,
-    /// OIDC issuer URL (also the base for userinfo discovery).
+    /// OIDC issuer URL or SAML IdP Entity ID URI.
     #[garde(url)]
     pub issuer: String,
     /// Email domain this provider authenticates (e.g. `example.com`).
@@ -69,8 +121,14 @@ pub struct CreateSsoProviderRequest {
     /// Organization users are auto-joined into on SSO sign-up.
     #[garde(skip)]
     pub organization_id: Option<String>,
+    /// OIDC configuration (mutually exclusive with `saml`).
     #[garde(skip)]
-    pub oidc: SsoOidcConfig,
+    #[serde(default)]
+    pub oidc: Option<SsoOidcConfig>,
+    /// SAML 2.0 configuration (mutually exclusive with `oidc`).
+    #[garde(skip)]
+    #[serde(default)]
+    pub saml: Option<SsoSamlConfig>,
 }
 
 /// Request body for updating an SSO provider.
@@ -86,7 +144,12 @@ pub struct UpdateSsoProviderRequest {
     /// Full replacement OIDC config (partial updates of secrets are refused
     /// to avoid silently shipping an incomplete config).
     #[garde(skip)]
+    #[serde(default)]
     pub oidc: Option<SsoOidcConfig>,
+    /// Full replacement SAML 2.0 config (mutually exclusive with `oidc`).
+    #[garde(skip)]
+    #[serde(default)]
+    pub saml: Option<SsoSamlConfig>,
 }
 
 /// Validate the provider slug used in URLs.
@@ -114,8 +177,37 @@ async fn find_by_provider_id(
         .await?)
 }
 
+fn resolved_sp_entity_id(admin_url: &str, provider_id: &str, config: &SsoSamlConfig) -> String {
+    config
+        .sp_entity_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| default_sp_entity_id(admin_url, provider_id), ToOwned::to_owned)
+}
+
+fn build_saml_sp(
+    admin_url: &str,
+    provider_id: &str,
+    issuer: &str,
+    config: &SsoSamlConfig,
+) -> Result<SamlServiceProvider, ApiError> {
+    let sp_entity_id = resolved_sp_entity_id(admin_url, provider_id, config);
+    let acs_url = default_saml_acs_url(admin_url, provider_id);
+    SamlServiceProvider::from_config(issuer, &sp_entity_id, &acs_url, config)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))
+}
+
 /// List all configured SSO providers.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/providers",
+    operation_id = "sso_list_providers",
+    tag = "sso",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -123,11 +215,21 @@ pub async fn list_providers(
     auth.require_permission(Action::Read, ResourceType::Organization)?;
     use oxploy_infra::db::entities::sso_provider;
     let providers = sso_provider::Entity::find().all(&state.db).await?;
-    Ok(Json(providers.into_iter().map(SsoProviderResponse::from).collect()))
+    let admin_url = state.config.admin_url();
+    Ok(Json(providers.into_iter().map(|p| SsoProviderResponse::from_model(p, admin_url)).collect()))
 }
 
-/// Add a new SSO provider (persisted — survives restarts).
+/// Add a new SSO provider (OIDC or SAML 2.0, persisted — survives restarts).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/sso/providers",
+    operation_id = "sso_create_provider",
+    tag = "sso",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -143,13 +245,28 @@ pub async fn create_provider(
         )));
     }
 
+    let admin_url = state.config.admin_url();
+    let (oidc_config, saml_config) = match (body.oidc, body.saml) {
+        (Some(oidc), None) => (Some(encrypt_oidc_config(&oidc)?), None),
+        (None, Some(saml)) => {
+            // Validate metadata XML, certificates, SP signing/decryption keys,
+            // and issuer entity ID match before persisting.
+            let _ = build_saml_sp(admin_url, &body.provider_id, &body.issuer, &saml)?;
+            (None, Some(encrypt_saml_config(&saml)?))
+        }
+        (Some(_), Some(_)) | (None, None) => {
+            return Err(ApiError::BadRequest(
+                "specify exactly one of 'oidc' or 'saml' configuration".into(),
+            ));
+        }
+    };
+
     use oxploy_infra::db::entities::sso_provider;
-    let oidc_json = encrypt_oidc_config(&body.oidc)?;
     let row = sso_provider::ActiveModel {
         id: Set(ulid::Ulid::new().to_string()),
         issuer: Set(body.issuer),
-        oidc_config: Set(Some(oidc_json)),
-        saml_config: Set(None),
+        oidc_config: Set(oidc_config),
+        saml_config: Set(saml_config),
         provider_id: Set(body.provider_id),
         user_id: Set(None),
         organization_id: Set(body.organization_id),
@@ -159,11 +276,20 @@ pub async fn create_provider(
     .insert(&state.db)
     .await?;
 
-    Ok(Json(SsoProviderResponse::from(row)))
+    Ok(Json(SsoProviderResponse::from_model(row, admin_url)))
 }
 
 /// Get details of a specific SSO provider.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/providers/{provider_id}",
+    operation_id = "sso_get_provider",
+    tag = "sso",
+    params(("provider_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -173,11 +299,21 @@ pub async fn get_provider(
     let provider = find_by_provider_id(&state, &provider_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
-    Ok(Json(SsoProviderResponse::from(provider)))
+    Ok(Json(SsoProviderResponse::from_model(provider, state.config.admin_url())))
 }
 
 /// Update an existing SSO provider.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/sso/providers/{provider_id}",
+    operation_id = "sso_update_provider",
+    tag = "sso",
+    params(("provider_id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -186,9 +322,24 @@ pub async fn update_provider(
 ) -> Result<Json<SsoProviderResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Organization)?;
     body.validate()?;
+    if body.oidc.is_some() && body.saml.is_some() {
+        return Err(ApiError::BadRequest(
+            "cannot supply both 'oidc' and 'saml' configurations simultaneously".into(),
+        ));
+    }
+
     let existing = find_by_provider_id(&state, &provider_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
+    let admin_url = state.config.admin_url();
+    let effective_issuer = body.issuer.as_deref().unwrap_or(&existing.issuer).to_owned();
+
+    if let Some(ref saml) = body.saml {
+        let _ = build_saml_sp(admin_url, &existing.provider_id, &effective_issuer, saml)?;
+    } else if body.oidc.is_none() && body.issuer.is_some() && existing.saml_config.is_some() {
+        let current_saml = parse_saml(&existing)?;
+        let _ = build_saml_sp(admin_url, &existing.provider_id, &effective_issuer, &current_saml)?;
+    }
 
     use oxploy_infra::db::entities::sso_provider;
     let mut active: sso_provider::ActiveModel = existing.into();
@@ -203,13 +354,26 @@ pub async fn update_provider(
     }
     if let Some(oidc) = body.oidc {
         active.oidc_config = Set(Some(encrypt_oidc_config(&oidc)?));
+        active.saml_config = Set(None);
+    } else if let Some(saml) = body.saml {
+        active.saml_config = Set(Some(encrypt_saml_config(&saml)?));
+        active.oidc_config = Set(None);
     }
     let updated = active.update(&state.db).await?;
-    Ok(Json(SsoProviderResponse::from(updated)))
+    Ok(Json(SsoProviderResponse::from_model(updated, admin_url)))
 }
 
-/// Delete an SSO provider.
+/// Delete an SSO provider (along with any pending SAML requests and replay entries).
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/sso/providers/{provider_id}",
+    operation_id = "sso_delete_provider",
+    tag = "sso",
+    params(("provider_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -220,27 +384,81 @@ pub async fn delete_provider(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
 
-    use oxploy_infra::db::entities::sso_provider;
-    sso_provider::Entity::delete_by_id(existing.id).exec(&state.db).await?;
+    use oxploy_infra::db::entities::{saml_pending_request, saml_replay_entry, sso_provider};
+    let txn = state.db.begin().await?;
+    saml_pending_request::Entity::delete_many()
+        .filter(saml_pending_request::Column::ProviderId.eq(&existing.provider_id))
+        .exec(&txn)
+        .await?;
+    saml_replay_entry::Entity::delete_many()
+        .filter(saml_replay_entry::Column::ProviderId.eq(&existing.provider_id))
+        .exec(&txn)
+        .await?;
+    sso_provider::Entity::delete_by_id(existing.id).exec(&txn).await?;
+    txn.commit().await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 // ---------------------------------------------------------------------------
-// Sign-in flow (public routes)
+// Sign-in flow (public routes — OIDC and SAML 2.0)
 // ---------------------------------------------------------------------------
 
 /// Query parameters for the SSO login start.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SsoLoginQuery {
     /// When set, the flow links the provider account to the *authenticated*
     /// caller instead of signing in. The linking user id never comes from
     /// the query string (defer #24) — it is resolved server-side from the
-    /// session cookie and carried inside the signed state.
+    /// session cookie and carried inside the signed state or pending DB row.
     pub link: Option<String>,
 }
 
-/// Start SSO login: return the IdP authorization URL + signed state.
+/// Publish the SAML 2.0 Service Provider `<md:EntityDescriptor>` metadata XML.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/{provider_id}/metadata",
+    operation_id = "sso_saml_metadata",
+    tag = "sso",
+    params(("provider_id" = String, Path)),
+    responses((status = OK, content_type = "text/plain")),
+)]
+pub async fn saml_metadata(
+    State(state): State<AppState>,
+    Path(provider_id): Path<String>,
+) -> Result<(StatusCode, HeaderMap, String), ApiError> {
+    let provider = find_by_provider_id(&state, &provider_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
+
+    let saml_cfg = parse_saml(&provider)?;
+    let sp = build_saml_sp(
+        state.config.admin_url(),
+        &provider.provider_id,
+        &provider.issuer,
+        &saml_cfg,
+    )?;
+    let xml = sp.metadata_xml().to_owned();
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/samlmetadata+xml; charset=utf-8"),
+    );
+    Ok((StatusCode::OK, headers, xml))
+}
+
+/// Start SSO login: return the IdP authorization URL / POST form + correlation state.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/{provider_id}/login",
+    operation_id = "sso_sso_login",
+    tag = "sso",
+    params(("provider_id" = String, Path), SsoLoginQuery),
+    responses((status = OK, body = Object)),
+)]
 pub async fn sso_login(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -253,8 +471,8 @@ pub async fn sso_login(
 
     // Link mode: only an authenticated session may start one; the user id is
     // taken from the session, never from a query parameter, so an attacker
-    // cannot craft a signed state that links an IdP identity onto someone
-    // else's account (defer #24 — same shape as auth.rs oauth_authorize).
+    // cannot craft a state that links an IdP identity onto someone else's
+    // account (defer #24 — same shape as auth.rs oauth_authorize).
     let mut link_user_id = None;
     if query.link.as_deref() == Some("true") {
         if let Some(cookie_header) =
@@ -273,6 +491,10 @@ pub async fn sso_login(
         }
     }
 
+    if provider.saml_config.is_some() && provider.oidc_config.is_none() {
+        return start_saml_login(&state, &provider, link_user_id).await;
+    }
+
     let oidc = parse_oidc(&provider)?;
     let state_token = oxploy_auth::sign_state(&oxploy_auth::SsoStatePayload::new(
         provider_id.clone(),
@@ -284,13 +506,395 @@ pub async fn sso_login(
     );
 
     Ok(Json(serde_json::json!({
+        "protocol": "oidc",
         "redirect_url": build_oidc_authorize_url(&oidc, &redirect_uri, &state_token),
         "provider_id": provider_id,
     })))
 }
 
+async fn start_saml_login(
+    state: &AppState,
+    provider: &oxploy_infra::db::entities::sso_provider::Model,
+    link_user_id: Option<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use oxploy_infra::db::entities::saml_pending_request;
+
+    let saml_cfg = parse_saml(provider)?;
+    let sp = build_saml_sp(
+        state.config.admin_url(),
+        &provider.provider_id,
+        &provider.issuer,
+        &saml_cfg,
+    )?;
+
+    // 16 random bytes = 32 ASCII hex chars, well within SAML Bindings' 80-byte RelayState cap.
+    let relay_state = hex::encode(rand::random::<[u8; 16]>());
+    let started = sp.start_login(&relay_state).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+
+    let now = chrono::Utc::now().naive_utc();
+    let expires_at = now + chrono::Duration::seconds(oxploy_auth::sso_state::STATE_MAX_AGE_SECS);
+    let acs_index = started.pending.acs_index.map(i32::from);
+
+    saml_pending_request::ActiveModel {
+        id: Set(ulid::Ulid::new().to_string()),
+        provider_id: Set(provider.provider_id.clone()),
+        request_id: Set(started.pending.request_id.clone()),
+        relay_state: Set(started.pending.relay_state.clone()),
+        idp_entity_id: Set(started.pending.idp_entity_id.clone()),
+        acs_url: Set(started.pending.acs_url.clone()),
+        acs_binding: Set(started.pending.acs_binding.clone()),
+        expected_binding: Set(started.pending.expected_binding.clone()),
+        request_binding: Set(started.pending.request_binding.clone()),
+        acs_index: Set(acs_index),
+        acs_is_default: Set(started.pending.acs_is_default),
+        link_user_id: Set(link_user_id),
+        created_at: Set(now),
+        expires_at: Set(expires_at),
+        consumed_at: Set(None),
+    }
+    .insert(&state.db)
+    .await?;
+
+    let body = match started.outbound {
+        SamlOutbound::Redirect { url } => serde_json::json!({
+            "protocol": "saml",
+            "binding": "redirect",
+            "redirect_url": url,
+            "request_id": started.pending.request_id,
+            "relay_state": started.pending.relay_state,
+            "provider_id": provider.provider_id,
+        }),
+        SamlOutbound::Post { action, fields } => serde_json::json!({
+            "protocol": "saml",
+            "binding": "post",
+            "action_url": action,
+            "fields": fields
+                .into_iter()
+                .map(|(name, value)| serde_json::json!({ "name": name, "value": value }))
+                .collect::<Vec<_>>(),
+            "request_id": started.pending.request_id,
+            "relay_state": started.pending.relay_state,
+            "provider_id": provider.provider_id,
+        }),
+    };
+
+    Ok(Json(body))
+}
+
+/// Form payload posted to the SAML 2.0 Assertion Consumer Service (HTTP-POST binding).
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct SamlAcsForm {
+    /// Base64-encoded SAML 2.0 `<samlp:Response>` XML.
+    #[serde(rename = "SAMLResponse")]
+    pub saml_response: String,
+    /// Opaque RelayState token echoed from the SP-initiated `AuthnRequest`.
+    #[serde(rename = "RelayState", default)]
+    pub relay_state: Option<String>,
+}
+
+/// Handle an SP-initiated SAML 2.0 Assertion Consumer Service (ACS) HTTP-POST callback.
+///
+/// Enforces XML-DSig verification against IdP metadata certificates, XSW
+/// protection, strict `<AudienceRestriction>`, `InResponseTo`, `RelayState`,
+/// `Destination`, `Recipient`, time-window validation, atomic single-use
+/// consumption of the pending `AuthnRequest`, and atomic durable replay
+/// rejection in PostgreSQL before issuing a session cookie.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/sso/{provider_id}/acs",
+    operation_id = "sso_saml_acs",
+    tag = "sso",
+    params(("provider_id" = String, Path)),
+    request_body(content = SamlAcsForm, content_type = "application/x-www-form-urlencoded"),
+    responses((status = OK, body = Object)),
+)]
+pub async fn saml_acs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(provider_id): Path<String>,
+    Form(form): Form<SamlAcsForm>,
+) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
+    use oxploy_infra::db::entities::{account, saml_pending_request, user};
+
+    let provider = find_by_provider_id(&state, &provider_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
+
+    let saml_cfg = parse_saml(&provider)?;
+    if form.saml_response.trim().is_empty() {
+        return Err(ApiError::BadRequest("missing SAMLResponse".into()));
+    }
+    let relay_state =
+        form.relay_state.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+            ApiError::BadRequest(
+                "missing RelayState (unsolicited IdP-initiated SAML is disabled)".into(),
+            )
+        })?;
+
+    let pending_row = saml_pending_request::Entity::find()
+        .filter(saml_pending_request::Column::ProviderId.eq(&provider.provider_id))
+        .filter(saml_pending_request::Column::RelayState.eq(relay_state))
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest("unknown or invalid SAML RelayState".into()))?;
+
+    let now_utc = chrono::Utc::now();
+    let now_naive = now_utc.naive_utc();
+    if pending_row.consumed_at.is_some() {
+        return Err(ApiError::BadRequest(
+            "SAML login request has already been consumed (replay detected)".into(),
+        ));
+    }
+    if pending_row.expires_at <= now_naive {
+        return Err(ApiError::BadRequest("SAML login request has expired".into()));
+    }
+
+    let pending_snapshot = SerializedPendingAuthnRequest {
+        request_id: pending_row.request_id.clone(),
+        relay_state: pending_row.relay_state.clone(),
+        idp_entity_id: pending_row.idp_entity_id.clone(),
+        expected_binding: pending_row.expected_binding.clone(),
+        request_binding: pending_row.request_binding.clone(),
+        acs_url: pending_row.acs_url.clone(),
+        acs_binding: pending_row.acs_binding.clone(),
+        acs_index: pending_row.acs_index.and_then(|v| u16::try_from(v).ok()),
+        acs_is_default: pending_row.acs_is_default,
+    };
+
+    let sp = build_saml_sp(
+        state.config.admin_url(),
+        &provider.provider_id,
+        &provider.issuer,
+        &saml_cfg,
+    )?;
+    let now_sys = SystemTime::now();
+
+    let verified = sp
+        .finish_login(&pending_snapshot, &form.saml_response, Some(relay_state), now_sys)
+        .map_err(|err| {
+            tracing::warn!(
+                provider_id = %provider.provider_id,
+                reason = %err,
+                "SAML ACS verification rejected"
+            );
+            map_saml_auth_error(err)
+        })?;
+
+    let email = extract_saml_email(
+        &verified.name_id,
+        verified.name_id_format.as_deref(),
+        &verified.attributes,
+        &saml_cfg.attribute_mapping,
+    )
+    .ok_or_else(|| {
+        ApiError::BadRequest("SAML assertion did not include a valid email address".into())
+    })?;
+
+    // Atomically consume the pending AuthnRequest and record every ResponseId /
+    // AssertionId in `saml_replay_entry` so concurrent or repeated deliveries
+    // are rejected even across process restarts.
+    let txn = state.db.begin().await?;
+    let claimed = saml_pending_request::Entity::update_many()
+        .col_expr(saml_pending_request::Column::ConsumedAt, Expr::value(Some(now_naive)))
+        .filter(saml_pending_request::Column::Id.eq(&pending_row.id))
+        .filter(saml_pending_request::Column::ConsumedAt.is_null())
+        .filter(saml_pending_request::Column::ExpiresAt.gt(now_naive))
+        .exec(&txn)
+        .await?;
+    if claimed.rows_affected != 1 {
+        return Err(ApiError::BadRequest(
+            "SAML login request has already been consumed or expired (replay detected)".into(),
+        ));
+    }
+
+    for entry in &verified.replay_entries {
+        let scoped_key = format!("{}:{}", provider.provider_id, entry.cache_key);
+        let entry_expires = system_time_to_naive_utc(entry.expires_at, now_naive);
+        let stmt = Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO saml_replay_entry (cache_key, provider_id, expires_at, created_at) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (cache_key) DO UPDATE \
+               SET provider_id = EXCLUDED.provider_id, \
+                   expires_at = EXCLUDED.expires_at, \
+                   created_at = EXCLUDED.created_at \
+               WHERE saml_replay_entry.expires_at <= $4 \
+             RETURNING cache_key",
+            [
+                scoped_key.into(),
+                provider.provider_id.clone().into(),
+                entry_expires.into(),
+                now_naive.into(),
+            ],
+        );
+        if txn.query_one(stmt).await?.is_none() {
+            return Err(ApiError::BadRequest("SAML assertion replay detected".into()));
+        }
+    }
+    txn.commit().await?;
+
+    // Resolve or provision the Oxploy user. Transient NameIDs are single-use
+    // per SAML session and are never persisted as permanent account links.
+    let is_transient_name_id = verified.name_id_format.as_deref()
+        == Some("urn:oasis:names:tc:SAML:2.0:nameid-format:transient");
+    let saml_provider_ns = saml_account_provider_id(&provider.provider_id);
+    let existing_link = if is_transient_name_id {
+        None
+    } else {
+        account::Entity::find()
+            .filter(account::Column::ProviderId.eq(&saml_provider_ns))
+            .filter(account::Column::AccountId.eq(&verified.name_id))
+            .one(&state.db)
+            .await?
+    };
+
+    let resolved_user = if let Some(link_user_id) = pending_row.link_user_id {
+        if let Some(ref link) = existing_link
+            && link.user_id != link_user_id
+        {
+            return Err(ApiError::Conflict(
+                "this SAML identity is already linked to another account".into(),
+            ));
+        }
+        oxploy_infra::db::services::auth::find_user_by_id(&state.db, &link_user_id)
+            .await?
+            .ok_or(ApiError::Unauthorized)?
+    } else if let Some(ref link) = existing_link {
+        oxploy_infra::db::services::auth::find_user_by_id(&state.db, &link.user_id)
+            .await?
+            .ok_or(ApiError::Unauthorized)?
+    } else if let Some(u) = find_user_by_email_ci(&state.db, &email).await? {
+        u
+    } else {
+        if !email_matches_domain(&email, &provider.domain) {
+            return Err(ApiError::Forbidden(
+                "email domain is not authorized for this SSO provider".into(),
+            ));
+        }
+        let created =
+            oxploy_infra::db::services::auth::create_user(&state.db, email.clone(), false).await?;
+        let mut active_user: user::ActiveModel = created.into();
+        active_user.email_verified = Set(true);
+        if let Some(display_name) =
+            extract_saml_display_name(&verified.attributes, &saml_cfg.attribute_mapping)
+        {
+            let mut parts = display_name.split_whitespace();
+            if let Some(first) = parts.next() {
+                active_user.first_name = Set(first.to_owned());
+                let rest: Vec<&str> = parts.collect();
+                if !rest.is_empty() {
+                    active_user.last_name = Set(rest.join(" "));
+                }
+            }
+        }
+        let created = active_user.update(&state.db).await?;
+        if let Some(org_id) = &provider.organization_id
+            && let Err(e) = auto_join_organization(&state.db, org_id, &created.id).await
+        {
+            tracing::warn!(error = %e, org_id = %org_id, "SAML SSO auto-join failed");
+        }
+        created
+    };
+
+    crate::routers::auth::ensure_not_banned(&resolved_user)?;
+
+    if !is_transient_name_id && existing_link.is_none() {
+        oxploy_infra::db::services::auth::create_account(
+            &state.db,
+            resolved_user.id.clone(),
+            saml_provider_ns,
+            verified.name_id.clone(),
+            None,
+        )
+        .await?;
+    }
+
+    let (token, _exp) = create_full_session(
+        &state.db,
+        &resolved_user.id,
+        client_ip(&headers),
+        user_agent(&headers),
+        None,
+        provider.organization_id.clone(),
+    )
+    .await?;
+
+    record_auth_audit(
+        &state.db,
+        provider.organization_id.as_deref(),
+        Some(&resolved_user.id),
+        &resolved_user.email,
+        &resolved_user.role,
+        "auth.saml_login",
+        "user",
+        Some(&resolved_user.id),
+        Some(&provider_id),
+        None,
+    )
+    .await;
+
+    let cookie = oxploy_auth::create_session_cookie(&token);
+    let mut out = HeaderMap::new();
+    out.insert(
+        header::SET_COOKIE,
+        cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
+    );
+    Ok((
+        out,
+        Json(serde_json::json!({
+            "ok": true,
+            "user_id": resolved_user.id,
+            "provider_id": provider_id,
+        })),
+    ))
+}
+
+fn map_saml_auth_error(err: SamlAuthError) -> ApiError {
+    match err {
+        SamlAuthError::Config(msg)
+        | SamlAuthError::SignatureInvalid(msg)
+        | SamlAuthError::AudienceMismatch(msg)
+        | SamlAuthError::ReplayDetected(msg)
+        | SamlAuthError::TimeWindowInvalid(msg)
+        | SamlAuthError::CorrelationMismatch(msg)
+        | SamlAuthError::ProtocolError(msg) => ApiError::BadRequest(msg),
+        other => ApiError::BadRequest(other.to_string()),
+    }
+}
+
+fn system_time_to_naive_utc(
+    time: SystemTime,
+    fallback_now: chrono::NaiveDateTime,
+) -> chrono::NaiveDateTime {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d: Duration| {
+            let secs = i64::try_from(d.as_secs()).ok()?;
+            chrono::DateTime::from_timestamp(secs, d.subsec_nanos())
+        })
+        .map_or_else(|| fallback_now + chrono::Duration::minutes(5), |dt| dt.naive_utc())
+}
+
+async fn find_user_by_email_ci(
+    db: &sea_orm::DatabaseConnection,
+    email_lower: &str,
+) -> Result<Option<oxploy_infra::db::entities::user::Model>, sea_orm::DbErr> {
+    use oxploy_infra::db::entities::user;
+    if let Some(found) =
+        oxploy_infra::db::services::auth::find_user_by_email(db, email_lower).await?
+    {
+        return Ok(Some(found));
+    }
+    user::Entity::find()
+        .filter(Expr::expr(Func::lower(Expr::col(user::Column::Email))).eq(email_lower))
+        .one(db)
+        .await
+}
+
 /// Query parameters for the SSO callback.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SsoCallbackQuery {
     pub code: String,
     pub state: String,
@@ -298,6 +902,14 @@ pub struct SsoCallbackQuery {
 
 /// Handle the IdP callback: exchange the code, resolve the user, issue a session.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/{provider_id}/callback",
+    operation_id = "sso_sso_callback",
+    tag = "sso",
+    params(("provider_id" = String, Path), SsoCallbackQuery),
+    responses((status = OK, body = Object)),
+)]
 pub async fn sso_callback(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -382,10 +994,10 @@ pub async fn sso_callback(
         }
         let created =
             oxploy_infra::db::services::auth::create_user(&state.db, email.clone(), false).await?;
-        if let Some(org_id) = &provider.organization_id {
-            if let Err(e) = auto_join_organization(&state.db, org_id, &created.id).await {
-                tracing::warn!(error = %e, org_id = %org_id, "SSO auto-join failed");
-            }
+        if let Some(org_id) = &provider.organization_id
+            && let Err(e) = auto_join_organization(&state.db, org_id, &created.id).await
+        {
+            tracing::warn!(error = %e, org_id = %org_id, "SSO auto-join failed");
         }
         created
     };
@@ -438,16 +1050,39 @@ struct OAuthClaims {
     email: Option<String>,
 }
 
-fn parse_oidc(
+pub(crate) fn parse_oidc(
     provider: &oxploy_infra::db::entities::sso_provider::Model,
 ) -> Result<SsoOidcConfig, ApiError> {
     let json = provider.oidc_config.as_deref().ok_or_else(|| {
-        ApiError::Internal(format!("SSO provider {} has no OIDC config", provider.provider_id))
+        ApiError::BadRequest(format!(
+            "SSO provider {} is not configured for OIDC",
+            provider.provider_id
+        ))
     })?;
     let mut config: SsoOidcConfig = serde_json::from_str(json)
         .map_err(|e| ApiError::Internal(format!("corrupt OIDC config: {e}")))?;
     // Decrypt the client secret at use time only (never returned to clients).
     config.client_secret = decrypt_secret(&config.client_secret)?;
+    Ok(config)
+}
+
+fn parse_saml(
+    provider: &oxploy_infra::db::entities::sso_provider::Model,
+) -> Result<SsoSamlConfig, ApiError> {
+    let json = provider.saml_config.as_deref().ok_or_else(|| {
+        ApiError::BadRequest(format!(
+            "SSO provider {} is not configured for SAML 2.0",
+            provider.provider_id
+        ))
+    })?;
+    let mut config: SsoSamlConfig = serde_json::from_str(json)
+        .map_err(|e| ApiError::Internal(format!("corrupt SAML config: {e}")))?;
+    if let Some(ref key) = config.sp_signing_key {
+        config.sp_signing_key = Some(decrypt_secret(key)?);
+    }
+    if let Some(ref key) = config.sp_decryption_key {
+        config.sp_decryption_key = Some(decrypt_secret(key)?);
+    }
     Ok(config)
 }
 
@@ -473,6 +1108,23 @@ fn encrypt_oidc_config(config: &SsoOidcConfig) -> Result<String, ApiError> {
     let key = data_key()?;
     let mut sealed = config.clone();
     sealed.client_secret = encrypt_secret_with(&key, &sealed.client_secret)?;
+    serde_json::to_string(&sealed).map_err(|e| ApiError::Internal(e.to_string()))
+}
+
+/// Serialize a SAML config with any SP private keys encrypted at rest
+/// (`enc:` AES-256-GCM under `OXPLOY_DATA_KEY`).
+fn encrypt_saml_config(config: &SsoSamlConfig) -> Result<String, ApiError> {
+    let mut sealed = config.clone();
+    let needs_key = sealed.sp_signing_key.is_some() || sealed.sp_decryption_key.is_some();
+    if needs_key {
+        let key = data_key()?;
+        if let Some(ref signing_key) = sealed.sp_signing_key {
+            sealed.sp_signing_key = Some(encrypt_secret_with(&key, signing_key)?);
+        }
+        if let Some(ref decryption_key) = sealed.sp_decryption_key {
+            sealed.sp_decryption_key = Some(encrypt_secret_with(&key, decryption_key)?);
+        }
+    }
     serde_json::to_string(&sealed).map_err(|e| ApiError::Internal(e.to_string()))
 }
 
@@ -539,6 +1191,7 @@ async fn auto_join_organization(
         accessed_services: Set(None),
         accessed_git_providers: Set(None),
         accessed_servers: Set(None),
+        environment_access_tiers: Set(None),
     }
     .insert(db)
     .await?;
@@ -552,6 +1205,7 @@ async fn auto_join_organization(
 /// Request body for the enforce-SSO toggle.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct EnforceSsoRequest {
     #[garde(skip)]
     pub enabled: bool,
@@ -559,6 +1213,14 @@ pub struct EnforceSsoRequest {
 
 /// Get the current enforce-SSO flag.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/enforce",
+    operation_id = "sso_get_enforce_sso",
+    tag = "sso",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_enforce_sso(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -572,8 +1234,18 @@ pub async fn get_enforce_sso(
 /// Toggle enforce-SSO.
 ///
 /// When enabled, password/passkey/social sign-in are rejected platform-wide
-/// (self-hosted, not cloud-gated — upstream auth.ts:137-145).
+/// (self-hosted, not cloud-gated): once every real account authenticates
+/// through a provider, local credentials must not be a bypass.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/sso/enforce",
+    operation_id = "sso_set_enforce_sso",
+    tag = "sso",
+    request_body = EnforceSsoRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_enforce_sso(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -616,56 +1288,42 @@ pub async fn set_enforce_sso(
 /// Request body for replacing the trusted-origins list.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct TrustedOriginsRequest {
     #[garde(length(min = 1, max = 100))]
     pub origins: Vec<String>,
 }
 
-/// Defaults merged into every response: the web-server host + server IP
-/// (upstream sso.ts `getTrustedOrigins`).
-async fn default_origins(state: &AppState) -> Vec<String> {
-    let settings = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await
-        .ok()
-        .flatten();
-    let mut defaults = Vec::new();
-    if let Some(host) = settings.as_ref().and_then(|s| s.host.clone()) {
-        if !host.is_empty() {
-            defaults.push(format!("https://{host}"));
-        }
-    }
-    if let Some(ip) = settings.as_ref().and_then(|s| s.server_ip.clone()) {
-        if !ip.is_empty() {
-            defaults.push(format!("https://{ip}"));
-        }
-    }
-    defaults
-}
-
 /// List trusted origins (defaults + stored extras).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/trusted-origins",
+    operation_id = "sso_get_trusted_origins",
+    tag = "sso",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_trusted_origins(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-    let stored: Vec<String> =
-        user.trusted_origins.and_then(|j| serde_json::from_value(j).ok()).unwrap_or_default();
-
-    let mut merged = default_origins(&state).await;
-    for origin in stored {
-        if !merged.contains(&origin) {
-            merged.push(origin);
-        }
-    }
-    Ok(Json(serde_json::json!({ "origins": merged })))
+    let origins = crate::middleware::trusted_origins::trusted_origins(&state).await?;
+    Ok(Json(serde_json::json!({ "origins": origins })))
 }
 
 /// Replace the stored trusted-origins extras.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/sso/trusted-origins",
+    operation_id = "sso_set_trusted_origins",
+    tag = "sso",
+    request_body = TrustedOriginsRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_trusted_origins(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -674,128 +1332,74 @@ pub async fn set_trusted_origins(
     auth.require_admin()?;
     body.validate()?;
     for origin in &body.origins {
-        let valid = origin.starts_with("https://")
-            || origin.starts_with("http://")
-            || origin.parse::<std::net::IpAddr>().is_ok();
-        if !valid {
+        if !crate::middleware::trusted_origins::Origin::is_list_entry(origin) {
             return Err(ApiError::BadRequest(format!(
-                "origin '{origin}' must be an http(s) URL or bare IP"
+                "origin '{origin}' must be an http(s) origin or a bare IP"
             )));
         }
     }
 
-    let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-    use oxploy_infra::db::entities::user;
-    let mut active: user::ActiveModel = user.into();
+    use oxploy_infra::db::entities::web_server_settings;
+    use sea_orm::ActiveModelTrait;
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let mut active: web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => {
+            web_server_settings::ActiveModel { id: Set("default".to_owned()), ..Default::default() }
+        }
+    };
     active.trusted_origins = Set(Some(serde_json::Value::Array(
         body.origins.iter().map(|o| serde_json::Value::String(o.clone())).collect(),
     )));
-    active.update(&state.db).await?;
+    if creating {
+        active.insert(&state.db).await?;
+    } else {
+        active.update(&state.db).await?;
+    }
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "settings.trusted_origins",
+        "settings",
+        Some("default"),
+        None,
+        Some(body.origins.join(" ").as_str()),
+    )
+    .await;
 
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 // ---------------------------------------------------------------------------
-// Cloud-gated enterprise extras (auth-org plan task 13)
+// Enterprise extras (auth-org plan task 13) — in every build since IAM-025
 // ---------------------------------------------------------------------------
 
-/// Per-domain forward-auth proxy settings (cloud-gated).
-#[cfg(feature = "cloud")]
-#[derive(Debug, Deserialize, Validate)]
-#[serde(deny_unknown_fields)]
-pub struct ForwardAuthSettingsRequest {
-    #[garde(length(min = 1, max = 255))]
-    pub auth_domain: String,
-    #[garde(length(min = 1, max = 255))]
-    pub base_domain: String,
-    pub https: bool,
-    pub certificate_type: String,
-    #[garde(length(max = 255))]
-    pub custom_cert_resolver: Option<String>,
-    pub provider_id: Option<String>,
-    pub server_id: Option<String>,
-}
-
-/// Get the forward-auth settings row.
-#[cfg(feature = "cloud")]
+/// `GET /sso/forward-auth`: how the auth service of the local host stands.
+/// `/servers/{id}/forward-auth` answers it for any server (P09.S04).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/sso/forward-auth",
+    operation_id = "sso_get_forward_auth",
+    tag = "sso",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_forward_auth(
     auth: AuthUser,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<super::forward_auth::ForwardAuthStatus>, ApiError> {
     auth.require_admin()?;
-    use oxploy_infra::db::entities::forward_auth_settings;
-    let row = forward_auth_settings::Entity::find().one(&state.db).await?;
-    match row {
-        Some(r) => Ok(Json(serde_json::json!({
-            "auth_domain": r.auth_domain,
-            "base_domain": r.base_domain,
-            "https": r.https,
-            "certificate_type": r.certificate_type,
-            "custom_cert_resolver": r.custom_cert_resolver,
-            "provider_id": r.provider_id,
-            "server_id": r.server_id,
-        }))),
-        None => Ok(Json(serde_json::json!(null))),
-    }
-}
-
-/// Upsert the forward-auth settings row.
-#[cfg(feature = "cloud")]
-#[instrument(skip_all)]
-pub async fn set_forward_auth(
-    auth: AuthUser,
-    State(state): State<AppState>,
-    Json(body): Json<ForwardAuthSettingsRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    use oxploy_infra::db::entities::{enums::CertificateType, forward_auth_settings};
-    auth.require_admin()?;
-    body.validate()?;
-    let certificate_type = match body.certificate_type.as_str() {
-        "letsencrypt" => CertificateType::Letsencrypt,
-        "none" => CertificateType::None,
-        "custom" => CertificateType::Custom,
-        other => {
-            return Err(ApiError::BadRequest(format!(
-                "unknown certificate type '{other}' (letsencrypt|none|custom)"
-            )));
-        }
-    };
-
-    let existing = forward_auth_settings::Entity::find().one(&state.db).await?;
-    let row = if let Some(existing) = existing {
-        let mut active: forward_auth_settings::ActiveModel = existing.into();
-        active.auth_domain = Set(body.auth_domain);
-        active.base_domain = Set(body.base_domain);
-        active.https = Set(body.https);
-        active.certificate_type = Set(certificate_type);
-        active.custom_cert_resolver = Set(body.custom_cert_resolver);
-        active.provider_id = Set(body.provider_id);
-        active.server_id = Set(body.server_id);
-        active.update(&state.db).await?
-    } else {
-        forward_auth_settings::ActiveModel {
-            forward_auth_settings_id: Set(ulid::Ulid::new().to_string()),
-            auth_domain: Set(body.auth_domain),
-            base_domain: Set(body.base_domain),
-            https: Set(body.https),
-            certificate_type: Set(certificate_type),
-            custom_cert_resolver: Set(body.custom_cert_resolver),
-            provider_id: Set(body.provider_id),
-            server_id: Set(body.server_id),
-            created_at: Set(chrono::Utc::now().to_rfc3339()),
-        }
-        .insert(&state.db)
-        .await?
-    };
-
-    Ok(Json(serde_json::json!({"ok": true, "id": row.forward_auth_settings_id})))
+    Ok(Json(super::forward_auth::status_of(&state, None).await?))
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -816,8 +1420,9 @@ mod tests {
         )
         .unwrap();
         assert!(req.validate().is_ok());
-        assert_eq!(req.oidc.client_id, "c");
-        assert_eq!(req.oidc.scopes, "openid email profile");
+        let oidc = req.oidc.as_ref().unwrap();
+        assert_eq!(oidc.client_id, "c");
+        assert_eq!(oidc.scopes, "openid email profile");
 
         let req: CreateSsoProviderRequest = serde_json::from_str(
             r#"{"provider_id":"acme","issuer":"not-a-url","domain":"acme.com","oidc":{"client_id":"c","client_secret":"s","authorization_url":"https://a","token_url":"https://b"}}"#,

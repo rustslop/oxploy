@@ -3,16 +3,11 @@
 //! Uses the shared `create_test_db_auth()` helper from `oxploy_test_support`
 //! so that table-creation DDL is not duplicated across test files.
 
-#![allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::panic,
-    clippy::items_after_statements,
-    unused_variables
-)]
+#![allow(clippy::expect_used, clippy::items_after_statements)]
 
 use chrono::{TimeDelta, Utc};
 use oxploy_infra::db::services::auth::*;
+use oxploy_test_support::skip_without_database;
 use sea_orm::Set;
 
 // ---------------------------------------------------------------------------
@@ -34,6 +29,9 @@ async fn create_test_user(
 
 #[tokio::test]
 async fn test_create_user_returns_model_with_defaults() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "alice@example.com", false).await;
@@ -44,8 +42,8 @@ async fn test_create_user_returns_model_with_defaults() {
     assert_eq!(user.role, "user");
     assert!(user.is_registered);
     assert!(!user.email_verified);
-    assert!(user.first_name.is_empty());
-    assert!(user.last_name.is_empty());
+    assert_eq!(user.first_name, "");
+    assert_eq!(user.last_name, "");
     assert!(!user.enable_paid_features);
     assert!(!user.allow_impersonation);
     assert_eq!(user.servers_quantity, 1);
@@ -53,6 +51,9 @@ async fn test_create_user_returns_model_with_defaults() {
 
 #[tokio::test]
 async fn test_create_admin_user_gets_admin_role() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "admin@example.com", true).await;
@@ -62,6 +63,9 @@ async fn test_create_admin_user_gets_admin_role() {
 
 #[tokio::test]
 async fn test_create_user_unique_email_constraint() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     create_test_user(&db, "dup@example.com", false).await;
@@ -72,6 +76,9 @@ async fn test_create_user_unique_email_constraint() {
 
 #[tokio::test]
 async fn test_find_user_by_id() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let created = create_test_user(&db, "find-by-id@example.com", false).await;
@@ -86,6 +93,9 @@ async fn test_find_user_by_id() {
 
 #[tokio::test]
 async fn test_find_user_by_id_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let result = find_user_by_id(&db, "01JXXXXXXXXXXXXX").await.expect("query failed");
@@ -95,6 +105,9 @@ async fn test_find_user_by_id_not_found() {
 
 #[tokio::test]
 async fn test_find_user_by_email() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let created = create_test_user(&db, "lookup@example.com", false).await;
@@ -109,6 +122,9 @@ async fn test_find_user_by_email() {
 
 #[tokio::test]
 async fn test_find_user_by_email_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let found = find_user_by_email(&db, "nope@example.com").await.expect("query failed");
@@ -118,14 +134,20 @@ async fn test_find_user_by_email_not_found() {
 
 #[tokio::test]
 async fn test_find_all_users_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let users = find_all_users(&db).await.expect("query failed");
-    assert!(users.is_empty());
+    assert_eq!(users, [] as [oxploy_infra::db::entities::user::Model; 0]);
 }
 
 #[tokio::test]
 async fn test_find_all_users_returns_all() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     create_test_user(&db, "all1@example.com", false).await;
@@ -138,6 +160,9 @@ async fn test_find_all_users_returns_all() {
 
 #[tokio::test]
 async fn test_update_user() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "update-me@example.com", false).await;
@@ -161,6 +186,9 @@ async fn test_update_user() {
 
 #[tokio::test]
 async fn test_delete_user() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "delete-me@example.com", false).await;
@@ -174,6 +202,9 @@ async fn test_delete_user() {
 
 #[tokio::test]
 async fn test_delete_nonexistent_user() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let result = delete_user(&db, "01JXXXXXXXXXXXXX").await.expect("delete failed");
@@ -186,6 +217,9 @@ async fn test_delete_nonexistent_user() {
 
 #[tokio::test]
 async fn test_create_session_and_find_by_token() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "session@example.com", false).await;
@@ -211,6 +245,9 @@ async fn test_create_session_and_find_by_token() {
 
 #[tokio::test]
 async fn test_create_session_unique_token_constraint() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "dup-tok@example.com", false).await;
@@ -226,6 +263,9 @@ async fn test_create_session_unique_token_constraint() {
 
 #[tokio::test]
 async fn test_find_session_by_token_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let found = find_session_by_token(&db, "nonexistent_token").await.expect("query failed");
@@ -235,6 +275,9 @@ async fn test_find_session_by_token_not_found() {
 
 #[tokio::test]
 async fn test_delete_session() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "del-sess@example.com", false).await;
@@ -253,6 +296,9 @@ async fn test_delete_session() {
 
 #[tokio::test]
 async fn test_delete_session_cascade_with_user() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "cascade-sess@example.com", false).await;
@@ -275,6 +321,9 @@ async fn test_delete_session_cascade_with_user() {
 
 #[tokio::test]
 async fn test_create_api_key_and_find_by_prefix() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "apikey@example.com", false).await;
@@ -309,6 +358,9 @@ async fn test_create_api_key_and_find_by_prefix() {
 
 #[tokio::test]
 async fn test_find_api_key_by_prefix_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let found = find_api_key_by_prefix(&db, "no_such_prefix").await.expect("query failed");
@@ -318,6 +370,9 @@ async fn test_find_api_key_by_prefix_not_found() {
 
 #[tokio::test]
 async fn test_delete_api_key() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "del-key@example.com", false).await;
@@ -338,6 +393,9 @@ async fn test_delete_api_key() {
 
 #[tokio::test]
 async fn test_delete_api_key_cascade_with_user() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "cascade-key@example.com", false).await;
@@ -352,6 +410,13 @@ async fn test_delete_api_key_cascade_with_user() {
     .await
     .expect("create api key failed");
 
+    let found = find_api_key_by_prefix(&db, "usr_").await.expect("query failed");
+    assert_eq!(
+        found.map(|found| found.id),
+        Some(key.id),
+        "the key is found by its prefix before its user is deleted"
+    );
+
     delete_user(&db, &user.id).await.expect("delete user failed");
 
     let found = find_api_key_by_prefix(&db, "usr_").await.expect("query failed");
@@ -364,6 +429,9 @@ async fn test_delete_api_key_cascade_with_user() {
 
 #[tokio::test]
 async fn test_create_two_factor_and_find_by_user() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "2fa@example.com", false).await;
@@ -391,6 +459,9 @@ async fn test_create_two_factor_and_find_by_user() {
 
 #[tokio::test]
 async fn test_find_two_factor_by_user_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let found = find_two_factor_by_user(&db, "nonexistent-user").await.expect("query failed");
@@ -400,6 +471,9 @@ async fn test_find_two_factor_by_user_not_found() {
 
 #[tokio::test]
 async fn test_two_factor_cascade_with_user() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "2fa-cascade@example.com", false).await;
@@ -420,6 +494,9 @@ async fn test_two_factor_cascade_with_user() {
 
 #[tokio::test]
 async fn test_create_account_with_password() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "acct@example.com", false).await;
@@ -444,6 +521,9 @@ async fn test_create_account_with_password() {
 
 #[tokio::test]
 async fn test_create_account_without_password() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "oauth@example.com", false).await;
@@ -459,6 +539,9 @@ async fn test_create_account_without_password() {
 
 #[tokio::test]
 async fn test_find_account_by_id() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "find-acct@example.com", false).await;
@@ -484,6 +567,9 @@ async fn test_find_account_by_id() {
 
 #[tokio::test]
 async fn test_find_account_by_id_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let found = find_account_by_id(&db, "nonexistent").await.expect("query failed");
@@ -492,6 +578,9 @@ async fn test_find_account_by_id_not_found() {
 
 #[tokio::test]
 async fn test_find_credentials_account_by_user() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "creds@example.com", false).await;
@@ -517,6 +606,9 @@ async fn test_find_credentials_account_by_user() {
 
 #[tokio::test]
 async fn test_find_credentials_account_ignores_oauth_accounts() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "mixed@example.com", false).await;
@@ -534,6 +626,9 @@ async fn test_find_credentials_account_ignores_oauth_accounts() {
 
 #[tokio::test]
 async fn test_find_credentials_account_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "no-creds@example.com", false).await;
@@ -545,6 +640,9 @@ async fn test_find_credentials_account_not_found() {
 
 #[tokio::test]
 async fn test_delete_account() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "del-acct@example.com", false).await;
@@ -563,6 +661,9 @@ async fn test_delete_account() {
 
 #[tokio::test]
 async fn test_account_cascade_with_user() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "cascade-acct@example.com", false).await;
@@ -589,6 +690,9 @@ async fn test_account_cascade_with_user() {
 
 #[tokio::test]
 async fn test_full_user_lifecycle() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     // 1. Create user.
@@ -635,9 +739,18 @@ async fn test_full_user_lifecycle() {
     // 6. Verify all entities exist.
     assert!(find_user_by_id(&db, &user.id).await.expect("q").is_some());
     assert!(find_account_by_id(&db, &account.id).await.expect("q").is_some());
-    assert!(find_two_factor_by_user(&db, &user.id).await.expect("q").is_some());
-    assert!(find_session_by_token(&db, "lc_token").await.expect("q").is_some());
-    assert!(find_api_key_by_prefix(&db, "lc_").await.expect("q").is_some());
+    assert_eq!(
+        find_two_factor_by_user(&db, &user.id).await.expect("q").map(|found| found.id),
+        Some(two_factor.id)
+    );
+    assert_eq!(
+        find_session_by_token(&db, "lc_token").await.expect("q").map(|found| found.id),
+        Some(session.id)
+    );
+    assert_eq!(
+        find_api_key_by_prefix(&db, "lc_").await.expect("q").map(|found| found.id),
+        Some(api_key.id)
+    );
 
     // 7. Delete user -- cascades should remove everything.
     delete_user(&db, &user.id).await.expect("delete user failed");
@@ -651,6 +764,9 @@ async fn test_full_user_lifecycle() {
 
 #[tokio::test]
 async fn test_multiple_accounts_per_user() {
+    if skip_without_database().await {
+        return;
+    }
     let db = oxploy_test_support::db::create_test_db_auth().await;
 
     let user = create_test_user(&db, "multi@example.com", false).await;

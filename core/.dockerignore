@@ -1,0 +1,3 @@
+# The build context of crates/oxploy-agent/Dockerfile (P12.S01): the agent
+# reads oxploy-domain from the workspace, and nothing else of it is needed.
+target/

@@ -1,6 +1,6 @@
 //! S3 backup destination endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+#![allow(missing_docs)]
 use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for destination resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DestinationResponse {
     pub id: String,
     pub name: String,
@@ -24,12 +24,27 @@ pub struct DestinationResponse {
     pub bucket: String,
     pub region: String,
     pub endpoint: String,
+    /// The flags the S3 client reads for this destination, as they were saved.
+    pub additional_flags: Option<serde_json::Value>,
     pub organization_id: String,
     pub created_at: String,
+    /// Whether this destination passed its last connectivity test or upload (BAK-015).
+    pub is_usable: bool,
+    /// When the destination was marked unusable, as RFC 3339; `None` when usable.
+    pub unusable_since: Option<String>,
+    /// Why the last connectivity test or upload failed; `None` when usable.
+    pub last_error: Option<String>,
+    /// When the destination was last tested or used, as RFC 3339.
+    pub last_checked_at: Option<String>,
 }
 
 impl From<oxploy_infra::db::entities::destination::Model> for DestinationResponse {
     fn from(m: oxploy_infra::db::entities::destination::Model) -> Self {
+        let stamp = |at: Option<time::OffsetDateTime>| {
+            at.map(|at| {
+                at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+            })
+        };
         Self {
             id: m.destination_id,
             name: m.name,
@@ -37,14 +52,28 @@ impl From<oxploy_infra::db::entities::destination::Model> for DestinationRespons
             bucket: m.bucket,
             region: m.region,
             endpoint: m.endpoint,
+            additional_flags: m.additional_flags,
             organization_id: m.organization_id,
             created_at: m.created_at.to_string(),
+            is_usable: m.is_usable,
+            unusable_since: stamp(m.unusable_since),
+            last_error: m.last_error,
+            last_checked_at: stamp(m.last_checked_at),
         }
     }
 }
 
 /// List all destinations by organization ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/destinations",
+    operation_id = "destination_list_destinations",
+    tag = "destination",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<DestinationResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_destinations(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -63,9 +92,14 @@ pub async fn list_destinations(
 /// Request body for creating a destination.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateDestinationRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
+    /// The store behind the destination, as a destination of that kind is reached its own way:
+    /// `bunny` for Bunny Storage. With none, the endpoint and the region say where it is.
+    #[garde(skip)]
+    pub provider: Option<String>,
     #[garde(length(min = 1, max = 255))]
     pub access_key: String,
     #[garde(length(min = 1, max = 255))]
@@ -80,8 +114,40 @@ pub struct CreateDestinationRequest {
     pub organization_id: String,
 }
 
+/// Refuse a Bunny Storage destination that keeps no endpoint and names a region where Bunny has
+/// none: the S3 client derives its endpoint from the region.
+fn check_bunny(provider: Option<&str>, region: &str, endpoint: &str) -> Result<(), ApiError> {
+    let is_bunny = provider.and_then(oxploy_infra::s3::Provider::from_name)
+        == Some(oxploy_infra::s3::Provider::Bunny);
+    if is_bunny
+        && endpoint.is_empty()
+        && oxploy_infra::s3::Provider::bunny_endpoint(region).is_none()
+    {
+        return Err(ApiError::Validation {
+            fields: std::collections::HashMap::from([(
+                "region".to_owned(),
+                vec![format!(
+                    "Bunny Storage has no S3 endpoint in the region '{region}': one of {} is \
+                     expected, or the endpoint is given",
+                    oxploy_infra::s3::Provider::BUNNY_REGIONS.join(", ")
+                )],
+            )]),
+        });
+    }
+    Ok(())
+}
+
 /// Create a new destination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/destinations",
+    operation_id = "destination_create_destination",
+    tag = "destination",
+    request_body = CreateDestinationRequest,
+    responses((status = OK, body = DestinationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -89,12 +155,13 @@ pub async fn create_destination(
 ) -> Result<Json<DestinationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Destination)?;
     body.validate()?;
+    check_bunny(body.provider.as_deref(), &body.region, &body.endpoint)?;
     let enc_access_key = crypto::encrypt_value(state.encryption_key.as_deref(), &body.access_key)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let enc_secret =
         crypto::encrypt_value(state.encryption_key.as_deref(), &body.secret_access_key)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let destination = oxploy_infra::db::services::infra::create_destination(
+    let created = oxploy_infra::db::services::infra::create_destination(
         &state.db,
         body.name,
         enc_access_key,
@@ -106,11 +173,33 @@ pub async fn create_destination(
     )
     .await?;
 
+    // The service that creates a destination keeps no provider, so one that is given is written
+    // on the row it made.
+    let destination = match body.provider.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()) {
+        Some(provider) => {
+            let mut active: oxploy_infra::db::entities::destination::ActiveModel = created.into();
+            active.provider = sea_orm::Set(Some(provider));
+            sea_orm::ActiveModelTrait::update(active, &state.db)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to update destination: {e}")))?
+        }
+        None => created,
+    };
+
     Ok(Json(DestinationResponse::from(destination)))
 }
 
 /// Get a destination by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/destinations/{id}",
+    operation_id = "destination_get_destination",
+    tag = "destination",
+    params(("id" = String, Path)),
+    responses((status = OK, body = DestinationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -127,6 +216,7 @@ pub async fn get_destination(
 /// upstream routers/destination.ts:150).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateDestinationRequest {
     pub name: Option<String>,
     /// Storage provider label (e.g. "aws", "r2", "minio").
@@ -134,7 +224,9 @@ pub struct UpdateDestinationRequest {
     pub bucket: Option<String>,
     pub region: Option<String>,
     pub endpoint: Option<String>,
-    /// Extra S3 client flags (opaque JSON, upstream additionalFlags).
+    /// Extra S3 client flags: a list of the flags the S3 client reads when it is
+    /// built from this destination, each `--s3-force-path-style` or
+    /// `--s3-checksums-when-required`. Anything else is refused with 422.
     pub additional_flags: Option<serde_json::Value>,
     /// Rotated credentials; when omitted the stored ones are kept.
     pub access_key: Option<String>,
@@ -143,6 +235,16 @@ pub struct UpdateDestinationRequest {
 
 /// Update a destination by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/destinations/{id}",
+    operation_id = "destination_update_destination",
+    tag = "destination",
+    params(("id" = String, Path)),
+    request_body = UpdateDestinationRequest,
+    responses((status = OK, body = DestinationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -154,6 +256,15 @@ pub async fn update_destination(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;
 
+    // The destination as it would be saved: a Bunny Storage one with no endpoint is reached
+    // through the S3 endpoint of its region, so the region has to have one.
+    let provider = body
+        .provider
+        .clone()
+        .map_or_else(|| existing.provider.clone(), |v| (!v.is_empty()).then_some(v));
+    let region = body.region.clone().unwrap_or_else(|| existing.region.clone());
+    let endpoint = body.endpoint.clone().unwrap_or_else(|| existing.endpoint.clone());
+    check_bunny(provider.as_deref(), &region, &endpoint)?;
     let mut active: oxploy_infra::db::entities::destination::ActiveModel = existing.into();
     if let Some(v) = body.name {
         active.name = sea_orm::Set(v);
@@ -171,6 +282,15 @@ pub async fn update_destination(
         active.endpoint = sea_orm::Set(v);
     }
     if let Some(v) = body.additional_flags {
+        // A flag the S3 client cannot read is refused here, so none is saved to be ignored.
+        oxploy_infra::s3::AdditionalFlag::read_stored(Some(&v)).map_err(|detail| {
+            ApiError::Validation {
+                fields: std::collections::HashMap::from([(
+                    "additional_flags".to_owned(),
+                    vec![detail],
+                )]),
+            }
+        })?;
         active.additional_flags = sea_orm::Set(Some(v));
     }
     if let Some(v) = body.access_key.filter(|k| !k.is_empty()) {
@@ -194,6 +314,7 @@ pub async fn update_destination(
 /// testConnection runs against the *request* credentials pre-save).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct TestDestinationRequest {
     #[garde(length(min = 1, max = 255))]
     pub access_key: String,
@@ -209,6 +330,15 @@ pub struct TestDestinationRequest {
 
 /// Test S3 connectivity with pre-save credentials (nothing is persisted).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/destinations/test",
+    operation_id = "destination_test_destination_unsaved",
+    tag = "destination",
+    request_body = TestDestinationRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_destination_unsaved(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -247,6 +377,15 @@ pub async fn test_destination_unsaved(
 
 /// Delete a destination by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/destinations/{id}",
+    operation_id = "destination_delete_destination",
+    tag = "destination",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -265,6 +404,15 @@ pub async fn delete_destination(
 /// Attempts to connect to the S3-compatible storage using the stored
 /// credentials and performs a list operation to verify connectivity.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/destinations/{id}/test",
+    operation_id = "destination_test_destination",
+    tag = "destination",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_destination(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -275,9 +423,6 @@ pub async fn test_destination(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;
 
-    let endpoint_opt =
-        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
-
     let access_key =
         crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -285,21 +430,30 @@ pub async fn test_destination(
         crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let s3 = oxploy_infra::s3::S3Service::new(
-        endpoint_opt,
-        &destination.region,
-        &destination.bucket,
-        &access_key,
-        &secret_key,
-    )
-    .await
-    .map_err(|e| ApiError::Upstream(format!("S3 configuration error: {e}")))?;
+    let s3 =
+        match oxploy_infra::s3::S3Service::for_destination(&destination, &access_key, &secret_key)
+            .await
+        {
+            Ok(client) => client,
+            Err(e) => {
+                let msg = format!("S3 configuration error: {e}");
+                oxploy_jobs::backup_safety::mark_destination_unusable(&state.db, &id, &msg).await;
+                return Err(ApiError::Upstream(msg));
+            }
+        };
 
     // Perform a list operation with empty prefix to verify connectivity
-    let objects = s3
-        .list_objects("")
-        .await
-        .map_err(|e| ApiError::Upstream(format!("S3 connectivity test failed: {e}")))?;
+    let objects = match s3.list_objects("").await {
+        Ok(objects) => {
+            oxploy_jobs::backup_safety::mark_destination_usable(&state.db, &id).await;
+            objects
+        }
+        Err(e) => {
+            let msg = format!("S3 connectivity test failed: {e}");
+            oxploy_jobs::backup_safety::mark_destination_unusable(&state.db, &id, &msg).await;
+            return Err(ApiError::Upstream(msg));
+        }
+    };
 
     tracing::info!(
         destination_id = %id,
@@ -321,7 +475,6 @@ pub async fn test_destination(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -336,8 +489,13 @@ mod tests {
             bucket: "my-bucket".into(),
             region: "us-east-1".into(),
             endpoint: "https://s3.amazonaws.com".into(),
+            additional_flags: None,
             organization_id: "org_abc".into(),
             created_at: "2025-06-15T10:30:00Z".into(),
+            is_usable: true,
+            unusable_since: None,
+            last_error: None,
+            last_checked_at: None,
         };
         let val = serde_json::to_value(&resp).expect("serialize should succeed");
         assert_eq!(val["id"], "dst_01HXYZ");
@@ -359,8 +517,13 @@ mod tests {
             bucket: "data".into(),
             region: "us-east-1".into(),
             endpoint: "http://localhost:9000".into(),
+            additional_flags: None,
             organization_id: "org_1".into(),
             created_at: "2025-01-01T00:00:00Z".into(),
+            is_usable: true,
+            unusable_since: None,
+            last_error: None,
+            last_checked_at: None,
         };
         let val = serde_json::to_value(&resp).expect("serialize should succeed");
         assert_eq!(val["provider"], serde_json::Value::Null);
@@ -393,6 +556,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_passes() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "valid".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -407,6 +571,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_name_empty() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: String::new(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -421,6 +586,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_name_too_long() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "a".repeat(256),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -435,6 +601,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_access_key_empty() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: String::new(),
             secret_access_key: "secret123".into(),
@@ -449,6 +616,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_secret_empty() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: String::new(),
@@ -463,6 +631,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_bucket_empty() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -477,6 +646,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_region_empty() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -491,6 +661,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_endpoint_empty_allowed() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -506,6 +677,7 @@ mod tests {
     #[test]
     fn create_destination_request_validate_endpoint_max_length() {
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),
@@ -521,6 +693,7 @@ mod tests {
     fn create_destination_request_validate_org_id_skipped() {
         // organization_id has #[garde(skip)] so empty is allowed
         let req = CreateDestinationRequest {
+            provider: None,
             name: "ok".into(),
             access_key: "AKIA".into(),
             secret_access_key: "secret123".into(),

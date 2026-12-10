@@ -3,10 +3,11 @@
 //! Provides the [`AuthContext`] struct that carries user identity and permissions
 //! through request handling, along with functions for enforcing permission checks.
 
-#![allow(clippy::redundant_clone)]
-
+use oxploy_domain::groups::{Capability, CapabilityResource, CapabilitySet};
 use oxploy_domain::id::{OrganizationId, UserId};
-use oxploy_domain::permissions::{Action, PermissionSet, ResourceAccess, ResourceType};
+use oxploy_domain::permissions::{
+    Action, PermissionSet, ResourceAccess, ResourceType, TokenScopes,
+};
 
 use crate::error::AuthError;
 
@@ -87,6 +88,17 @@ pub struct AuthContext {
     /// Fine-grained scope limiting which projects/environments/services
     /// the principal can access. `None` means no scope restriction.
     pub resource_access: Option<ResourceAccess>,
+    /// Token capability scopes for API key authentication (`None` for browser
+    /// sessions, IAM-012).
+    pub token_scopes: Option<TokenScopes>,
+    /// The owning user's live permissions prior to API token scope
+    /// intersection (`None` when `permissions` has not been narrowed by a
+    /// token scope).
+    pub owner_permissions: Option<PermissionSet>,
+    /// The capabilities the principal holds through their groups (IAM-033).
+    /// Read on each request; owners and admins have every capability
+    /// whatever it holds.
+    pub capabilities: CapabilitySet,
 }
 
 impl AuthContext {
@@ -100,6 +112,9 @@ impl AuthContext {
             permissions,
             is_api_key: false,
             resource_access: None,
+            token_scopes: None,
+            owner_permissions: None,
+            capabilities: CapabilitySet::new(),
         }
     }
 
@@ -118,6 +133,9 @@ impl AuthContext {
             permissions,
             is_api_key: false,
             resource_access: None,
+            token_scopes: None,
+            owner_permissions: None,
+            capabilities: CapabilitySet::new(),
         }
     }
 
@@ -131,6 +149,9 @@ impl AuthContext {
             permissions,
             is_api_key: true,
             resource_access: None,
+            token_scopes: None,
+            owner_permissions: None,
+            capabilities: CapabilitySet::new(),
         }
     }
 
@@ -145,13 +166,66 @@ impl AuthContext {
             permissions,
             is_api_key: false,
             resource_access: None,
+            token_scopes: None,
+            owner_permissions: None,
+            capabilities: CapabilitySet::new(),
         }
     }
 
-    /// Check if the user has a specific permission.
+    /// Narrow this context by an API token's [`TokenScopes`], intersecting
+    /// `permissions` with the scope set while preserving `owner_permissions`
+    /// so the token can never exceed its owner's rights (IAM-012).
+    #[must_use]
+    pub fn with_token_scopes(mut self, scopes: TokenScopes) -> Self {
+        let owner = self.owner_permissions.take().unwrap_or(self.permissions);
+        let effective = scopes.intersect_permissions(&owner);
+        self.permissions = effective;
+        self.owner_permissions = Some(owner);
+        self.token_scopes = Some(scopes);
+        self
+    }
+
+    /// Check if the effective principal (owner intersected with any token
+    /// scopes) has a specific permission.
     #[must_use]
     pub fn has_permission(&self, action: Action, resource_type: ResourceType) -> bool {
         self.permissions.allows(action, resource_type)
+    }
+
+    /// Check if the owning user (before token-scope narrowing) has a specific
+    /// permission.
+    #[must_use]
+    pub fn owner_has_permission(&self, action: Action, resource_type: ResourceType) -> bool {
+        self.owner_permissions.as_ref().unwrap_or(&self.permissions).allows(action, resource_type)
+    }
+
+    /// Whether responses may include unmasked secrets and environment values.
+    /// Always `true` for session auth; requires `read:sensitive` or `root`
+    /// for API tokens.
+    #[must_use]
+    pub fn can_read_sensitive(&self) -> bool {
+        self.token_scopes.as_ref().is_none_or(TokenScopes::can_read_sensitive)
+    }
+
+    /// Whether the credential is allowed to perform root/admin-only actions
+    /// (always `true` for sessions; requires `root` scope for API tokens).
+    #[must_use]
+    pub fn token_allows_root(&self) -> bool {
+        self.token_scopes.as_ref().is_none_or(TokenScopes::has_root)
+    }
+
+    /// Whether the credential is allowed to read resources (always `true` for
+    /// sessions and any non-empty token scope set).
+    #[must_use]
+    pub fn token_allows_read(&self) -> bool {
+        self.token_scopes.as_ref().is_none_or(TokenScopes::allows_read)
+    }
+
+    /// Whether the principal may use `capability` on `resource` (IAM-033).
+    /// Owners and admins may always; a member needs a group that grants it.
+    #[must_use]
+    pub fn has_capability(&self, resource: CapabilityResource, capability: Capability) -> bool {
+        self.is_admin() || self.capabilities.has(resource, capability)
     }
 
     /// Check if the user has admin or higher role.
@@ -186,26 +260,32 @@ pub fn require_permission(
     }
 }
 
-/// Require that the authenticated user has admin-level access.
+/// Require that the authenticated user has admin-level access (and `root`
+/// scope when authenticated via an API token).
 ///
-/// Returns `Ok(())` if the user is an admin or owner.
+/// Returns `Ok(())` if the user is an admin or owner and any API token carries
+/// `root` scope.
 ///
 /// # Errors
 ///
-/// Returns [`AuthError::AdminRequired`] if the user is not an admin.
-pub const fn require_admin(ctx: &AuthContext) -> Result<(), AuthError> {
-    if ctx.is_admin() { Ok(()) } else { Err(AuthError::AdminRequired) }
+/// Returns [`AuthError::AdminRequired`] if the user is not an admin or the
+/// token lacks `root` scope.
+pub fn require_admin(ctx: &AuthContext) -> Result<(), AuthError> {
+    if ctx.is_admin() && ctx.token_allows_root() { Ok(()) } else { Err(AuthError::AdminRequired) }
 }
 
-/// Require that the authenticated user is the organization owner.
+/// Require that the authenticated user is the organization owner (and `root`
+/// scope when authenticated via an API token).
 ///
-/// Returns `Ok(())` if the user is an owner.
+/// Returns `Ok(())` if the user is an owner and any API token carries `root`
+/// scope.
 ///
 /// # Errors
 ///
-/// Returns [`AuthError::OwnerRequired`] if the user is not the owner.
+/// Returns [`AuthError::OwnerRequired`] if the user is not the owner or the
+/// token lacks `root` scope.
 pub fn require_owner(ctx: &AuthContext) -> Result<(), AuthError> {
-    if ctx.is_owner() { Ok(()) } else { Err(AuthError::OwnerRequired) }
+    if ctx.is_owner() && ctx.token_allows_root() { Ok(()) } else { Err(AuthError::OwnerRequired) }
 }
 
 /// Check if any of the given permissions are satisfied.
@@ -311,7 +391,7 @@ pub fn require_scoped_permission<T: ScopedResource>(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use std::str::FromStr;
 
@@ -350,7 +430,7 @@ mod tests {
     #[test]
     fn test_auth_context_owner() {
         let user_id = UserId::new();
-        let ctx = AuthContext::from_role(user_id.clone(), MemberRole::Owner);
+        let ctx = AuthContext::from_role(user_id, MemberRole::Owner);
 
         assert!(ctx.is_owner());
         assert!(ctx.is_admin());
@@ -476,7 +556,7 @@ mod tests {
     fn test_api_key_context() {
         let user_id = UserId::new();
         let perms = PermissionSet::member_role();
-        let ctx = AuthContext::api_key_context(user_id.clone(), perms);
+        let ctx = AuthContext::api_key_context(user_id, perms);
 
         assert!(ctx.is_api_key);
         assert_eq!(ctx.member_role, MemberRole::Member);
@@ -486,7 +566,6 @@ mod tests {
     fn test_scoped_permission_allows_within_scope() {
         use oxploy_domain::id::ApplicationId;
 
-        #[allow(dead_code)]
         struct TestApp(ApplicationId);
         impl ScopedResource for TestApp {
             fn is_within_scope(&self, access: &ResourceAccess) -> bool {
@@ -512,7 +591,6 @@ mod tests {
     fn test_scoped_permission_denies_outside_scope() {
         use oxploy_domain::id::ApplicationId;
 
-        #[allow(dead_code)]
         struct TestApp(ApplicationId);
         impl ScopedResource for TestApp {
             fn is_within_scope(&self, access: &ResourceAccess) -> bool {

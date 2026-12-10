@@ -4,23 +4,21 @@
 //! and returns `DbErr` on failure. IDs are generated via ULID; text timestamps use
 //! RFC 3339 via `chrono::Utc`.
 
-#![allow(
-    clippy::missing_errors_doc,
-    clippy::doc_markdown,
-    clippy::too_many_lines,
-    clippy::wildcard_imports
-)]
+#![allow(clippy::wildcard_imports)]
 
-use sea_orm::sea_query::Expr;
 use sea_orm::*;
 use tracing::instrument;
+
+use oxploy_domain::DomainError;
+use oxploy_domain::service_dependency::{DependencyEdge, ServiceKind, ServiceRef};
 
 use crate::db::entities::enums::{
     ApplicationStatus, BuildType, CertificateType, ComposeType, DeploymentStatus, ScheduleType,
     ServerStatus, ServerTypeEnum, ShellType, SourceType, SourceTypeCompose,
 };
 use crate::db::entities::{
-    application, compose, deployment, environment, member, organization, project, schedule, server,
+    application, application_server, backup, compose, compose_policy, compose_service_database,
+    deployment, environment, member, organization, project, schedule, server, service_dependency,
     web_server_settings,
 };
 
@@ -29,7 +27,7 @@ use crate::db::entities::{
 // ---------------------------------------------------------------------------
 
 /// Generate a new ULID string suitable for primary keys.
-fn generate_id() -> String {
+pub fn generate_id() -> String {
     ulid::Ulid::new().to_string()
 }
 
@@ -42,25 +40,74 @@ fn now_rfc3339() -> String {
 // Organization
 // ===========================================================================
 
-/// Create a new organization and persist it.
+/// Create a new organization and persist it along with an owner membership row.
 #[instrument(skip(db), fields(org_name = %name))]
 pub async fn create_organization(
     db: &DatabaseConnection,
     name: String,
     owner_id: String,
 ) -> Result<organization::Model, DbErr> {
-    let model = organization::ActiveModel {
-        id: Set(generate_id()),
+    let txn = db.begin().await?;
+    let org = create_organization_in_txn(&txn, name, owner_id).await?;
+    txn.commit().await?;
+    Ok(org)
+}
+
+/// Create an organization, its owner membership and its `everyone` group
+/// inside a transaction the caller began and commits.
+#[instrument(skip(db), fields(org_name = %name))]
+pub async fn create_organization_in_txn(
+    db: &impl ConnectionTrait,
+    name: String,
+    owner_id: String,
+) -> Result<organization::Model, DbErr> {
+    let now = chrono::Utc::now().naive_utc();
+    let org_id = generate_id();
+
+    let org = organization::ActiveModel {
+        id: Set(org_id.clone()),
         name: Set(name),
         slug: Set(None),
         logo: Set(None),
-        created_at: Set(chrono::Utc::now().naive_utc()),
+        created_at: Set(now),
         metadata: Set(None),
-        owner_id: Set(owner_id),
+        owner_id: Set(owner_id.clone()),
         default_role: Set(None),
-    };
+    }
+    .insert(db)
+    .await?;
 
-    model.insert(db).await
+    member::ActiveModel {
+        id: Set(generate_id()),
+        organization_id: Set(org_id.clone()),
+        user_id: Set(owner_id),
+        role: Set("owner".to_owned()),
+        created_at: Set(now),
+        team_id: Set(None),
+        is_default: Set(true),
+        can_create_projects: Set(true),
+        can_access_to_ssh_keys: Set(true),
+        can_create_services: Set(true),
+        can_delete_projects: Set(true),
+        can_delete_services: Set(true),
+        can_access_to_docker: Set(true),
+        can_access_to_api: Set(true),
+        can_access_to_git_providers: Set(true),
+        can_access_to_traefik_files: Set(true),
+        can_delete_environments: Set(true),
+        can_create_environments: Set(true),
+        accessed_projects: Set(None),
+        accessed_environments: Set(None),
+        accessed_services: Set(None),
+        accessed_git_providers: Set(None),
+        accessed_servers: Set(None),
+        environment_access_tiers: Set(None),
+    }
+    .insert(db)
+    .await?;
+
+    super::groups::create_everyone_group(db, &org_id).await?;
+    Ok(org)
 }
 
 /// Find an organization by its primary key.
@@ -203,6 +250,11 @@ pub async fn delete_project(
     db: &DatabaseConnection,
     project_id: &str,
 ) -> Result<DeleteResult, DbErr> {
+    service_dependency::Entity::delete_many()
+        .filter(service_dependency::Column::ProjectId.eq(project_id))
+        .exec(db)
+        .await?;
+    compose_policy::Entity::delete_by_id(project_id.to_owned()).exec(db).await?;
     project::Entity::delete_by_id(project_id.to_owned()).exec(db).await
 }
 
@@ -367,6 +419,8 @@ pub async fn create_application(
         preview_limit: Set(None),
         is_preview_deployments_active: Set(None),
         preview_require_collaborator_permissions: Set(None),
+        preview_url_template: Set(None),
+        is_pr_deployments_public_enabled: Set(None),
         rollback_active: Set(None),
         build_args: Set(None),
         build_secrets: Set(None),
@@ -430,6 +484,7 @@ pub async fn create_application(
         ulimits_swarm: Set(None),
         replicas: Set(1),
         application_status: Set(ApplicationStatus::Idle),
+        needs_redeploy: Set(false),
         build_type: Set(BuildType::Nixpacks),
         railpack_version: Set(None),
         heroku_version: Set(None),
@@ -446,10 +501,74 @@ pub async fn create_application(
         gitea_id: Set(None),
         bitbucket_id: Set(None),
         server_id: Set(None),
+        network_id: Set(None),
         build_server_id: Set(None),
         build_registry_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
+        // The column's default (`never`).
+        cancel_superseded: NotSet,
+        // Health check defaults come from the schema (`health_check_enabled = false`, etc.).
+        health_check_enabled: NotSet,
+        health_check_type: NotSet,
+        health_check_command: Set(None),
+        health_check_method: NotSet,
+        health_check_scheme: NotSet,
+        health_check_host: NotSet,
+        health_check_port: Set(None),
+        health_check_path: NotSet,
+        health_check_return_code: NotSet,
+        health_check_response_text: Set(None),
+        health_check_interval: NotSet,
+        health_check_timeout: NotSet,
+        health_check_retries: NotSet,
+        health_check_start_period: NotSet,
+        limits_memory_swap: Set(None),
+        limits_memory_swappiness: Set(None),
+        limits_cpuset: Set(None),
+        limits_cpu_shares: Set(None),
+        custom_docker_run_options: Set(None),
+        custom_labels: Set(None),
+        custom_network_aliases: Set(None),
+        gpu_enabled: NotSet,
+        gpu_driver: Set(None),
+        gpu_count: Set(None),
+        gpu_device_ids: Set(None),
+        gpu_options: Set(None),
+        container_runtime: Set(None),
+        is_consistent_container_name_enabled: NotSet,
+        custom_container_name: Set(None),
+        dockerfile_content: Set(None),
+        install_command: Set(None),
+        build_command: Set(None),
+        start_command: Set(None),
+        static_image: Set(None),
+        custom_nginx_configuration: Set(None),
+        include_source_commit_in_build: NotSet,
+        inject_build_args_to_dockerfile: NotSet,
+        is_debug_enabled: NotSet,
+        // Git clone options (P05.S05): both booleans take the column's default.
+        git_lfs_enabled: NotSet,
+        git_shallow_clone_enabled: NotSet,
+        git_commit_sha: Set(None),
+        pre_deploy_command: Set(None),
+        pre_deploy_container: Set(None),
+        post_deploy_command: Set(None),
+        post_deploy_container: Set(None),
+        image_update_mode: Set("off".to_owned()),
+        image_digest: Set(None),
+        build_id: Set(None),
+        // Routing options (P09.S03): the booleans and the redirect take the
+        // column defaults, which route as before the option existed.
+        force_https: NotSet,
+        www_redirect: NotSet,
+        gzip: NotSet,
+        add_path_prefix: Set(None),
+        manual_webhook_secret_github: NotSet,
+        manual_webhook_secret_gitlab: NotSet,
+        manual_webhook_secret_gitea: NotSet,
+        manual_webhook_secret_bitbucket: NotSet,
+        manual_webhook_secret_soft_serve: NotSet,
     };
 
     model.insert(db).await
@@ -488,9 +607,11 @@ pub async fn find_all_applications(
 /// mutation that flows through this service — the API PATCH, git-provider
 /// saves, resource-limit saves — must advance the timestamp, which
 /// previously stayed frozen at the creation value.
+///
+/// A caller that gives a transaction gets the update inside it.
 #[instrument(skip(db, active))]
-pub async fn update_application(
-    db: &DatabaseConnection,
+pub async fn update_application<C: ConnectionTrait>(
+    db: &C,
     mut active: application::ActiveModel,
 ) -> Result<application::Model, DbErr> {
     active.updated_at = Set(now_rfc3339());
@@ -498,12 +619,80 @@ pub async fn update_application(
 }
 
 /// Delete an application by primary key.
+///
+/// The rows of `application_server` go with it: their foreign key cascades.
+/// So do its dependency edges, which name it and so have no key to cascade.
 #[instrument(skip(db), fields(application_id = %application_id))]
 pub async fn delete_application(
     db: &DatabaseConnection,
     application_id: &str,
 ) -> Result<DeleteResult, DbErr> {
+    delete_service_dependencies(db, "application", application_id).await?;
     application::Entity::delete_by_id(application_id.to_owned()).exec(db).await
+}
+
+// ===========================================================================
+// Application servers (RUN-025)
+// ===========================================================================
+
+/// The servers an application deploys to besides the one its `serverId`
+/// names, oldest first.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn find_application_servers(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<Vec<application_server::Model>, DbErr> {
+    application_server::Entity::find()
+        .filter(application_server::Column::ApplicationId.eq(application_id))
+        .order_by_asc(application_server::Column::CreatedAt)
+        .all(db)
+        .await
+}
+
+/// The same for several applications at once, oldest first.
+#[instrument(skip(db, application_ids))]
+pub async fn find_application_servers_of(
+    db: &DatabaseConnection,
+    application_ids: &[String],
+) -> Result<Vec<application_server::Model>, DbErr> {
+    if application_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    application_server::Entity::find()
+        .filter(application_server::Column::ApplicationId.is_in(application_ids.iter().cloned()))
+        .order_by_asc(application_server::Column::CreatedAt)
+        .all(db)
+        .await
+}
+
+/// Add a server an application deploys to.
+#[instrument(skip(db), fields(application_id = %application_id, server_id = %server_id))]
+pub async fn add_application_server<C: ConnectionTrait>(
+    db: &C,
+    application_id: &str,
+    server_id: &str,
+    network_id: Option<String>,
+) -> Result<application_server::Model, DbErr> {
+    application_server::ActiveModel {
+        application_id: Set(application_id.to_owned()),
+        server_id: Set(server_id.to_owned()),
+        network_id: Set(network_id),
+        created_at: Set(now_rfc3339()),
+    }
+    .insert(db)
+    .await
+}
+
+/// Remove a server from the servers an application deploys to.
+#[instrument(skip(db), fields(application_id = %application_id, server_id = %server_id))]
+pub async fn remove_application_server(
+    db: &DatabaseConnection,
+    application_id: &str,
+    server_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    application_server::Entity::delete_by_id((application_id.to_owned(), server_id.to_owned()))
+        .exec(db)
+        .await
 }
 
 // ===========================================================================
@@ -512,15 +701,19 @@ pub async fn delete_application(
 
 /// Create a new compose service inside an environment.
 ///
-/// Defaults to GitHub source and Docker Compose type. Most fields are set to
-/// sensible empty/zero defaults.
-#[instrument(skip(db), fields(compose_name = %name, app_name = %app_name))]
+/// The caller names the source type, which is stored as the row is made. A
+/// compose that holds its file in Oxploy is `Raw`, and its deploy deploys the
+/// stored file; every other source type deploys a file of the repository it
+/// clones. Defaults to Docker Compose type. Most fields are set to sensible
+/// empty/zero defaults.
+#[instrument(skip(db), fields(compose_name = %name, app_name = %app_name, source_type = ?source_type))]
 pub async fn create_compose(
     db: &DatabaseConnection,
     name: String,
     app_name: String,
     environment_id: String,
     compose_file: String,
+    source_type: SourceTypeCompose,
 ) -> Result<compose::Model, DbErr> {
     let model = compose::ActiveModel {
         compose_id: Set(generate_id()),
@@ -530,7 +723,7 @@ pub async fn create_compose(
         env: Set(None),
         compose_file: Set(compose_file),
         refresh_token: Set(None),
-        source_type: Set(SourceTypeCompose::Github),
+        source_type: Set(source_type),
         compose_type: Set(ComposeType::DockerCompose),
         repository: Set(None),
         owner: Set(None),
@@ -569,9 +762,15 @@ pub async fn create_compose(
         bitbucket_id: Set(None),
         gitea_id: Set(None),
         server_id: Set(None),
+        network_id: Set(None),
         service_networks: Set(None),
         icon: Set(None),
         create_env_file: Set(true),
+        build_command: Set(String::new()),
+        raw_mode: Set(false),
+        compose_files: Set(None),
+        only_if_changed: Set(false),
+        service_hashes: Set(None),
     };
 
     model.insert(db).await
@@ -605,21 +804,250 @@ pub async fn find_composes_by_environment(
 }
 
 /// Update a compose service by primary key.
+///
+/// A caller that gives a transaction gets the update inside it.
 #[instrument(skip(db, active))]
-pub async fn update_compose(
-    db: &DatabaseConnection,
+pub async fn update_compose<C: ConnectionTrait>(
+    db: &C,
     active: compose::ActiveModel,
 ) -> Result<compose::Model, DbErr> {
     active.update(db).await
 }
 
-/// Delete a compose service by primary key.
+/// Delete a compose service by primary key, the dependency edges that name
+/// it, and the database services recorded for it. A backup that named one of
+/// those stays, no longer linked to a database.
 #[instrument(skip(db), fields(compose_id = %compose_id))]
 pub async fn delete_compose(
     db: &DatabaseConnection,
     compose_id: &str,
 ) -> Result<DeleteResult, DbErr> {
+    delete_service_dependencies(db, "compose", compose_id).await?;
+    let recorded = compose_service_database::Entity::find()
+        .filter(compose_service_database::Column::ComposeId.eq(compose_id))
+        .all(db)
+        .await?;
+    if !recorded.is_empty() {
+        backup::Entity::update_many()
+            .col_expr(
+                backup::Column::ServiceDatabaseId,
+                sea_orm::sea_query::Expr::value(Option::<String>::None),
+            )
+            .filter(
+                backup::Column::ServiceDatabaseId
+                    .is_in(recorded.iter().map(|row| row.service_database_id.clone())),
+            )
+            .exec(db)
+            .await?;
+        compose_service_database::Entity::delete_many()
+            .filter(compose_service_database::Column::ComposeId.eq(compose_id))
+            .exec(db)
+            .await?;
+    }
     compose::Entity::delete_by_id(compose_id.to_owned()).exec(db).await
+}
+
+// ===========================================================================
+// Database services a compose file declares (TPL-008)
+// ===========================================================================
+
+/// The database services recorded for a compose, by service name.
+///
+/// A caller that gives a transaction reads inside it.
+#[instrument(skip(db), fields(compose_id = %compose_id))]
+pub async fn find_service_databases_by_compose<C: ConnectionTrait>(
+    db: &C,
+    compose_id: &str,
+) -> Result<Vec<compose_service_database::Model>, DbErr> {
+    let mut rows = compose_service_database::Entity::find()
+        .filter(compose_service_database::Column::ComposeId.eq(compose_id))
+        .all(db)
+        .await?;
+    rows.sort_by(|left, right| left.service_name.cmp(&right.service_name));
+    Ok(rows)
+}
+
+/// Find a database service recorded for a compose by its primary key
+/// (`serviceDatabaseId`).
+#[instrument(skip(db), fields(service_database_id = %service_database_id))]
+pub async fn find_service_database_by_id(
+    db: &DatabaseConnection,
+    service_database_id: &str,
+) -> Result<Option<compose_service_database::Model>, DbErr> {
+    compose_service_database::Entity::find_by_id(service_database_id.to_owned()).one(db).await
+}
+
+/// Record a database service of a compose.
+///
+/// What `detected` says of the service is written, with `password` as it is
+/// stored. The row the compose holds for that service is brought up to date,
+/// or made when it holds none, so a scheduled backup that names the row keeps
+/// naming it.
+///
+/// A caller that gives a transaction gets the write inside it.
+#[instrument(skip(db, detected), fields(compose_id = %compose_id, service = %detected.service))]
+pub async fn upsert_service_database<C: ConnectionTrait>(
+    db: &C,
+    compose_id: &str,
+    detected: &oxploy_domain::compose::service_database::ServiceDatabase,
+    password: Option<String>,
+) -> Result<compose_service_database::Model, DbErr> {
+    let existing = compose_service_database::Entity::find()
+        .filter(compose_service_database::Column::ComposeId.eq(compose_id))
+        .filter(compose_service_database::Column::ServiceName.eq(detected.service.as_str()))
+        .one(db)
+        .await?;
+    let updating = existing.is_some();
+    let mut active: compose_service_database::ActiveModel = existing.map_or_else(
+        || compose_service_database::ActiveModel {
+            service_database_id: Set(generate_id()),
+            compose_id: Set(compose_id.to_owned()),
+            service_name: Set(detected.service.clone()),
+            created_at: Set(chrono::Utc::now().into()),
+            ..Default::default()
+        },
+        std::convert::Into::into,
+    );
+    active.engine = Set(detected.engine.slug().to_owned());
+    active.image = Set(detected.image.clone());
+    active.database_name = Set(detected.database.clone());
+    active.database_user = Set(detected.user.clone());
+    active.database_password = Set(password);
+    if updating { active.update(db).await } else { active.insert(db).await }
+}
+
+// ===========================================================================
+// Service dependencies (APP-022)
+// ===========================================================================
+
+/// The condition that matches the service `service_type`/`service_id`, as the
+/// dependent or as the dependency.
+fn names_service(service_type: &str, service_id: &str) -> sea_orm::Condition {
+    sea_orm::Condition::any()
+        .add(
+            sea_orm::Condition::all()
+                .add(service_dependency::Column::ServiceType.eq(service_type))
+                .add(service_dependency::Column::ServiceId.eq(service_id)),
+        )
+        .add(
+            sea_orm::Condition::all()
+                .add(service_dependency::Column::DependsOnType.eq(service_type))
+                .add(service_dependency::Column::DependsOnId.eq(service_id)),
+        )
+}
+
+/// Every dependency edge of a project.
+#[instrument(skip(db), fields(project_id = %project_id))]
+pub async fn find_project_dependencies<C: ConnectionTrait>(
+    db: &C,
+    project_id: &str,
+) -> Result<Vec<service_dependency::Model>, DbErr> {
+    service_dependency::Entity::find()
+        .filter(service_dependency::Column::ProjectId.eq(project_id))
+        .order_by_asc(service_dependency::Column::ServiceType)
+        .order_by_asc(service_dependency::Column::ServiceId)
+        .all(db)
+        .await
+}
+
+/// Every edge of the project `service` is in: the ones it is the dependent of
+/// and the ones it is the dependency of, with every other edge of that
+/// project.
+#[instrument(skip(db), fields(service_type = %service_type, service_id = %service_id))]
+pub async fn find_dependency_graph(
+    db: &DatabaseConnection,
+    service_type: &str,
+    service_id: &str,
+) -> Result<Vec<service_dependency::Model>, DbErr> {
+    let touching: Vec<String> = service_dependency::Entity::find()
+        .filter(names_service(service_type, service_id))
+        .select_only()
+        .column(service_dependency::Column::ProjectId)
+        .distinct()
+        .into_tuple()
+        .all(db)
+        .await?;
+    if touching.is_empty() {
+        return Ok(Vec::new());
+    }
+    service_dependency::Entity::find()
+        .filter(service_dependency::Column::ProjectId.is_in(touching))
+        .order_by_asc(service_dependency::Column::ServiceType)
+        .order_by_asc(service_dependency::Column::ServiceId)
+        .all(db)
+        .await
+}
+
+/// A dependency edge by its primary key.
+#[instrument(skip(db), fields(dependency_id = %dependency_id))]
+pub async fn find_dependency_by_id(
+    db: &DatabaseConnection,
+    dependency_id: &str,
+) -> Result<Option<service_dependency::Model>, DbErr> {
+    service_dependency::Entity::find_by_id(dependency_id.to_owned()).one(db).await
+}
+
+/// A dependency edge by what it joins.
+#[instrument(skip(db), fields(service_type = %service_type, service_id = %service_id))]
+pub async fn find_dependency_edge<C: ConnectionTrait>(
+    db: &C,
+    service_type: &str,
+    service_id: &str,
+    depends_on_type: &str,
+    depends_on_id: &str,
+) -> Result<Option<service_dependency::Model>, DbErr> {
+    service_dependency::Entity::find()
+        .filter(
+            sea_orm::Condition::all()
+                .add(service_dependency::Column::ServiceType.eq(service_type))
+                .add(service_dependency::Column::ServiceId.eq(service_id))
+                .add(service_dependency::Column::DependsOnType.eq(depends_on_type))
+                .add(service_dependency::Column::DependsOnId.eq(depends_on_id)),
+        )
+        .one(db)
+        .await
+}
+
+/// Delete a dependency edge by its primary key.
+#[instrument(skip(db), fields(dependency_id = %dependency_id))]
+pub async fn delete_dependency(
+    db: &DatabaseConnection,
+    dependency_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    service_dependency::Entity::delete_by_id(dependency_id.to_owned()).exec(db).await
+}
+
+/// Delete every dependency edge the service `service_type`/`service_id` is
+/// an end of. Called with the delete of the service, in its transaction when
+/// it has one.
+#[instrument(skip(db), fields(service_type = %service_type, service_id = %service_id))]
+pub async fn delete_service_dependencies<C: ConnectionTrait>(
+    db: &C,
+    service_type: &str,
+    service_id: &str,
+) -> Result<DeleteResult, DbErr> {
+    service_dependency::Entity::delete_many()
+        .filter(names_service(service_type, service_id))
+        .exec(db)
+        .await
+}
+
+/// The edge a row is, with its kinds read back into the enum.
+impl TryFrom<&service_dependency::Model> for DependencyEdge {
+    type Error = DomainError;
+
+    fn try_from(row: &service_dependency::Model) -> Result<Self, DomainError> {
+        Ok(Self {
+            service: ServiceRef::new(
+                ServiceKind::parse(&row.service_type)?,
+                row.service_id.clone(),
+            ),
+            depends_on: ServiceRef::new(
+                ServiceKind::parse(&row.depends_on_type)?,
+                row.depends_on_id.clone(),
+            ),
+        })
+    }
 }
 
 // ===========================================================================
@@ -630,15 +1058,66 @@ pub async fn delete_compose(
 ///
 /// Status defaults to `Running`. All association IDs are left as `None` and can
 /// be set later via `update_deployment_*` helpers.
+///
+/// A caller that gives a transaction gets the row inside it, so it can put the
+/// row and the job that names it on record together or not at all.
 #[instrument(skip(db), fields(deployment_title = %title))]
-pub async fn create_deployment(
-    db: &DatabaseConnection,
+pub async fn create_deployment<C: ConnectionTrait>(
+    db: &C,
     title: String,
     log_path: String,
     app_id: Option<String>,
     compose_id: Option<String>,
 ) -> Result<deployment::Model, DbErr> {
-    let model = deployment::ActiveModel {
+    new_deployment(title, log_path, app_id, compose_id).insert(db).await
+}
+
+/// Create the deployment of a run of a volume backup (P08.S02, BAK-009).
+///
+/// The row is like one of [`create_deployment`] and names the volume backup
+/// it runs, so the runs of a volume backup are its deployments. It is written
+/// in the caller's transaction with the job that writes its log.
+#[instrument(skip(db), fields(deployment_title = %title, volume_backup_id))]
+pub async fn create_volume_backup_deployment<C: ConnectionTrait>(
+    db: &C,
+    title: String,
+    log_path: String,
+    volume_backup_id: String,
+) -> Result<deployment::Model, DbErr> {
+    let mut model = new_deployment(title, log_path, None, None);
+    model.volume_backup_id = Set(Some(volume_backup_id));
+    model.insert(db).await
+}
+
+/// Create the deployment of a preview deploy (P05.S17, PRV-012).
+///
+/// The row is one of [`create_deployment`] for the application the preview
+/// belongs to, and names the preview: `isPreviewDeployment` is set and
+/// `previewDeploymentId` is its id, so the row is one of the preview's
+/// deployments. It is written in the caller's transaction with the job that
+/// runs it.
+#[instrument(skip(db), fields(deployment_title = %title, preview_deployment_id = %preview_deployment_id))]
+pub async fn create_deployment_of_preview<C: ConnectionTrait>(
+    db: &C,
+    title: String,
+    log_path: String,
+    application_id: String,
+    preview_deployment_id: String,
+) -> Result<deployment::Model, DbErr> {
+    let mut model = new_deployment(title, log_path, Some(application_id), None);
+    model.is_preview_deployment = Set(Some(true));
+    model.preview_deployment_id = Set(Some(preview_deployment_id));
+    model.insert(db).await
+}
+
+/// The row of a new deployment, not saved yet.
+fn new_deployment(
+    title: String,
+    log_path: String,
+    app_id: Option<String>,
+    compose_id: Option<String>,
+) -> deployment::ActiveModel {
+    deployment::ActiveModel {
         deployment_id: Set(generate_id()),
         title: Set(title),
         description: Set(None),
@@ -659,9 +1138,230 @@ pub async fn create_deployment(
         rollback_id: Set(None),
         volume_backup_id: Set(None),
         build_server_id: Set(None),
+        parent_deployment_id: Set(None),
+    }
+}
+
+/// Create one server's part of a deployment to several servers (RUN-025).
+///
+/// The part has the deployment `parent_id` as its parent, names no
+/// application and no compose of its own, and is reached through its parent.
+/// It is what one job writes its status and its failure reason to, so that a
+/// server that fails says so without speaking for the others. Its id is
+/// `deployment_id`, which the caller makes so that it can name the part's log
+/// file after it.
+#[instrument(skip(db), fields(parent_id = %parent_id, deployment_id = %deployment_id, server_id = ?server_id))]
+pub async fn create_deployment_part<C: ConnectionTrait>(
+    db: &C,
+    deployment_id: &str,
+    parent_id: &str,
+    title: String,
+    log_path: String,
+    server_id: Option<String>,
+) -> Result<deployment::Model, DbErr> {
+    let mut model = new_deployment(title, log_path, None, None);
+    model.deployment_id = Set(deployment_id.to_owned());
+    model.parent_deployment_id = Set(Some(parent_id.to_owned()));
+    model.server_id = Set(server_id);
+    model.insert(db).await
+}
+
+/// The deployments that are the parts, one per server, of the deployment
+/// `parent_id` (RUN-025), in the order they were made.
+#[instrument(skip(db), fields(parent_id = %parent_id))]
+pub async fn find_deployment_parts<C: ConnectionTrait>(
+    db: &C,
+    parent_id: &str,
+) -> Result<Vec<deployment::Model>, DbErr> {
+    deployment::Entity::find()
+        .filter(deployment::Column::ParentDeploymentId.eq(parent_id))
+        .order_by_asc(deployment::Column::CreatedAt)
+        .order_by_asc(deployment::Column::DeploymentId)
+        .all(db)
+        .await
+}
+
+/// One server's part of a deployment to several servers, as its parent's
+/// status is read from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeploymentPart<'a> {
+    /// The status of the part's row, or `None` while it has none.
+    pub status: Option<DeploymentStatus>,
+    /// How the server is named in the parent's failure reason.
+    pub label: &'a str,
+    /// Why the part failed, when it did.
+    pub error_message: Option<&'a str>,
+}
+
+/// What became of a deployment to several servers, read from its parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeploymentOutcome {
+    /// `running` while any part runs; otherwise `error` if any part failed,
+    /// else `cancelled` if any was cancelled, else `done`.
+    pub status: DeploymentStatus,
+    /// Whether every part has ended.
+    pub finished: bool,
+    /// The reason the deployment did not simply succeed, naming each server.
+    pub error_message: Option<String>,
+}
+
+/// Read the outcome of a deployment to several servers from its parts
+/// (RUN-025). Pure.
+///
+/// A server that fails does not hide the others: the status says `error`, and
+/// the reason names each server that failed with why, and then each server
+/// the application was deployed to and each one where it was cancelled.
+#[must_use]
+pub fn summarize_deployment_parts(parts: &[DeploymentPart<'_>]) -> Option<DeploymentOutcome> {
+    let in_progress = parts.iter().filter(|part| !part_has_ended(part.status)).count();
+    if in_progress > 0 {
+        return Some(DeploymentOutcome {
+            status: DeploymentStatus::Running,
+            finished: false,
+            error_message: None,
+        });
+    }
+
+    let names = |wanted: DeploymentStatus| {
+        parts
+            .iter()
+            .filter(|part| part.status == Some(wanted))
+            .map(|part| part.label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let failed = names(DeploymentStatus::Error);
+    let cancelled = names(DeploymentStatus::Cancelled);
+    let done = names(DeploymentStatus::Done);
+
+    let status = if !failed.is_empty() {
+        DeploymentStatus::Error
+    } else if !cancelled.is_empty() {
+        DeploymentStatus::Cancelled
+    } else {
+        DeploymentStatus::Done
     };
 
-    model.insert(db).await
+    let mut said: Vec<String> = Vec::new();
+    if !failed.is_empty() {
+        let reasons = parts
+            .iter()
+            .filter(|part| part.status == Some(DeploymentStatus::Error))
+            .map(|part| match part.error_message {
+                Some(reason) if !reason.trim().is_empty() => {
+                    format!("{}: {}", part.label, reason.trim())
+                }
+                _ => part.label.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let count =
+            parts.iter().filter(|part| part.status == Some(DeploymentStatus::Error)).count();
+        said.push(format!("{count} of {} servers failed: {reasons}", parts.len()));
+    }
+    if !cancelled.is_empty() {
+        said.push(format!("cancelled on {cancelled}"));
+    }
+    if !done.is_empty() {
+        said.push(format!("deployed to {done}"));
+    }
+
+    Some(DeploymentOutcome {
+        status,
+        finished: true,
+        error_message: (status == DeploymentStatus::Done).then_some(said.join("; ")),
+    })
+}
+
+/// Whether a part's status is one it cannot leave.
+fn part_has_ended(status: Option<DeploymentStatus>) -> bool {
+    matches!(
+        status,
+        Some(DeploymentStatus::Done | DeploymentStatus::Error | DeploymentStatus::Cancelled)
+    )
+}
+
+/// Bring the row of a deployment to several servers (RUN-025) up to date with
+/// its parts, once the part `part_id` changed.
+///
+/// Does nothing for a deployment that is nobody's part. The parent row is
+/// locked before its parts are read, so two parts that end at the same moment
+/// each read the other's final status, and the parent ends with the outcome
+/// of both and not of the one that wrote last.
+#[instrument(skip(db), fields(part_id = %part_id))]
+pub async fn refresh_group_deployment<C: ConnectionTrait>(
+    db: &C,
+    part_id: &str,
+) -> Result<(), DbErr> {
+    let Some(part) = deployment::Entity::find_by_id(part_id.to_owned()).one(db).await? else {
+        return Ok(());
+    };
+    let Some(parent_id) = part.parent_deployment_id else {
+        return Ok(());
+    };
+    let Some(parent) = deployment::Entity::find_by_id(parent_id.clone())
+        .lock(sea_orm::sea_query::LockType::Update)
+        .one(db)
+        .await?
+    else {
+        return Ok(());
+    };
+    let parts = find_deployment_parts(db, &parent_id).await?;
+
+    let server_ids: Vec<String> = parts
+        .iter()
+        .filter_map(|part| part.server_id.clone())
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    let names: std::collections::HashMap<String, String> = if server_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        server::Entity::find()
+            .filter(server::Column::ServerId.is_in(server_ids))
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|row| (row.server_id, row.name))
+            .collect()
+    };
+    let label_of = |id: &Option<String>| {
+        id.as_ref().map_or_else(
+            || "the local server".to_owned(),
+            |id| names.get(id).cloned().unwrap_or_else(|| id.clone()),
+        )
+    };
+    let labels: Vec<String> = parts.iter().map(|part| label_of(&part.server_id)).collect();
+
+    let read: Vec<DeploymentPart<'_>> = parts
+        .iter()
+        .zip(labels.iter())
+        .map(|(part, label)| DeploymentPart {
+            status: part.status,
+            label: label.as_str(),
+            error_message: part.error_message.as_deref(),
+        })
+        .collect();
+    let Some(outcome) = summarize_deployment_parts(&read) else {
+        return Ok(());
+    };
+
+    let mut active: deployment::ActiveModel = parent.into();
+    active.status = Set(Some(outcome.status));
+    active.error_message = Set(outcome.error_message);
+    if let Some(first) = parts.iter().filter_map(|part| part.started_at.as_deref()).min() {
+        active.started_at = Set(Some(first.to_owned()));
+    }
+    if outcome.finished {
+        let last = parts
+            .iter()
+            .filter_map(|part| part.finished_at.as_deref())
+            .max()
+            .map_or_else(now_rfc3339, str::to_owned);
+        active.finished_at = Set(Some(last));
+    }
+    active.update(db).await?;
+    Ok(())
 }
 
 /// Update the status of an existing deployment.
@@ -674,8 +1374,10 @@ pub async fn update_deployment_status(
     update_deployment_status_with_error(db, deployment_id, status, None).await
 }
 
-/// Update the status of an existing deployment, optionally persisting a
-/// failure reason (J-34, run 6): failed backups/deployments used to keep
+/// Update the status of an existing deployment.
+///
+/// Optionally persists a failure reason (J-34, run 6): failed
+/// backups/deployments used to keep
 /// `error_message = NULL`, so the deployments UI could not show why a job
 /// failed (the reason existed only in the server log). `Some(reason)` is
 /// persisted into `deployment.error_message`.
@@ -715,31 +1417,6 @@ pub async fn update_deployment_status_with_error(
     active.update(db).await
 }
 
-/// Cancel all deployments stuck in `Running` status.
-///
-/// Called once at server startup to recover from crashes. Without this,
-/// a deployment that was in progress when the server died would remain
-/// `Running` forever, potentially holding an advisory lock and blocking
-/// all future deploys to the same server.
-///
-/// Maps to: dokploy/packages/server/src/utils/startup/cancel-deployments.ts
-#[instrument(skip(db))]
-pub async fn cancel_stale_running_deployments(db: &DatabaseConnection) -> Result<u64, DbErr> {
-    use deployment::Column;
-
-    let now = now_rfc3339();
-
-    // Bulk UPDATE: set status = cancelled, finished_at = now WHERE status = running
-    let result = deployment::Entity::update_many()
-        .col_expr(Column::Status, Expr::cust("'cancelled'::deployment_status"))
-        .col_expr(Column::FinishedAt, Expr::value(now))
-        .filter(Column::Status.eq(DeploymentStatus::Running))
-        .exec(db)
-        .await?;
-
-    Ok(result.rows_affected)
-}
-
 /// Find a deployment by its primary key.
 #[instrument(skip(db), fields(deployment_id = %deployment_id))]
 pub async fn find_deployment_by_id(
@@ -768,42 +1445,6 @@ pub async fn find_deployments_by_application(
         .order_by_desc(deployment::Column::CreatedAt)
         .all(db)
         .await
-}
-
-/// Delete a deployment by ID.
-#[instrument(skip(db), fields(deployment_id = %deployment_id))]
-pub async fn delete_deployment(
-    db: &DatabaseConnection,
-    deployment_id: &str,
-) -> Result<DeleteResult, DbErr> {
-    deployment::Entity::delete_by_id(deployment_id.to_owned()).exec(db).await
-}
-
-/// Delete all deployments for a given application except the most recent one.
-#[instrument(skip(db), fields(application_id = %application_id))]
-pub async fn clear_old_deployments(
-    db: &DatabaseConnection,
-    application_id: &str,
-) -> Result<u64, DbErr> {
-    let all = deployment::Entity::find()
-        .filter(deployment::Column::ApplicationId.eq(application_id.to_owned()))
-        .order_by_desc(deployment::Column::CreatedAt)
-        .all(db)
-        .await?;
-
-    if all.len() <= 1 {
-        return Ok(0);
-    }
-
-    let keep_id = &all[0].deployment_id;
-    let mut deleted = 0u64;
-    for d in &all[1..] {
-        if d.deployment_id != *keep_id {
-            deployment::Entity::delete_by_id(d.deployment_id.clone()).exec(db).await?;
-            deleted += 1;
-        }
-    }
-    Ok(deleted)
 }
 
 /// Update application status by ID.
@@ -909,6 +1550,43 @@ pub async fn create_server(
         ssh_key_id: Set(None),
         metrics_config: Set(serde_json::json!({})),
         builds_concurrency: Set(1),
+        deployment_queue_limit: Set(25),
+        jump_server_id: Set(None),
+        runtime_target: Set(oxploy_domain::RuntimeTarget::Swarm.as_str().to_owned()),
+        sysbox_installed: Set(false),
+        proxy_type: Set(oxploy_domain::constants::DEFAULT_PROXY_TYPE.to_owned()),
+        wildcard_domain: Set(None),
+        cloudflare_tunnel_token: Set(None),
+        cloudflare_tunnel_ssh_hostname: Set(None),
+        cloudflare_tunnel_id: Set(None),
+        cloudflare_tunnel_account_id: Set(None),
+        cloudflare_tunnel_dns_provider_id: Set(None),
+        patch_check_result: Set(None),
+        patch_check_error: Set(None),
+        patch_checked_at: Set(None),
+        terminal_enabled: Set(true),
+        terminal_allowed_ips: Set(None),
+        cloud_provider: Set(None),
+        cloud_provider_token_id: Set(None),
+        cloud_provider_server_id: Set(None),
+        cloud_region: Set(None),
+        cloud_size: Set(None),
+        cloud_image: Set(None),
+        cloud_init_script_id: Set(None),
+        cloud_provision_status: Set(None),
+        cloud_provision_error: Set(None),
+        cloud_status: Set(None),
+        cloud_status_checked_at: Set(None),
+        agent_token_hash: Set(None),
+        agent_token_issued_at: Set(None),
+        agent_panel_url: Set(None),
+        agent_interval_secs: Set(
+            i32::try_from(oxploy_domain::agent::DEFAULT_INTERVAL_SECS).unwrap_or(10)
+        ),
+        agent_last_push_at: Set(None),
+        agent_version: Set(None),
+        log_drain: Set(None),
+        telemetry_provider_ids: Set(None),
     };
 
     model.insert(db).await
@@ -974,7 +1652,7 @@ fn schedule_target_columns(
     match schedule_type {
         ScheduleType::Application => (Some(service_id), None, None),
         ScheduleType::Compose => (None, Some(service_id), None),
-        ScheduleType::Server | ScheduleType::DokployServer => (None, None, Some(service_id)),
+        ScheduleType::Server | ScheduleType::LocalServer => (None, None, Some(service_id)),
     }
 }
 
@@ -1076,6 +1754,52 @@ pub async fn update_web_server_settings(
     active: web_server_settings::ActiveModel,
 ) -> Result<web_server_settings::Model, DbErr> {
     active.update(db).await
+}
+
+/// Load the configured API IP allow-list from `web_server_settings` (`"default"`).
+///
+/// Returns an empty `Vec` when no allow-list is configured. Returns an error
+/// if a stored value cannot be parsed as a JSON array of strings so callers
+/// fail closed instead of silently bypassing the allow-list (IAM-029).
+///
+/// # Errors
+///
+/// Returns [`DbErr`] on database failure or malformed stored JSON.
+#[instrument(skip(db))]
+pub async fn load_api_allowed_ips(db: &DatabaseConnection) -> Result<Vec<String>, DbErr> {
+    let Some(settings) = find_web_server_settings(db, "default").await? else {
+        return Ok(Vec::new());
+    };
+    let Some(saved) = settings.api_allowed_ips else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_value::<Vec<String>>(saved)
+        .map_err(|e| DbErr::Custom(format!("malformed api_allowed_ips setting: {e}")))
+}
+
+/// Clear the API IP allow-list on `web_server_settings` (`"default"`).
+///
+/// Recovery path used by the CLI (`oxploy clear-api-ip-allowlist`) when a
+/// misconfigured allow-list locks out API token clients (IAM-029, P14.S04).
+/// Returns the number of entries that were cleared (0 when already empty).
+///
+/// # Errors
+///
+/// Returns [`DbErr`] if the database query or update fails.
+#[instrument(skip(db))]
+pub async fn clear_api_ip_allowlist(db: &DatabaseConnection) -> Result<usize, DbErr> {
+    let Some(settings) = find_web_server_settings(db, "default").await? else {
+        return Ok(0);
+    };
+    if settings.api_allowed_ips.is_none() {
+        return Ok(0);
+    }
+    let cleared = settings.api_allowed_ips.as_ref().and_then(|v| v.as_array()).map_or(1, Vec::len);
+    let mut active: web_server_settings::ActiveModel = settings.into();
+    active.api_allowed_ips = Set(None);
+    active.updated_at = Set(chrono::Utc::now().naive_utc());
+    active.update(db).await?;
+    Ok(cleared)
 }
 
 // ---------------------------------------------------------------------------
@@ -1193,11 +1917,12 @@ pub async fn find_members_by_role(
 // Tests via oxploy-test-support (shared fixtures)
 // ---------------------------------------------------------------------------
 
-#[cfg(all(test, feature = "test-sqlite"))]
+#[cfg(test)]
 mod test_support {
     use super::*;
     use crate::db::services::auth::create_user;
     use oxploy_test_support::db::create_test_db_core;
+    use oxploy_test_support::skip_without_database;
 
     /// Helper: create a user + organization pair for tests that need FK chains.
     async fn setup(db: &DatabaseConnection) -> (String, organization::Model) {
@@ -1225,6 +1950,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_organization() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (user_id, org) = setup(&db).await;
 
@@ -1242,6 +1970,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_organization_by_id_returns_none_for_nonexistent() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         let found =
@@ -1251,6 +1982,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_organizations_by_owner_filters_correctly() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (user_id, _) = setup(&db).await;
 
@@ -1270,6 +2004,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_update_organization_name_and_slug() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1288,6 +2025,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_update_organization_partial_update_name_only() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1304,6 +2044,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_project() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org, project) = setup_with_project(&db).await;
 
@@ -1321,6 +2064,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_project_by_id_returns_none_for_nonexistent() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         let found =
@@ -1330,14 +2076,20 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_all_projects_returns_empty_when_none_exist() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         let all = find_all_projects(&db).await.expect("failed to list projects");
-        assert!(all.is_empty());
+        assert_eq!(all, [] as [crate::db::entities::project::Model; 0]);
     }
 
     #[tokio::test]
     async fn test_find_all_projects_lists_all() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1350,6 +2102,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_projects_by_organization() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1368,6 +2123,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_update_project() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1386,6 +2144,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_delete_project() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1403,6 +2164,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_environment() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1418,6 +2182,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_environment_default_is_false() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1430,6 +2197,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_environments_by_project_returns_only_for_that_project() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org, project1) = setup_with_project(&db).await;
 
@@ -1463,6 +2233,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_environments_by_project_empty_when_none() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1476,6 +2249,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_multiple_environments_for_same_project() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
 
@@ -1500,6 +2276,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_full_org_project_environment_chain() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         // 1. Create user
@@ -1553,6 +2332,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_server() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1568,7 +2350,7 @@ mod test_support {
         .await
         .expect("failed to create server");
 
-        assert!(!server.server_id.is_empty());
+        assert_ne!(server.server_id, "");
         assert_eq!(server.name, "prod-server");
         assert_eq!(server.ip_address, "10.0.0.1");
 
@@ -1582,6 +2364,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_servers_by_organization() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, org) = setup(&db).await;
 
@@ -1617,6 +2402,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_application() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
         let environment = create_environment(&db, "production".into(), project.project_id)
@@ -1632,7 +2420,7 @@ mod test_support {
         .await
         .expect("failed to create application");
 
-        assert!(!app.application_id.is_empty());
+        assert_ne!(app.application_id, "");
         assert_eq!(app.name, "My App");
         assert_eq!(app.app_name, "my-app");
 
@@ -1648,6 +2436,9 @@ mod test_support {
     /// stayed frozen at the creation value.
     #[tokio::test]
     async fn test_update_application_bumps_updated_at() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
         let environment = create_environment(&db, "production".into(), project.project_id)
@@ -1680,6 +2471,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_applications_by_environment() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
         let environment = create_environment(&db, "production".into(), project.project_id)
@@ -1702,8 +2496,10 @@ mod test_support {
     // ── compose tests ─────────────────────────────────────────────────
 
     #[tokio::test]
-    #[ignore = "compose entity uses Vec<String> (watch_paths) which SQLite does not support"]
     async fn test_create_and_find_compose() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
         let (_, _, project) = setup_with_project(&db).await;
         let environment = create_environment(&db, "production".into(), project.project_id)
@@ -1716,11 +2512,12 @@ mod test_support {
             "my-stack".into(),
             environment.environment_id.clone(),
             "version: '3'\nservices: {}".into(),
+            SourceTypeCompose::Github,
         )
         .await
         .expect("failed to create compose");
 
-        assert!(!compose.compose_id.is_empty());
+        assert_ne!(compose.compose_id, "");
         assert_eq!(compose.name, "My Stack");
 
         let found = find_compose_by_id(&db, &compose.compose_id)
@@ -1735,6 +2532,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_deployment() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         let deployment =
@@ -1742,7 +2542,7 @@ mod test_support {
                 .await
                 .expect("failed to create deployment");
 
-        assert!(!deployment.deployment_id.is_empty());
+        assert_ne!(deployment.deployment_id, "");
         assert_eq!(deployment.title, "Deploy v1");
 
         let found = find_deployment_by_id(&db, &deployment.deployment_id)
@@ -1757,6 +2557,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_create_and_find_schedule() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         let schedule = create_schedule(
@@ -1771,7 +2574,7 @@ mod test_support {
         .await
         .expect("failed to create schedule");
 
-        assert!(!schedule.schedule_id.is_empty());
+        assert_ne!(schedule.schedule_id, "");
         assert_eq!(schedule.name, "Nightly Backup");
         assert_eq!(schedule.cron_expression, "0 2 * * *");
 
@@ -1785,6 +2588,9 @@ mod test_support {
 
     #[tokio::test]
     async fn test_find_all_schedules() {
+        if skip_without_database().await {
+            return;
+        }
         let db = create_test_db_core().await;
 
         create_schedule(
@@ -1837,7 +2643,7 @@ mod unit_tests {
         assert_eq!((app, compose, server.as_deref()), (None, None, Some("srv_3")));
 
         let (app, compose, server) =
-            schedule_target_columns(ScheduleType::DokployServer, "srv_4".into());
+            schedule_target_columns(ScheduleType::LocalServer, "srv_4".into());
         assert_eq!((app, compose, server.as_deref()), (None, None, Some("srv_4")));
     }
 

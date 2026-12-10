@@ -100,6 +100,48 @@ pub fn normalize_registry_address(url: &str) -> String {
         .to_string()
 }
 
+/// The name Docker logs into Docker Hub by.
+const DOCKER_HUB: &str = "docker.io";
+
+/// The registry host a stored registry names.
+///
+/// It is the address without the scheme, lowercased, with the names Docker
+/// Hub is stored under brought back to `docker.io`, so two registries that
+/// lead to the same place are told apart from those that do not.
+#[must_use]
+pub fn registry_host(registry_url: &str) -> String {
+    let address = normalize_registry_address(registry_url).to_ascii_lowercase();
+    let address = address.strip_suffix("/v1").unwrap_or(&address);
+    match address {
+        "index.docker.io" | "registry-1.docker.io" | "registry.hub.docker.com" => {
+            DOCKER_HUB.to_owned()
+        }
+        _ => address.to_owned(),
+    }
+}
+
+/// The registry an image comes from, by the rule Docker pulls by (SRV-023).
+///
+/// The first part of its name is the registry when it has a dot or a port,
+/// or is `localhost`; every other image comes from Docker Hub.
+#[must_use]
+pub fn registry_of_image(image: &str) -> String {
+    let image = image.trim();
+    match image.split_once('/') {
+        Some((first, _)) if first.contains('.') || first.contains(':') || first == "localhost" => {
+            first.to_ascii_lowercase()
+        }
+        _ => DOCKER_HUB.to_owned(),
+    }
+}
+
+/// Returns `true` when the registry `registry_url` names is the one `image`
+/// comes from.
+#[must_use]
+pub fn registry_serves_image(registry_url: &str, image: &str) -> bool {
+    registry_host(registry_url) == registry_of_image(image)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

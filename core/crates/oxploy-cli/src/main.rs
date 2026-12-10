@@ -2,14 +2,22 @@
 #![deny(unsafe_code)]
 // A CLI prints to stdout by design; the deny lints otherwise stay enforced.
 #![allow(clippy::print_stdout)]
-#![cfg_attr(test, allow(clippy::expect_used))]
 
 use clap::{Parser, Subcommand};
 use oxploy_api::state::AppConfig;
 
+mod client;
+mod config_reference;
+mod everyday;
+mod features;
+mod login;
 mod migrate_secret;
+mod panel_port;
+mod recover_secrets;
 mod serve;
 mod setup;
+mod setup_token;
+mod update;
 
 /// Oxploy - Self-hosted PaaS
 #[derive(Parser)]
@@ -35,7 +43,31 @@ enum Commands {
         )]
         database_url: String,
     },
-    /// Create the initial admin user.
+    /// Print a new first-run setup token, which replaces any earlier one and
+    /// is shown this once (IAM-037). Refused once an administrator exists.
+    SetupToken {
+        /// Database URL.
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
+        database_url: String,
+    },
+    /// Sign the CLI in to a panel: approve the request in a browser, and the
+    /// key is saved under ~/.config/oxploy for the commands that use it (IAM-036).
+    Login(login::LoginArgs),
+    /// List the resources the signed-in key may read (PLT-024).
+    List(everyday::ListArgs),
+    /// Queue the deploy of a resource, or of every resource of a tag (PLT-024).
+    Deploy(everyday::DeployArgs),
+    /// Read what a resource wrote, and keep reading with `--follow` (PLT-024).
+    Logs(everyday::LogsArgs),
+    /// Run one command in the container of a resource, or on a server (PLT-024).
+    Exec(everyday::ExecArgs),
+    /// Open an interactive shell in the container of a resource, or on a server (PLT-024).
+    Ssh(everyday::SshArgs),
+    /// Create the initial admin user, who owns the Default Organization.
     SetupAdmin {
         /// Admin email.
         #[arg(long)]
@@ -67,8 +99,14 @@ enum Commands {
         advertise_addr: Option<String>,
     },
     /// Show the live configuration resolved from environment/flags, plus the
-    /// full supported environment-variable surface.
-    Config,
+    /// full supported environment-variable surface. `--markdown` prints the
+    /// generated reference committed as docs/configuration.md.
+    Config {
+        /// Print the generated Markdown configuration reference instead of
+        /// the live report (regenerates docs/configuration.md).
+        #[arg(long)]
+        markdown: bool,
+    },
     /// Re-encrypt all `enc:` secrets at rest after an OXPLOY_DATA_KEY
     /// rotation (equivalent of upstream migrate-auth-secret.ts). Run BEFORE
     /// restarting with the new key.
@@ -80,6 +118,26 @@ enum Commands {
         /// New hex data key. Prefer the OXPLOY_NEW_DATA_KEY env.
         #[arg(long, env = "OXPLOY_NEW_DATA_KEY", hide_env_values = true)]
         new: Option<String>,
+        /// Database URL.
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
+        database_url: String,
+    },
+    /// Seal again under the current data key what older keys open. For rows left
+    /// unreadable after the key changed (SEC-010): each older key is tried on
+    /// every `enc:` value, what one opens is sealed under OXPLOY_DATA_KEY, and
+    /// what none opens is listed and left as it is. Runs only when asked and
+    /// keeps no old key. Stop the server first.
+    RecoverSecrets {
+        /// The hex data key the panel uses now. Read from OXPLOY_DATA_KEY when omitted.
+        #[arg(long, env = "OXPLOY_DATA_KEY", hide_env_values = true)]
+        current_key: Option<String>,
+        /// An older hex data key, repeatable. OXPLOY_OLD_DATA_KEYS holds several, separated by commas. Prefer the env — argv is visible in `ps` output.
+        #[arg(long, env = "OXPLOY_OLD_DATA_KEYS", hide_env_values = true)]
+        old_key: Vec<String>,
         /// Database URL.
         #[arg(
             long,
@@ -115,6 +173,17 @@ enum Commands {
         )]
         database_url: String,
     },
+    /// Clear the API token IP allow-list (lockout recovery path, IAM-029).
+    #[command(visible_alias = "reset-api-ip-allowlist")]
+    ClearApiIpAllowlist {
+        /// Database URL.
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
+        database_url: String,
+    },
     /// Wait for the database to become reachable (useful in Docker Compose startup).
     WaitForDb {
         /// Database URL.
@@ -131,8 +200,29 @@ enum Commands {
         #[arg(long, default_value = "2")]
         interval_secs: u64,
     },
-    /// Generate and print the OpenAPI JSON spec to stdout.
-    Openapi,
+    /// Generate and print the OpenAPI JSON spec to stdout, or, with
+    /// `--typescript`, the same document as TypeScript types, or, with `--rust`,
+    /// as the Rust client of the CLI.
+    Openapi {
+        /// Print the document as TypeScript types instead of JSON (what
+        /// `just gen-api` writes to admin/src/lib/api/generated.ts).
+        #[arg(long)]
+        typescript: bool,
+        /// Print the document as the Rust client of the CLI instead of JSON (what `just gen-api` writes to core/crates/oxploy-cli/src/client/generated.rs).
+        #[arg(long)]
+        rust: bool,
+    },
+    /// Print the registry of feature maturity labels: every feature, whether
+    /// it is Stable, Beta or Experimental, and why (PLT-026). It is the table
+    /// the panel answers at `GET /settings/feature-maturity`.
+    Features(features::FeaturesArgs),
+    /// Make a container again as it is, with one host port published or no
+    /// longer published (the port of the panel, PRX-013).
+    PanelPort(panel_port::PanelPortArgs),
+    /// Update the panel: the panel starts this in a container of its own,
+    /// which puts the previous panel back when the new one does not answer
+    /// its health check (P16.S04).
+    Update(update::UpdateArgs),
     /// Run health checks against the Oxploy infrastructure.
     Doctor {
         /// Data directory for Oxploy state.
@@ -161,6 +251,8 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.command {
         Commands::Serve(args) => serve::run(args).await,
+        Commands::PanelPort(args) => Box::pin(panel_port::run(args)).await,
+        Commands::Update(args) => Box::pin(update::run(args)).await,
         Commands::Migrate { database_url } => {
             use oxploy_infra::db::migrations::MigratorTrait;
             use sea_orm::Database;
@@ -172,10 +264,20 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("Migrations complete");
             Ok(())
         }
+        Commands::SetupToken { database_url } => {
+            let token = cmd_setup_token(&database_url).await?;
+            println!("{token}");
+            Ok(())
+        }
+        Commands::Login(args) => login::run(args).await,
+        Commands::List(args) => Box::pin(everyday::list(args)).await,
+        Commands::Deploy(args) => Box::pin(everyday::deploy(args)).await,
+        Commands::Logs(args) => Box::pin(everyday::logs(args)).await,
+        Commands::Exec(args) => Box::pin(everyday::exec(args)).await,
+        Commands::Ssh(args) => Box::pin(everyday::ssh(args)).await,
         Commands::SetupAdmin { email, password, database_url } => {
             use oxploy_auth::hash_password;
             use oxploy_infra::db::migrations::MigratorTrait;
-            use oxploy_infra::db::services::auth;
             use sea_orm::Database;
 
             let db = Database::connect(&database_url).await?;
@@ -194,40 +296,76 @@ async fn main() -> anyhow::Result<()> {
                 buf.trim().to_owned()
             };
 
+            // The first administrator, the default organization it owns and
+            // its membership are made in one transaction, and refused once
+            // an administrator exists. Whoever reached the database needs no
+            // setup token.
             let hash = hash_password(&password)?;
-            let user = auth::create_user(&db, email.clone(), true).await?;
-            auth::create_account(
+            let created = oxploy_infra::setup::create_admin_user(
                 &db,
-                user.id.clone(),
-                "credentials".to_owned(),
-                ulid::Ulid::new().to_string(),
-                Some(hash),
+                email,
+                hash,
+                oxploy_infra::setup::DEFAULT_ORGANIZATION_NAME,
+                None,
             )
             .await?;
-
-            tracing::info!(user_id = %user.id, email, "Admin user created");
+            tracing::info!(user_id = %created.user_id, email = %created.email, "Admin user created");
             Ok(())
         }
         Commands::Setup { proxy, data_dir, database_url, advertise_addr } => {
             setup::run(&proxy, &data_dir, database_url.as_deref(), advertise_addr.as_deref()).await
         }
-        Commands::Config => {
-            print!("{}", live_config_report());
+        Commands::Config { markdown } => {
+            if markdown {
+                print!("{}", config_reference::generate());
+            } else {
+                print!("{}", live_config_report());
+            }
             Ok(())
         }
         Commands::ResetPassword { email, database_url } => {
             cmd_reset_password(email.as_deref(), &database_url).await
         }
         Commands::Reset2Fa { email, database_url } => cmd_reset_2fa(&email, &database_url).await,
+        Commands::ClearApiIpAllowlist { database_url } => {
+            cmd_clear_api_ip_allowlist(&database_url).await
+        }
         Commands::MigrateSecret { old, new, database_url } => {
             migrate_secret::run(old.as_deref(), new.as_deref(), &database_url).await
+        }
+        Commands::RecoverSecrets { current_key, old_key, database_url } => {
+            recover_secrets::run(current_key.as_deref(), &old_key, &database_url).await
         }
         Commands::WaitForDb { database_url, timeout_secs, interval_secs } => {
             cmd_wait_for_db(&database_url, timeout_secs, interval_secs).await
         }
-        Commands::Openapi => cmd_openapi(),
+        Commands::Openapi { typescript, rust } => cmd_openapi(typescript, rust),
+        Commands::Features(args) => features::run(args.json),
         Commands::Doctor { data_dir, database_url } => cmd_doctor(&data_dir, &database_url).await,
     }
+}
+
+// ---------------------------------------------------------------------------
+// setup-token
+// ---------------------------------------------------------------------------
+
+/// Make a new first-run setup token and return it, to be printed once.
+///
+/// # Errors
+///
+/// When the database cannot be reached, or an administrator already exists.
+async fn cmd_setup_token(database_url: &str) -> anyhow::Result<String> {
+    use oxploy_infra::db::migrations::MigratorTrait;
+    use sea_orm::Database;
+
+    let db = Database::connect(database_url).await?;
+    oxploy_infra::db::migrations::Migrator::up(&db, None).await?;
+    let token = oxploy_infra::setup::rotate_setup_token(&db).await?;
+    tracing::info!(
+        "A new setup token was made. It replaces any earlier one and is shown once: only its \
+         holder can create the first administrator"
+    );
+    Ok(token)
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +440,47 @@ async fn find_instance_owner(
 }
 
 // ---------------------------------------------------------------------------
+// clear-api-ip-allowlist
+// ---------------------------------------------------------------------------
+
+/// Clear the API token IP allow-list in `web_server_settings` so locked-out
+/// API token clients can authenticate again (IAM-029, P14.S04).
+async fn cmd_clear_api_ip_allowlist(database_url: &str) -> anyhow::Result<()> {
+    use oxploy_infra::db::entities::audit_log;
+    use sea_orm::{ActiveModelTrait, Database, Set};
+
+    tracing::info!("Clearing API token IP allow-list");
+    let db = Database::connect(database_url).await?;
+    let cleared = oxploy_infra::db::services::core::clear_api_ip_allowlist(&db).await?;
+
+    if cleared == 0 {
+        println!("API IP allow-list is already empty (no restriction active).");
+    } else {
+        println!("Cleared {cleared} entry(s) from the API IP allow-list.");
+        println!("API tokens are now accepted from all IP addresses.");
+    }
+
+    let entry = audit_log::ActiveModel {
+        id: Set(ulid::Ulid::new().to_string()),
+        organization_id: Set(None),
+        user_id: Set(None),
+        user_email: Set("cli".to_owned()),
+        user_role: Set("system".to_owned()),
+        action: Set("cli.clear_api_ip_allowlist".to_owned()),
+        resource_type: Set("settings".to_owned()),
+        resource_id: Set(Some("default".to_owned())),
+        resource_name: Set(None),
+        metadata: Set(Some(format!("cleared={cleared}"))),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+    };
+    if let Err(e) = entry.insert(&db).await {
+        tracing::warn!(error = %e, "could not record audit entry for clear-api-ip-allowlist");
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // config
 // ---------------------------------------------------------------------------
 
@@ -327,6 +506,8 @@ fn live_config_report() -> String {
         .unwrap_or_else(|| "postgres://oxploy:oxploy@localhost:5432/oxploy (default)".to_owned());
     let data_dir = env_raw("OXPLOY_DATA_DIR").unwrap_or_else(|| config.data_dir.clone());
     let admin_url = env_raw("OXPLOY_ADMIN_URL").unwrap_or_else(|| config.admin_url.clone());
+    let templates_registry = env_raw("OXPLOY_TEMPLATES_REGISTRY")
+        .unwrap_or_else(|| config.templates_registry_url.clone());
     let admin_dir = crate::serve::resolve_admin_dir(env_raw("OXPLOY_ADMIN_DIR").as_deref());
     let proxy = env_raw("OXPLOY_PROXY").unwrap_or_else(|| "traefik".to_owned());
     let (web, ssl, http3) = crate::setup::traefik_ports();
@@ -352,6 +533,10 @@ fn live_config_report() -> String {
         "  data_dir          {data_dir}                (OXPLOY_DATA_DIR / --data-dir)"
     );
     let _ = writeln!(out, "  admin_url         {admin_url}      (OXPLOY_ADMIN_URL)");
+    let _ = writeln!(
+        out,
+        "  templates_registry {templates_registry}   (OXPLOY_TEMPLATES_REGISTRY / --templates-registry; default host not deployed yet)"
+    );
     let _ = writeln!(out, "  admin_dir         {}", admin_dir.display());
     let _ = writeln!(
         out,
@@ -381,6 +566,10 @@ fn live_config_report() -> String {
         "    OXPLOY_DATA_DIR          Data directory (serve default /var/lib/oxploy; setup/containers use /etc/oxploy)"
     );
     let _ = writeln!(out, "    OXPLOY_ADMIN_URL         Public admin URL for links/CORS");
+    let _ = writeln!(
+        out,
+        "    OXPLOY_TEMPLATES_REGISTRY  Base URL of the remote template registry (default host not deployed yet)"
+    );
     let _ = writeln!(out, "    OXPLOY_ADMIN_DIR         Admin SPA static directory");
     let _ = writeln!(out, "    OXPLOY_PROXY             Reverse proxy: traefik (default) | caddy");
     let _ = writeln!(out, "    DOCKER_HOST              Docker daemon endpoint (bollard)");
@@ -429,12 +618,21 @@ fn live_config_report() -> String {
         "    OXPLOY_THRESHOLD_RECEIVER_TOKEN Shared secret for the monitoring threshold receiver"
     );
     let _ = writeln!(out, "    OXPLOY_SWARM_ADVERTISE_ADDR    Swarm advertise address override");
-    let _ = writeln!(out, "    OXPLOY_MONITORING_AGENT_IMAGE  Monitoring agent image override");
+    let _ = writeln!(
+        out,
+        "    OXPLOY_AGENT_IMAGE         Image the metrics agent of a server runs from"
+    );
     let _ = writeln!(out, "    OXPLOY_CLOUD_IPS         Cloud IP allowlist feed (cloud builds)");
     let _ = writeln!(out);
     let _ = writeln!(
         out,
         "Not implemented (upstream-only): PORT (use OXPLOY_HOST), BETTER_AUTH_SECRET (use OXPLOY_SECRET)."
+    );
+    let _ = writeln!(
+        out,
+        "Full generated reference (flags, env vars, defaults): {} — regenerate with `oxploy config \
+         --markdown`.",
+        config_reference::COMMITTED_REFERENCE
     );
     out
 }
@@ -489,7 +687,6 @@ async fn cmd_reset_2fa(email: &str, database_url: &str) -> anyhow::Result<()> {
 
 /// Poll the database connection until it succeeds or the timeout is reached.
 // Complexity is inherent: CLI retry ladder with distinct failure diagnosis per attempt stage.
-#[allow(clippy::cognitive_complexity)]
 async fn cmd_wait_for_db(
     database_url: &str,
     timeout_secs: u64,
@@ -544,35 +741,20 @@ async fn cmd_wait_for_db(
 // openapi
 // ---------------------------------------------------------------------------
 
-/// Print the OpenAPI JSON spec to stdout.
-///
-/// Uses a placeholder if utoipa schemas have not been wired up yet.
-fn cmd_openapi() -> anyhow::Result<()> {
-    let spec = serde_json::json!({
-        "openapi": "3.1.0",
-        "info": {
-            "title": "Oxploy API",
-            "version": env!("CARGO_PKG_VERSION"),
-            "description": "Self-hosted PaaS platform API"
-        },
-        "paths": {},
-        "components": {
-            "schemas": {},
-            "securitySchemes": {
-                "sessionCookie": {
-                    "type": "apiKey",
-                    "in": "cookie",
-                    "name": "__Host-oxploy_session"
-                },
-                "bearerAuth": {
-                    "type": "http",
-                    "scheme": "bearer"
-                }
-            }
-        }
-    });
-
-    println!("{}", serde_json::to_string_pretty(&spec)?);
+/// Print the OpenAPI document to stdout: the one the panel builds from the annotations on
+/// its handlers, as `GET /api/openapi.json` serves it. As TypeScript with `typescript`, as the
+/// Rust client of the CLI with `rust`.
+fn cmd_openapi(typescript: bool, rust: bool) -> anyhow::Result<()> {
+    if rust {
+        print!("{}", oxploy_api::openapi_rust::rust_client()?);
+        return Ok(());
+    }
+    if typescript {
+        print!("{}", oxploy_api::openapi_typescript::typescript_types()?);
+        return Ok(());
+    }
+    let document = oxploy_api::docs::openapi_json()?;
+    println!("{}", serde_json::to_string_pretty(&document)?);
     Ok(())
 }
 
@@ -662,7 +844,9 @@ async fn check_migrations(database_url: &str) -> anyhow::Result<()> {
 
     let db = Database::connect(database_url).await?;
 
-    // Verify by checking whether the migration count matches expectations.
+    // Verify by checking whether the migration count matches the real
+    // Migrator list (a hardcoded count here used to rot: doctor reported
+    // "22/13 migrations applied" on a fully migrated database).
     let result = db
         .query_one(Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
@@ -672,14 +856,21 @@ async fn check_migrations(database_url: &str) -> anyhow::Result<()> {
 
     if let Some(row) = result {
         let count: i64 = row.try_get_by("cnt")?;
-        let expected = 13; // total migrations in Migrator::migrations()
-        if count == expected {
+        let expected = expected_migration_count();
+        if usize::try_from(count).is_ok_and(|c| c == expected) {
             return Ok(());
         }
-        anyhow::bail!("{count}/{expected} migrations applied");
+        anyhow::bail!("{count}/{expected} migrations applied")
     }
 
     anyhow::bail!("schema_migrations table not found -- run 'oxploy migrate'")
+}
+
+/// The migration count `doctor` expects: the real length of the Migrator
+/// list, so adding a migration can never make the check stale again.
+fn expected_migration_count() -> usize {
+    use oxploy_infra::db::migrations::MigratorTrait;
+    oxploy_infra::db::migrations::Migrator::migrations().len()
 }
 
 fn check_docker_socket() -> anyhow::Result<()> {
@@ -762,10 +953,11 @@ fn mask_db_url(url: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use clap::Parser;
+    use oxploy_test_support::skip_without_database;
 
     // ---- CLI argument parsing: valid inputs --------------------------------
 
@@ -921,9 +1113,86 @@ mod tests {
     fn parse_config_subcommand() {
         let cli = Cli::try_parse_from(["oxploy", "config"]);
         match cli.expect("should parse") {
-            Cli { command: Commands::Config } => {}
+            Cli { command: Commands::Config { markdown } } => {
+                assert!(!markdown, "plain config prints the live report");
+            }
             _ => panic!("expected Config command"),
         }
+    }
+
+    #[test]
+    fn parse_config_markdown_subcommand() {
+        let cli = Cli::try_parse_from(["oxploy", "config", "--markdown"]);
+        match cli.expect("should parse") {
+            Cli { command: Commands::Config { markdown } } => {
+                assert!(markdown, "--markdown prints the generated reference");
+            }
+            _ => panic!("expected Config command"),
+        }
+    }
+
+    // The doctor migration guard. The expected count used to be a hardcoded
+    // constant that rotted behind the Migrator list, and doctor failed on
+    // fully migrated databases ("22/13 migrations applied"). The oracle for
+    // both tests is a real schema migrated by the production Migrator suite —
+    // never `expected_migration_count()`, whose definition would make the
+    // comparison vacuous (the previous guard here did exactly that and could
+    // not fail, so the rot it claimed to guard against went undetected).
+    #[tokio::test]
+    async fn doctor_accepts_a_database_the_migrator_fully_migrated() {
+        if skip_without_database().await {
+            return;
+        }
+        let (_db, url) = oxploy_test_support::db::create_test_db_with_url().await;
+        check_migrations(&url)
+            .await
+            .expect("doctor must pass on a database the production Migrator just fully migrated");
+    }
+
+    #[tokio::test]
+    async fn doctor_flags_stale_migration_counts_with_the_real_numbers() {
+        use oxploy_infra::db::migrations::MigratorTrait;
+        use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        if skip_without_database().await {
+            return;
+        }
+
+        let (db, url) = oxploy_test_support::db::create_test_db_with_url().await;
+        let expected = oxploy_infra::db::migrations::Migrator::migrations().len();
+
+        // Behind: one applied row removed (a partially migrated database).
+        db.execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "DELETE FROM seaql_migrations WHERE version = \
+             (SELECT MIN(version) FROM seaql_migrations)"
+                .to_owned(),
+        ))
+        .await
+        .expect("test must be able to remove one applied migration row");
+        let err =
+            check_migrations(&url).await.expect_err("a missing migration must fail the check");
+        assert_eq!(
+            err.to_string(),
+            format!("{}/{expected} migrations applied", expected - 1),
+            "doctor must report the real applied count against the real Migrator length"
+        );
+
+        // Ahead: two rows the Migrator never produces (a database migrated by
+        // a newer binary, read by an older one).
+        db.execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "INSERT INTO seaql_migrations (version, applied_at) \
+             VALUES ('m9999_test_probe', 0), ('m9998_test_probe', 0)"
+                .to_owned(),
+        ))
+        .await
+        .expect("test must be able to plant unknown migration rows");
+        let err = check_migrations(&url).await.expect_err("unknown migrations must fail the check");
+        assert_eq!(
+            err.to_string(),
+            format!("{}/{expected} migrations applied", expected + 1),
+            "doctor must flag an over-migrated database, not just a stale one"
+        );
     }
 
     #[test]
@@ -1042,7 +1311,7 @@ mod tests {
     fn parse_openapi_subcommand() {
         let cli = Cli::try_parse_from(["oxploy", "openapi"]);
         match cli.expect("should parse") {
-            Cli { command: Commands::Openapi } => {}
+            Cli { command: Commands::Openapi { typescript: false, .. } } => {}
             _ => panic!("expected Openapi command"),
         }
     }
@@ -1181,7 +1450,7 @@ mod tests {
     #[test]
     fn generate_random_password_zero_length() {
         let pw = generate_random_password(0);
-        assert!(pw.is_empty());
+        assert_eq!(pw, "");
     }
 
     // ---- describe_secret / live config report --------------------------------

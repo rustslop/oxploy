@@ -14,10 +14,22 @@ pub enum OAuthProvider {
     Google,
     /// GitHub provider.
     Github,
+    /// Microsoft Entra ID (Azure) provider.
+    Azure,
+    /// Authentik provider.
+    Authentik,
+    /// Clerk provider.
+    Clerk,
+    /// Zitadel provider.
+    Zitadel,
     /// GitLab provider.
     Gitlab,
     /// Bitbucket provider.
     Bitbucket,
+    /// Discord provider.
+    Discord,
+    /// Infomaniak provider.
+    Infomaniak,
     /// Gitea provider.
     Gitea,
     /// Generic OIDC provider.

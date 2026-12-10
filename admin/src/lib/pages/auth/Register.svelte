@@ -2,6 +2,7 @@
 	import { z } from "zod";
 	import { push } from "svelte-spa-router";
 	import OnboardingLayout from "$lib/layouts/OnboardingLayout.svelte";
+	import { branding } from "$lib/stores/branding.svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
 	import { Button } from "$lib/components/ui/button/index.js";
 	import { CardContent, CardDescription } from "$lib/components/ui/card/index.js";
@@ -29,6 +30,8 @@
 			.string()
 			.min(1, "Password is required")
 			.refine((p) => p.length >= 8, "Password must be at least 8 characters"),
+		// Printed once when the panel first started; only the first administrator needs it (IAM-037).
+		setupToken: z.string(),
 	});
 
 	const registerSchema = registerBaseSchema.refine(
@@ -55,6 +58,7 @@
 		email: "",
 		password: "",
 		confirmPassword: "",
+		setupToken: "",
 	});
 	let formErrors = $state<Partial<Record<keyof RegisterValues, string>>>({});
 	let formTouched = $state<Partial<Record<keyof RegisterValues, boolean>>>({});
@@ -74,7 +78,7 @@
 			return undefined;
 		}
 		const result = registerBaseSchema.shape[field].safeParse(formValues[field]);
-		if (!result.success) return result.error.errors[0].message;
+		if (!result.success) return result.error.issues[0].message;
 		return undefined;
 	}
 
@@ -103,12 +107,14 @@
 
 		error = null;
 		isRegisterLoading = true;
+		const setupToken = formValues.setupToken.trim();
 		try {
 			await authApi.register({
 				email: formValues.email,
 				password: formValues.password,
 				first_name: formValues.name,
 				last_name: formValues.lastName,
+				...(setupToken ? { setup_token: setupToken } : {}),
 			});
 			success = true;
 			setTimeout(() => push("/"), 1500);
@@ -121,7 +127,7 @@
 </script>
 
 <svelte:head>
-	<title>Setup the server — Oxploy</title>
+	<title>Setup the server — {branding.name}</title>
 </svelte:head>
 
 <OnboardingLayout>
@@ -251,6 +257,19 @@
 							{#if formTouched.confirmPassword && formErrors.confirmPassword}
 								<p class="text-sm text-destructive">{formErrors.confirmPassword}</p>
 							{/if}
+						</div>
+
+						<!-- Setup token: printed once when the panel first started -->
+						<div class="space-y-2">
+							<Label for="reg-setupToken">Setup token</Label>
+							<Input
+								id="reg-setupToken"
+								placeholder="ABCDEF-GHIJKL-..."
+								bind:value={formValues.setupToken}
+							/>
+							<p class="text-sm text-muted-foreground">
+								Shown once in the panel log when it first started. Only the first administrator needs it.
+							</p>
 						</div>
 
 						<Button class="w-full" type="submit" disabled={isRegisterLoading}>

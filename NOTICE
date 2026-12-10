@@ -1,0 +1,428 @@
+Oxploy
+Copyright 2026 The Oxploy Authors
+
+This product includes software translated from Dokploy
+(https://github.com/Dokploy/dokploy), Copyright Dokploy Technology, Inc.
+Dokploy content outside its /proprietary directories is licensed under the
+Apache License, Version 2.0; only such content was used.
+
+This product includes Sysbox installation logic adapted from Coolify
+(https://github.com/coollabsio/coolify, app/Actions/Server/InstallSysbox.php),
+licensed under the Apache License, Version 2.0.
+
+This product includes build preset detection modelled on the presets of Temps
+(https://github.com/gotempsh/temps, crates/temps-presets), Copyright Temps
+Contributors, licensed under the MIT or the Apache License, Version 2.0: the
+order in which frameworks are detected and the default commands of its presets.
+
+The magic variables of compose templates (core/crates/oxploy-templates/src/magic.rs)
+follow the behaviour of Coolify (https://github.com/coollabsio/coolify,
+bootstrap/helpers/parsers.php, services.php and shared.php), Copyright Coolify
+Contributors, licensed under the Apache License, Version 2.0: which
+`SERVICE_*` names a compose may use and what each is filled with. No code was
+taken; the behaviour was read and rebuilt.
+
+The declaration of the named volumes a compose file leaves implicit
+(core/crates/oxploy-jobs/src/compose_builder.rs, `declare_implicit_volumes`)
+follows the same parser file, whose `serviceParser` declares at the top level
+every named volume a service mounts. No code was taken; the behaviour was read
+and rebuilt.
+
+The detection of the database services of a compose file
+(core/crates/oxploy-domain/src/compose/service_database.rs) follows the
+behaviour of Coolify (https://github.com/coollabsio/coolify,
+bootstrap/helpers/docker.php, `isDatabaseImage`, and
+templates/test-database-detection.yaml), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0: which images are databases and
+which are applications that merely carry the name of one. No code was taken;
+the behaviour was read and rebuilt.
+
+How the KeyDB, Dragonfly, ClickHouse and SQLite containers of a managed
+database are started (core/crates/oxploy-infra/src/databases/types.rs: default
+images, data directories, environment variables, start commands and health
+checks) follows the behaviour of Coolify (https://github.com/coollabsio/coolify,
+app/Actions/Database/StartKeydb.php, StartDragonfly.php, StartClickhouse.php
+and StartSqlite.php), Copyright Coolify Contributors, licensed under the
+Apache License, Version 2.0. No code was taken; the behaviour was read and
+rebuilt.
+
+The bundled service template catalog
+(core/crates/oxploy-templates/catalog/coolify-service-templates.json) is the
+service template catalog of Coolify (https://github.com/coollabsio/coolify,
+templates/service-templates.json, commit
+8cbc55b3ca7d2da44227ac9146a82ab28ed80c29), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0. It is vendored unmodified and
+embedded in the binary; its origin and checksum are recorded next to it.
+
+The compose security policy (core/crates/oxploy-domain/src/compose/policy.rs)
+takes the idea and the subject of three checks from Temps
+(https://github.com/gotempsh/temps, docs/features/compose-security-policies.md
+and crates/temps-presets/src/compose_security.rs), Copyright Temps
+Contributors, licensed under the MIT or the Apache License, Version 2.0: the
+checks of a privileged container, of host networking and of a bind mount. No
+code was taken; the checks were written for Oxploy.
+
+The reading of a repository's `.env.example`
+(core/crates/oxploy-domain/src/env_example.rs) is adapted from Temps
+(https://github.com/gotempsh/temps, crates/temps-presets/src/env_example.rs),
+Copyright Temps Contributors, licensed under the MIT or the Apache License,
+Version 2.0: the file names looked for, the comment above a variable as its
+description, and the reading of the directory of a resource alone.
+
+The operations on the proxy container (core/crates/oxploy-traefik/src/version.rs,
+core/crates/oxploy-api/src/routers/proxy_ops.rs and
+core/crates/oxploy-cli/src/panel_port.rs) follow the behaviour of Dokploy
+(https://github.com/Dokploy/dokploy, apps/dokploy/server/api/routers/settings.ts
+and packages/server/src/services/settings.ts: the version statuses of
+`getTraefikOverview`, the update of Traefik, and the guard of `togglePanelPort`
+by the host a request came in through), Copyright Dokploy Technology, Inc.,
+licensed under the Apache License, Version 2.0. `split_image`, which splits an
+image reference into its repository and its tag, is a translation of
+`splitImageReference`; the rest was read and rebuilt.
+
+The security tools of a server (core/crates/oxploy-infra/src/server/security.rs
+and core/crates/oxploy-api/src/routers/server_security.rs) are a translation
+of Dokploy (https://github.com/Dokploy/dokploy,
+packages/server/src/services/server-security.ts and
+apps/dokploy/server/api/routers/server-security.ts: the twelve procedures of
+`serverSecurity`), Copyright Dokploy Technology, Inc., licensed under the
+Apache License, Version 2.0. The files written on the server are named after
+Oxploy, the confirmation and the revert of a change to `sshd` live under
+/run, and the address the session of Oxploy came from takes the place of the
+address of the panel among the addresses fail2ban never bans.
+
+The daily check that tells the channels of an outdated Traefik, once for a
+pair of the running and the recommended version, follows the behaviour of
+Coolify (https://github.com/coollabsio/coolify,
+app/Jobs/CheckTraefikVersionJob.php and
+app/Jobs/CheckTraefikVersionForServerJob.php), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0. No code was taken; the
+behaviour was read and rebuilt.
+
+The DNS pre-check of a domain (core/crates/oxploy-domain/src/dns_check.rs and
+core/crates/oxploy-jobs/src/dns_check.rs) follows the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Actions/Shared/CheckDomainDns.php,
+app/Jobs/CheckDomainDnsJob.php and app/Services/Dns/ServerDnsAddresses.php: a
+host is resolved and its addresses compared with the server's, a name given as
+the server's address is resolved first, and the record to add names the type
+of the server's address), Copyright Coolify Contributors, licensed under the
+Apache License, Version 2.0. No code was taken; the behaviour was read and
+rebuilt.
+
+The address of a visitor behind a CDN or a reverse proxy
+(core/crates/oxploy-monitoring/src/traffic.rs `client_of`,
+core/crates/oxploy-jobs/src/traffic.rs and
+core/crates/oxploy-api/src/routers/traffic.rs) follows the behaviour of
+Coolify (https://github.com/coollabsio/coolify, bootstrap/helpers/proxy.php
+`traefikAccessLogCommands` and app/Enums/TrafficIpMode.php: the access log of
+Traefik keeps `X-Forwarded-For` so that the real client is read behind a
+proxy), Copyright Coolify Contributors, licensed under the Apache License,
+Version 2.0. No code was taken; the behaviour was read and rebuilt, and where
+Coolify's reads the first entry of the header, Oxploy's reads it from its end
+against the proxies the admin names.
+
+The discovery of the routes an existing Traefik holds
+(core/crates/oxploy-traefik/src/rules.rs,
+core/crates/oxploy-jobs/src/proxy_ops.rs and
+core/crates/oxploy-api/src/routers/proxy_discovery.rs) takes its subject from
+Temps (https://github.com/gotempsh/temps,
+crates/temps-traefik-discovery), Copyright Temps Contributors, licensed under
+the MIT or the Apache License, Version 2.0: a listing of the routes found in a
+Traefik that Oxploy did not make, each with the reason it cannot be taken
+over. No code was taken; the behaviour was read and rebuilt.
+
+The match of a push webhook to the applications with no connected account
+that a manual webhook secret signs for (core/crates/oxploy-api/src/routers/manual_webhook.rs)
+follows the behaviour of Coolify (https://github.com/coollabsio/coolify,
+app/Http/Controllers/Webhook/Concerns/MatchesManualWebhookApplications.php
+and app/Http/Controllers/Webhook/Github.php `manual`: a repository is the
+end of the path of a git URL, compared with no difference of case, and a
+push deploys only the applications whose own secret signed it), Copyright
+Coolify Contributors, licensed under the Apache License, Version 2.0. No
+code was taken; the behaviour was read and rebuilt.
+
+The reading of a Docker Hub push and of a Soft Serve push
+(core/crates/oxploy-providers/src/webhook.rs `registry_push` and
+core/crates/oxploy-providers/src/soft_serve.rs) follows the behaviour of
+Dokploy (https://github.com/Dokploy/dokploy,
+apps/dokploy/pages/api/deploy/[refreshToken].ts: the `push_data.tag` and
+`repository.repo_name` of a Docker Hub webhook, and the `ref`, `after` and
+`commits` of a push with `x-softserve-event`), Copyright Dokploy Technology,
+Inc., licensed under the Apache License, Version 2.0.
+
+The Cloudflare Tunnel connector of a server
+(core/crates/oxploy-infra/src/server/cloudflared.rs and the route through
+`cloudflared access` of core/crates/oxploy-infra/src/ssh) takes its settings
+from Coolify (https://github.com/coollabsio/coolify,
+app/Actions/Server/ConfigureCloudflared.php and
+app/Actions/Server/UpdateCloudflared.php: `cloudflared` on the host network
+from `TUNNEL_TOKEN`, answering `cloudflared tunnel ready` on
+`127.0.0.1:60123`, and SSH to a server behind its tunnel through
+`cloudflared access ssh --hostname`, as app/Helpers/SshMultiplexingHelper.php
+runs it), Copyright Coolify Contributors, licensed under the Apache License,
+Version 2.0. No code was taken; the behaviour was read and rebuilt.
+
+The Cloudflare Tunnel that a DNS provider makes for a server
+(core/crates/oxploy-api/src/routers/cloudflare_tunnel.rs and
+core/crates/oxploy-api/src/routers/cloudflare_tunnel/made.rs) follows the
+behaviour of Coolify's CloudflareTunnelService
+(https://github.com/coollabsio/coolify,
+app/Services/CloudflareTunnelService.php: a tunnel named for the server that
+is reused where the account has one and created where it has none, its
+configuration sent as an ingress list that ends in `http_status:404`, a
+proxied CNAME at `<tunnel id>.cfargotunnel.com`, a tunnel this run made
+taken away again when a later step fails, its connections let go of before
+it is deleted, and a token without the Tunnel permission named as such),
+Copyright Coolify Contributors, licensed under the Apache License, Version
+2.0. No code was taken; the behaviour was read and rebuilt.
+
+The internal CA of a server (core/crates/oxploy-infra/src/server/ca.rs) takes
+its design from Coolify (https://github.com/coollabsio/coolify,
+app/Helpers/SslHelper.php and app/Jobs/RegenerateSslCertJob.php: a CA per
+server, valid ten years, that signs a certificate valid a year for each
+service, and is replaced by a new one that issues them all again), Copyright
+Coolify Contributors, licensed under the Apache License, Version 2.0. No code
+was taken; the behaviour was read and rebuilt.
+
+How a managed database is made to speak TLS (core/crates/oxploy-infra/src/
+databases/types.rs: the TLS options of each engine's server and port 6380 for
+the Redis family; core/crates/oxploy-jobs/src/db_tls.rs: the key made over to
+user 999 and a certificate issued again 30 days before it runs out) follows
+the behaviour of Coolify (https://github.com/coollabsio/coolify,
+app/Actions/Database/StartPostgresql.php, StartMysql.php, StartMariadb.php,
+StartMongodb.php, StartRedis.php and StartKeydb.php), Copyright Coolify
+Contributors, licensed under the Apache License, Version 2.0. No code was
+taken; the behaviour was read and rebuilt.
+
+The patching of a server (core/crates/oxploy-infra/src/server/patching.rs and
+core/crates/oxploy-jobs/src/server_patching.rs) follows the behaviour of
+Coolify (https://github.com/coollabsio/coolify, app/Actions/Server/
+CheckUpdates.php, UpdatePackage.php, ConfigureAutomaticSecurityUpdates.php
+and RebootServer.php, and app/Jobs/ServerPatchCheckJob.php), Copyright
+Coolify Contributors, licensed under the Apache License, Version 2.0: the
+commands that update packages without waiting for an answer, the file that
+lets `unattended-upgrades` install the security origins alone, the settings
+of `dnf-automatic`, and a reboot started a few seconds after it is asked
+for. The files written on the server are named after Oxploy, and the daily
+check tells the channels of a change alone.
+The controls of the terminal of a server and the registry an image comes
+from (core/crates/oxploy-api/src/terminal.rs, and `registry_host` and
+`registry_of_image` in core/crates/oxploy-infra/src/docker/registry_auth.rs)
+follow the behaviour of Coolify (https://github.com/coollabsio/coolify,
+database/migrations/2025_05_29_100258_add_terminal_enabled_to_server_settings.php,
+app/Models/Server.php `isTerminalEnabled` and app/Services/DockerRegistryLogins.php
+`normalizeRegistry` and `registryFromImage`: the terminal of a server on
+until it is turned off, the first part of the name of an image its registry
+when it has a dot or a port or is `localhost`, and the names Docker Hub is
+stored under), Copyright Coolify Contributors, licensed under the Apache
+License, Version 2.0. No code was taken; the behaviour was read and rebuilt.
+
+The client for Hetzner Cloud (core/crates/oxploy-cloud/src/hetzner.rs) follows
+the behaviour of the client of Coolify (https://github.com/coollabsio/coolify,
+app/Services/HetznerService.php: a token checked by listing the servers, the
+server types that can be ordered kept with the locations where each is in
+stock and not deprecated, a list followed a page at a time, and a rate limit
+waited for as its `Retry-After` says, and
+app/Http/Controllers/Api/CloudProviderTokensController.php: a token asked of
+its provider before it is stored, and app/Rules/ValidCloudInitYaml.php: what
+a cloud-init script may be), Copyright Coolify Contributors, licensed under
+the Apache License, Version 2.0. No code was taken; the behaviour was read and
+rebuilt, and the answers of the provider from its public API reference.
+
+The clients for Vultr, DigitalOcean and Hostinger (core/crates/oxploy-cloud/
+src/vultr.rs, digitalocean.rs and hostinger.rs) follow the behaviour of the
+clients of Coolify (https://github.com/coollabsio/coolify,
+app/Services/VultrService.php, DigitalOceanService.php and HostingerService.php,
+app/Http/Controllers/Api/VultrController.php, DigitalOceanController.php and
+HostingerController.php, and app/Actions/Server/DeleteServer.php: a token asked
+of its provider by reading the account or the list of its servers, the cloud-init
+script sent base64-encoded to Vultr and as it is to DigitalOcean, a droplet or
+an instance tagged so that it can be found again, the KVM plans alone of the
+Hostinger catalog, a hostname sent to Hostinger only when it is fully
+qualified, a machine Hostinger bought without its answer told from the others
+by the ids the account had before, and a Hostinger server deleted by asking
+that its subscription not be renewed), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0. No code was taken; the
+behaviour was read and rebuilt, and the answers of each provider from its
+public OpenAPI specification (Vultr's from its public API reference and its
+Terraform provider).
+
+The file browser of a volume (core/crates/oxploy-infra/src/docker/
+volume_files.rs and the four `explore_volume_*` handlers of
+core/crates/oxploy-api/src/routers/docker.rs) follows the behaviour of the
+volume procedures of Dokploy (https://github.com/Dokploy/dokploy,
+packages/server/src/services/docker-volume.ts: `listVolumeFiles`,
+`readVolumeFile`, `writeVolumeFile` and `deleteVolumeFile`, each one command
+in a throwaway Busybox container that has the volume mounted at `/__volume`),
+Copyright Dokploy Technology, Inc., licensed under the Apache License,
+Version 2.0. No code was taken; the behaviour was read and rebuilt, and what
+Oxploy adds is its own: the path is checked before anything is started and
+again in the container, the container has no network and is removed on a
+timeout, and a volume that does not exist is not made.
+
+The log drain of a server (core/crates/oxploy-infra/src/server/log_drain.rs and
+core/crates/oxploy-api/src/routers/log_drain.rs) takes its design from Coolify
+(https://github.com/coollabsio/coolify, app/Actions/Server/StartLogDrain.php
+and StopLogDrain.php, app/Rules/ValidFluentBitConfig.php, and
+bootstrap/helpers/shared.php, `generate_fluentd_configuration`), Copyright
+Coolify Contributors, licensed under the Apache License, Version 2.0: a Fluent
+Bit container fed by the Docker daemon over the `forward` input, the `http`
+output for Axiom and the `nrlogs` output for New Relic, and which sections,
+directives and plugins a custom config may use. `check_custom` is a
+translation of `ValidFluentBitConfig`; the rest was read and rebuilt.
+CloudWatch goes through the `cloudwatch_logs` output of Fluent Bit, not
+through the `awslogs` driver of Docker as Coolify does.
+
+The telemetry providers (core/crates/oxploy-infra/src/server/telemetry.rs and
+core/crates/oxploy-api/src/routers/telemetry_provider.rs) take their design
+from Dokploy (https://github.com/Dokploy/dokploy,
+apps/dokploy/server/api/routers/telemetry-provider.ts and
+packages/server/src/services/logs-and-metrics/service.ts and providers/: the
+eleven procedures of `telemetryProvider`, the kinds of backend and which
+signals each takes, what the connection test of each sends, and a provider
+kept per organization with its keys encrypted and chosen per server),
+Copyright Dokploy Technology, Inc., licensed under the Apache License,
+Version 2.0. The connection tests are a translation of those of its adapters;
+the rest was read and rebuilt, and Oxploy ships through an OpenTelemetry
+Collector whose config it generates, where Dokploy ships through Vector.
+
+The backup safety net (core/crates/oxploy-jobs/src/backup_safety.rs and the
+replica upload path of core/crates/oxploy-jobs/src/backup.rs) follows the
+behaviour of Coolify (https://github.com/coollabsio/coolify,
+app/Jobs/CheckMissingDatabaseBackupsJob.php,
+app/Jobs/RevalidateUnusableS3StoragesJob.php, app/Models/S3Storage.php and
+app/Models/DatabaseBackupS3Replica.php: secondary S3 replication after the
+primary upload, hourly missed-backup detection, and marking failing S3
+destinations unusable with a single alert and hourly revalidation within a
+bounded time budget), Copyright Coolify Contributors, licensed under the
+Apache License, Version 2.0. No code was taken; the behaviour was read and
+rebuilt.
+
+Traefik ACME certificate management and snapshots
+(core/crates/oxploy-traefik/src/acme.rs, core/crates/oxploy-jobs/src/acme.rs
+and core/crates/oxploy-api/src/routers/acme.rs) follow the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Services/TraefikAcmeService.php and
+app/Actions/Proxy/GetTraefikCertificates.php, DeleteTraefikCertificate.php,
+SaveTraefikAcmeFile.php, ListTraefikAcmeBackups.php,
+RestoreTraefikAcmeBackup.php and DeleteTraefikAcmeBackup.php: parsing
+`acme.json` with a 10 MiB cap, matching wildcard and SAN hostnames for in-use
+status, deleting certificates with a pre-change 0600 backup and 10-snapshot
+retention, and restoring snapshots with pre-restore backup before pruning),
+Copyright Coolify Contributors, licensed under the Apache License, Version 2.0.
+No code was taken; the behaviour was read and rebuilt.
+
+Periodic server health checks, disk usage alerting, and disk-threshold Docker
+cleanup history (core/crates/oxploy-jobs/src/server_health.rs,
+core/crates/oxploy-jobs/src/cleanup.rs and
+core/crates/oxploy-api/src/routers/server_health.rs) follow the behaviour of
+Coolify (https://github.com/coollabsio/coolify,
+app/Jobs/ServerManagerJob.php, app/Jobs/ServerConnectionCheckJob.php,
+app/Jobs/ServerStorageCheckJob.php, app/Jobs/DockerCleanupJob.php and
+app/Notifications/Server/HighDiskUsage.php: consecutive failure thresholds and
+backoff before marking a server unreachable, single unreachable/recovered
+state-change alerts, disk usage alert recovery hysteresis, and Docker cleanup
+gated by `docker_cleanup_threshold` with execution history), Copyright Coolify
+Contributors, licensed under the Apache License, Version 2.0. No code was
+taken; the behaviour was read and rebuilt.
+
+Persistent alert throttling and state-change recovery tracking
+(core/crates/oxploy-notifications/src/throttle.rs and the
+`notification_throttle` table) follow the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Models/NotificationThrottle.php:
+keying alerts by event and resource in the database, claiming sends with a
+re-alert interval, and releasing state on recovery so restarts do not re-send),
+Copyright Coolify Contributors, licensed under the Apache License, Version 2.0.
+No code was taken; the behaviour was read and rebuilt.
+
+The email provider listing endpoint (`get_email_providers` in
+core/crates/oxploy-api/src/routers/notification.rs) follows Dokploy
+(https://github.com/Dokploy/dokploy, apps/dokploy/server/api/routers/notification.ts
+`getEmailProviders`), Copyright Dokploy Technology, Inc., licensed under the
+Apache License, Version 2.0, and per-event Telegram forum topic routing
+(core/crates/oxploy-notifications/src/channels/telegram.rs and the
+`telegram.event_thread_ids` column) follows the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Models/TelegramNotificationSettings.php,
+app/Notifications/Channels/TelegramChannel.php and
+app/Jobs/SendMessageToTelegramJob.php: routing each notification event to its
+configured Telegram `message_thread_id` with fallback to the default thread and
+trimmed credentials), Copyright Coolify Contributors, licensed under the Apache
+License, Version 2.0. No code was taken; the behaviour was read and rebuilt.
+
+Notification event routing rules with coverage reporting
+(core/crates/oxploy-notifications/src/routing.rs and the `notification_route` /
+`notification_route_channel` tables) and the scheduled weekly digest
+(core/crates/oxploy-notifications/src/digest.rs,
+core/crates/oxploy-jobs/src/digest.rs and `notification_digest_settings`)
+follow the concepts of Temps (https://github.com/gotempsh/temps,
+crates/temps-notifications/src/routing.rs and
+crates/temps-notifications/src/digest/), Copyright Temps Contributors, licensed
+under MIT OR Apache-2.0. No code was taken; the behaviour was read and rebuilt.
+
+Account lifecycle guards and cleanup (core/crates/oxploy-api/src/routers/user.rs,
+organization.rs, auth.rs, settings.rs, admin.rs and extractors.rs: sole-owner
+blocking on account deletion, transactional team deletion and record cleanup
+without touching remote containers, public registration toggle allowing
+invitations and initial admin signup, and forced password reset blocking other
+actions until changed) follow the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Actions/User/DeleteUserAccount.php,
+app/Actions/Team/DeleteTeam.php, app/Actions/Team/DeleteTeamData.php,
+app/Http/Middleware/CheckForcePasswordReset.php and
+app/Livewire/ForcePasswordReset.php), Copyright Coolify Contributors, licensed
+under the Apache License, Version 2.0. No code was taken; the behaviour was
+read and rebuilt.
+
+API token scopes, secret masking without `read:sensitive`, 7-day token expiry
+warnings (with 24-hour lead time for short-lived tokens), and API IP allow-list
+enforcement (core/crates/oxploy-domain/src/permissions.rs,
+core/crates/oxploy-auth/src/rbac.rs, core/crates/oxploy-jobs/src/token_expiry.rs,
+core/crates/oxploy-api/src/extractors.rs, routers/api_key.rs, routers/settings.rs
+and core/crates/oxploy-cli/src/main.rs) follow the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Enums/AccessLevel.php,
+app/Jobs/ApiTokenExpirationWarningJob.php, app/Models/PersonalAccessToken.php
+and app/Http/Middleware/ApiIpAllowed.php), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0. No code was taken; the behaviour
+was read and rebuilt.
+
+Table-driven social OAuth providers, encrypted per-provider settings, issuer
+scoping for self-hostable providers and single-tenant Azure, and per-provider
+email verification checks before linking to existing accounts
+(core/crates/oxploy-domain/src/oauth.rs,
+core/crates/oxploy-api/src/routers/oauth_settings.rs, and
+core/crates/oxploy-api/src/routers/auth.rs) follow the behaviour of Coolify
+(https://github.com/coollabsio/coolify, app/Models/OauthSetting.php,
+bootstrap/helpers/socialite.php, app/Services/Auth/OauthIdentityIssuer.php, and
+app/Services/Auth/OauthLoginService.php), Copyright Coolify Contributors,
+licensed under the Apache License, Version 2.0. No code was taken; the behaviour
+was read and rebuilt.
+
+
+
+The clients of the seven secret managers (core/crates/oxploy-providers/src/vault)
+follow the behaviour of Dokploy (https://github.com/Dokploy/dokploy,
+packages/server/src/utils/vault: hashicorp.ts, infisical.ts, aws.ts, doppler.ts,
+azure.ts, scaleway.ts and phase.ts) and of Coolify
+(https://github.com/coollabsio/coolify, app/Services/VaultService.php:
+`/auth/token/lookup-self` as the check of a token), Copyright Dokploy Technology,
+Inc. and Coolify Contributors, licensed under the Apache License, Version 2.0:
+the endpoint each call makes, the fields of the config of each manager, and how
+a reference names one value of a secret that holds several. No code was taken;
+the behaviour was read and rebuilt.
+
+The MCP server (core/crates/oxploy-api/src/routers/mcp.rs) takes its shape from
+the `temps-mcp-server` crate of Temps (https://github.com/gotempsh/temps,
+crates/temps-mcp-server and docs/adr/039-mcp-server-rebuild.md), Copyright Temps
+Contributors, licensed under the MIT or the Apache License, Version 2.0: an
+endpoint inside the panel's own HTTP server rather than a separate process, the
+Streamable HTTP transport written by hand without an SDK, the API token of the
+caller as the credential, read tools by default and writes behind an opt-in. No
+code was taken; the design was read and rebuilt.
+
+The registry of feature maturity labels
+(core/crates/oxploy-api/src/routers/feature_maturity.rs) takes its shape from
+the feature maturity registry of Temps (https://github.com/gotempsh/temps,
+crates/temps-core/src/feature_maturity.rs), Copyright Temps Contributors,
+licensed under the MIT or the Apache License, Version 2.0: one table of a key, a
+label and a reason, the three labels Stable, Beta and Experimental, and an
+endpoint that serves the table. No code was taken; the entries, the reason
+texts and the test that holds a Stable feature to a scenario of the E2E suite
+are Oxploy's.

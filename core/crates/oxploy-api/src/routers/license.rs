@@ -1,20 +1,21 @@
 //! License key management endpoints.
 //!
-//! Enterprise feature gated behind `#[cfg(feature = "cloud")]`.
-//! Provides license activation, deactivation, and feature enumeration.
-//!
-//! Maps to: dokploy (enterprise license — planned Rust equivalent)
+//! Oxploy has no license server (decision O-2: no license keys), so there is
+//! no activation path: activation answers `501`, and the status endpoints
+//! report the honest unlicensed state. Since IAM-025 (P14.S02) removed the
+//! cloud gate, these routes ship in every build — and because nothing is
+//! feature-gated any more (decision D-02), the features list reports every
+//! capability as enabled.
 
-#![cfg(feature = "cloud")]
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use axum::{Json, extract::State};
-use garde::Validate;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use tracing::instrument;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -46,14 +47,6 @@ pub struct LicenseStatusResponse {
     pub message: String,
 }
 
-/// Request body for activating a license key.
-#[derive(Debug, Deserialize, Validate)]
-#[serde(deny_unknown_fields)]
-pub struct ActivateLicenseRequest {
-    #[garde(length(min = 1, max = 512))]
-    pub license_key: String,
-}
-
 /// A single feature entry returned by the features endpoint.
 #[derive(Debug, Serialize)]
 pub struct FeatureEntry {
@@ -70,192 +63,125 @@ pub struct LicenseFeaturesResponse {
 }
 
 // ---------------------------------------------------------------------------
-// In-memory stub state
-// ---------------------------------------------------------------------------
-
-use std::sync::LazyLock;
-use tokio::sync::RwLock;
-use tracing::instrument;
-
-#[derive(Debug, Clone)]
-struct StubLicense {
-    license_key: String,
-    tier: LicenseTier,
-    expires_at: Option<String>,
-    issued_to: Option<String>,
-}
-
-static LICENSE_STORE: LazyLock<RwLock<Option<StubLicense>>> = LazyLock::new(|| RwLock::new(None));
-
-/// All known feature flags and their default state per tier.
-fn all_features(tier: &LicenseTier) -> Vec<FeatureEntry> {
-    let is_enterprise = tier == &LicenseTier::Enterprise;
-    let is_pro = tier == &LicenseTier::Pro || is_enterprise;
-
-    vec![
-        FeatureEntry {
-            name: "sso".into(),
-            enabled: is_enterprise,
-            description: "Single Sign-On via OIDC/SAML providers".into(),
-        },
-        FeatureEntry {
-            name: "whitelabel".into(),
-            enabled: is_enterprise,
-            description: "Custom logo, colors, and app name".into(),
-        },
-        FeatureEntry {
-            name: "audit_log".into(),
-            enabled: is_pro,
-            description: "Persistent audit log with export".into(),
-        },
-        FeatureEntry {
-            name: "custom_roles".into(),
-            enabled: is_pro,
-            description: "Fine-grained RBAC with custom role definitions".into(),
-        },
-        FeatureEntry {
-            name: "volume_backup".into(),
-            enabled: is_pro,
-            description: "Scheduled volume backups with remote storage".into(),
-        },
-        FeatureEntry {
-            name: "cluster".into(),
-            enabled: is_enterprise,
-            description: "Multi-server cluster management".into(),
-        },
-        FeatureEntry {
-            name: "priority_support".into(),
-            enabled: is_enterprise,
-            description: "Priority email and chat support".into(),
-        },
-        FeatureEntry {
-            name: "high_availability".into(),
-            enabled: is_enterprise,
-            description: "Active-active deployment with automatic failover".into(),
-        },
-    ]
-}
-
-// ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
 
+/// All known feature flags. Nothing is gated by tier any more (decision
+/// D-02: every feature is available to everyone), so every entry is enabled
+/// regardless of the reported tier — the list stays only for wire
+/// compatibility with clients that read it.
+fn all_features(_tier: &LicenseTier) -> Vec<FeatureEntry> {
+    [
+        ("sso", "Single Sign-On via OIDC/SAML providers"),
+        ("whitelabel", "Custom logo, colors, and app name"),
+        ("audit_log", "Persistent audit log with export"),
+        ("custom_roles", "Fine-grained RBAC with custom role definitions"),
+        ("volume_backup", "Scheduled volume backups with remote storage"),
+        ("cluster", "Multi-server cluster management"),
+        ("priority_support", "Priority email and chat support"),
+        ("high_availability", "Active-active deployment with automatic failover"),
+    ]
+    .into_iter()
+    .map(|(name, description)| FeatureEntry {
+        name: name.into(),
+        enabled: true,
+        description: description.into(),
+    })
+    .collect()
+}
+
 /// Get the current license status.
+///
+/// With no activation path there is never a licensed key, so this always
+/// reports the community edition truthfully.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/license",
+    operation_id = "license_get_license",
+    tag = "license",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_license(
     auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<LicenseStatusResponse>, ApiError> {
     auth.require_admin()?;
 
-    let store = LICENSE_STORE.read().await;
-
-    match store.as_ref() {
-        Some(license) => Ok(Json(LicenseStatusResponse {
-            licensed: true,
-            tier: license.tier.clone(),
-            license_key: Some(mask_key(&license.license_key)),
-            expires_at: license.expires_at.clone(),
-            issued_to: license.issued_to.clone(),
-            message: "License active".into(),
-        })),
-        None => Ok(Json(LicenseStatusResponse {
-            licensed: false,
-            tier: LicenseTier::Free,
-            license_key: None,
-            expires_at: None,
-            issued_to: None,
-            message: "No license activated — running in community edition".into(),
-        })),
-    }
+    Ok(Json(LicenseStatusResponse {
+        licensed: false,
+        tier: LicenseTier::Free,
+        license_key: None,
+        expires_at: None,
+        issued_to: None,
+        message: "No license activated — running in community edition".into(),
+    }))
 }
 
 /// Activate a license key.
+///
+/// There is no license server to validate against (decision O-2), so this
+/// cannot honestly succeed and answers `501` instead of pretending the key
+/// was accepted.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/license/activate",
+    operation_id = "license_activate_license",
+    tag = "license",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn activate_license(
     auth: AuthUser,
     State(_state): State<AppState>,
-    Json(body): Json<ActivateLicenseRequest>,
-) -> Result<Json<LicenseStatusResponse>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
 
-    body.validate()?;
-
-    // Stub: in production, validate the license key against a remote license
-    // server and determine the tier and expiration.
-    let tier = LicenseTier::Enterprise;
-    let expires_at = chrono::Utc::now()
-        .checked_add_signed(chrono::Duration::days(365))
-        .map(|dt| dt.to_rfc3339());
-
-    let license = StubLicense {
-        license_key: body.license_key.clone(),
-        tier: tier.clone(),
-        expires_at: expires_at.clone(),
-        issued_to: Some("stub@example.com".into()),
-    };
-
-    let mut store = LICENSE_STORE.write().await;
-    *store = Some(license);
-
-    Ok(Json(LicenseStatusResponse {
-        licensed: true,
-        tier,
-        license_key: Some(mask_key(&body.license_key)),
-        expires_at,
-        issued_to: Some("stub@example.com".into()),
-        message: "License activated successfully".into(),
-    }))
+    Err(ApiError::NotImplemented(
+        "License activation is not implemented: Oxploy has no license server (decision O-2)".into(),
+    ))
 }
 
 /// Deactivate the current license, reverting to community edition.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/license",
+    operation_id = "license_deactivate_license",
+    tag = "license",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deactivate_license(
     auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
 
-    let mut store = LICENSE_STORE.write().await;
-
-    if store.is_none() {
-        return Err(ApiError::NotFound("No active license to deactivate".into()));
-    }
-
-    *store = None;
-
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "message": "License deactivated — reverted to community edition"
-    })))
+    // No activation path exists, so there is never an active license.
+    Err(ApiError::NotFound("No active license to deactivate".into()))
 }
 
 /// List all features and whether they are enabled under the current license.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/license/features",
+    operation_id = "license_get_license_features",
+    tag = "license",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_license_features(
     auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<LicenseFeaturesResponse>, ApiError> {
     auth.require_admin()?;
 
-    let store = LICENSE_STORE.read().await;
-    let tier = store.as_ref().map(|l| l.tier.clone()).unwrap_or(LicenseTier::Free);
-
+    let tier = LicenseTier::Free;
     let features = all_features(&tier);
 
     Ok(Json(LicenseFeaturesResponse { tier, features }))
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Mask a license key for safe display: show first 4 and last 4 chars.
-fn mask_key(key: &str) -> String {
-    if key.len() <= 8 {
-        return "*".repeat(key.len());
-    }
-    let head = &key[..4];
-    let tail = &key[key.len() - 4..];
-    format!("{head}{}{tail}", "*".repeat(key.len() - 8))
 }

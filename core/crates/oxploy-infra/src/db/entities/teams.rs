@@ -1,6 +1,6 @@
 //! Maps to: dokploy/packages/server/src/db/schema/Teams.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use sea_orm::entity::prelude::*;
 
@@ -13,7 +13,7 @@ pub struct Model {
     pub webhook_url: String,
 }
 
-#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+/// This table relates to no other entity.
+pub type Relation = super::no_relation::NoRelation;
 
 impl ActiveModelBehavior for ActiveModel {}

@@ -1,6 +1,6 @@
 //! Traefik configuration templates.
 
-#![allow(clippy::needless_raw_string_hashes, clippy::similar_names)]
+#![allow(clippy::similar_names)]
 
 /// Generate traefik.yml static configuration.
 pub fn static_config(
@@ -54,7 +54,6 @@ pub fn dynamic_config() -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

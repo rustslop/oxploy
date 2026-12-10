@@ -3,8 +3,10 @@ resolver = "3"
 members = [
     "crates/oxploy-cli",
     "crates/oxploy-api",
+    "crates/oxploy-agent",
     "crates/oxploy-auth",
     "crates/oxploy-caddy",
+    "crates/oxploy-cloud",
     "crates/oxploy-domain",
     "crates/oxploy-infra",
     "crates/oxploy-jobs",
@@ -15,12 +17,13 @@ members = [
     "crates/oxploy-templates",
     "crates/oxploy-traefik",
     "crates/oxploy-test-support",
+    "crates/oxploy-e2e",
 ]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.88"
-license = "MIT OR Apache-2.0"
+rust-version = "1.100"
+license = "Apache-2.0"
 repository = "https://github.com/hmziqrs/oxploy"
 
 [workspace.lints.rust]
@@ -71,10 +74,15 @@ too_many_lines = "allow"
 useless_conversion = "allow"
 explicit_iter_loop = "allow"
 
+[workspace.lints.cargo]
+# A dependency a crate lists and no target of it loads fails the build
+# (P00.S16, REP-027). The lint leaves two things alone: a crate that another
+# dependency already pulls in (REP-033), and [dev-dependencies].
+unused_dependencies = "deny"
+
 [workspace.dependencies]
 # Async runtime
 tokio = { version = "1", features = ["full"] }
-tokio-stream = "0.1"
 futures = "0.3"
 futures-util = "0.3"
 
@@ -82,15 +90,14 @@ futures-util = "0.3"
 axum = { version = "0.8.9", features = ["ws", "macros"] }
 tower = { version = "0.5.3", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "limit", "fs", "compression-gzip"] }
-hyper = { version = "1", features = ["full"] }
 http = "1"
 
 # ORM & Database
 sea-orm = { version = "1", features = ["runtime-tokio-rustls", "sqlx-postgres", "macros", "with-time", "with-uuid"] }
 sea-orm-migration = { version = "1", features = ["runtime-tokio-rustls", "sqlx-postgres"] }
 
-# Docker client
-bollard = { version = "0.20", default-features = false, features = ["ssl", "pipe"] }
+# Docker client (`http` enables the daemon-less test client, P01.S01)
+bollard = { version = "0.20", default-features = false, features = ["ssl", "pipe", "http"] }
 
 # Git client
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2", "https", "ssh"] }
@@ -99,16 +106,27 @@ git2 = { version = "0.20", default-features = false, features = ["vendored-libgi
 russh = "0.60"
 russh-sftp = "2"
 
-# Job queue
-apalis = "0.7"
-apalis-postgres = "0.7"
-
 # Auth & crypto
 argon2 = "0.5"
+# Caddy basic_auth reads bcrypt hashes only (P09.S01)
+bcrypt = "0.17"
 totp-rs = { version = "5", default-features = false, features = ["gen_secret", "otpauth"] }
 aes-gcm = "0.10"
 rand = "0.9"
 ring = "0.17"
+# RSA signing for the Domain Connect apply URL (DNS-007); `sha2` turns on
+# the PKCS#1 v1.5 SHA-256 signer.
+rsa = { version = "0.9", features = ["sha2"] }
+# X.509 certificates of the internal CA of a server (DNS-009): P-256 keys,
+# signed and read by `ring`.
+rcgen = "0.14"
+# X.509 PEM/DER inspection for ACME and uploaded certificate expiry (DOM-010, DOM-012).
+x509-parser = "0.18"
+# Pure-Rust SAML 2.0 Service Provider with XML-DSig/Enc via bergshamra (IAM-017, P14.S06).
+saml-rs = { version = "0.8", default-features = false, features = ["crypto-aws-lc"] }
+# WebAuthn / Passkeys (IAM-021, P14.S08); state serialisation stores short-lived
+# registration/authentication challenges in PostgreSQL.
+webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation", "danger-credential-internals"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -125,7 +143,6 @@ anyhow = "1"
 # Logging & metrics
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-prometheus = "0.13"
 
 # ID generation
 ulid = { version = "1", features = ["serde"] }
@@ -148,27 +165,22 @@ aws-config = "1"
 # OAuth / Git providers
 octocrab = "0.50"
 
-# OpenAPI
-utoipa = { version = "5", features = ["axum_extras"] }
-utoipa-swagger-ui = { version = "9", features = ["axum"] }
-
 # CLI
 clap = { version = "4", features = ["derive", "env"] }
 
-# Config
-figment = { version = "0.10", features = ["env", "toml"] }
-
 # Cron
 tokio-cron-scheduler = "0.15"
+croner = "3"
+chrono-tz = "0.10"
 
 # System info
 sysinfo = "0.33"
 
-# Bytes
-bytes = "1"
+# Prometheus registry and text exposition of the panel's own metrics (OBS-013)
+prometheus = "0.14"
 
-# PTY
-portable-pty = "0.9"
+# Country of a client IP, from a MaxMind database the user downloads (OBS-019).
+maxminddb = "0.33"
 
 # Rate limiting
 tower_governor = "0.8"
@@ -210,14 +222,10 @@ uuid = { version = "1", features = ["v4"] }
 hmac = "0.12"
 sha2 = "0.10"
 
-# Glob
-globset = "0.4"
-
 # Dev / Test
 rstest = "0.24"
 insta = { version = "1", features = ["yaml"] }
 wiremock = "0.6"
 testcontainers = "0.27"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
-proptest = "1"
 async-trait = "0.1"

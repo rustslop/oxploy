@@ -5,8 +5,8 @@
 
 use chrono::Utc;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, DeleteResult, EntityTrait,
-    QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, DeleteResult,
+    EntityTrait, QueryFilter, QueryOrder, Set,
 };
 use tracing::instrument;
 use ulid::Ulid;
@@ -27,9 +27,14 @@ use crate::db::entities::{account, api_key, member, session, two_factor, user};
 /// # Errors
 ///
 /// Returns a [`DbErr`] if the insert fails (e.g. unique constraint on `email`).
+///
+/// Runs on whatever connection it is given — a bare pool or an open
+/// transaction — so callers that pair the user row with more inserts
+/// (SCIM provisioning joins an org membership) can keep the whole create
+/// atomic.
 #[instrument(skip_all)]
 pub async fn create_user(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     email: String,
     is_admin: bool,
 ) -> Result<user::Model, DbErr> {
@@ -64,9 +69,9 @@ pub async fn create_user(
         servers_quantity: Set(1),
         send_invoice_notifications: Set(false),
         is_enterprise_cloud: Set(false),
-        trusted_origins: Set(None),
         bookmarked_templates: Set(None),
         onboarding_completed_at: Set(None),
+        force_password_reset: Set(false),
     };
 
     new_user.insert(db).await
@@ -115,7 +120,7 @@ pub async fn count_users(db: &DatabaseConnection) -> Result<u64, DbErr> {
 /// Returns a [`DbErr`] if the update fails or no matching row is found.
 #[instrument(skip_all)]
 pub async fn update_user(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     _id: &str,
     updates: user::ActiveModel,
 ) -> Result<user::Model, DbErr> {
@@ -252,6 +257,30 @@ pub async fn delete_sessions_for_user(
     session::Entity::delete_many().filter(session::Column::UserId.eq(user_id)).exec(db).await
 }
 
+/// Revoke (not delete) every live session of a user, keeping the rows for
+/// audit.
+///
+/// Bans, SCIM deprovisioning and privilege changes call this so the next
+/// request with an old cookie fails auth. Accepts any SeaORM connection so
+/// callers can run it inside a transaction.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the update fails.
+#[instrument(skip_all)]
+pub async fn revoke_user_sessions(
+    db: &impl sea_orm::ConnectionTrait,
+    user_id: &str,
+) -> Result<(), DbErr> {
+    session::Entity::update_many()
+        .col_expr(session::Column::IsRevoked, sea_orm::sea_query::Expr::value(true))
+        .filter(session::Column::UserId.eq(user_id))
+        .filter(session::Column::IsRevoked.eq(false))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
 /// Delete all sessions that have expired.
 ///
 /// # Errors
@@ -307,6 +336,9 @@ pub async fn create_api_key(
         updated_at: Set(now),
         permissions: Set(None),
         metadata: Set(None),
+        scopes: Set(Some(serde_json::json!(["root"]))),
+        legacy_root_warning: Set(false),
+        expiration_warning_sent_at: Set(None),
     };
 
     new_key.insert(db).await
@@ -423,7 +455,7 @@ pub async fn delete_two_factor_by_user(
 /// Returns a [`DbErr`] if the insert fails.
 #[instrument(skip_all)]
 pub async fn create_account(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: String,
     provider_id: String,
     account_id: String,
@@ -502,7 +534,7 @@ pub async fn delete_account(db: &DatabaseConnection, id: &str) -> Result<DeleteR
 /// Returns a [`DbErr`] if the update operation fails.
 #[instrument(skip_all)]
 pub async fn update_credentials_account(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     active: account::ActiveModel,
 ) -> Result<account::Model, DbErr> {
     active.update(db).await
@@ -585,180 +617,62 @@ pub async fn replace_backup_codes_if_unchanged(
 }
 
 // ---------------------------------------------------------------------------
+// Organization membership helpers
+// ---------------------------------------------------------------------------
+
+/// Find the default organization ID for a user.
+///
+/// Looks up the `member` table for the user's default membership.
+/// Falls back to `"default"` if no membership is found.
+#[instrument(skip_all)]
+pub async fn resolve_default_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
+    member::Entity::find()
+        .filter(member::Column::UserId.eq(user_id))
+        .filter(member::Column::IsDefault.eq(true))
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
+}
+
+/// Find any organization ID for a user (first membership found).
+#[instrument(skip_all)]
+pub async fn find_any_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
+    member::Entity::find()
+        .filter(member::Column::UserId.eq(user_id))
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
-#[cfg(all(test, feature = "test-sqlite"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use chrono::{Duration, Utc};
-
-    /// Helper: create an in-memory SQLite database with auth schema.
-    async fn setup_db() -> DatabaseConnection {
-        sea_orm::Database::connect("sqlite::memory:").await.expect("failed to connect to test DB")
-    }
-
-    /// Execute a raw SQL statement against the database.
-    async fn exec_sql(db: &DatabaseConnection, sql: &str) {
-        use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
-        db.execute(Statement::from_string::<&str>(DatabaseBackend::Sqlite, sql))
-            .await
-            .expect("failed to execute SQL");
-    }
-
-    /// Create all auth tables.
-    async fn create_auth_tables(db: &DatabaseConnection) {
-        exec_sql(db, "PRAGMA foreign_keys = ON").await;
-        exec_sql(
-            db,
-            r#"
-            CREATE TABLE IF NOT EXISTS "user" (
-                "id"          TEXT PRIMARY KEY,
-                "firstName"   TEXT NOT NULL DEFAULT '',
-                "lastName"    TEXT NOT NULL DEFAULT '',
-                "isRegistered" INTEGER NOT NULL DEFAULT 0,
-                "expirationDate" TEXT NOT NULL DEFAULT '',
-                "createdAt"   TEXT NOT NULL,
-                "created_at"  TEXT NOT NULL,
-                "two_factor_enabled" INTEGER,
-                "email"       TEXT NOT NULL UNIQUE,
-                "email_verified" INTEGER NOT NULL DEFAULT 0,
-                "image"       TEXT,
-                "banned"      INTEGER,
-                "ban_reason"  TEXT,
-                "ban_expires" TEXT,
-                "updated_at"  TEXT NOT NULL,
-                "role"        TEXT NOT NULL DEFAULT 'user',
-                "enablePaidFeatures" INTEGER NOT NULL DEFAULT 0,
-                "allowImpersonation" INTEGER NOT NULL DEFAULT 0,
-                "enableEnterpriseFeatures" INTEGER NOT NULL DEFAULT 0,
-                "licenseKey"  TEXT,
-                "isValidEnterpriseLicense" INTEGER NOT NULL DEFAULT 0,
-                "stripeCustomerId" TEXT,
-                "stripeSubscriptionId" TEXT,
-                "serversQuantity" INTEGER NOT NULL DEFAULT 0,
-                "sendInvoiceNotifications" INTEGER NOT NULL DEFAULT 0,
-                "isEnterpriseCloud" INTEGER NOT NULL DEFAULT 0,
-                "trustedOrigins" TEXT,
-                "bookmarkedTemplates" TEXT,
-                "onboardingCompletedAt" TIMESTAMP
-            )
-            "#,
-        )
-        .await;
-        exec_sql(
-            db,
-            r#"
-            CREATE TABLE IF NOT EXISTS "session" (
-                "id"          TEXT PRIMARY KEY,
-                "expires_at"  TEXT NOT NULL,
-                "token"       TEXT NOT NULL UNIQUE,
-                "created_at"  TEXT NOT NULL,
-                "updated_at"  TEXT NOT NULL,
-                "ip_address"  TEXT,
-                "user_agent"  TEXT,
-                "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
-                "impersonated_by" TEXT,
-                "active_organization_id" TEXT,
-                "is_revoked" INTEGER NOT NULL DEFAULT 0,
-                "last_active_at" TEXT
-            )
-            "#,
-        )
-        .await;
-        exec_sql(
-            db,
-            r#"
-            CREATE TABLE IF NOT EXISTS "apikey" (
-                "id"          TEXT PRIMARY KEY,
-                "name"        TEXT,
-                "start"       TEXT,
-                "prefix"      TEXT,
-                "key"         TEXT NOT NULL,
-                "config_id"   TEXT NOT NULL DEFAULT 'default',
-                "reference_id" TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
-                "refill_interval" INTEGER,
-                "refill_amount" INTEGER,
-                "last_refill_at" TEXT,
-                "enabled"     INTEGER,
-                "rate_limit_enabled" INTEGER,
-                "rate_limit_time_window" INTEGER,
-                "rate_limit_max" INTEGER,
-                "request_count" INTEGER,
-                "remaining"   INTEGER,
-                "last_request" TEXT,
-                "expires_at"  TEXT,
-                "created_at"  TEXT NOT NULL,
-                "updated_at"  TEXT NOT NULL,
-                "permissions" TEXT,
-                "metadata"    TEXT
-            )
-            "#,
-        )
-        .await;
-        exec_sql(
-            db,
-            r#"
-            CREATE TABLE IF NOT EXISTS "two_factor" (
-                "id"          TEXT PRIMARY KEY,
-                "secret"      TEXT NOT NULL,
-                "backup_codes" TEXT NOT NULL,
-                "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
-                "verified"    INTEGER NOT NULL DEFAULT 1,
-                "failed_verification_count" INTEGER NOT NULL DEFAULT 0,
-                "locked_until" TIMESTAMP
-            )
-            "#,
-        )
-        .await;
-        // J-1: one 2FA generation per user (mirrors migration
-        // m20250912_000001 on the live Postgres schema).
-        exec_sql(
-            db,
-            r#"CREATE UNIQUE INDEX IF NOT EXISTS "two_factor_user_id_unique"
-               ON "two_factor"("user_id")"#,
-        )
-        .await;
-        exec_sql(
-            db,
-            r#"
-            CREATE TABLE IF NOT EXISTS "account" (
-                "id"          TEXT PRIMARY KEY,
-                "account_id"  TEXT NOT NULL,
-                "provider_id" TEXT NOT NULL,
-                "user_id"     TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
-                "access_token" TEXT,
-                "refresh_token" TEXT,
-                "id_token"    TEXT,
-                "access_token_expires_at" TEXT,
-                "refresh_token_expires_at" TEXT,
-                "scope"       TEXT,
-                "password"    TEXT,
-                "is2FAEnabled" INTEGER NOT NULL DEFAULT 0,
-                "created_at"  TEXT NOT NULL,
-                "updated_at"  TEXT NOT NULL,
-                "resetPasswordToken" TEXT,
-                "resetPasswordExpiresAt" TEXT,
-                "confirmationToken" TEXT,
-                "confirmationExpiresAt" TEXT
-            )
-            "#,
-        )
-        .await;
-    }
+    use oxploy_test_support::db::create_test_db_auth;
+    use oxploy_test_support::skip_without_database;
 
     // ── user tests ────────────────────────────────────────────────────
 
     #[tokio::test]
     async fn test_create_user_and_find_by_id() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "alice@example.com".into(), false)
             .await
             .expect("failed to create user");
 
-        assert!(!user.id.is_empty());
+        assert_ne!(user.id, "");
         assert_eq!(user.email, "alice@example.com");
         assert_eq!(user.role, "user");
         assert!(user.is_registered);
@@ -776,8 +690,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_admin_user() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "admin@example.com".into(), true)
             .await
@@ -788,8 +704,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_user_by_email() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user =
             create_user(&db, "bob@example.com".into(), false).await.expect("failed to create user");
@@ -805,8 +723,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_user_by_email_not_found() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let found =
             find_user_by_email(&db, "nonexistent@example.com").await.expect("failed to query");
@@ -816,8 +736,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_all_users() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         create_user(&db, "user1@example.com".into(), false).await.expect("failed to create user 1");
         create_user(&db, "user2@example.com".into(), true).await.expect("failed to create user 2");
@@ -828,8 +750,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete_user() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "delete-me@example.com".into(), false)
             .await
@@ -847,8 +771,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_session_and_find_by_token() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         // Create a user first (session references user).
         let user = create_user(&db, "session-user@example.com".into(), false)
@@ -865,7 +791,7 @@ mod tests {
         .await
         .expect("failed to create session");
 
-        assert!(!session.id.is_empty());
+        assert_ne!(session.id, "");
         assert_eq!(session.token, "test-token-abc123");
         assert_eq!(session.user_id, user.id);
 
@@ -880,8 +806,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_session_by_token_not_found() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let found = find_session_by_token(&db, "no-such-token").await.expect("failed to query");
         assert!(found.is_none());
@@ -889,8 +817,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete_session() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "del-session@example.com".into(), false)
             .await
@@ -912,8 +842,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_revoke_session() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "revoke-user@example.com".into(), false)
             .await
@@ -942,8 +874,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_touch_session_last_active() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "touch-user@example.com".into(), false)
             .await
@@ -972,8 +906,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete_sessions_for_user() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "multi-session@example.com".into(), false)
             .await
@@ -999,8 +935,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_cleanup_expired_sessions() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "expire-user@example.com".into(), false)
             .await
@@ -1041,8 +979,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_api_key_and_find_by_prefix() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "apikey-user@example.com".into(), false)
             .await
@@ -1058,7 +998,7 @@ mod tests {
         .await
         .expect("failed to create api key");
 
-        assert!(!key.id.is_empty());
+        assert_ne!(key.id, "");
         assert_eq!(key.name.as_deref(), Some("my-key"));
         assert_eq!(key.prefix.as_deref(), Some("oai_abc"));
         assert_eq!(key.reference_id, user.id);
@@ -1074,8 +1014,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_api_key_by_prefix_not_found() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let found = find_api_key_by_prefix(&db, "no_such_prefix").await.expect("failed to query");
         assert!(found.is_none());
@@ -1083,8 +1025,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete_api_key() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "del-key@example.com".into(), false)
             .await
@@ -1102,8 +1046,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_two_factor_and_find_by_user() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "2fa-user@example.com".into(), false)
             .await
@@ -1118,7 +1064,7 @@ mod tests {
         .await
         .expect("failed to create 2fa record");
 
-        assert!(!record.id.is_empty());
+        assert_ne!(record.id, "");
         assert_eq!(record.secret, "JBSWY3DPEHPK3PXP");
         assert_eq!(record.user_id, user.id);
 
@@ -1135,8 +1081,10 @@ mod tests {
     /// current blob wins the conditional update; the loser sees `false`.
     #[tokio::test]
     async fn replace_backup_codes_if_unchanged_allows_exactly_one_winner() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "2fa-race@example.com".into(), false)
             .await
@@ -1170,8 +1118,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_two_factor_by_user_not_found() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let found =
             find_two_factor_by_user(&db, "nonexistent-user").await.expect("failed to query");
@@ -1183,8 +1133,10 @@ mod tests {
     /// rejects it instead of silently keeping both redeemable.
     #[tokio::test]
     async fn second_two_factor_generation_is_rejected_until_first_deleted() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "2fa-dup@example.com".into(), false)
             .await
@@ -1216,8 +1168,10 @@ mod tests {
     /// 2FA credentials at all.
     #[tokio::test]
     async fn delete_two_factor_by_user_removes_credentials() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "2fa-del@example.com".into(), false)
             .await
@@ -1243,8 +1197,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_account_and_find_by_id() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "account-user@example.com".into(), false)
             .await
@@ -1260,7 +1216,7 @@ mod tests {
         .await
         .expect("failed to create account");
 
-        assert!(!account.id.is_empty());
+        assert_ne!(account.id, "");
         assert_eq!(account.provider_id, "credentials");
         assert_eq!(account.user_id, user.id);
         assert_eq!(account.password.as_deref(), Some("argon2id$hash"));
@@ -1275,8 +1231,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_find_credentials_account_by_user() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "creds-user@example.com".into(), false)
             .await
@@ -1303,8 +1261,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete_account() {
-        let db = setup_db().await;
-        create_auth_tables(&db).await;
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_auth().await;
 
         let user = create_user(&db, "del-account@example.com".into(), false)
             .await
@@ -1317,36 +1277,4 @@ mod tests {
         let result = delete_account(&db, &account.id).await.expect("failed to delete account");
         assert_eq!(result.rows_affected, 1);
     }
-}
-
-// ---------------------------------------------------------------------------
-// Organization membership helpers
-// ---------------------------------------------------------------------------
-
-/// Find the default organization ID for a user.
-///
-/// Looks up the `member` table for the user's default membership.
-/// Falls back to `"default"` if no membership is found.
-#[instrument(skip_all)]
-pub async fn resolve_default_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
-    member::Entity::find()
-        .filter(member::Column::UserId.eq(user_id))
-        .filter(member::Column::IsDefault.eq(true))
-        .one(db)
-        .await
-        .ok()
-        .flatten()
-        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
-}
-
-/// Find any organization ID for a user (first membership found).
-#[instrument(skip_all)]
-pub async fn find_any_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
-    member::Entity::find()
-        .filter(member::Column::UserId.eq(user_id))
-        .one(db)
-        .await
-        .ok()
-        .flatten()
-        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
 }

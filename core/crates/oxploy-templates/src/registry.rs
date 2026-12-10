@@ -1,13 +1,21 @@
-//! Remote template registry: fetch template metadata, blueprints, and logos
-//! from the template registry (dokploy's is templates.dokploy.com), with a
-//! local on-disk cache fallback.
+//! Remote template registry with a local on-disk cache fallback.
+//!
+//! Fetch template metadata, blueprints, and logos from the template
+//! registry — default `templates.oxploy.com`; the layout follows the
+//! upstream registry at `templates.dokploy.com` (see
+//! dokploy/packages/server/src/templates/github.ts).
 //!
 //! Maps to: dokploy/packages/server/src/templates/github.ts
 //!           dokploy/packages/server/src/templates/index.ts (readTemplateComposeFile)
 //!           (compose-templates task 9 — absorbs master-plan rows B2/B3)
+//!
+//! The registry's templates are not vendored and none of them ships in a
+//! release: they come from a repository (`Dokploy/templates`) whose license
+//! has not been confirmed, and it has to be before a release adds that
+//! registry. The default below is an Oxploy host that is not deployed.
 
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
@@ -16,11 +24,31 @@ use tracing::{instrument, warn};
 use crate::processors::CompleteTemplate;
 use crate::{TemplateError, TemplateResult};
 
-/// Default upstream-compatible template registry.
-pub const DEFAULT_REGISTRY_URL: &str = "https://templates.dokploy.com";
+/// Default template registry (Oxploy-hosted, upstream-compatible layout).
+///
+/// The host is not deployed yet, so every fetch against this default fails
+/// today. Deployments override it with `OXPLOY_TEMPLATES_REGISTRY`
+/// (`AppConfig::templates_registry_url`), and the API answers an
+/// unreachable registry with an upstream error instead of an empty catalog
+/// (TPL-012).
+pub const DEFAULT_REGISTRY_URL: &str = "https://templates.oxploy.com";
 
 /// Fetch timeout (upstream uses 10 s).
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the cached remote list is served without asking the registry
+/// again.
+///
+/// An hour keeps a busy install from fetching the list on every page load
+/// while still picking up a new registry template the same day; the refresh
+/// endpoint bypasses it.
+pub const REMOTE_LIST_TTL: Duration = Duration::from_hours(1);
+
+/// Directory under the cache dir that holds the remote list. It starts with
+/// a dot, so no template slug can name a per-template cache directory that
+/// collides with it, and it is not a `*.json` file at the top level, which
+/// the local catalog reads.
+const REMOTE_LIST_DIR: &str = ".registry";
 
 /// Maximum accepted logo size as a data URL (2 MB, upstream parity).
 const MAX_LOGO_DATA_URL_LEN: usize = 2 * 1024 * 1024;
@@ -123,6 +151,111 @@ pub async fn fetch_templates_list(base_url: &str) -> TemplateResult<Vec<Template
         .await
         .map_err(|e| TemplateError::Registry(format!("invalid meta.json: {e}")))?;
     Ok(templates)
+}
+
+/// The remote list as it rests on disk: the registry it came from, when it
+/// was fetched, and the list itself.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedTemplateList {
+    /// The registry the list was fetched from, without a trailing slash.
+    pub registry: String,
+    /// When it was fetched, in seconds since the Unix epoch.
+    pub fetched_at: u64,
+    /// The list.
+    pub templates: Vec<TemplateMetadata>,
+}
+
+/// The remote part of the catalog, as a caller gets it.
+#[derive(Debug)]
+pub enum RemoteTemplateList {
+    /// Fetched from the registry now, at the given time in seconds since the
+    /// Unix epoch.
+    Fetched(Vec<TemplateMetadata>, u64),
+    /// Read from the disk cache, where it was written at the given time, in
+    /// seconds since the Unix epoch.
+    Cached(Vec<TemplateMetadata>, u64),
+    /// Neither the registry nor its cache had a list. The string says why
+    /// the fetch failed.
+    Unavailable(String),
+}
+
+/// The remote list: fresh from the registry, else from the disk cache.
+///
+/// With `force` the registry is asked whatever the cache holds. Otherwise a
+/// cache of this registry that is younger than [`REMOTE_LIST_TTL`] is served
+/// as it is. A fetch that succeeds replaces the cache; one that fails leaves
+/// it alone and serves it, however old it is. A cache written for another
+/// registry URL is never served: its templates would then be fetched from a
+/// registry that may not have them.
+pub async fn remote_templates_list(
+    cache_dir: &Path,
+    base_url: &str,
+    force: bool,
+) -> RemoteTemplateList {
+    let base = base_url.trim_end_matches('/');
+    let path = remote_list_path(cache_dir);
+
+    if !force
+        && let Some(cached) = read_cached_templates_list(&path, base)
+        && is_fresh(cached.fetched_at)
+    {
+        return RemoteTemplateList::Cached(cached.templates, cached.fetched_at);
+    }
+
+    match fetch_templates_list(base).await {
+        Ok(templates) => {
+            let fetched_at = unix_now();
+            let cached = CachedTemplateList { registry: base.to_owned(), fetched_at, templates };
+            if let Err(e) = write_cached_templates_list(&path, &cached) {
+                warn!(path = %path.display(), error = %e, "could not cache the remote template list");
+            }
+            RemoteTemplateList::Fetched(cached.templates, fetched_at)
+        }
+        Err(e) => {
+            warn!(
+                error = %e,
+                "template registry unreachable, serving the cached remote list where there is one"
+            );
+            match read_cached_templates_list(&path, base) {
+                Some(cached) => RemoteTemplateList::Cached(cached.templates, cached.fetched_at),
+                None => RemoteTemplateList::Unavailable(e.to_string()),
+            }
+        }
+    }
+}
+
+/// `cache_dir/.registry/meta.json`.
+fn remote_list_path(cache_dir: &Path) -> PathBuf {
+    cache_dir.join(REMOTE_LIST_DIR).join("meta.json")
+}
+
+/// The cached list, when it exists and was fetched from this registry.
+fn read_cached_templates_list(path: &Path, base: &str) -> Option<CachedTemplateList> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let cached: CachedTemplateList = serde_json::from_str(&content).ok()?;
+    (cached.registry == base).then_some(cached)
+}
+
+/// Write the list to a temporary file beside the cache and rename it over
+/// the cache, so a reader never sees half a list.
+fn write_cached_templates_list(path: &Path, list: &CachedTemplateList) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".{}.tmp", std::process::id()));
+    std::fs::write(&temporary, serde_json::to_vec(list).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&temporary, path)
+}
+
+/// Whether a list fetched at this time is still inside [`REMOTE_LIST_TTL`].
+fn is_fresh(fetched_at: u64) -> bool {
+    unix_now().saturating_sub(fetched_at) < REMOTE_LIST_TTL.as_secs()
+}
+
+/// Now, in seconds since the Unix epoch.
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
 /// Convert a parsed TOML value into a JSON value (for serde structs that
@@ -243,7 +376,7 @@ pub async fn fetch_template_logo(template_id: &str, base_url: &str) -> Option<St
         return None;
     }
 
-    let extension = template.logo.rsplit('.').next().map(str::to_lowercase).unwrap_or_default();
+    let extension = template.logo.rsplit('.').next().map_or_default(str::to_lowercase);
     let mime = content_type
         .filter(|c| c.starts_with("image/"))
         .or_else(|| logo_mime_type(&extension).map(str::to_owned))?;
@@ -273,10 +406,10 @@ pub async fn read_template_compose_file(
 
     match fetch_template_files(template_id, base_url).await {
         Ok(files) => {
-            if let Some(parent) = cached.parent() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
-                    warn!(path = %parent.display(), error = %e, "could not create template cache dir");
-                }
+            if let Some(parent) = cached.parent()
+                && let Err(e) = std::fs::create_dir_all(parent)
+            {
+                warn!(path = %parent.display(), error = %e, "could not create template cache dir");
             }
             if let Err(e) = std::fs::write(&cached, &files.docker_compose) {
                 warn!(path = %cached.display(), error = %e, "could not cache template compose");
@@ -298,9 +431,21 @@ pub async fn read_template_compose_file(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_registry_url_carries_no_upstream_name() {
+        // REP-004: the default registry URL is a runtime string; it must
+        // carry the Oxploy name only. Assembled so the dokploy_name_tests
+        // comment-stripping guard does not flag this assertion itself.
+        let forbidden = concat!("dok", "ploy");
+        assert!(
+            !DEFAULT_REGISTRY_URL.to_lowercase().contains(forbidden),
+            "DEFAULT_REGISTRY_URL must not contain {forbidden}"
+        );
+    }
 
     #[test]
     fn toml_to_json_converts_scalars_and_containers() {

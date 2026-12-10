@@ -1,11 +1,6 @@
 //! Notification management endpoints.
 
-#![allow(
-    missing_docs,
-    clippy::missing_errors_doc,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
-)]
+#![allow(missing_docs, clippy::cast_possible_truncation)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
@@ -18,7 +13,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::NotificationType;
-use sea_orm::{EntityTrait, Set};
+use sea_orm::{ColumnTrait, EntityTrait, NotSet, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -47,10 +42,45 @@ pub struct NotificationResponse {
     pub app_build_error: bool,
     pub database_backup: bool,
     pub volume_backup: bool,
-    pub dokploy_restart: bool,
-    pub dokploy_backup: bool,
+    pub server_restart: bool,
+    pub server_backup: bool,
     pub docker_cleanup: bool,
     pub server_threshold: bool,
+    /// A resource's live status changed (RUN-032).
+    pub container_status_changed: bool,
+    /// A resource was stopped because it reached the restart limit (RUN-033).
+    pub restart_limit_reached: bool,
+    /// A newer image exists for an application that checks for one (NTF-027).
+    pub image_update_available: bool,
+    /// A server has package updates waiting (SRV-010). Off until a channel turns it on.
+    pub server_updates_pending: bool,
+    /// Making a server at a cloud provider failed, and the server stays there until it is
+    /// deleted (CLD-007). Off until a channel turns it on.
+    pub cloud_provision_failed: bool,
+    /// The proxy of a server runs an older version than the recommended one (PRX-011).
+    pub proxy_outdated: bool,
+    /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
+    pub proxy_down: bool,
+    /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
+    pub app_unhealthy: bool,
+    /// A backup failed, or a schedule made none in time (NTF-011).
+    pub backup_failed: bool,
+    /// A server stopped answering its check, and answers again (NTF-012).
+    pub server_unreachable: bool,
+    /// The disk of a server is fuller than its threshold (NTF-013).
+    pub high_disk_usage: bool,
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016).
+    pub certificate_expiring: bool,
+    /// An API token runs out in less than 7 days (NTF-017).
+    pub api_token_expiring: bool,
+    /// A scheduled task finished, well or badly (NTF-018).
+    pub scheduled_task: bool,
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028).
+    pub swarm_unhealthy: bool,
+    /// A server agent or component version differs from the panel (NTF-028).
+    pub version_mismatch: bool,
+    /// Scheduled weekly summary digest (NTF-030).
+    pub weekly_digest: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -67,10 +97,27 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             app_build_error: m.app_build_error,
             database_backup: m.database_backup,
             volume_backup: m.volume_backup,
-            dokploy_restart: m.dokploy_restart,
-            dokploy_backup: m.dokploy_backup,
+            server_restart: m.server_restart,
+            server_backup: m.server_backup,
             docker_cleanup: m.docker_cleanup,
             server_threshold: m.server_threshold,
+            container_status_changed: m.container_status_changed,
+            restart_limit_reached: m.restart_limit_reached,
+            image_update_available: m.image_update_available,
+            server_updates_pending: m.server_updates_pending,
+            cloud_provision_failed: m.cloud_provision_failed,
+            proxy_outdated: m.proxy_outdated,
+            proxy_down: m.proxy_down,
+            app_unhealthy: m.app_unhealthy,
+            backup_failed: m.backup_failed,
+            server_unreachable: m.server_unreachable,
+            high_disk_usage: m.high_disk_usage,
+            certificate_expiring: m.certificate_expiring,
+            api_token_expiring: m.api_token_expiring,
+            scheduled_task: m.scheduled_task,
+            swarm_unhealthy: m.swarm_unhealthy,
+            version_mismatch: m.version_mismatch,
+            weekly_digest: m.weekly_digest,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -79,6 +126,15 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
 
 /// List all notifications.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications",
+    operation_id = "notification_list_notifications",
+    tag = "notification",
+    params(PaginationParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_notifications(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -144,16 +200,86 @@ pub struct CreateNotificationRequest {
     pub volume_backup: bool,
     #[serde(default = "default_event_flag")]
     #[garde(skip)]
-    pub dokploy_restart: bool,
+    pub server_restart: bool,
     #[serde(default = "default_event_flag")]
     #[garde(skip)]
-    pub dokploy_backup: bool,
+    pub server_backup: bool,
     #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub docker_cleanup: bool,
     #[serde(default = "default_event_flag")]
     #[garde(skip)]
     pub server_threshold: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    pub container_status_changed: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    pub restart_limit_reached: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    /// A newer image exists for an application that checks for one (NTF-027).
+    pub image_update_available: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    /// A server has package updates waiting (SRV-010). Off until a channel turns it on.
+    pub server_updates_pending: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    /// Making a server at a cloud provider failed, and the server stays there until it is
+    /// deleted (CLD-007). Off until a channel turns it on.
+    pub cloud_provision_failed: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    /// The proxy of a server runs an older version than the recommended one (PRX-011).
+    pub proxy_outdated: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
+    pub proxy_down: bool,
+    #[serde(default = "default_event_flag")]
+    #[garde(skip)]
+    /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
+    pub app_unhealthy: bool,
+    // The events added by the event catalog (P13.S01). Unlike the ones above
+    // they are off when the request leaves them out: nothing is sent for them
+    // until the channel turns them on.
+    #[serde(default)]
+    #[garde(skip)]
+    /// A backup failed, or a schedule made none in time (NTF-011).
+    pub backup_failed: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// A server stopped answering its check, and answers again (NTF-012).
+    pub server_unreachable: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// The disk of a server is fuller than its threshold (NTF-013).
+    pub high_disk_usage: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016).
+    pub certificate_expiring: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// An API token runs out in less than 7 days (NTF-017).
+    pub api_token_expiring: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// A scheduled task finished, well or badly (NTF-018).
+    pub scheduled_task: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028).
+    pub swarm_unhealthy: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// A server agent or component version differs from the panel (NTF-028).
+    pub version_mismatch: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// Scheduled weekly summary digest (NTF-030).
+    pub weekly_digest: bool,
 }
 
 /// New channels get every event. A channel that silently receives nothing is a
@@ -165,6 +291,7 @@ const fn default_event_flag() -> bool {
 /// Event choices when creating a channel. A field left out stays on.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct EventFlags {
     /// Deploy succeeded.
     pub app_deploy: Option<bool>,
@@ -175,13 +302,48 @@ pub struct EventFlags {
     /// Volume backup finished.
     pub volume_backup: Option<bool>,
     /// Panel restarted.
-    pub dokploy_restart: Option<bool>,
+    pub server_restart: Option<bool>,
     /// Panel backup finished.
-    pub dokploy_backup: Option<bool>,
+    pub server_backup: Option<bool>,
     /// Docker cleanup finished.
     pub docker_cleanup: Option<bool>,
     /// Server threshold crossed.
     pub server_threshold: Option<bool>,
+    /// A resource's live status changed (RUN-032).
+    pub container_status_changed: Option<bool>,
+    /// A resource was stopped by the restart limit (RUN-033).
+    pub restart_limit_reached: Option<bool>,
+    /// A newer image exists for an application that checks for one (NTF-027).
+    pub image_update_available: Option<bool>,
+    /// A server has package updates waiting (SRV-010). Off until a channel turns it on.
+    pub server_updates_pending: Option<bool>,
+    /// Making a server at a cloud provider failed, and the server stays there until it is
+    /// deleted (CLD-007). Off until a channel turns it on.
+    pub cloud_provision_failed: Option<bool>,
+    /// The proxy of a server runs an older version than the recommended one (PRX-011).
+    pub proxy_outdated: Option<bool>,
+    /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
+    pub proxy_down: Option<bool>,
+    /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
+    pub app_unhealthy: Option<bool>,
+    /// A backup failed, or a schedule made none in time (NTF-011).
+    pub backup_failed: Option<bool>,
+    /// A server stopped answering its check, and answers again (NTF-012).
+    pub server_unreachable: Option<bool>,
+    /// The disk of a server is fuller than its threshold (NTF-013).
+    pub high_disk_usage: Option<bool>,
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016).
+    pub certificate_expiring: Option<bool>,
+    /// An API token runs out in less than 7 days (NTF-017).
+    pub api_token_expiring: Option<bool>,
+    /// A scheduled task finished, well or badly (NTF-018).
+    pub scheduled_task: Option<bool>,
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028).
+    pub swarm_unhealthy: Option<bool>,
+    /// A server agent or component version differs from the panel (NTF-028).
+    pub version_mismatch: Option<bool>,
+    /// Scheduled weekly summary digest (NTF-030).
+    pub weekly_digest: Option<bool>,
 }
 
 /// Apply the event choices a channel was created with.
@@ -206,17 +368,68 @@ async fn apply_event_flags(
     if let Some(v) = events.volume_backup {
         active.volume_backup = sea_orm::Set(v);
     }
-    if let Some(v) = events.dokploy_restart {
-        active.dokploy_restart = sea_orm::Set(v);
+    if let Some(v) = events.server_restart {
+        active.server_restart = sea_orm::Set(v);
     }
-    if let Some(v) = events.dokploy_backup {
-        active.dokploy_backup = sea_orm::Set(v);
+    if let Some(v) = events.server_backup {
+        active.server_backup = sea_orm::Set(v);
     }
     if let Some(v) = events.docker_cleanup {
         active.docker_cleanup = sea_orm::Set(v);
     }
     if let Some(v) = events.server_threshold {
         active.server_threshold = sea_orm::Set(v);
+    }
+    if let Some(v) = events.container_status_changed {
+        active.container_status_changed = sea_orm::Set(v);
+    }
+    if let Some(v) = events.restart_limit_reached {
+        active.restart_limit_reached = sea_orm::Set(v);
+    }
+    if let Some(v) = events.image_update_available {
+        active.image_update_available = sea_orm::Set(v);
+    }
+    if let Some(v) = events.server_updates_pending {
+        active.server_updates_pending = sea_orm::Set(v);
+    }
+    if let Some(v) = events.cloud_provision_failed {
+        active.cloud_provision_failed = sea_orm::Set(v);
+    }
+    if let Some(v) = events.proxy_outdated {
+        active.proxy_outdated = sea_orm::Set(v);
+    }
+    if let Some(v) = events.proxy_down {
+        active.proxy_down = sea_orm::Set(v);
+    }
+    if let Some(v) = events.app_unhealthy {
+        active.app_unhealthy = sea_orm::Set(v);
+    }
+    if let Some(v) = events.backup_failed {
+        active.backup_failed = sea_orm::Set(v);
+    }
+    if let Some(v) = events.server_unreachable {
+        active.server_unreachable = sea_orm::Set(v);
+    }
+    if let Some(v) = events.high_disk_usage {
+        active.high_disk_usage = sea_orm::Set(v);
+    }
+    if let Some(v) = events.certificate_expiring {
+        active.certificate_expiring = sea_orm::Set(v);
+    }
+    if let Some(v) = events.api_token_expiring {
+        active.api_token_expiring = sea_orm::Set(v);
+    }
+    if let Some(v) = events.scheduled_task {
+        active.scheduled_task = sea_orm::Set(v);
+    }
+    if let Some(v) = events.swarm_unhealthy {
+        active.swarm_unhealthy = sea_orm::Set(v);
+    }
+    if let Some(v) = events.version_mismatch {
+        active.version_mismatch = sea_orm::Set(v);
+    }
+    if let Some(v) = events.weekly_digest {
+        active.weekly_digest = sea_orm::Set(v);
     }
     Ok(sea_orm::ActiveModelTrait::update(active, &state.db).await?)
 }
@@ -249,6 +462,15 @@ fn parse_notification_type(raw: &str) -> Result<NotificationType, ApiError> {
 
 /// Create a new notification.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications",
+    operation_id = "notification_create_notification",
+    tag = "notification",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -273,10 +495,27 @@ pub async fn create_notification(
             app_build_error: Set(body.app_build_error),
             database_backup: Set(body.database_backup),
             volume_backup: Set(body.volume_backup),
-            dokploy_restart: Set(body.dokploy_restart),
-            dokploy_backup: Set(body.dokploy_backup),
+            server_restart: Set(body.server_restart),
+            server_backup: Set(body.server_backup),
             docker_cleanup: Set(body.docker_cleanup),
             server_threshold: Set(body.server_threshold),
+            container_status_changed: Set(body.container_status_changed),
+            restart_limit_reached: Set(body.restart_limit_reached),
+            image_update_available: Set(body.image_update_available),
+            server_updates_pending: Set(body.server_updates_pending),
+            cloud_provision_failed: Set(body.cloud_provision_failed),
+            proxy_outdated: Set(body.proxy_outdated),
+            proxy_down: Set(body.proxy_down),
+            app_unhealthy: Set(body.app_unhealthy),
+            backup_failed: Set(body.backup_failed),
+            server_unreachable: Set(body.server_unreachable),
+            high_disk_usage: Set(body.high_disk_usage),
+            certificate_expiring: Set(body.certificate_expiring),
+            api_token_expiring: Set(body.api_token_expiring),
+            scheduled_task: Set(body.scheduled_task),
+            swarm_unhealthy: Set(body.swarm_unhealthy),
+            version_mismatch: Set(body.version_mismatch),
+            weekly_digest: Set(body.weekly_digest),
             notification_type: Set(notification_type),
             created_at: Set(now.clone()),
             updated_at: Set(now),
@@ -304,6 +543,15 @@ pub async fn create_notification(
 
 /// Get a notification by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/{id}",
+    operation_id = "notification_get_notification",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -319,6 +567,7 @@ pub async fn get_notification(
 /// Request body for updating a notification.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateNotificationRequest {
     pub name: Option<String>,
     #[serde(default)]
@@ -327,14 +576,57 @@ pub struct UpdateNotificationRequest {
     pub app_build_error: Option<bool>,
     pub database_backup: Option<bool>,
     pub volume_backup: Option<bool>,
-    pub dokploy_restart: Option<bool>,
-    pub dokploy_backup: Option<bool>,
+    pub server_restart: Option<bool>,
+    pub server_backup: Option<bool>,
     pub docker_cleanup: Option<bool>,
     pub server_threshold: Option<bool>,
+    pub container_status_changed: Option<bool>,
+    pub restart_limit_reached: Option<bool>,
+    /// A newer image exists for an application that checks for one (NTF-027).
+    pub image_update_available: Option<bool>,
+    /// A server has package updates waiting (SRV-010). Off until a channel turns it on.
+    pub server_updates_pending: Option<bool>,
+    /// Making a server at a cloud provider failed, and the server stays there until it is
+    /// deleted (CLD-007). Off until a channel turns it on.
+    pub cloud_provision_failed: Option<bool>,
+    /// The proxy of a server runs an older version than the recommended one (PRX-011).
+    pub proxy_outdated: Option<bool>,
+    /// The proxy of a server stopped answering and the watchdog restarted it (PRX-019).
+    pub proxy_down: Option<bool>,
+    /// The health monitor restarted an application, or stopped restarting it at the limit (OBS-023).
+    pub app_unhealthy: Option<bool>,
+    /// A backup failed, or a schedule made none in time (NTF-011).
+    pub backup_failed: Option<bool>,
+    /// A server stopped answering its check, and answers again (NTF-012).
+    pub server_unreachable: Option<bool>,
+    /// The disk of a server is fuller than its threshold (NTF-013).
+    pub high_disk_usage: Option<bool>,
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016).
+    pub certificate_expiring: Option<bool>,
+    /// An API token runs out in less than 7 days (NTF-017).
+    pub api_token_expiring: Option<bool>,
+    /// A scheduled task finished, well or badly (NTF-018).
+    pub scheduled_task: Option<bool>,
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028).
+    pub swarm_unhealthy: Option<bool>,
+    /// A server agent or component version differs from the panel (NTF-028).
+    pub version_mismatch: Option<bool>,
+    /// Scheduled weekly summary digest (NTF-030).
+    pub weekly_digest: Option<bool>,
 }
 
 /// Update a notification by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/{id}",
+    operation_id = "notification_update_notification",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = UpdateNotificationRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -365,17 +657,68 @@ pub async fn update_notification(
     if let Some(volume_backup) = body.volume_backup {
         active.volume_backup = Set(volume_backup);
     }
-    if let Some(dokploy_restart) = body.dokploy_restart {
-        active.dokploy_restart = Set(dokploy_restart);
+    if let Some(server_restart) = body.server_restart {
+        active.server_restart = Set(server_restart);
     }
-    if let Some(dokploy_backup) = body.dokploy_backup {
-        active.dokploy_backup = Set(dokploy_backup);
+    if let Some(server_backup) = body.server_backup {
+        active.server_backup = Set(server_backup);
     }
     if let Some(docker_cleanup) = body.docker_cleanup {
         active.docker_cleanup = Set(docker_cleanup);
     }
     if let Some(server_threshold) = body.server_threshold {
         active.server_threshold = Set(server_threshold);
+    }
+    if let Some(container_status_changed) = body.container_status_changed {
+        active.container_status_changed = Set(container_status_changed);
+    }
+    if let Some(restart_limit_reached) = body.restart_limit_reached {
+        active.restart_limit_reached = Set(restart_limit_reached);
+    }
+    if let Some(image_update_available) = body.image_update_available {
+        active.image_update_available = Set(image_update_available);
+    }
+    if let Some(server_updates_pending) = body.server_updates_pending {
+        active.server_updates_pending = Set(server_updates_pending);
+    }
+    if let Some(cloud_provision_failed) = body.cloud_provision_failed {
+        active.cloud_provision_failed = Set(cloud_provision_failed);
+    }
+    if let Some(proxy_outdated) = body.proxy_outdated {
+        active.proxy_outdated = Set(proxy_outdated);
+    }
+    if let Some(proxy_down) = body.proxy_down {
+        active.proxy_down = Set(proxy_down);
+    }
+    if let Some(app_unhealthy) = body.app_unhealthy {
+        active.app_unhealthy = Set(app_unhealthy);
+    }
+    if let Some(backup_failed) = body.backup_failed {
+        active.backup_failed = Set(backup_failed);
+    }
+    if let Some(server_unreachable) = body.server_unreachable {
+        active.server_unreachable = Set(server_unreachable);
+    }
+    if let Some(high_disk_usage) = body.high_disk_usage {
+        active.high_disk_usage = Set(high_disk_usage);
+    }
+    if let Some(certificate_expiring) = body.certificate_expiring {
+        active.certificate_expiring = Set(certificate_expiring);
+    }
+    if let Some(api_token_expiring) = body.api_token_expiring {
+        active.api_token_expiring = Set(api_token_expiring);
+    }
+    if let Some(scheduled_task) = body.scheduled_task {
+        active.scheduled_task = Set(scheduled_task);
+    }
+    if let Some(swarm_unhealthy) = body.swarm_unhealthy {
+        active.swarm_unhealthy = Set(swarm_unhealthy);
+    }
+    if let Some(version_mismatch) = body.version_mismatch {
+        active.version_mismatch = Set(version_mismatch);
+    }
+    if let Some(weekly_digest) = body.weekly_digest {
+        active.weekly_digest = Set(weekly_digest);
     }
 
     let updated = oxploy_infra::db::services::infra::update_notification(&state.db, active).await?;
@@ -384,6 +727,15 @@ pub async fn update_notification(
 
 /// Delete a notification by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/notifications/{id}",
+    operation_id = "notification_delete_notification",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -401,6 +753,15 @@ pub async fn delete_notification(
 ///
 /// Test a notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/{id}/test",
+    operation_id = "notification_test_notification",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_notification(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -444,6 +805,14 @@ async fn send_test_message(
 /// Send a test notification to every configured channel
 /// (notifications-git task 10; master-plan B17 test-all).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/test-all",
+    operation_id = "notification_test_all_notifications",
+    tag = "notification",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_all_notifications(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -566,6 +935,13 @@ fn require_receiver_token(
 /// the token env is unset/empty. Also rate-limited per IP (CLAUDE.md hard
 /// rule 13) and body-size limited at the router. Payloads contain no secrets.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/receiver/threshold",
+    operation_id = "notification_receive_threshold_alert",
+    tag = "notification",
+    responses((status = OK, body = Object)),
+)]
 pub async fn receive_threshold_alert(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -591,37 +967,63 @@ pub async fn receive_threshold_alert(
             "server_name must be <=255 chars and metric <=64 chars".to_owned(),
         ));
     }
-    let message = oxploy_notifications::types::NotificationMessage {
-        title: "Server threshold alert".into(),
-        body: format!(
-            "{}: {} is at {:.1}% (threshold {:.1}%)",
-            body.server_name, body.metric, body.value, body.threshold
-        ),
-        severity: if body.value >= body.threshold {
-            oxploy_notifications::types::Severity::Error
-        } else {
-            oxploy_notifications::types::Severity::Warn
-        },
-        url: None,
-        fields: std::collections::BTreeMap::new(),
-    };
-    let report = oxploy_notifications::fanout::dispatch_event(
-        &state.db,
+    let key = oxploy_notifications::AlertKey::server_metric(
         oxploy_notifications::NotificationEvent::ServerThreshold,
-        &message,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(format!("threshold fan-out failed: {e}")))?;
-
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "subscribed": report.subscribed,
-        "delivered": report.delivered,
-    })))
+        &body.server_name,
+        &body.metric,
+    );
+    if body.value >= body.threshold {
+        let message = oxploy_notifications::fanout::server_threshold_message(
+            &body.server_name,
+            &body.metric,
+            body.value,
+            body.threshold,
+        );
+        let outcome = oxploy_notifications::throttle::dispatch_firing(
+            &state.db,
+            &key,
+            &message,
+            oxploy_notifications::ThrottlePolicy::default(),
+        )
+        .await
+        .map_err(|e| ApiError::Internal(format!("threshold fan-out failed: {e}")))?;
+        let report = outcome.report().unwrap_or_default();
+        Ok(Json(serde_json::json!({
+            "status": "ok",
+            "throttled": outcome.is_suppressed(),
+            "subscribed": report.subscribed,
+            "delivered": report.delivered,
+        })))
+    } else {
+        let recovery = oxploy_notifications::fanout::server_threshold_recovered_message(
+            &body.server_name,
+            &body.metric,
+            body.value,
+            body.threshold,
+        );
+        let outcome = oxploy_notifications::throttle::dispatch_recovery(&state.db, &key, &recovery)
+            .await
+            .map_err(|e| ApiError::Internal(format!("threshold recovery failed: {e}")))?;
+        let report = outcome.report().unwrap_or_default();
+        Ok(Json(serde_json::json!({
+            "status": "ok",
+            "recovered": outcome.was_sent(),
+            "subscribed": report.subscribed,
+            "delivered": report.delivered,
+        })))
+    }
 }
 
 /// List available notification channel types.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/channels",
+    operation_id = "notification_list_channels",
+    tag = "notification",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_channels(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
     Ok(Json(serde_json::json!({
@@ -634,16 +1036,132 @@ pub async fn list_channels(auth: AuthUser) -> Result<Json<serde_json::Value>, Ap
 }
 
 /// List available notification event types.
+///
+/// The catalog itself answers: every event a channel can turn on, by the name
+/// `NotificationEvent::as_str` gives it, which is the name of its flag.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/events",
+    operation_id = "notification_list_events",
+    tag = "notification",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
-    Ok(Json(serde_json::json!({
-        "events": [
-            "app_build_error", "database_backup", "volume_backup",
-            "server_threshold", "docker_cleanup", "build_success",
-            "dokploy_backup", "dokploy_restart"
-        ]
-    })))
+    let events: Vec<String> = oxploy_notifications::NotificationEvent::ALL
+        .iter()
+        .map(|event| event.as_str().to_owned())
+        .collect();
+    Ok(Json(serde_json::json!({ "events": events })))
+}
+
+/// Non-secret summary of an email-capable notification provider (SMTP or Resend, NTF-023).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct EmailProviderResponse {
+    pub id: String,
+    pub name: String,
+    pub notification_type: String,
+    pub has_email: bool,
+    pub has_resend: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smtp_server: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smtp_port: Option<i32>,
+}
+
+// Maps to: `dokploy/apps/dokploy/server/api/routers/notification.ts` -> `getEmailProviders`
+/// List configured email-capable notification providers (SMTP and Resend, NTF-023).
+///
+/// Returns every notification linked to an SMTP (`email`) or `resend` provider,
+/// with non-secret display metadata (`from_address`, SMTP host/port) and never
+/// exposing passwords, SMTP usernames, or Resend API keys.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/email-providers",
+    operation_id = "notification_get_email_providers",
+    tag = "notification",
+    responses((status = OK, body = Vec<EmailProviderResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn get_email_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<EmailProviderResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Notification)?;
+
+    let mut notifications: Vec<_> =
+        oxploy_infra::db::services::infra::find_all_notifications(&state.db)
+            .await?
+            .into_iter()
+            .filter(|n| n.email_id.is_some() || n.resend_id.is_some())
+            .collect();
+    notifications.sort_by(|a, b| {
+        a.name.cmp(&b.name).then_with(|| a.notification_id.cmp(&b.notification_id))
+    });
+
+    let email_ids: Vec<String> = notifications.iter().filter_map(|n| n.email_id.clone()).collect();
+    let resend_ids: Vec<String> =
+        notifications.iter().filter_map(|n| n.resend_id.clone()).collect();
+
+    let emails_by_id: std::collections::HashMap<
+        String,
+        oxploy_infra::db::entities::email_notification::Model,
+    > = if email_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        oxploy_infra::db::entities::email_notification::Entity::find()
+            .filter(
+                oxploy_infra::db::entities::email_notification::Column::EmailId.is_in(email_ids),
+            )
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .map(|row| (row.email_id.clone(), row))
+            .collect()
+    };
+
+    let resends_by_id: std::collections::HashMap<
+        String,
+        oxploy_infra::db::entities::resend::Model,
+    > = if resend_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        oxploy_infra::db::entities::resend::Entity::find()
+            .filter(oxploy_infra::db::entities::resend::Column::ResendId.is_in(resend_ids))
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .map(|row| (row.resend_id.clone(), row))
+            .collect()
+    };
+
+    let providers = notifications
+        .into_iter()
+        .map(|n| {
+            let email = n.email_id.as_deref().and_then(|id| emails_by_id.get(id));
+            let resend = n.resend_id.as_deref().and_then(|id| resends_by_id.get(id));
+            let from_address = email
+                .map(|row| row.from_address.clone())
+                .or_else(|| resend.map(|row| row.from_address.clone()));
+            EmailProviderResponse {
+                id: n.notification_id,
+                name: n.name,
+                notification_type: format!("{:?}", n.notification_type).to_lowercase(),
+                has_email: n.email_id.is_some(),
+                has_resend: n.resend_id.is_some(),
+                from_address,
+                smtp_server: email.map(|row| row.smtp_server.clone()),
+                smtp_port: email.map(|row| row.smtp_port),
+            }
+        })
+        .collect();
+
+    Ok(Json(providers))
 }
 
 // ===========================================================================
@@ -655,6 +1173,7 @@ pub async fn list_events(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiE
 /// Request body for creating/updating a Slack notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SlackChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -669,7 +1188,7 @@ pub struct SlackChannelRequest {
 }
 
 /// Response returned after creating a channel config.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ChannelCreateResponse {
     pub notification_id: String,
     pub channel_id: String,
@@ -680,6 +1199,7 @@ pub struct ChannelCreateResponse {
 /// Request body for creating/updating a Discord notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DiscordChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -698,6 +1218,7 @@ pub struct DiscordChannelRequest {
 /// Request body for creating/updating a Telegram notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct TelegramChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -711,6 +1232,53 @@ pub struct TelegramChannelRequest {
     pub chat_id: String,
     #[garde(skip)]
     pub message_thread_id: Option<String>,
+    /// Optional per-event Telegram forum topic thread IDs keyed by catalog event
+    /// name (`NotificationEvent::as_str`, NTF-026).
+    #[garde(skip)]
+    #[serde(default)]
+    pub event_thread_ids: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// Non-secret Telegram channel configuration (never exposes `bot_token`, NTF-026).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TelegramConfigResponse {
+    pub notification_id: String,
+    pub channel_id: String,
+    pub name: String,
+    pub chat_id: String,
+    pub message_thread_id: Option<String>,
+    pub event_thread_ids: std::collections::BTreeMap<String, String>,
+}
+
+/// Trim an optional Telegram thread ID and convert blank strings to `None`.
+fn normalize_telegram_thread_id(raw: Option<String>) -> Option<String> {
+    raw.and_then(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+    })
+}
+
+/// Validate and normalize per-event Telegram thread IDs (NTF-026).
+///
+/// Every key must match a known catalog event (`NotificationEvent::parse`);
+/// blank values are dropped so callers can clear a single event override by
+/// sending `""`.
+fn validate_telegram_event_thread_ids(
+    raw: &std::collections::BTreeMap<String, String>,
+) -> Result<Option<serde_json::Value>, ApiError> {
+    let mut normalized = serde_json::Map::new();
+    for (event_name, thread_id) in raw {
+        if oxploy_notifications::NotificationEvent::parse(event_name).is_none() {
+            return Err(ApiError::BadRequest(format!(
+                "unknown notification event '{event_name}' in event_thread_ids"
+            )));
+        }
+        let trimmed = thread_id.trim();
+        if !trimmed.is_empty() {
+            normalized.insert(event_name.clone(), serde_json::Value::String(trimmed.to_owned()));
+        }
+    }
+    if normalized.is_empty() { Ok(None) } else { Ok(Some(serde_json::Value::Object(normalized))) }
 }
 
 // ---- Email (SMTP) ----
@@ -718,6 +1286,7 @@ pub struct TelegramChannelRequest {
 /// Request body for creating/updating an Email notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct EmailChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -744,6 +1313,7 @@ pub struct EmailChannelRequest {
 /// Request body for creating/updating a Resend notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ResendChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -764,6 +1334,7 @@ pub struct ResendChannelRequest {
 /// Request body for creating/updating a Gotify notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GotifyChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -786,6 +1357,7 @@ pub struct GotifyChannelRequest {
 /// Request body for creating/updating an Ntfy notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct NtfyChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -808,6 +1380,7 @@ pub struct NtfyChannelRequest {
 /// Request body for creating/updating a Mattermost notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct MattermostChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -828,6 +1401,7 @@ pub struct MattermostChannelRequest {
 /// Request body for creating/updating a Custom (webhook) notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CustomChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -846,6 +1420,7 @@ pub struct CustomChannelRequest {
 /// Request body for creating/updating a Lark notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct LarkChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -862,6 +1437,7 @@ pub struct LarkChannelRequest {
 /// Request body for creating/updating a Teams notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct TeamsChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -878,6 +1454,7 @@ pub struct TeamsChannelRequest {
 /// Request body for creating/updating a Pushover notification channel.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct PushoverChannelRequest {
     /// Which events this channel receives. All of them when not set.
     #[garde(skip)]
@@ -903,6 +1480,15 @@ pub struct PushoverChannelRequest {
 
 /// Create a Slack notification (creates Slack entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/slack",
+    operation_id = "notification_create_slack",
+    tag = "notification",
+    request_body = SlackChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_slack(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -938,6 +1524,15 @@ pub async fn create_slack(
 
 /// Create a Discord notification (creates Discord entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/discord",
+    operation_id = "notification_create_discord",
+    tag = "notification",
+    request_body = DiscordChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_discord(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -976,6 +1571,15 @@ pub async fn create_discord(
 
 /// Create a Telegram notification (creates Telegram entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/telegram",
+    operation_id = "notification_create_telegram",
+    tag = "notification",
+    request_body = TelegramChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_telegram(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -983,6 +1587,21 @@ pub async fn create_telegram(
 ) -> Result<Json<ChannelCreateResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
     body.validate()?;
+    let event_thread_ids = body
+        .event_thread_ids
+        .as_ref()
+        .map(validate_telegram_event_thread_ids)
+        .transpose()?
+        .flatten();
+    let bot_token = body.bot_token.trim().to_owned();
+    let chat_id = body.chat_id.trim().to_owned();
+    if bot_token.is_empty() {
+        return Err(ApiError::BadRequest("bot_token must not be empty".into()));
+    }
+    if chat_id.is_empty() {
+        return Err(ApiError::BadRequest("chat_id must not be empty".into()));
+    }
+    let message_thread_id = normalize_telegram_thread_id(body.message_thread_id);
     let body_events = body.events;
     use oxploy_infra::db::entities::enums::NotificationType;
     let notification = oxploy_infra::db::services::infra::create_notification(
@@ -994,9 +1613,10 @@ pub async fn create_telegram(
     .await?;
     let telegram = oxploy_infra::db::services::infra::create_telegram(
         &state.db,
-        body.bot_token,
-        body.chat_id,
-        body.message_thread_id,
+        bot_token,
+        chat_id,
+        message_thread_id,
+        event_thread_ids,
     )
     .await?;
     let updated = oxploy_infra::db::services::infra::link_notification_channel(
@@ -1013,8 +1633,60 @@ pub async fn create_telegram(
     }))
 }
 
+/// Read the non-secret Telegram channel configuration by notification ID (NTF-026).
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/notifications/telegram/{id}",
+    operation_id = "notification_get_telegram",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = TelegramConfigResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn get_telegram(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<TelegramConfigResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Notification)?;
+    let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
+    let fk = notification.telegram_id.ok_or_else(|| {
+        ApiError::NotFound("Telegram channel not linked to this notification".into())
+    })?;
+    let telegram = oxploy_infra::db::entities::telegram::Entity::find_by_id(&fk)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("telegram config {fk} not found")))?;
+    let event_thread_ids = oxploy_notifications::TelegramSender::parse_event_thread_ids(
+        telegram.event_thread_ids.as_ref(),
+    )
+    .into_iter()
+    .map(|(event, thread_id)| (event.as_str().to_owned(), thread_id))
+    .collect();
+    Ok(Json(TelegramConfigResponse {
+        notification_id: notification.notification_id,
+        channel_id: telegram.telegram_id,
+        name: notification.name,
+        chat_id: telegram.chat_id,
+        message_thread_id: telegram.message_thread_id,
+        event_thread_ids,
+    }))
+}
+
 /// Create an Email notification (creates Email entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/email",
+    operation_id = "notification_create_email",
+    tag = "notification",
+    request_body = EmailChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_email(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1060,6 +1732,15 @@ pub async fn create_email(
 
 /// Create a Resend notification (creates Resend entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/resend",
+    operation_id = "notification_create_resend",
+    tag = "notification",
+    request_body = ResendChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_resend(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1102,6 +1783,15 @@ pub async fn create_resend(
 
 /// Create a Gotify notification (creates Gotify entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/gotify",
+    operation_id = "notification_create_gotify",
+    tag = "notification",
+    request_body = GotifyChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_gotify(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1142,6 +1832,15 @@ pub async fn create_gotify(
 
 /// Create an Ntfy notification (creates Ntfy entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/ntfy",
+    operation_id = "notification_create_ntfy",
+    tag = "notification",
+    request_body = NtfyChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_ntfy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1182,6 +1881,15 @@ pub async fn create_ntfy(
 
 /// Create a Mattermost notification (creates Mattermost entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/mattermost",
+    operation_id = "notification_create_mattermost",
+    tag = "notification",
+    request_body = MattermostChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_mattermost(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1221,6 +1929,15 @@ pub async fn create_mattermost(
 
 /// Create a Custom (webhook) notification (creates Custom entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/custom",
+    operation_id = "notification_create_custom",
+    tag = "notification",
+    request_body = CustomChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_custom(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1259,6 +1976,15 @@ pub async fn create_custom(
 
 /// Create a Lark notification (creates Lark entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/lark",
+    operation_id = "notification_create_lark",
+    tag = "notification",
+    request_body = LarkChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_lark(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1292,6 +2018,15 @@ pub async fn create_lark(
 
 /// Create a Teams notification (creates Teams entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/teams",
+    operation_id = "notification_create_teams",
+    tag = "notification",
+    request_body = TeamsChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_teams(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1326,6 +2061,15 @@ pub async fn create_teams(
 
 /// Create a Pushover notification (creates Pushover entity + links to notification).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/pushover",
+    operation_id = "notification_create_pushover",
+    tag = "notification",
+    request_body = PushoverChannelRequest,
+    responses((status = OK, body = ChannelCreateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_pushover(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1371,6 +2115,16 @@ pub async fn create_pushover(
 
 /// Update a Slack channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/slack/{id}",
+    operation_id = "notification_update_slack",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = SlackChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_slack(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1395,6 +2149,16 @@ pub async fn update_slack(
 
 /// Update a Discord channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/discord/{id}",
+    operation_id = "notification_update_discord",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = DiscordChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_discord(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1424,6 +2188,16 @@ pub async fn update_discord(
 
 /// Update a Telegram channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/telegram/{id}",
+    operation_id = "notification_update_telegram",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = TelegramChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_telegram(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1432,6 +2206,19 @@ pub async fn update_telegram(
 ) -> Result<Json<NotificationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Notification)?;
     body.validate()?;
+    let event_thread_ids = match body.event_thread_ids.as_ref() {
+        Some(raw) => Set(validate_telegram_event_thread_ids(raw)?),
+        None => NotSet,
+    };
+    let bot_token = body.bot_token.trim().to_owned();
+    let chat_id = body.chat_id.trim().to_owned();
+    if bot_token.is_empty() {
+        return Err(ApiError::BadRequest("bot_token must not be empty".into()));
+    }
+    if chat_id.is_empty() {
+        return Err(ApiError::BadRequest("chat_id must not be empty".into()));
+    }
+    let message_thread_id = normalize_telegram_thread_id(body.message_thread_id);
     let notification = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
@@ -1441,9 +2228,10 @@ pub async fn update_telegram(
     oxploy_infra::db::services::infra::update_telegram(
         &state.db,
         fk,
-        body.bot_token,
-        body.chat_id,
-        body.message_thread_id,
+        bot_token,
+        chat_id,
+        message_thread_id,
+        event_thread_ids,
     )
     .await?;
     let updated = oxploy_infra::db::services::infra::find_notification_by_id(&state.db, &id)
@@ -1454,6 +2242,16 @@ pub async fn update_telegram(
 
 /// Update an Email channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/email/{id}",
+    operation_id = "notification_update_email",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = EmailChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_email(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1490,6 +2288,16 @@ pub async fn update_email(
 
 /// Update a Resend channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/resend/{id}",
+    operation_id = "notification_update_resend",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = ResendChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_resend(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1523,6 +2331,16 @@ pub async fn update_resend(
 
 /// Update a Gotify channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/gotify/{id}",
+    operation_id = "notification_update_gotify",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = GotifyChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_gotify(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1554,6 +2372,16 @@ pub async fn update_gotify(
 
 /// Update an Ntfy channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/ntfy/{id}",
+    operation_id = "notification_update_ntfy",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = NtfyChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_ntfy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1585,6 +2413,16 @@ pub async fn update_ntfy(
 
 /// Update a Mattermost channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/mattermost/{id}",
+    operation_id = "notification_update_mattermost",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = MattermostChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_mattermost(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1615,6 +2453,16 @@ pub async fn update_mattermost(
 
 /// Update a Custom (webhook) channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/custom/{id}",
+    operation_id = "notification_update_custom",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = CustomChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_custom(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1644,6 +2492,16 @@ pub async fn update_custom(
 
 /// Update a Lark channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/lark/{id}",
+    operation_id = "notification_update_lark",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = LarkChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_lark(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1667,6 +2525,16 @@ pub async fn update_lark(
 
 /// Update a Teams channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/teams/{id}",
+    operation_id = "notification_update_teams",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = TeamsChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_teams(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1690,6 +2558,16 @@ pub async fn update_teams(
 
 /// Update a Pushover channel configuration by notification ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/notifications/pushover/{id}",
+    operation_id = "notification_update_pushover",
+    tag = "notification",
+    params(("id" = String, Path)),
+    request_body = PushoverChannelRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_pushover(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1726,6 +2604,15 @@ pub async fn update_pushover(
 
 /// Test a Slack notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/slack/{id}/test",
+    operation_id = "notification_test_slack",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_slack(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1765,6 +2652,15 @@ pub async fn test_slack(
 
 /// Test a Discord notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/discord/{id}/test",
+    operation_id = "notification_test_discord",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_discord(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1804,6 +2700,15 @@ pub async fn test_discord(
 
 /// Test a Telegram notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/telegram/{id}/test",
+    operation_id = "notification_test_telegram",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_telegram(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1823,12 +2728,16 @@ pub async fn test_telegram(
     use oxploy_notifications::dispatcher::NotificationDispatcher;
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
+    let event_threads = oxploy_notifications::TelegramSender::parse_event_thread_ids(
+        telegram.event_thread_ids.as_ref(),
+    );
     dispatcher
-        .register_telegram(
+        .register_telegram_with_event_threads(
             &notification.name,
             &telegram.bot_token,
             &telegram.chat_id,
             telegram.message_thread_id.as_deref(),
+            event_threads,
         )
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
@@ -1848,6 +2757,15 @@ pub async fn test_telegram(
 
 /// Test an Email notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/email/{id}/test",
+    operation_id = "notification_test_email",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_email(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1901,6 +2819,15 @@ pub async fn test_email(
 
 /// Test a Resend notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/resend/{id}/test",
+    operation_id = "notification_test_resend",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_resend(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1942,6 +2869,15 @@ pub async fn test_resend(
 
 /// Test a Gotify notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/gotify/{id}/test",
+    operation_id = "notification_test_gotify",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_gotify(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1981,6 +2917,15 @@ pub async fn test_gotify(
 
 /// Test an Ntfy notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/ntfy/{id}/test",
+    operation_id = "notification_test_ntfy",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_ntfy(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2026,6 +2971,15 @@ pub async fn test_ntfy(
 
 /// Test a Mattermost notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/mattermost/{id}/test",
+    operation_id = "notification_test_mattermost",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_mattermost(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2046,7 +3000,12 @@ pub async fn test_mattermost(
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
     dispatcher
-        .register_mattermost(&notification.name, &mattermost.webhook_url)
+        .register_mattermost_with_identity(
+            &notification.name,
+            &mattermost.webhook_url,
+            mattermost.channel.as_deref(),
+            mattermost.username.as_deref(),
+        )
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
         title: "Test Notification".into(),
@@ -2065,6 +3024,15 @@ pub async fn test_mattermost(
 
 /// Test a Custom (webhook) notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/custom/{id}/test",
+    operation_id = "notification_test_custom",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_custom(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2084,14 +3052,14 @@ pub async fn test_custom(
     use oxploy_notifications::dispatcher::NotificationDispatcher;
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
-    let mut headers = std::collections::BTreeMap::new();
-    if let Some(h) = &custom.headers {
-        if let Ok(map) =
+    let headers = if let Some(h) = &custom.headers
+        && let Ok(map) =
             serde_json::from_value::<std::collections::BTreeMap<String, String>>(h.clone())
-        {
-            headers = map;
-        }
-    }
+    {
+        map
+    } else {
+        std::collections::BTreeMap::new()
+    };
     dispatcher
         .register_webhook(&notification.name, &custom.endpoint, headers)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -2112,6 +3080,15 @@ pub async fn test_custom(
 
 /// Test a Lark notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/lark/{id}/test",
+    operation_id = "notification_test_lark",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_lark(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2151,6 +3128,15 @@ pub async fn test_lark(
 
 /// Test a Teams notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/teams/{id}/test",
+    operation_id = "notification_test_teams",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_teams(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2190,6 +3176,15 @@ pub async fn test_teams(
 
 /// Test a Pushover notification channel by sending a test message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/notifications/pushover/{id}/test",
+    operation_id = "notification_test_pushover",
+    tag = "notification",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_pushover(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -2235,7 +3230,6 @@ pub async fn test_pushover(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -2286,10 +3280,27 @@ mod tests {
             app_build_error: true,
             database_backup: false,
             volume_backup: true,
-            dokploy_restart: false,
-            dokploy_backup: false,
+            server_restart: false,
+            server_backup: false,
             docker_cleanup: true,
             server_threshold: false,
+            container_status_changed: false,
+            restart_limit_reached: false,
+            image_update_available: false,
+            server_updates_pending: false,
+            cloud_provision_failed: false,
+            proxy_outdated: false,
+            proxy_down: false,
+            app_unhealthy: false,
+            backup_failed: false,
+            server_unreachable: false,
+            high_disk_usage: false,
+            certificate_expiring: false,
+            api_token_expiring: false,
+            scheduled_task: false,
+            swarm_unhealthy: false,
+            version_mismatch: false,
+            weekly_digest: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
         };
@@ -2306,8 +3317,8 @@ mod tests {
         assert_eq!(json["volume_backup"], serde_json::Value::Bool(true));
         assert_eq!(json["docker_cleanup"], serde_json::Value::Bool(true));
         assert_eq!(json["database_backup"], serde_json::Value::Bool(false));
-        assert_eq!(json["dokploy_restart"], serde_json::Value::Bool(false));
-        assert_eq!(json["dokploy_backup"], serde_json::Value::Bool(false));
+        assert_eq!(json["server_restart"], serde_json::Value::Bool(false));
+        assert_eq!(json["server_backup"], serde_json::Value::Bool(false));
         assert_eq!(json["server_threshold"], serde_json::Value::Bool(false));
         assert_eq!(json["created_at"], "2025-06-15T10:00:00Z");
         assert_eq!(json["updated_at"], "2025-06-15T12:00:00Z");
@@ -2325,10 +3336,27 @@ mod tests {
             app_build_error: false,
             database_backup: false,
             volume_backup: false,
-            dokploy_restart: false,
-            dokploy_backup: false,
+            server_restart: false,
+            server_backup: false,
             docker_cleanup: false,
             server_threshold: false,
+            container_status_changed: false,
+            restart_limit_reached: false,
+            image_update_available: false,
+            server_updates_pending: false,
+            cloud_provision_failed: false,
+            proxy_outdated: false,
+            proxy_down: false,
+            app_unhealthy: false,
+            backup_failed: false,
+            server_unreachable: false,
+            high_disk_usage: false,
+            certificate_expiring: false,
+            api_token_expiring: false,
+            scheduled_task: false,
+            swarm_unhealthy: false,
+            version_mismatch: false,
+            weekly_digest: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };
@@ -2341,8 +3369,8 @@ mod tests {
             "app_build_error",
             "database_backup",
             "volume_backup",
-            "dokploy_restart",
-            "dokploy_backup",
+            "server_restart",
+            "server_backup",
             "docker_cleanup",
             "server_threshold",
         ] {
@@ -2452,8 +3480,8 @@ mod tests {
         assert!(req.app_build_error.is_none());
         assert!(req.database_backup.is_none());
         assert!(req.volume_backup.is_none());
-        assert!(req.dokploy_restart.is_none());
-        assert!(req.dokploy_backup.is_none());
+        assert!(req.server_restart.is_none());
+        assert!(req.server_backup.is_none());
         assert!(req.docker_cleanup.is_none());
         assert!(req.server_threshold.is_none());
     }
@@ -2479,8 +3507,8 @@ mod tests {
             "app_build_error":true,
             "database_backup":false,
             "volume_backup":false,
-            "dokploy_restart":true,
-            "dokploy_backup":true,
+            "server_restart":true,
+            "server_backup":true,
             "docker_cleanup":false,
             "server_threshold":true
         }"#;
@@ -2492,8 +3520,8 @@ mod tests {
         assert_eq!(req.app_build_error, Some(true));
         assert_eq!(req.database_backup, Some(false));
         assert_eq!(req.volume_backup, Some(false));
-        assert_eq!(req.dokploy_restart, Some(true));
-        assert_eq!(req.dokploy_backup, Some(true));
+        assert_eq!(req.server_restart, Some(true));
+        assert_eq!(req.server_backup, Some(true));
         assert_eq!(req.docker_cleanup, Some(false));
         assert_eq!(req.server_threshold, Some(true));
     }
@@ -2596,7 +3624,7 @@ mod tests {
             "username":"u","password":"p","from_address":"f@x.com","to_addresses":[]
         }"#;
         let req: EmailChannelRequest = serde_json::from_str(raw).expect("deserialize");
-        assert!(req.to_addresses.is_empty());
+        assert_eq!(req.to_addresses, [] as [std::string::String; 0]);
     }
 
     // ---- ResendChannelRequest (Deserialize) ----

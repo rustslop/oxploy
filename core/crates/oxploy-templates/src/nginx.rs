@@ -1,7 +1,5 @@
 //! Nginx configuration templates.
 
-#![allow(clippy::needless_raw_string_hashes)]
-
 /// Generate an nginx reverse proxy configuration.
 pub fn reverse_proxy_config(upstream_host: &str, upstream_port: u16, server_name: &str) -> String {
     format!(
@@ -22,7 +20,6 @@ pub fn reverse_proxy_config(upstream_host: &str, upstream_port: u16, server_name
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

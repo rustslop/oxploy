@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Auth API tests: login, register, 2FA, password reset.
 
 use axum::body::Body;
@@ -6,6 +6,7 @@ use axum::http::{Request, StatusCode};
 use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
 
 async fn body_text(body: Body) -> String {
     let bytes = axum::body::to_bytes(body, 1_000_000).await.unwrap();
@@ -74,9 +75,9 @@ async fn setup_user(db: &sea_orm::DatabaseConnection) {
         servers_quantity: Set(0),
         send_invoice_notifications: Set(false),
         is_enterprise_cloud: Set(false),
-        trusted_origins: Set(None),
         bookmarked_templates: Set(None),
         onboarding_completed_at: Set(None),
+        force_password_reset: Set(false),
     };
     user.insert(db).await.unwrap();
 
@@ -107,6 +108,9 @@ async fn setup_user(db: &sea_orm::DatabaseConnection) {
 
 #[tokio::test]
 async fn login_with_valid_credentials() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_with_user().await;
     let (status, body) = post_no_auth(
         state,
@@ -121,6 +125,9 @@ async fn login_with_valid_credentials() {
 
 #[tokio::test]
 async fn login_with_wrong_password() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_with_user().await;
     let (status, _body) = post_no_auth(
         state,
@@ -133,6 +140,9 @@ async fn login_with_wrong_password() {
 
 #[tokio::test]
 async fn login_with_unknown_email() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_with_user().await;
     let (status, _body) = post_no_auth(
         state,
@@ -145,6 +155,9 @@ async fn login_with_unknown_email() {
 
 #[tokio::test]
 async fn login_returns_set_cookie_header() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_with_user().await;
     let app = into_service(state);
     let req = Request::builder()
@@ -166,6 +179,9 @@ async fn login_returns_set_cookie_header() {
 
 #[tokio::test]
 async fn login_with_invalid_email_format() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_with_user().await;
     let (status, _body) = post_no_auth(
         state,
@@ -178,6 +194,9 @@ async fn login_with_invalid_email_format() {
 
 #[tokio::test]
 async fn login_with_empty_password() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_with_user().await;
     let (status, _body) =
         post_no_auth(state, "/auth/login", r#"{"email":"authtest@example.com","password":""}"#)
@@ -189,11 +208,22 @@ async fn login_with_empty_password() {
 
 #[tokio::test]
 async fn register_new_user() {
+    if skip_without_database().await {
+        return;
+    }
     let state = AppState::new_test(create_test_db_core().await);
+    // The first registration makes the administrator, and needs the setup
+    // token a fresh panel prints once (IAM-037).
+    let token = oxploy_infra::setup::issue_setup_token(&state.db)
+        .await
+        .unwrap()
+        .expect("a fresh panel makes a setup token");
     let (status, body) = post_no_auth(
 		state,
 		"/auth/register",
-		r#"{"email":"newuser@example.com","password":"securepassword123","first_name":"New","last_name":"User"}"#,
+		&format!(
+			r#"{{"email":"newuser@example.com","password":"securepassword123","first_name":"New","last_name":"User","setup_token":"{token}"}}"#
+		),
 	)
 	.await;
     assert_eq!(status, StatusCode::OK);
@@ -202,6 +232,9 @@ async fn register_new_user() {
 
 #[tokio::test]
 async fn register_duplicate_email() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_with_user().await;
     let (status, _body) = post_no_auth(
 		state,
@@ -214,6 +247,9 @@ async fn register_duplicate_email() {
 
 #[tokio::test]
 async fn register_with_short_password() {
+    if skip_without_database().await {
+        return;
+    }
     let state = AppState::new_test(create_test_db_core().await);
     let (status, _body) = post_no_auth(
         state,
@@ -226,6 +262,9 @@ async fn register_with_short_password() {
 
 #[tokio::test]
 async fn register_with_invalid_email() {
+    if skip_without_database().await {
+        return;
+    }
     let state = AppState::new_test(create_test_db_core().await);
     let (status, _body) = post_no_auth(
         state,
@@ -240,6 +279,9 @@ async fn register_with_invalid_email() {
 
 #[tokio::test]
 async fn forgot_password_returns_ok_even_for_unknown_email() {
+    if skip_without_database().await {
+        return;
+    }
     let state = AppState::new_test(create_test_db_core().await);
     let (status, body) =
         post_no_auth(state, "/auth/forgot-password", r#"{"email":"unknown@example.com"}"#).await;
@@ -251,6 +293,9 @@ async fn forgot_password_returns_ok_even_for_unknown_email() {
 
 #[tokio::test]
 async fn forgot_password_for_known_user_returns_reset_url() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_with_user().await;
     let (status, body) =
         post_no_auth(state, "/auth/forgot-password", r#"{"email":"authtest@example.com"}"#).await;
@@ -262,6 +307,9 @@ async fn forgot_password_for_known_user_returns_reset_url() {
 
 #[tokio::test]
 async fn forgot_password_invalid_email() {
+    if skip_without_database().await {
+        return;
+    }
     let state = AppState::new_test(create_test_db_core().await);
     let (status, _body) =
         post_no_auth(state, "/auth/forgot-password", r#"{"email":"not-an-email"}"#).await;
@@ -270,6 +318,9 @@ async fn forgot_password_invalid_email() {
 
 #[tokio::test]
 async fn reset_password_with_invalid_token() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_with_user().await;
     let (status, _body) = post_no_auth(
         state,
@@ -282,6 +333,9 @@ async fn reset_password_with_invalid_token() {
 
 #[tokio::test]
 async fn reset_password_with_short_password() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_with_user().await;
     let (status, _body) =
         post_no_auth(state, "/auth/reset-password", r#"{"token":"some-token","password":"short"}"#)

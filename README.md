@@ -12,7 +12,8 @@ A self-hosted deployment platform in Rust: every feature of [Dokploy](https://do
 | `admin/` | Svelte web UI, served as static files by the binary |
 | `website/` | Marketing site (Astro), separate from the product |
 | `docs/` | [Master plan](docs/README.md), sub-plans, decisions, evidence |
-| `scripts/` | Plan checker, live smoke test, reference sync |
+| `core/crates/oxploy-e2e/` | End-to-end runner and scenarios: `just e2e` (P01.S02, P01.S03) |
+| `scripts/` | Plan checker, reference sync |
 | `ref/` | Reference projects, ignored by git. Get them with `scripts/sync_refs.sh` |
 
 ## Develop
@@ -38,7 +39,7 @@ just check
 Check the real binary end to end, on a throwaway Docker-in-Docker host:
 
 ```bash
-cd core && cargo build -p oxploy-cli && cd .. && OXPLOY_BIN=core/target/debug/oxploy scripts/smoke.sh
+just e2e smoke
 ```
 
 Validate the plan, or see what is ready to work on:
@@ -57,4 +58,4 @@ Read the [engineering rules](docs/engineering.md). Work comes from the [master p
 
 ## License
 
-Not settled yet. See [decision O-1](docs/decisions.md#open-decisions).
+[Apache-2.0](LICENSE). Parts of this software are translated from [Dokploy](https://github.com/Dokploy/dokploy); see [NOTICE](NOTICE).

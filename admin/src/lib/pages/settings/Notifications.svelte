@@ -4,6 +4,7 @@
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
+	import AlertHistory from "$lib/components/shared/AlertHistory.svelte";
 	import {
 		Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, DialogClose,
 	} from "$lib/components/ui/dialog";
@@ -17,6 +18,7 @@
 		type Notification,
 		type NotificationChannelBody,
 		type NotificationEventFlags,
+		type NotificationEventKey,
 	} from "$lib/api/client";
 
 	let createOpen = $state(false);
@@ -27,20 +29,56 @@
 	let isTesting = $state(false);
 	let testingNotif: Notification | null = $state(null);
 	let testResult = $state<{ ok: boolean } | null>(null);
+	let createError = $state<string | null>(null);
 
 	let editOpen = $state(false);
 	let editingNotif: Notification | null = $state(null);
+	let eventsError = $state<string | null>(null);
 	let isSavingEvents = $state(false);
-	let editFlags = $state<NotificationEventFlags>({
-		app_deploy: false,
-		app_build_error: false,
-		database_backup: false,
-		volume_backup: false,
-		dokploy_restart: false,
-		dokploy_backup: false,
-		docker_cleanup: false,
-		server_threshold: false,
-	});
+	// Every event a channel can receive (NTF-005 and the catalog of P13.S01). The list names each
+	// flag of `NotificationEventFlags`, so an event the API adds fails the typecheck until it is
+	// named here, with a toggle of its own.
+	type EventText = Record<NotificationEventKey, { label: string; description: string }>;
+	const EVENTS = {
+		app_deploy: { label: "App Deploy", description: "Trigger the action when an app is deployed." },
+		app_build_error: { label: "App Build Error", description: "Trigger the action when the build fails." },
+		database_backup: { label: "Database Backup", description: "Trigger the action when a database backup is created." },
+		server_backup: { label: "Oxploy Backup", description: "Trigger the action when a web-server backup is created." },
+		volume_backup: { label: "Volume Backup", description: "Trigger the action when a volume backup is created." },
+		server_restart: { label: "Server Restart", description: "Trigger the action when the server restarts." },
+		docker_cleanup: { label: "Docker Cleanup", description: "Trigger the action when a docker cleanup runs." },
+		server_threshold: { label: "Server Threshold", description: "Trigger the action when a server metric crosses its threshold." },
+		container_status_changed: { label: "Container Status Changed", description: "Trigger the action when the status of a container changes." },
+		restart_limit_reached: { label: "Restart Limit Reached", description: "Trigger the action when a resource is stopped because it reached its restart limit." },
+		image_update_available: { label: "Image Update Available", description: "Trigger the action when a newer image exists for an application that checks for one." },
+		server_updates_pending: { label: "Server Updates Pending", description: "Trigger the action when a server has package updates waiting." },
+		cloud_provision_failed: { label: "Cloud Provision Failed", description: "Trigger the action when making a server at a cloud provider fails." },
+		proxy_outdated: { label: "Proxy Outdated", description: "Trigger the action when the proxy of a server runs an older version than the recommended one." },
+		proxy_down: { label: "Proxy Down", description: "Trigger the action when the proxy of a server stopped answering and the watchdog restarted it." },
+		app_unhealthy: { label: "App Unhealthy", description: "Trigger the action when the health monitor restarted an application, or stopped restarting it at the limit." },
+		backup_failed: { label: "Backup Failed", description: "Trigger the action when a backup failed, or a schedule made none in time." },
+		server_unreachable: { label: "Server Unreachable", description: "Trigger the action when a server stops answering its check, and when it answers again." },
+		high_disk_usage: { label: "High Disk Usage", description: "Trigger the action when the disk of a server is fuller than its threshold." },
+		certificate_expiring: { label: "Certificate Expiring", description: "Trigger the action when a certificate of the proxy runs out in less than 14 days." },
+		api_token_expiring: { label: "API Token Expiring", description: "Trigger the action when an API token runs out in less than 7 days." },
+		scheduled_task: { label: "Scheduled Task", description: "Trigger the action when a scheduled task finished, well or badly." },
+		swarm_unhealthy: { label: "Swarm Unhealthy", description: "Trigger the action when Docker Swarm has unhealthy nodes or degraded services." },
+		version_mismatch: { label: "Version Mismatch", description: "Trigger the action when the version of a server agent or component differs from the panel's." },
+		weekly_digest: { label: "Weekly Digest", description: "Send the summary of the week to the channel, on its schedule." },
+	} satisfies EventText;
+	const eventLabels = Object.entries(EVENTS) as [NotificationEventKey, EventText[NotificationEventKey]][];
+
+	function flagsOf(on: (key: NotificationEventKey) => boolean): NotificationEventFlags {
+		return Object.fromEntries(eventLabels.map(([key]) => [key, on(key)])) as NotificationEventFlags;
+	}
+
+	// A channel added here starts with the two events it has received until now: the page sent
+	// the eight it showed as off, and left the rest to the API, which gives a new channel these
+	// two alone. Every event is sent from now on, so what the dialog shows is what is saved.
+	const newChannelFlags = () =>
+		flagsOf((key) => key === "container_status_changed" || key === "restart_limit_reached");
+
+	let editFlags = $state<NotificationEventFlags>(flagsOf(() => false));
 
 	// ── create-form state (typed per-channel bodies, plan task 4) ──
 	let formName = $state("");
@@ -65,16 +103,7 @@
 	let formEndpoint = $state("");
 	let formHeaders = $state("");
 
-	let createFlags = $state<NotificationEventFlags>({
-		app_deploy: false,
-		app_build_error: false,
-		database_backup: false,
-		volume_backup: false,
-		dokploy_restart: false,
-		dokploy_backup: false,
-		docker_cleanup: false,
-		server_threshold: false,
-	});
+	let createFlags = $state<NotificationEventFlags>(newChannelFlags());
 
 	const notifications = useQuery(() => notificationsApi.list());
 
@@ -125,17 +154,6 @@
 		teams: "Microsoft Teams",
 	};
 
-	const eventLabels: { key: keyof NotificationEventFlags; label: string; description: string }[] = [
-		{ key: "app_deploy", label: "App Deploy", description: "Trigger the action when an app is deployed." },
-		{ key: "app_build_error", label: "App Build Error", description: "Trigger the action when the build fails." },
-		{ key: "database_backup", label: "Database Backup", description: "Trigger the action when a database backup is created." },
-		{ key: "dokploy_backup", label: "Oxploy Backup", description: "Trigger the action when a web-server backup is created." },
-		{ key: "volume_backup", label: "Volume Backup", description: "Trigger the action when a volume backup is created." },
-		{ key: "dokploy_restart", label: "Server Restart", description: "Trigger the action when the server restarts." },
-		{ key: "docker_cleanup", label: "Docker Cleanup", description: "Trigger the action when a docker cleanup runs." },
-		{ key: "server_threshold", label: "Server Threshold", description: "Trigger the action when a server metric crosses its threshold." },
-	];
-
 	function splitAddresses(value: string): string[] {
 		return value.split(",").map((s) => s.trim()).filter(Boolean);
 	}
@@ -162,16 +180,8 @@
 		formUserKey = "";
 		formEndpoint = "";
 		formHeaders = "";
-		createFlags = {
-			app_deploy: false,
-			app_build_error: false,
-			database_backup: false,
-			volume_backup: false,
-			dokploy_restart: false,
-			dokploy_backup: false,
-			docker_cleanup: false,
-			server_threshold: false,
-		};
+		createFlags = newChannelFlags();
+		createError = null;
 	}
 
 	function buildCreateBody(): NotificationChannelBody | null {
@@ -252,15 +262,15 @@
 		const body = buildCreateBody();
 		if (!body) return;
 		isCreating = true;
+		createError = null;
 		try {
-			const created = await notificationsApi.createChannel(body);
-			// Create-time event flags (notifications-git task 8 UI half).
-			await notificationsApi.updateEvents(created.notification_id, createFlags);
+			// The channel is created with the events ticked, in one request.
+			await notificationsApi.createChannel(body, createFlags);
 			createOpen = false;
 			resetCreateForm();
 			await notifications.refetch();
 		} catch (e) {
-			console.error("Failed to create notification channel:", e);
+			createError = e instanceof Error ? e.message : "Failed to create the channel.";
 		} finally {
 			isCreating = false;
 		}
@@ -268,31 +278,24 @@
 
 	function openEdit(notif: Notification) {
 		editingNotif = notif;
-		// Prefill from the GET's 8 event-flag bools so a save roundtrips the
-		// actual stored values (never defaults — backend-gaps round 28).
-		editFlags = {
-			app_deploy: notif.app_deploy,
-			app_build_error: notif.app_build_error,
-			database_backup: notif.database_backup,
-			volume_backup: notif.volume_backup,
-			dokploy_restart: notif.dokploy_restart,
-			dokploy_backup: notif.dokploy_backup,
-			docker_cleanup: notif.docker_cleanup,
-			server_threshold: notif.server_threshold,
-		};
+		// The switches show what is saved, so that a save sends every event back as it was, but
+		// for the ones changed here.
+		editFlags = flagsOf((key) => notif[key]);
+		eventsError = null;
 		editOpen = true;
 	}
 
 	async function handleSaveEvents() {
 		if (!editingNotif) return;
 		isSavingEvents = true;
+		eventsError = null;
 		try {
 			await notificationsApi.updateEvents(editingNotif.id, editFlags);
 			editOpen = false;
 			editingNotif = null;
 			await notifications.refetch();
 		} catch (e) {
-			console.error("Failed to update notification events:", e);
+			eventsError = e instanceof Error ? e.message : "Failed to update the events.";
 		} finally {
 			isSavingEvents = false;
 		}
@@ -335,7 +338,7 @@
 
 {#snippet eventToggles(flags: NotificationEventFlags)}
 	<div class="grid md:grid-cols-2 gap-4">
-		{#each eventLabels as evt (evt.key)}
+		{#each eventLabels as [key, evt] (key)}
 			<div class="flex flex-row items-center justify-between rounded-lg border p-3 shadow-xs gap-2">
 				<div class="space-y-0.5">
 					<span class="text-sm font-medium leading-none">{evt.label}</span>
@@ -344,12 +347,12 @@
 				<button
 					type="button"
 					role="switch"
-					aria-checked={flags[evt.key]}
+					aria-checked={flags[key]}
 					aria-label={evt.label}
-					class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 {flags[evt.key] ? 'bg-primary' : 'bg-input'}"
-					onclick={() => (flags[evt.key] = !flags[evt.key])}
+					class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 {flags[key] ? 'bg-primary' : 'bg-input'}"
+					onclick={() => (flags[key] = !flags[key])}
 				>
-					<span class="pointer-events-none block size-4 rounded-full bg-background shadow-lg ring-0 transition-transform {flags[evt.key] ? 'translate-x-4' : 'translate-x-0'}"></span>
+					<span class="pointer-events-none block size-4 rounded-full bg-background shadow-lg ring-0 transition-transform {flags[key] ? 'translate-x-4' : 'translate-x-0'}"></span>
 				</button>
 			</div>
 		{/each}
@@ -533,6 +536,9 @@
 							</div>
 						</div>
 						<DialogFooter>
+							{#if createError}
+								<p role="alert" class="text-sm text-destructive">{createError}</p>
+							{/if}
 							<DialogClose>
 								<Button variant="outline">Cancel</Button>
 							</DialogClose>
@@ -579,6 +585,9 @@
 								</div>
 								<div class="flex flex-col">
 									<span class="text-sm font-medium">{notif.name}</span>
+									<span class="text-xs text-muted-foreground">
+										{eventLabels.filter(([key]) => notif[key]).length} of {eventLabels.length} events on
+									</span>
 									<span class="text-xs px-1.5 py-0.5 rounded-full w-fit mt-1 {typeBadge[notif.notification_type] ?? 'bg-muted text-muted-foreground'}">
 										{notif.notification_type}
 									</span>
@@ -612,6 +621,8 @@
 				</div>
 			{/if}
 		</div>
+
+		<AlertHistory />
 	</Card>
 </div>
 
@@ -646,6 +657,9 @@
 			{@render eventToggles(editFlags)}
 		</div>
 		<DialogFooter>
+			{#if eventsError}
+				<p role="alert" class="text-sm text-destructive">{eventsError}</p>
+			{/if}
 			<DialogClose>
 				<Button variant="outline">Cancel</Button>
 			</DialogClose>

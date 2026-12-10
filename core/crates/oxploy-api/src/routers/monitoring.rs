@@ -1,18 +1,20 @@
 //! Monitoring endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::cast_precision_loss)]
+#![allow(missing_docs, clippy::cast_precision_loss)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use axum::{Json, extract::State};
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_monitoring::access_log::AccessLogEntry;
 use oxploy_monitoring::alert::{Alert, AlertEvaluator, AlertThreshold, dispatch_alerts};
 use oxploy_notifications::NotificationDispatcher;
+use oxploy_proxy::ProxyType;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct HostStatsResponse {
     pub cpu_percent: f64,
     pub memory_percent: f64,
@@ -34,12 +36,21 @@ pub struct ContainerStatsResponse {
 
 /// Get host system metrics.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/monitoring/host",
+    operation_id = "monitoring_host_stats",
+    tag = "monitoring",
+    responses((status = OK, body = HostStatsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn host_stats(
     auth: AuthUser,
     State(_state): State<AppState>, // state unused — metrics come from OS
 ) -> Result<Json<HostStatsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     let metrics = oxploy_monitoring::metrics::collect_host()
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let mem_pct = if metrics.memory_total_bytes > 0 {
@@ -97,6 +108,14 @@ pub struct TestAlertResponse {
 
 /// Get the current alert thresholds.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/monitoring/alert-thresholds",
+    operation_id = "monitoring_get_alert_thresholds",
+    tag = "monitoring",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_alert_thresholds(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -113,6 +132,15 @@ pub async fn get_alert_thresholds(
 /// Accepts a partial update: fields set to `None` in the request body
 /// are left at their current value.
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/monitoring/alert-thresholds",
+    operation_id = "monitoring_update_alert_thresholds",
+    tag = "monitoring",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_alert_thresholds(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -140,6 +168,14 @@ pub async fn update_alert_thresholds(
 /// dispatches a notification for any exceeded thresholds. If no thresholds
 /// are exceeded, sends a synthetic test alert anyway.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/monitoring/test-alert",
+    operation_id = "monitoring_test_alert",
+    tag = "monitoring",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_alert(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -148,6 +184,7 @@ pub async fn test_alert(
 
     let thresholds = load_thresholds(&state.config.data_dir).await?;
     let metrics = oxploy_monitoring::metrics::collect_host()
+        .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let mem_pct = if metrics.memory_total_bytes > 0 {
@@ -197,6 +234,8 @@ pub async fn test_alert(
 /// Query parameters for access log listing.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct AccessLogsQuery {
     /// Filter by status code ranges (e.g. `["success","client"]`).
     pub status: Option<Vec<String>>,
@@ -232,12 +271,21 @@ pub struct AccessLogsSummaryResponse {
     pub summary: oxploy_monitoring::access_log::AccessLogSummary,
 }
 
-/// Read and parse Traefik access logs.
+/// Read and parse the access log of the proxy the host of the panel routes
+/// through.
 ///
-/// Reads the access log file from the Traefik dynamic config directory,
-/// parses each line as JSON, and returns the matching entries with
-/// optional filtering, searching, and pagination.
+/// Reads the access log file (OBS-030), parses each line as JSON, and returns
+/// the matching entries with optional filtering, searching, and pagination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/monitoring/access-logs",
+    operation_id = "monitoring_get_access_logs",
+    tag = "monitoring",
+    params(AccessLogsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_access_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -245,8 +293,7 @@ pub async fn get_access_logs(
 ) -> Result<Json<AccessLogsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
 
-    let content = read_access_log_file(&state.config.data_dir).await?;
-    let mut entries = oxploy_monitoring::access_log::parse_access_logs(&content);
+    let mut entries = access_log_entries(&state).await?;
 
     // Apply date range filter
     if query.start.is_some() || query.end.is_some() {
@@ -258,18 +305,18 @@ pub async fn get_access_logs(
     }
 
     // Apply search filter
-    if let Some(ref search) = query.search {
-        if !search.is_empty() {
-            entries = oxploy_monitoring::access_log::filter_by_search(&entries, search);
-        }
+    if let Some(ref search) = query.search
+        && !search.is_empty()
+    {
+        entries = oxploy_monitoring::access_log::filter_by_search(&entries, search);
     }
 
     // Apply status filter
-    if let Some(ref statuses) = query.status {
-        if !statuses.is_empty() {
-            let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
-            entries = oxploy_monitoring::access_log::filter_by_status(&entries, &status_refs);
-        }
+    if let Some(ref statuses) = query.status
+        && !statuses.is_empty()
+    {
+        let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
+        entries = oxploy_monitoring::access_log::filter_by_status(&entries, &status_refs);
     }
 
     // Paginate and sort
@@ -290,6 +337,15 @@ pub async fn get_access_logs(
 /// Parses all access log entries and returns aggregated statistics including
 /// status code distribution, top paths, top hosts, and timing metrics.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/monitoring/access-logs/summary",
+    operation_id = "monitoring_get_access_logs_summary",
+    tag = "monitoring",
+    params(AccessLogsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_access_logs_summary(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -297,8 +353,7 @@ pub async fn get_access_logs_summary(
 ) -> Result<Json<AccessLogsSummaryResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
 
-    let content = read_access_log_file(&state.config.data_dir).await?;
-    let mut entries = oxploy_monitoring::access_log::parse_access_logs(&content);
+    let mut entries = access_log_entries(&state).await?;
 
     // Apply date range filter
     if query.start.is_some() || query.end.is_some() {
@@ -310,18 +365,18 @@ pub async fn get_access_logs_summary(
     }
 
     // Apply search filter
-    if let Some(ref search) = query.search {
-        if !search.is_empty() {
-            entries = oxploy_monitoring::access_log::filter_by_search(&entries, search);
-        }
+    if let Some(ref search) = query.search
+        && !search.is_empty()
+    {
+        entries = oxploy_monitoring::access_log::filter_by_search(&entries, search);
     }
 
     // Apply status filter
-    if let Some(ref statuses) = query.status {
-        if !statuses.is_empty() {
-            let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
-            entries = oxploy_monitoring::access_log::filter_by_status(&entries, &status_refs);
-        }
+    if let Some(ref statuses) = query.status
+        && !statuses.is_empty()
+    {
+        let status_refs: Vec<&str> = statuses.iter().map(String::as_str).collect();
+        entries = oxploy_monitoring::access_log::filter_by_status(&entries, &status_refs);
     }
 
     let summary = oxploy_monitoring::access_log::access_log_summary(&entries);
@@ -329,13 +384,31 @@ pub async fn get_access_logs_summary(
     Ok(Json(AccessLogsSummaryResponse { summary }))
 }
 
-/// Read the Traefik access log file.
+/// The entries of the access log of the proxy the host of the panel routes
+/// through, for the Requests and Access Logs pages (OBS-030).
 ///
-/// The access log file is located at `{traefik_dynamic_path}/access.log`.
+/// Where the host routes through Caddy it is `{data_dir}/caddy/access.log`,
+/// which its sites write where they carry their `log` directive, read as the
+/// traffic analytics read it; else it is where Traefik writes its. No entries
+/// where the file does not exist.
+pub(crate) async fn access_log_entries(state: &AppState) -> Result<Vec<AccessLogEntry>, ApiError> {
+    let proxy_type = oxploy_jobs::proxy_routes::proxy_type_for_server(&state.db, None).await;
+    let content = read_access_log_file(proxy_type, &state.config.data_dir).await?;
+    Ok(match proxy_type {
+        ProxyType::Caddy => oxploy_monitoring::access_log::parse_caddy_access_logs(&content),
+        ProxyType::Traefik | ProxyType::None => {
+            oxploy_monitoring::access_log::parse_access_logs(&content)
+        }
+    })
+}
+
+/// Read the access log file of a proxy on the host of the panel.
+///
+/// The access log file is located at `{data_dir}/traefik/dynamic/access.log`
+/// for Traefik and at `{data_dir}/caddy/access.log` for Caddy.
 /// Returns an empty string if the file does not exist.
-async fn read_access_log_file(data_dir: &str) -> Result<String, ApiError> {
-    let access_log_path =
-        std::path::Path::new(data_dir).join("traefik").join("dynamic").join("access.log");
+async fn read_access_log_file(proxy_type: ProxyType, data_dir: &str) -> Result<String, ApiError> {
+    let access_log_path = oxploy_jobs::traffic::access_log_path_of(proxy_type, data_dir);
 
     match tokio::fs::read_to_string(&access_log_path).await {
         Ok(contents) => Ok(contents),
@@ -415,7 +488,6 @@ fn merge_thresholds(current: AlertThreshold, new: AlertThreshold) -> AlertThresh
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

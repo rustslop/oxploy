@@ -1,21 +1,30 @@
 //! Bitbucket API client.
 
-#![allow(
-    clippy::missing_errors_doc,
-    clippy::redundant_closure,
-    clippy::match_same_arms,
-    clippy::unused_async
-)]
+#![allow(clippy::match_same_arms)]
 
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use crate::connection::ConnectionFailure;
 use crate::error::{ProviderError, reqwest_to_provider_error};
+use crate::file::RepositoryFile;
+use crate::token_refresh::percent_encode;
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
 use std::fmt::Write as _;
 
 const PROVIDER: &str = "bitbucket";
 const BITBUCKET_API: &str = "https://api.bitbucket.org/2.0";
+
+/// The user a repository is cloned with an API token as, in place of the
+/// Bitbucket username: `https://x-bitbucket-api-token-auth:{token}@...`
+/// (Bitbucket Cloud, "Using API tokens").
+pub const CLONE_TOKEN_USER: &str = "x-bitbucket-api-token-auth";
+
+/// What is said of a provider that still authenticates with an app password.
+/// Bitbucket Cloud is replacing app passwords with API tokens; the ones that
+/// exist keep working.
+pub const APP_PASSWORD_DEPRECATION: &str = "Bitbucket Cloud app passwords are deprecated \
+ upstream and are being replaced by API tokens. This provider keeps working with its app  password; store an API token for it.";
 
 // ---------------------------------------------------------------------------
 // Data types
@@ -101,9 +110,12 @@ impl BitbucketClient {
         }
     }
 
-    /// Create a Bitbucket client authenticated with an API token
-    /// (Bearer) — the replacement for the deprecated app-password flow
-    /// (notifications-git task 9, git-provider.ts:73).
+    /// Create a Bitbucket client authenticated with an API token.
+    ///
+    /// An API token goes as `Authorization: Bearer {token}`, as Bitbucket
+    /// Cloud's "Using API tokens" reads, and needs no Atlassian account
+    /// email. It is the replacement for the deprecated app-password flow
+    /// (notifications-git task 9, git-provider.ts:73, P10.S03).
     pub fn with_api_token(api_token: &str) -> Self {
         let client = reqwest::Client::builder().build().unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -112,6 +124,13 @@ impl BitbucketClient {
             api_token: Some(api_token.to_owned()),
             client,
         }
+    }
+
+    /// Whether the client authenticates with an app password, which
+    /// Bitbucket Cloud is replacing with API tokens.
+    #[must_use]
+    pub fn uses_app_password(&self) -> bool {
+        self.api_token.is_none()
     }
 
     fn auth_header(&self) -> String {
@@ -163,20 +182,18 @@ impl BitbucketClient {
 
         let description = v.get("description").and_then(|d| d.as_str()).map(|s| s.to_owned());
 
-        let clone_links = v
-            .get("links")
-            .and_then(|l| l.get("clone"))
-            .and_then(|c| c.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        let name = item.get("name")?.as_str()?.to_owned();
-                        let href = item.get("href")?.as_str()?.to_owned();
-                        Some(CloneLink { name, href })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let clone_links =
+            v.get("links").and_then(|l| l.get("clone")).and_then(|c| c.as_array()).map_or_default(
+                |arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let name = item.get("name")?.as_str()?.to_owned();
+                            let href = item.get("href")?.as_str()?.to_owned();
+                            Some(CloneLink { name, href })
+                        })
+                        .collect()
+                },
+            );
 
         Ok(RepoInfo { full_name, private, main_branch, description, clone_links })
     }
@@ -238,7 +255,7 @@ impl BitbucketClient {
                     .get("links")
                     .and_then(|l| l.get("clone"))
                     .and_then(|c| c.as_array())
-                    .map(|arr| {
+                    .map_or_default(|arr| {
                         arr.iter()
                             .map(|link| {
                                 let name =
@@ -248,14 +265,30 @@ impl BitbucketClient {
                                 CloneLink { name: name.to_owned(), href: href.to_owned() }
                             })
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
 
                 RepoInfo { full_name, private, main_branch, description, clone_links }
             })
             .collect();
 
         Ok(repos)
+    }
+
+    /// Ask for the repositories the credentials may read, as a check.
+    ///
+    /// The first page is asked for, as a connection check (P10.S01): how
+    /// many there are when Bitbucket answered, and its refusal in its own
+    /// words when it did not.
+    #[instrument(skip_all)]
+    pub async fn check_connection(&self) -> Result<usize, ConnectionFailure> {
+        let url = format!("{BITBUCKET_API}/repositories?role=member&page=1&pagelen=100");
+        let secret = self.api_token.as_deref().unwrap_or(&self.app_password);
+        let response = crate::connection::send(
+            self.client.get(&url).header("Authorization", self.auth_header()),
+            secret,
+        )
+        .await?;
+        crate::connection::count(response, Some("values")).await
     }
 
     /// List branches of a repository.
@@ -328,6 +361,54 @@ impl BitbucketClient {
                 .unwrap_or_default()
                 .to_owned(),
         })
+    }
+
+    /// Read a file of a repository at `reference`, a branch, a tag or a
+    /// commit (GIT-020): `GET /repositories/{repo_slug}/src/{commit}/{path}`.
+    ///
+    /// Bitbucket answers the content as it is, not encoded. A file that is
+    /// not there is [`ProviderError::NotFound`]. A directory is answered
+    /// with its listing, as Bitbucket does, which is not a file and comes
+    /// back as [`ProviderError::NotText`] or as whatever text it listed.
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError`] when Bitbucket could not be reached or answered
+    /// anything but a file.
+    #[instrument(skip_all)]
+    pub async fn read_file(
+        &self,
+        repo_slug: &str,
+        path: &str,
+        reference: &str,
+    ) -> Result<RepositoryFile, ProviderError> {
+        let url = format!(
+            "{BITBUCKET_API}/repositories/{repo_slug}/src/{}/{}",
+            percent_encode(reference),
+            crate::file::path_of(path)
+        );
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", self.auth_header())
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_status(PROVIDER, status, &body, path));
+        }
+        let too_large =
+            |resource: String| ProviderError::TooLarge { provider: PROVIDER.to_owned(), resource };
+        let most = u64::try_from(crate::file::MAX_FILE_BYTES).unwrap_or(u64::MAX);
+        if resp.content_length().is_some_and(|length| length > most) {
+            return Err(too_large(path.to_owned()));
+        }
+        let bytes = resp.bytes().await.map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+        crate::file::from_text(PROVIDER, path, bytes.to_vec())
     }
 
     /// List deployments.

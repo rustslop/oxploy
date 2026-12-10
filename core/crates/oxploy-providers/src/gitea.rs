@@ -1,11 +1,13 @@
 //! Gitea API client.
 
-#![allow(clippy::missing_errors_doc, clippy::redundant_closure, clippy::unused_async)]
-
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use crate::connection::ConnectionFailure;
 use crate::error::{ProviderError, reqwest_to_provider_error};
+use crate::file::RepositoryFile;
+use crate::gitlab::{http, token_answer};
+use crate::token_refresh::{OAuthToken, RefreshError, percent_encode};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
 use std::fmt::Write as _;
 
@@ -186,6 +188,21 @@ impl GiteaClient {
         Ok(repos)
     }
 
+    /// Ask for the repositories the token may read, as a connection check.
+    ///
+    /// The first page is asked for (P10.S01): how many there are when Gitea
+    /// answered, and its refusal in its own words when it did not.
+    #[instrument(skip_all)]
+    pub async fn check_connection(&self) -> Result<usize, ConnectionFailure> {
+        let url = format!("{}/api/v1/user/repos?page=1&limit=50", self.base_url);
+        let response = crate::connection::send(
+            self.client.get(&url).header("Authorization", format!("token {}", self.token)),
+            &self.token,
+        )
+        .await?;
+        crate::connection::count(response, None).await
+    }
+
     /// List branches of a repository.
     #[instrument(skip_all)]
     pub async fn list_branches(
@@ -260,6 +277,53 @@ impl GiteaClient {
                 .unwrap_or_default()
                 .to_owned(),
         })
+    }
+
+    /// Read a file of a repository at `reference`, a branch, a tag or a
+    /// commit (GIT-020): `GET /repos/{owner}/{repo}/contents/{path}?ref=`.
+    ///
+    /// `owner` and `repo` are the two path segments Gitea is asked for. A
+    /// file that is not there, or a path that is a directory, is
+    /// [`ProviderError::NotFound`].
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError`] when Gitea could not be reached or answered
+    /// anything but a file.
+    #[instrument(skip_all)]
+    pub async fn read_file(
+        &self,
+        owner: &str,
+        repo: &str,
+        path: &str,
+        reference: &str,
+    ) -> Result<RepositoryFile, ProviderError> {
+        let url = format!(
+            "{}/api/v1/repos/{owner}/{repo}/contents/{}?ref={}",
+            self.base_url,
+            crate::file::path_of(path),
+            percent_encode(reference)
+        );
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("Authorization", format!("token {}", self.token))
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_status(PROVIDER, status, &body, path));
+        }
+
+        let answer: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+        crate::file::from_base64(PROVIDER, path, &answer)
     }
 
     /// List deployments.
@@ -340,6 +404,92 @@ impl GiteaClient {
 
         check_status(PROVIDER, &resp)?;
         Ok(())
+    }
+
+    /// The page a member is sent to, to let Oxploy read their Gitea: the
+    /// authorization code grant of Gitea. `state` is what Gitea gives back
+    /// with the code, and is left out when empty.
+    #[must_use]
+    pub fn authorize_url(
+        base_url: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        state: &str,
+    ) -> String {
+        let base = base_url.trim_end_matches('/');
+        let mut url = format!(
+            "{base}/login/oauth/authorize?client_id={}&redirect_uri={}&response_type=code",
+            percent_encode(client_id),
+            percent_encode(redirect_uri),
+        );
+        if !state.is_empty() {
+            let _ = write!(url, "&state={}", percent_encode(state));
+        }
+        url
+    }
+
+    /// Exchange the code Gitea gave a member for an access token and a
+    /// refresh token: `POST {base_url}/login/oauth/access_token` with
+    /// `grant_type=authorization_code`. Gitea answers JSON only to a request
+    /// that asks for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RefreshError`] when Gitea refuses the code, cannot be
+    /// reached, or answers anything but a token.
+    #[instrument(skip_all, fields(provider = PROVIDER))]
+    pub async fn exchange_code(
+        base_url: &str,
+        client_id: &str,
+        client_secret: &str,
+        code: &str,
+        redirect_uri: &str,
+    ) -> Result<OAuthToken, RefreshError> {
+        let url = format!("{}/login/oauth/access_token", base_url.trim_end_matches('/'));
+        let answer = http()
+            .post(&url)
+            .header("Accept", "application/json")
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("client_id", client_id),
+                ("client_secret", client_secret),
+            ])
+            .send()
+            .await;
+        token_answer(PROVIDER, answer, &[client_secret, code]).await
+    }
+
+    /// Ask Gitea for a new access token with a refresh token: `POST
+    /// {base_url}/login/oauth/access_token` with `grant_type=refresh_token`.
+    /// Gitea takes the refresh token with the request: the answer carries the
+    /// next one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RefreshError`] when Gitea refuses the refresh token,
+    /// cannot be reached, or answers anything but a token.
+    #[instrument(skip_all, fields(provider = PROVIDER))]
+    pub async fn refresh_access_token(
+        base_url: &str,
+        client_id: &str,
+        client_secret: &str,
+        refresh_token: &str,
+    ) -> Result<OAuthToken, RefreshError> {
+        let url = format!("{}/login/oauth/access_token", base_url.trim_end_matches('/'));
+        let answer = http()
+            .post(&url)
+            .header("Accept", "application/json")
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+                ("client_id", client_id),
+                ("client_secret", client_secret),
+            ])
+            .send()
+            .await;
+        token_answer(PROVIDER, answer, &[client_secret, refresh_token]).await
     }
 
     /// Parse an incoming Gitea webhook payload.
@@ -427,7 +577,6 @@ fn check_status(provider: &str, resp: &reqwest::Response) -> Result<(), Provider
     }
     Ok(())
 }
-
 fn classify_status(provider: &str, status: u16, body: &str, resource: &str) -> ProviderError {
     match status {
         401 | 403 => ProviderError::Auth { provider: provider.to_owned(), reason: body.to_owned() },

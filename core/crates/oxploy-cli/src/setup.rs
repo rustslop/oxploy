@@ -50,7 +50,6 @@ pub const DATA_SUBDIRS: &[&str] = &[
 
 /// Run the setup command.
 // Complexity is inherent: setup wizard runs provisioning steps in order.
-#[allow(clippy::cognitive_complexity)]
 pub async fn run(
     proxy_str: &str,
     data_dir: &str,
@@ -79,6 +78,19 @@ pub async fn run(
     // 2. Create overlay network
     create_network(&docker).await?;
 
+    // The panel's own container joins it too, under the name the proxy
+    // reaches it by, so the panel answers at its addresses through the proxy
+    // (DOM-015). Best-effort: without it the panel still answers on the port
+    // it publishes.
+    if proxy_type != ProxyType::None
+        && let Err(e) = oxploy_jobs::proxy_routes::attach_panel_container(&docker).await
+    {
+        warn!(
+            error = %e,
+            "the panel's container could not be joined to the shared network; it will not answer through the proxy"
+        );
+    }
+
     // 3. Create data directories
     let base = Path::new(data_dir);
     create_data_dirs(base)?;
@@ -89,13 +101,14 @@ pub async fn run(
     let proxy: Box<dyn ReverseProxy> = match proxy_type {
         ProxyType::Traefik => Box::new(TraefikProxy { image: traefik_image }),
         ProxyType::Caddy => Box::new(CaddyProxy::default()),
+        ProxyType::None => Box::new(oxploy_proxy::NoProxy),
     };
 
     // 5. Write initial proxy config (only-if-missing — never clobbers
     //    certificatesResolvers edited by a dns-provider save).
     let proxy_config_dir = match proxy_type {
         ProxyType::Traefik => base.join("traefik"),
-        ProxyType::Caddy => base.to_path_buf(),
+        ProxyType::Caddy | ProxyType::None => base.to_path_buf(),
     };
     proxy.write_initial_config(&proxy_config_dir)?;
     info!(proxy = %proxy_type, "Wrote initial proxy config");
@@ -123,7 +136,6 @@ pub async fn run(
 }
 
 // Complexity is inherent: swarm init must handle already-initialized and node-type cases.
-#[allow(clippy::cognitive_complexity)]
 async fn init_swarm(docker: &DockerClient, advertise_addr: Option<&str>) -> Result<()> {
     match docker.is_swarm_active().await {
         Ok(true) => {
@@ -216,7 +228,6 @@ pub fn create_data_dirs(base: &Path) -> Result<()> {
 }
 
 // Complexity is inherent: proxy bootstrap branches on traefik/caddy and existing containers.
-#[allow(clippy::cognitive_complexity)]
 async fn start_proxy_container(
     docker: &DockerClient,
     proxy: &dyn ReverseProxy,
@@ -243,12 +254,11 @@ async fn start_proxy_container(
     // Build the container spec. For Traefik the dns-challenge.env credentials
     // are injected as process env (Traefik/lego reads provider credentials
     // from env, never from the static config).
-    let mut spec = match proxy_type {
-        ProxyType::Traefik => {
-            let traefik = TraefikProxy { image: traefik_image() };
-            traefik.container_spec_with_env(config_dir, "oxploy-network", dns_env.clone())
-        }
-        ProxyType::Caddy => proxy.container_spec(config_dir, "oxploy-network"),
+    let Some(mut spec) = container_spec_for(proxy, proxy_type, config_dir, &dns_env) else {
+        // Bring your own proxy (D-08): none of ours runs on this host, and
+        // the loop above stopped any that did.
+        info!("Bring your own proxy: no proxy container is started");
+        return Ok(());
     };
     remap_traefik_ports(&mut spec.port_bindings);
 
@@ -303,6 +313,25 @@ async fn start_proxy_container(
         "Proxy container started on :80/:443"
     );
     Ok(())
+}
+
+/// The container `oxploy setup` starts for a proxy type, `None` when it
+/// manages no proxy container for it.
+fn container_spec_for(
+    proxy: &dyn ReverseProxy,
+    proxy_type: ProxyType,
+    config_dir: &Path,
+    dns_env: &HashMap<String, String>,
+) -> Option<oxploy_proxy::ProxyContainerSpec> {
+    match proxy_type {
+        ProxyType::Traefik => {
+            // An upgrade of the proxy recorded its image there: the container is made from it again.
+            let traefik = TraefikProxy { image: oxploy_traefik::version::proxy_image(config_dir) };
+            Some(traefik.container_spec_with_env(config_dir, "oxploy-network", dns_env.clone()))
+        }
+        ProxyType::Caddy => Some(proxy.container_spec(config_dir, "oxploy-network")),
+        ProxyType::None => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -462,16 +491,15 @@ fn patch_entrypoint_ports(yaml: &str, web: u16, ssl: u16, http3: u16) -> Result<
         entry_points.get_mut(serde_yaml::Value::String("websecure".to_owned()))
     {
         changed |= set_address(secure_node, ssl);
-        if let Some(mapping) = secure_node.as_mapping_mut() {
-            if let Some(http3_node) = mapping.get_mut(serde_yaml::Value::String("http3".to_owned()))
-                && let Some(http3_mapping) = http3_node.as_mapping_mut()
-            {
-                http3_mapping.insert(
-                    serde_yaml::Value::String("advertisedPort".to_owned()),
-                    serde_yaml::Value::Number(http3.into()),
-                );
-                changed = true;
-            }
+        if let Some(mapping) = secure_node.as_mapping_mut()
+            && let Some(http3_node) = mapping.get_mut(serde_yaml::Value::String("http3".to_owned()))
+            && let Some(http3_mapping) = http3_node.as_mapping_mut()
+        {
+            http3_mapping.insert(
+                serde_yaml::Value::String("advertisedPort".to_owned()),
+                serde_yaml::Value::Number(http3.into()),
+            );
+            changed = true;
         }
     }
 
@@ -510,7 +538,6 @@ fn remap_traefik_ports_with(
 }
 
 // Complexity is inherent: postgres bootstrap handles first-run vs existing deployment.
-#[allow(clippy::cognitive_complexity)]
 async fn deploy_postgres(docker: &DockerClient, data_dir: &str) -> Result<()> {
     let service_name = POSTGRES_SERVICE_NAME;
     let cred_path = std::path::Path::new(data_dir).join(".postgres-connection");
@@ -632,7 +659,7 @@ fn generate_password() -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 

@@ -6,10 +6,14 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::response::IntoResponse;
 use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
 use oxploy_test_support::db::create_test_db_infra;
+use oxploy_test_support::skip_without_database;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 /// Helper: extract body text from a response.
 async fn body_text(body: Body) -> String {
@@ -170,9 +174,9 @@ async fn setup_auth(db: &sea_orm::DatabaseConnection) {
         servers_quantity: Set(0),
         send_invoice_notifications: Set(false),
         is_enterprise_cloud: Set(false),
-        trusted_origins: Set(None),
         bookmarked_templates: Set(None),
         onboarding_completed_at: Set(None),
+        force_password_reset: Set(false),
     };
     user.insert(db).await.expect("failed to create test admin user");
 
@@ -238,6 +242,9 @@ async fn create_env_via_api(state: AppState, project_id: &str, name: &str) -> St
 
 #[tokio::test]
 async fn test_create_and_get_user() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) =
         post(state.clone(), "/users", r#"{"email":"alice@example.com","password":"hunter22"}"#)
@@ -255,6 +262,9 @@ async fn test_create_and_get_user() {
 
 #[tokio::test]
 async fn test_list_users() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     post(state.clone(), "/users", r#"{"email":"a@b.com","password":"password123"}"#).await;
     post(state.clone(), "/users", r#"{"email":"c@d.com","password":"password123"}"#).await;
@@ -272,6 +282,9 @@ async fn test_list_users() {
 
 #[tokio::test]
 async fn test_update_user() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (_, body) =
         post(state.clone(), "/users", r#"{"email":"up@example.com","password":"password123"}"#)
@@ -295,6 +308,9 @@ async fn test_update_user() {
 
 #[tokio::test]
 async fn test_delete_user() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (_, body) =
         post(state.clone(), "/users", r#"{"email":"del@example.com","password":"password123"}"#)
@@ -317,6 +333,9 @@ async fn test_delete_user() {
 // core hosts schedule, infra hosts registry/ssh-key/notification/domain).
 #[tokio::test]
 async fn test_delete_missing_id_returns_404_problem_json() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     for uri in [
         "/users/01AAAAAAAAAAAAAAAAAAAAAAAA",
@@ -338,6 +357,9 @@ async fn test_delete_missing_id_returns_404_problem_json() {
 /// notifications and domains live in the infra schema, not the core one).
 #[tokio::test]
 async fn test_delete_missing_id_infra_schema_returns_404() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_infra().await;
     for uri in [
         "/registry/01AAAAAAAAAAAAAAAAAAAAAAAA",
@@ -358,6 +380,9 @@ async fn test_delete_missing_id_infra_schema_returns_404() {
 
 #[tokio::test]
 async fn test_create_organization() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
 
     let (status, body) =
@@ -381,6 +406,9 @@ async fn test_create_organization() {
 
 #[tokio::test]
 async fn test_get_organization_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, _) = get(state, "/organizations/nonexistent").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -390,16 +418,22 @@ async fn test_get_organization_not_found() {
 
 #[tokio::test]
 async fn test_list_projects_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = get(state, "/projects").await;
     assert_eq!(status, StatusCode::OK);
     let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
     let projects = resp["data"].as_array().unwrap();
-    assert!(projects.is_empty());
+    assert_eq!(projects.len(), 0);
 }
 
 #[tokio::test]
 async fn test_create_and_get_project() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let org_id = create_org_via_api(state.clone()).await;
 
@@ -422,6 +456,9 @@ async fn test_create_and_get_project() {
 
 #[tokio::test]
 async fn test_update_project() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Original").await;
 
@@ -434,6 +471,9 @@ async fn test_update_project() {
 
 #[tokio::test]
 async fn test_get_project_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, _) = get(state, "/projects/nonexistent").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -441,6 +481,9 @@ async fn test_get_project_not_found() {
 
 #[tokio::test]
 async fn test_delete_project() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let org_id = create_org_via_api(state.clone()).await;
 
@@ -467,11 +510,14 @@ async fn test_delete_project() {
 
 #[tokio::test]
 async fn test_create_and_list_environments() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Env Project").await;
 
     let env_id = create_env_via_api(state.clone(), &project_id, "staging").await;
-    assert!(!env_id.is_empty());
+    assert_ne!(env_id, "");
 
     let (status, body) = get(state, &format!("/projects/{project_id}/environments")).await;
     assert_eq!(status, StatusCode::OK);
@@ -490,6 +536,9 @@ async fn test_create_and_list_environments() {
 
 #[tokio::test]
 async fn test_create_and_get_application() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "App Project").await;
 
@@ -513,16 +562,22 @@ async fn test_create_and_get_application() {
 
 #[tokio::test]
 async fn test_list_applications_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = get(state, "/applications").await;
     assert_eq!(status, StatusCode::OK);
     let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
     let apps = resp["data"].as_array().unwrap();
-    assert!(apps.is_empty());
+    assert_eq!(apps.len(), 0);
 }
 
 #[tokio::test]
 async fn test_delete_application() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Del App Project").await;
 
@@ -548,6 +603,9 @@ async fn test_delete_application() {
 /// metacharacters are rejected with 400 and nothing is created.
 #[tokio::test]
 async fn test_application_create_rejects_invalid_name() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Name Guard Project").await;
 
@@ -564,12 +622,15 @@ async fn test_application_create_rejects_invalid_name() {
     // Nothing leaked into the database.
     let (_, body) = get(state.clone(), "/applications").await;
     let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert!(resp["data"].as_array().unwrap().is_empty());
+    assert_eq!(resp["data"].as_array().unwrap().len(), 0);
 }
 
 /// J-22: compose names go through the same docker-argv validation.
 #[tokio::test]
 async fn test_compose_create_rejects_invalid_name() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = post(
         state.clone(),
@@ -585,6 +646,9 @@ async fn test_compose_create_rejects_invalid_name() {
 /// remove_service reports 503/404 and is skipped — the yml must still go).
 #[tokio::test]
 async fn test_application_delete_removes_traefik_dynamic_config() {
+    if skip_without_database().await {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let mut state = make_state().await;
     state.config = std::sync::Arc::new(oxploy_api::state::AppConfig {
@@ -624,6 +688,9 @@ async fn test_application_delete_removes_traefik_dynamic_config() {
 
 #[tokio::test]
 async fn test_application_deploy() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "Deploy Project").await;
 
@@ -645,8 +712,25 @@ async fn test_application_deploy() {
     assert!(result["deploymentId"].is_string());
 }
 
+/// Whether the Docker daemon behind this client actually answers.
+///
+/// Audit 1: the stop/start test used to infer "daemon present" from
+/// `DockerClient::connect_defaults().is_ok()`, but bollard's constructors
+/// never contact the daemon — on a host whose socket exists while the
+/// daemon is dead, that inference expected 200 from stop/start while the
+/// handlers honestly answered 500 (D-13), a false red. A ping is the
+/// cheapest request that proves reachability, and it targets the same
+/// client the handlers use, so expectations cannot diverge from what the
+/// handlers actually experience.
+async fn daemon_reachable(client: &oxploy_infra::docker::DockerClient) -> bool {
+    client.ping().await.is_ok()
+}
+
 #[tokio::test]
 async fn test_application_stop_and_start() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "StartStop Project").await;
 
@@ -661,25 +745,381 @@ async fn test_application_stop_and_start() {
         .unwrap()
         .to_string();
 
-    let (status, _) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
-    assert_eq!(status, StatusCode::OK);
+    // With a reachable Docker daemon (CI), inspect answers 404/503 — no Swarm
+    // service — and the handlers record the status change (200). With no
+    // daemon answering, "no service exists" cannot be proven, so stop/start
+    // fail honestly with 500 instead of a fake success (D-13), and the status
+    // stays untouched. Assert whichever world this machine is in. Presence is
+    // ping-verified on the state's own client (see `daemon_reachable`):
+    // construction alone proves nothing — a host whose socket exists while
+    // its daemon is dead used to be mistaken for CI, reddening this test
+    // against the handlers' honest 500.
+    let local_ctx = state.resolve_server(None).await.expect("local server context");
+    let daemon_present = daemon_reachable(local_ctx.docker()).await;
+    local_ctx.close().await;
+    let expected = if daemon_present { StatusCode::OK } else { StatusCode::INTERNAL_SERVER_ERROR };
+    let expected_status = if daemon_present { "running" } else { "idle" };
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, expected, "stop body: {body}");
 
     let (_, body) = get(state.clone(), &format!("/applications/{app_id}")).await;
     let app: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(app["application_status"].as_str().unwrap().contains("idle"));
 
-    let (status, _) = post(state.clone(), &format!("/applications/{app_id}/start"), "{}").await;
-    assert_eq!(status, StatusCode::OK);
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/start"), "{}").await;
+    assert_eq!(status, expected, "start body: {body}");
 
     let (_, body) = get(state, &format!("/applications/{app_id}")).await;
     let app: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert!(app["application_status"].as_str().unwrap().contains("running"));
+    assert!(app["application_status"].as_str().unwrap().contains(expected_status));
+}
+
+/// Audit 1 regression: daemon-presence detection must be ping-based.
+///
+/// `connect_without_daemon()` constructs a client aimed at the discard
+/// port — the exact shape of the world that broke the stop/start test
+/// above: the endpoint could be targeted (so the old
+/// `connect_defaults().is_ok()` inference said "daemon present" and
+/// expected 200) while no daemon answered (so the handlers honestly
+/// return 500, D-13) — a false red. Detection over such a client must
+/// report unreachable, and both handlers must keep failing honestly in
+/// that world.
+#[tokio::test]
+async fn stop_start_expectations_cannot_diverge_when_the_daemon_is_dead() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut state = make_state().await;
+    let dead_docker = oxploy_infra::docker::DockerClient::connect_without_daemon()
+        .expect("the discard-port client always constructs");
+    state.set_local_docker(dead_docker.clone());
+
+    assert!(
+        !daemon_reachable(&dead_docker).await,
+        "a constructed client is not proof of a reachable daemon"
+    );
+
+    let project_id = create_project_via_api(state.clone(), "Dead Daemon Project").await;
+    let (_, body) = post(
+        state.clone(),
+        "/applications",
+        &format!(r#"{{"name":"dead-daemon","project_id":"{project_id}"}}"#),
+    )
+    .await;
+    let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "stop body: {body}");
+
+    let (status, body) = post(state, &format!("/applications/{app_id}/start"), "{}").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "start body: {body}");
+}
+
+// ── Stop and start against a daemon that fails on the service ──────────
+//
+// Audit 3: the smoke of P01.S14 saw `POST /applications/{id}/stop` answer
+// 500 from a daemon that was up, and nothing recorded what the daemon had
+// said. These tests stand a daemon on a local port that fails as told, and
+// remember every request it was asked.
+
+/// What the stand-in daemon answers to one request.
+#[derive(Clone, Copy)]
+enum Reply {
+    /// A service whose spec is at this version index.
+    Service(u64),
+    /// An update taken.
+    Updated,
+    /// A failure, with the status the daemon gives and its message.
+    Fails(u16, &'static str),
+}
+
+/// A Docker daemon that answers what it is told, and remembers what it was
+/// asked.
+#[derive(Default)]
+struct Daemon {
+    /// What `GET /services/{name}` answers next; the last answer repeats.
+    inspects: Mutex<VecDeque<Reply>>,
+    /// What `POST /services/{name}/update` answers next; the last answer
+    /// repeats.
+    updates: Mutex<VecDeque<Reply>>,
+    /// Every request so far, as `METHOD path?query`.
+    asked: Mutex<Vec<String>>,
+}
+
+impl Daemon {
+    /// A daemon that answers `inspects` and `updates` to the service, in
+    /// order.
+    fn new(inspects: &[Reply], updates: &[Reply]) -> Self {
+        Self {
+            inspects: Mutex::new(inspects.iter().copied().collect()),
+            updates: Mutex::new(updates.iter().copied().collect()),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// What it has been asked so far.
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    /// What `GET /services/{name}` answers next: the first of the line, or
+    /// the last one again.
+    fn inspect_next(&self) -> Reply {
+        let mut line = self.inspects.lock().unwrap();
+        if line.len() > 1 { line.pop_front().unwrap() } else { line.front().copied().unwrap() }
+    }
+}
+
+/// A failure of the daemon that says nothing about the service: not that it
+/// is absent, and not that the daemon is no Swarm manager.
+const DAEMON_FAILED: &str = "a failure of the daemon that says nothing about the service";
+
+/// What a Swarm manager answers an update built on a version it has moved
+/// past since the service was read.
+const OUT_OF_SEQUENCE: &str = "rpc error: code = InvalidArgument desc = update out of sequence";
+
+/// The next answer of the daemon, as a response.
+fn reply(next: Reply, service: &str) -> axum::response::Response {
+    match next {
+        Reply::Service(index) => axum::Json(serde_json::json!({
+            "ID": service,
+            "Version": {"Index": index},
+            "Spec": {"Name": service}
+        }))
+        .into_response(),
+        Reply::Updated => axum::Json(serde_json::json!({"Warnings": null})).into_response(),
+        Reply::Fails(code, message) => (
+            StatusCode::from_u16(code).unwrap(),
+            axum::Json(serde_json::json!({"message": message})),
+        )
+            .into_response(),
+    }
+}
+
+async fn daemon_inspect(
+    axum::extract::State(daemon): axum::extract::State<Arc<Daemon>>,
+    uri: axum::http::Uri,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> axum::response::Response {
+    let asked = uri.path_and_query().map_or("", |part| part.as_str()).to_owned();
+    daemon.asked.lock().unwrap().push(format!("GET {asked}"));
+    reply(daemon.inspect_next(), &name)
+}
+
+async fn daemon_update(
+    axum::extract::State(daemon): axum::extract::State<Arc<Daemon>>,
+    uri: axum::http::Uri,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> axum::response::Response {
+    let asked = uri.path_and_query().map_or("", |part| part.as_str()).to_owned();
+    daemon.asked.lock().unwrap().push(format!("POST {asked}"));
+    let mut line = daemon.updates.lock().unwrap();
+    let next =
+        if line.len() > 1 { line.pop_front().unwrap() } else { line.front().copied().unwrap() };
+    drop(line);
+    reply(next, &name)
+}
+
+async fn daemon_other(
+    axum::extract::State(daemon): axum::extract::State<Arc<Daemon>>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    let part = uri.path_and_query().map_or("", |part| part.as_str()).to_owned();
+    daemon.asked.lock().unwrap().push(format!("{} {part}", method.as_str().to_uppercase()));
+    StatusCode::NOT_FOUND.into_response()
+}
+
+/// Stand the daemon on a local port, and return a client for it with the
+/// daemon. bollard 0.20 sends `GET /services/{name}` with no version in
+/// front: it joins the path onto the versioned address, which replaces it.
+/// Anything else the client asks is remembered and answered 404.
+async fn stand_in(daemon: Daemon) -> (oxploy_infra::docker::DockerClient, Arc<Daemon>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let daemon = Arc::new(daemon);
+    let router = axum::Router::new()
+        .route("/services/{name}", axum::routing::get(daemon_inspect))
+        .route("/services/{name}/update", axum::routing::post(daemon_update))
+        .fallback(daemon_other)
+        .with_state(daemon.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = oxploy_infra::docker::DockerClient::connect_http(&addr.to_string()).unwrap();
+    (client, daemon)
+}
+
+/// Create an application through the API: its id and its `app_name`, which
+/// names the service as `oxploy-{app_name}`.
+async fn application(state: AppState, name: &str) -> (String, String) {
+    let project_id = create_project_via_api(state.clone(), "Stop Project").await;
+    let (status, body) = post(
+        state,
+        "/applications",
+        &format!(r#"{{"name":"{name}","project_id":"{project_id}"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create application: {body}");
+    let app = serde_json::from_str::<serde_json::Value>(&body).unwrap();
+    let field = |key: &str| app[key].as_str().unwrap().to_owned();
+    (field("id"), field("app_name"))
+}
+
+/// The application's recorded status.
+async fn status_of(state: AppState, app_id: &str) -> String {
+    let (status, body) = get(state, &format!("/applications/{app_id}")).await;
+    assert_eq!(status, StatusCode::OK, "read application: {body}");
+    serde_json::from_str::<serde_json::Value>(&body).unwrap()["application_status"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Audit 3: a stop answered 500 from a daemon that was up (P01.S14). A
+/// daemon that fails on the service once, in a way that says nothing about
+/// the service, is asked again: the stop and the start are taken, and each
+/// second try is a new read of the service.
+#[tokio::test]
+async fn stop_and_start_ask_again_when_the_daemon_fails_on_the_service_once() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut state = make_state().await;
+    let (docker, daemon) = stand_in(Daemon::new(
+        &[Reply::Fails(500, DAEMON_FAILED), Reply::Service(7)],
+        &[Reply::Updated],
+    ))
+    .await;
+    state.set_local_docker(docker);
+    let (app_id, app_name) = application(state.clone(), "flaky").await;
+    let service = format!("oxploy-{app_name}");
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "stop: {body}");
+
+    // The same failure before the start.
+    daemon.inspects.lock().unwrap().push_front(Reply::Fails(500, DAEMON_FAILED));
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/start"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "start: {body}");
+
+    let read = format!("GET /services/{service}");
+    let update = format!("POST /services/{service}/update?version=7&registryAuthFrom=spec");
+    assert_eq!(
+        daemon.asked(),
+        [&read, &read, &read, &update, &read, &read, &read, &update].map(String::as_str),
+        "the failed try reads once and is sent no update; the next reads the service, reads it \
+         again to scale it, and sends the update"
+    );
+}
+
+/// Audit 3: the read-modify-write of a scale. A Swarm manager answers an
+/// update built on a version it has moved past since the read with `update
+/// out of sequence`; the service is read again and the update carries the
+/// version that read gave.
+#[tokio::test]
+async fn a_stale_update_is_read_again_and_sent_with_the_new_version() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut state = make_state().await;
+    let (docker, daemon) = stand_in(Daemon::new(
+        &[Reply::Service(7), Reply::Service(7), Reply::Service(8)],
+        &[Reply::Fails(500, OUT_OF_SEQUENCE), Reply::Updated],
+    ))
+    .await;
+    state.set_local_docker(docker);
+    let (app_id, app_name) = application(state.clone(), "stale").await;
+    let service = format!("oxploy-{app_name}");
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "stop: {body}");
+    assert_eq!(
+        daemon.asked(),
+        [
+            format!("GET /services/{service}"),
+            format!("GET /services/{service}"),
+            format!("POST /services/{service}/update?version=7&registryAuthFrom=spec"),
+            format!("GET /services/{service}"),
+            format!("GET /services/{service}"),
+            format!("POST /services/{service}/update?version=8&registryAuthFrom=spec"),
+        ]
+    );
+}
+
+/// Audit 3: the tries are bounded and the failure stays honest (D-13). A
+/// daemon that goes on failing is asked three times and never sent an
+/// update, the third failure is the answer, and it is a 500 whose detail
+/// says nothing, as every 500 does. What the daemon said goes to the log
+/// instead, which the crate's unit test holds.
+#[tokio::test]
+async fn stop_gives_up_after_three_tries() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut state = make_state().await;
+    let (docker, daemon) =
+        stand_in(Daemon::new(&[Reply::Fails(500, DAEMON_FAILED)], &[Reply::Updated])).await;
+    state.set_local_docker(docker);
+    let (app_id, app_name) = application(state.clone(), "givesup").await;
+    let service = format!("oxploy-{app_name}");
+    let before = status_of(state.clone(), &app_id).await;
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "stop body: {body}");
+    assert_eq!(
+        body,
+        r#"{"type":"https://docs.oxploy.dev/errors/internal-error","title":"Internal Error","status":500,"detail":"An unexpected error occurred"}"#
+    );
+    assert_eq!(daemon.asked(), vec![format!("GET /services/{service}"); 3]);
+    assert_eq!(
+        status_of(state, &app_id).await,
+        before,
+        "a stop that did not happen changes no status"
+    );
+}
+
+/// A daemon that says there is no service is believed at once and not asked
+/// again: 404, the service was never deployed, and 503, the daemon is no
+/// Swarm manager. The stop records `idle` and the start `running`.
+#[tokio::test]
+async fn a_daemon_that_says_there_is_no_service_is_asked_once() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut state = make_state().await;
+    let (docker, daemon) =
+        stand_in(Daemon::new(&[Reply::Fails(404, "Error: No such service")], &[Reply::Updated]))
+            .await;
+    state.set_local_docker(docker);
+    let (app_id, app_name) = application(state.clone(), "absent").await;
+    let service = format!("oxploy-{app_name}");
+
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/stop"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "stop body: {body}");
+    assert_eq!(status_of(state.clone(), &app_id).await, "idle");
+
+    daemon
+        .inspects
+        .lock()
+        .unwrap()
+        .push_front(Reply::Fails(503, "This node is not a swarm manager"));
+    let (status, body) = post(state.clone(), &format!("/applications/{app_id}/start"), "{}").await;
+    assert_eq!(status, StatusCode::OK, "start body: {body}");
+    assert_eq!(status_of(state.clone(), &app_id).await, "running");
+
+    assert_eq!(daemon.asked(), vec![format!("GET /services/{service}"); 2]);
 }
 
 // ── Server Tests ───────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_list_servers_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = get(state, "/servers").await;
     assert_eq!(status, StatusCode::OK);
@@ -688,11 +1128,14 @@ async fn test_list_servers_empty() {
         .as_array()
         .unwrap()
         .clone();
-    assert!(servers.is_empty());
+    assert_eq!(servers.len(), 0);
 }
 
 #[tokio::test]
 async fn test_create_and_get_server() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let org_id = create_org_via_api(state.clone()).await;
     let (status, body) = post(
@@ -715,6 +1158,9 @@ async fn test_create_and_get_server() {
 
 #[tokio::test]
 async fn test_update_server() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let org_id = create_org_via_api(state.clone()).await;
     let (_, body) = post(
@@ -742,6 +1188,9 @@ async fn test_update_server() {
 
 #[tokio::test]
 async fn test_delete_server() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let org_id = create_org_via_api(state.clone()).await;
     let (_, body) = post(
@@ -764,6 +1213,9 @@ async fn test_delete_server() {
 
 #[tokio::test]
 async fn test_get_server_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, _) = get(state, "/servers/nonexistent").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -773,16 +1225,22 @@ async fn test_get_server_not_found() {
 
 #[tokio::test]
 async fn test_list_deployments() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = get(state, "/deployments").await;
     assert_eq!(status, StatusCode::OK);
     let resp: serde_json::Value = serde_json::from_str(&body).unwrap();
     let deployments = resp["data"].as_array().unwrap();
-    assert!(deployments.is_empty());
+    assert_eq!(deployments.len(), 0);
 }
 
 #[tokio::test]
 async fn test_get_deployment_not_found() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, _) = get(state, "/deployments/nonexistent").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -792,6 +1250,9 @@ async fn test_get_deployment_not_found() {
 
 #[tokio::test]
 async fn test_list_schedules_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (status, body) = get(state, "/schedules").await;
     assert_eq!(status, StatusCode::OK);
@@ -800,13 +1261,16 @@ async fn test_list_schedules_empty() {
         .as_array()
         .unwrap()
         .clone();
-    assert!(schedules.is_empty());
+    assert_eq!(schedules.len(), 0);
 }
 
 // ── Registry Tests ─────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_list_registries_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_infra().await;
     let (status, body) = get(state, "/registry").await;
     assert_eq!(status, StatusCode::OK, "response body: {body}");
@@ -815,14 +1279,16 @@ async fn test_list_registries_empty() {
         .as_array()
         .unwrap()
         .clone();
-    assert!(registries.is_empty());
+    assert_eq!(registries.len(), 0);
 }
 
 // ── Domain Tests ───────────────────────────────────────────────────────
 
 #[tokio::test]
-#[ignore = "domain table uses Postgres-specific enum types; test with real DB"]
 async fn test_list_domains_empty() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state_infra().await;
     let (status, body) = get(state, "/domains").await;
     assert_eq!(status, StatusCode::OK);
@@ -831,7 +1297,7 @@ async fn test_list_domains_empty() {
         .as_array()
         .unwrap()
         .clone();
-    assert!(domains.is_empty());
+    assert_eq!(domains.len(), 0);
 }
 
 // ── J-17 Scoping Tests (run 6) ─────────────────────────────────────────
@@ -882,6 +1348,9 @@ async fn create_two_projects(state: &AppState) -> (String, String) {
 /// environments (the audit's live-reproduced leak).
 #[tokio::test]
 async fn test_environments_list_scopes_to_project() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (a, b) = create_two_projects(&state).await;
     let env_a = create_env_via_api(state.clone(), &a, "env-a").await;
@@ -916,6 +1385,9 @@ async fn test_environments_list_scopes_to_project() {
 /// GET /applications?project_id=A must not return project B's applications.
 #[tokio::test]
 async fn test_applications_list_scopes_to_project() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (a, b) = create_two_projects(&state).await;
 
@@ -960,6 +1432,9 @@ async fn test_applications_list_scopes_to_project() {
 /// GET /projects?organization_id=org must not leak other orgs' projects.
 #[tokio::test]
 async fn test_projects_list_scopes_to_organization() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let (a, _b) = create_two_projects(&state).await;
 
@@ -984,11 +1459,11 @@ async fn test_projects_list_scopes_to_organization() {
 
 // J-17/J-24 compose scoping + compose_content: covered by the unit test
 // `compose_response_carries_compose_content_for_fe_editor` (compose.rs) and
-// live verification. NOT testable against this SQLite harness: the entity's
-// `watch_paths: Option<Vec<String>>` column is a sea-query Array type, which
-// panics on bind and fails row decode ("String unsupported by sqlx-sqlite")
-// on SQLite even when NULL — so compose rows can neither be inserted through
-// the API nor read back here at all.
+// live verification. Historically NOT testable in this harness because the
+// SQLite test database could not bind or decode the entity's sea-query Array
+// column (`watch_paths: Option<Vec<String>>`) at all. P01.S01 moved the
+// harness to real Postgres, removing that blocker; the remaining coverage is
+// the `compose_raw_with_domain` E2E scenario (P01.S03).
 
 // ── J-18 Regression Test (run 6) ───────────────────────────────────────
 
@@ -996,6 +1471,9 @@ async fn test_projects_list_scopes_to_organization() {
 /// Pre-fix, the NOT NULL constraint on rollback.version made this a 500.
 #[tokio::test]
 async fn test_create_rollback_without_version_succeeds() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
 
     let (status, body) = post(state.clone(), "/rollbacks", r#"{"deployment_id":"dep-1"}"#).await;
@@ -1019,6 +1497,9 @@ async fn test_create_rollback_without_version_succeeds() {
 /// retry with the same name).
 #[tokio::test]
 async fn test_application_create_invalid_build_type_persists_nothing() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
     let project_id = create_project_via_api(state.clone(), "J31 Project").await;
 
@@ -1050,6 +1531,9 @@ async fn test_application_create_invalid_build_type_persists_nothing() {
 #[tokio::test]
 async fn test_deployment_error_status_persists_error_message() {
     use oxploy_infra::db::entities::enums::DeploymentStatus;
+    if skip_without_database().await {
+        return;
+    }
 
     let state = make_state().await;
 
@@ -1095,6 +1579,9 @@ async fn test_deployment_error_status_persists_error_message() {
 /// must update the stored hash.
 #[tokio::test]
 async fn test_admin_created_user_password_allows_login_and_patch() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
 
     let (status, body) = post(
@@ -1155,6 +1642,9 @@ async fn test_admin_created_user_password_allows_login_and_patch() {
 /// never fires. J-49 spellings (5/6/7-field) are accepted.
 #[tokio::test]
 async fn test_schedule_cron_validation_rejects_bad_expressions() {
+    if skip_without_database().await {
+        return;
+    }
     let state = make_state().await;
 
     for bad in ["not a cron", "* * *", "   "] {

@@ -1,6 +1,6 @@
 //! Rollback management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+#![allow(missing_docs)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
@@ -8,14 +8,16 @@ use crate::state::AppState;
 use axum::{
     Json,
     extract::{Path, Query, State},
+    http::StatusCode,
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::TransactionTrait;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for rollback resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RollbackResponse {
     pub id: String,
     pub deployment_id: String,
@@ -36,26 +38,83 @@ impl From<oxploy_infra::db::entities::rollback::Model> for RollbackResponse {
     }
 }
 
-/// List rollbacks by deployment ID.
+/// Query parameters for listing rollback snapshots.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListRollbacksQuery {
+    #[serde(flatten)]
+    #[param(ignore)]
+    pub pagination: PaginationParams,
+    /// Optional filter by owning application ID.
+    pub application_id: Option<String>,
+    /// Optional filter by source deployment ID.
+    pub deployment_id: Option<String>,
+}
+
+/// List rollback snapshots, optionally filtered by `application_id` or
+/// `deployment_id`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/rollbacks",
+    operation_id = "rollbacks_list_rollbacks",
+    tag = "rollbacks",
+    params(PaginationParams, ListRollbacksQuery),
+    responses((status = OK, body = PaginatedResponse<RollbackResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_rollbacks(
     auth: AuthUser,
-    Query(params): Query<PaginationParams>,
+    Query(params): Query<ListRollbacksQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<RollbackResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+
+    if let Some(app_id) = params.application_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        let all =
+            oxploy_infra::db::services::infra::find_rollbacks_by_application(&state.db, app_id)
+                .await?;
+        let total = all.len();
+        let offset =
+            (params.pagination.page.saturating_sub(1)) * (params.pagination.limit() as usize);
+        let items: Vec<RollbackResponse> = all
+            .into_iter()
+            .skip(offset)
+            .take(params.pagination.limit() as usize)
+            .map(RollbackResponse::from)
+            .collect();
+        return Ok(Json(PaginatedResponse::new(items, &params.pagination, total)));
+    }
+
+    if let Some(dep_id) = params.deployment_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        let all =
+            oxploy_infra::db::services::infra::find_rollbacks_by_deployment(&state.db, dep_id)
+                .await?;
+        let total = all.len();
+        let offset =
+            (params.pagination.page.saturating_sub(1)) * (params.pagination.limit() as usize);
+        let items: Vec<RollbackResponse> = all
+            .into_iter()
+            .skip(offset)
+            .take(params.pagination.limit() as usize)
+            .map(RollbackResponse::from)
+            .collect();
+        return Ok(Json(PaginatedResponse::new(items, &params.pagination, total)));
+    }
+
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::rollback::Entity,
-    >(&state.db, params.page as u64, params.limit())
+    >(&state.db, params.pagination.page as u64, params.pagination.limit())
     .await?;
     let items: Vec<RollbackResponse> =
         result.data.into_iter().map(RollbackResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    Ok(Json(PaginatedResponse::new(items, &params.pagination, result.total as usize)))
 }
 
 /// Request body for creating a rollback.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateRollbackRequest {
     #[garde(length(min = 1, max = 255))]
     pub deployment_id: String,
@@ -67,6 +126,15 @@ pub struct CreateRollbackRequest {
 
 /// Create a new rollback.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/rollbacks",
+    operation_id = "rollbacks_create_rollback",
+    tag = "rollbacks",
+    request_body = CreateRollbackRequest,
+    responses((status = OK, body = RollbackResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_rollback(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -88,6 +156,15 @@ pub async fn create_rollback(
 
 /// Get a rollback by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/rollbacks/{id}",
+    operation_id = "rollbacks_get_rollback",
+    tag = "rollbacks",
+    params(("id" = String, Path)),
+    responses((status = OK, body = RollbackResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_rollback(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -102,78 +179,144 @@ pub async fn get_rollback(
 
 /// Delete a rollback by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/rollbacks/{id}",
+    operation_id = "rollbacks_delete_rollback",
+    tag = "rollbacks",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_rollback(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
-    let res = oxploy_infra::db::services::infra::delete_rollback(&state.db, &id).await?;
+    let tx = state.db.begin().await?;
+    oxploy_infra::db::services::infra::clear_deployment_rollback_ref(&tx, &id).await?;
+    let res = oxploy_infra::db::services::infra::delete_rollback_in(&tx, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("rollback {id} not found")));
     }
+    tx.commit().await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 /// Restore a rollback by ID.
 ///
-/// Looks up the rollback record, validates that it has image information,
-/// then creates a new deployment record that will re-deploy the saved image.
-/// The actual container deployment is handled by the deployment queue.
+/// Looks up the rollback record, validates that it has image information and
+/// an owning application, then queues a real rollback deployment that deploys
+/// the recorded image and config with no rebuild (APP-009, P05.S07).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/rollbacks/{id}/restore",
+    operation_id = "rollbacks_restore_rollback",
+    tag = "rollbacks",
+    params(("id" = String, Path)),
+    responses((status = ACCEPTED, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_rollback(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
-    // Fetch the rollback record
+
     let rollback = oxploy_infra::db::services::infra::find_rollback_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("rollback {id} not found")))?;
 
-    // Validate that the rollback has an image to restore to
-    let image = rollback.image.as_ref().ok_or_else(|| {
-        ApiError::BadRequest(format!("rollback {id} has no associated image; cannot restore"))
-    })?;
+    let image = rollback
+        .image
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ApiError::BadRequest(format!("rollback {id} has no associated image; cannot restore"))
+        })?
+        .to_owned();
 
-    // Create a new deployment record for the rollback
+    // Resolve owning application from the recorded full_context, falling back
+    // to the source deployment row for manually created rollback records.
+    let application_id = if let Some(ref raw_ctx) = rollback.full_context {
+        serde_json::from_value::<oxploy_domain::rollback::RollbackContext>(raw_ctx.clone())
+            .ok()
+            .map(|ctx| ctx.application_id)
+    } else {
+        None
+    };
+    let application_id = match application_id {
+        Some(app_id) => app_id,
+        None => oxploy_infra::db::services::core::find_deployment_by_id(
+            &state.db,
+            &rollback.deployment_id,
+        )
+        .await?
+        .and_then(|dep| dep.application_id)
+        .ok_or_else(|| {
+            ApiError::BadRequest(format!(
+                "rollback {id} is not linked to an application; cannot restore"
+            ))
+        })?,
+    };
+
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &application_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
+
     let title = format!(
         "Rollback to v{} (image: {})",
         rollback.version.map_or_else(|| "?".to_string(), |v| v.to_string()),
         image,
     );
+    let log_path = format!(
+        "{}/deployments/{}/log",
+        state.config.data_dir.trim_end_matches('/'),
+        app.application_id
+    );
 
-    let log_path = format!("/var/log/oxploy/deployments/{}.log", ulid::Ulid::new());
-
-    let deployment = oxploy_infra::db::services::core::create_deployment(
-        &state.db,
-        title.clone(),
-        log_path,
-        None,
-        None,
+    let enqueued = crate::routers::application::enqueue_application_deploy_titled(
+        &state,
+        &app,
+        crate::routers::application::DeployStart {
+            title: title.clone(),
+            log_path,
+            actor: crate::routers::actor_of(&auth),
+            mark_running: true,
+            rollback_id: Some(id.clone()),
+        },
     )
     .await?;
 
     tracing::info!(
         rollback_id = %id,
-        deployment_id = %deployment.deployment_id,
+        application_id = %app.application_id,
+        deployment_id = %enqueued.deployment_id,
+        job_id = %enqueued.first_job_id(),
         image = %image,
         title = %title,
-        "rollback restore: deployment record created"
+        "rollback restore: deployment job queued"
     );
 
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "rollback_id": id,
-        "deployment_id": deployment.deployment_id,
-        "image": image,
-        "message": "Deployment record created for rollback. Queue processing will deploy the saved image.",
-    })))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "status": "queued",
+            "rollback_id": id,
+            "deployment_id": enqueued.deployment_id,
+            "job_id": enqueued.first_job_id(),
+            "job_ids": enqueued.job_ids,
+            "image": image,
+            "message": "Rollback deployment queued to restore the recorded image and config without rebuilding.",
+        })),
+    ))
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

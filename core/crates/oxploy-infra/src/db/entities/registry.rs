@@ -1,6 +1,6 @@
 //! Maps to: dokploy/packages/server/src/db/schema/Registry.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use sea_orm::entity::prelude::*;
 
@@ -30,6 +30,14 @@ pub enum Relation {
         to = "super::organization::Column::Id"
     )]
     Organization,
+    #[sea_orm(has_many = "super::server_registry::Entity")]
+    ServerRegistries,
+}
+
+impl Related<super::server_registry::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::ServerRegistries.def()
+    }
 }
 
 impl ActiveModelBehavior for ActiveModel {}

@@ -42,6 +42,22 @@ pub enum NotificationError {
         /// Human-readable reason.
         reason: String,
     },
+
+    /// Caller supplied invalid input (unknown event, bad severity range, bad cron).
+    #[error("Invalid notification input: {0}")]
+    Validation(String),
+
+    /// Referenced notification resource was not found.
+    #[error("Notification resource not found: {0}")]
+    NotFound(String),
+
+    /// Resource name or uniqueness conflict.
+    #[error("Notification conflict: {0}")]
+    Conflict(String),
+
+    /// Database operation failed.
+    #[error("Notification database error: {0}")]
+    Database(String),
 }
 
 impl NotificationError {
@@ -63,5 +79,25 @@ impl NotificationError {
     /// Create a send error.
     pub fn send(channel: impl Into<String>, reason: impl Into<String>) -> Self {
         Self::Send { channel: channel.into(), reason: reason.into() }
+    }
+
+    /// Create a validation error.
+    pub fn validation(reason: impl Into<String>) -> Self {
+        Self::Validation(reason.into())
+    }
+
+    /// Create a not-found error.
+    pub fn not_found(reason: impl Into<String>) -> Self {
+        Self::NotFound(reason.into())
+    }
+
+    /// Create a conflict error.
+    pub fn conflict(reason: impl Into<String>) -> Self {
+        Self::Conflict(reason.into())
+    }
+
+    /// Create a database error.
+    pub fn database(reason: impl Into<String>) -> Self {
+        Self::Database(reason.into())
     }
 }

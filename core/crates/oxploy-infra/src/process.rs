@@ -59,7 +59,6 @@ pub trait ProcessExecutor {
     /// collecting the full output.
     ///
     /// This mirrors Dokploy's `execAsyncRemote` third argument `onData`.
-    #[allow(clippy::type_complexity)]
     async fn exec_streaming<F>(
         &self,
         command: &str,
@@ -264,7 +263,7 @@ mod tests {
             .expect("streaming echo should succeed");
         assert!(output.success());
         // Default implementation sends full stdout then full stderr
-        assert!(!chunks.is_empty());
+        assert_ne!(chunks, [] as [String; 0]);
     }
 
     #[tokio::test]

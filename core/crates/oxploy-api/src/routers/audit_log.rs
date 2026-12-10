@@ -1,8 +1,13 @@
 //! Audit log management endpoints.
 //!
-//! Maps to: dokploy/packages/server/src/routes/auditLog.ts
+//! List, get and export over the `audit_log` table. Built from Oxploy's
+//! own design (decision D-12): the row shape follows the Apache-licensed
+//! `dokploy/packages/server/src/db/schema/audit-log.ts` (credited in
+//! NOTICE, cited on the entity), the filters and pagination follow our
+//! REST rules (decision D-17), and entries are written by
+//! `record_auth_audit` plus the cloud audit middleware.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use axum::{
     Json,
@@ -19,7 +24,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use tracing::instrument;
 
 /// Response for a single audit log entry.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AuditLogResponse {
     pub id: String,
     pub organization_id: Option<String>,
@@ -53,7 +58,8 @@ impl From<oxploy_infra::db::entities::audit_log::Model> for AuditLogResponse {
 }
 
 /// Query parameters for listing audit logs.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct AuditLogQuery {
     /// Page number (1-based).
     #[serde(default)]
@@ -75,6 +81,15 @@ pub struct AuditLogQuery {
 
 /// List audit logs with pagination and optional filters.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/audit-logs",
+    operation_id = "audit_log_list_audit_logs",
+    tag = "audit_log",
+    params(AuditLogQuery),
+    responses((status = OK, body = PaginatedResponse<AuditLogResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_audit_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -97,19 +112,17 @@ pub async fn list_audit_logs(
         find = find
             .filter(oxploy_infra::db::entities::audit_log::Column::ResourceType.eq(resource_type));
     }
-    if let Some(ref from_date) = query.from_date {
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date) {
-            find = find.filter(
-                oxploy_infra::db::entities::audit_log::Column::CreatedAt.gte(dt.naive_utc()),
-            );
-        }
+    if let Some(ref from_date) = query.from_date
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date)
+    {
+        find = find
+            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.gte(dt.naive_utc()));
     }
-    if let Some(ref to_date) = query.to_date {
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(to_date) {
-            find = find.filter(
-                oxploy_infra::db::entities::audit_log::Column::CreatedAt.lte(dt.naive_utc()),
-            );
-        }
+    if let Some(ref to_date) = query.to_date
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(to_date)
+    {
+        find = find
+            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.lte(dt.naive_utc()));
     }
 
     // Most recent first.
@@ -137,6 +150,15 @@ pub async fn list_audit_logs(
 
 /// Get a single audit log entry by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/audit-logs/{id}",
+    operation_id = "audit_log_get_audit_log",
+    tag = "audit_log",
+    params(("id" = String, Path)),
+    responses((status = OK, body = AuditLogResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_audit_log(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -158,6 +180,15 @@ pub async fn get_audit_log(
 /// Admin only. No pagination -- all matching entries are returned.
 /// Respects the same filter parameters as [`list_audit_logs`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/audit-logs/export",
+    operation_id = "audit_log_export_audit_logs",
+    tag = "audit_log",
+    params(AuditLogQuery),
+    responses((status = OK, body = Vec<AuditLogResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn export_audit_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -177,19 +208,17 @@ pub async fn export_audit_logs(
         find = find
             .filter(oxploy_infra::db::entities::audit_log::Column::ResourceType.eq(resource_type));
     }
-    if let Some(ref from_date) = query.from_date {
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date) {
-            find = find.filter(
-                oxploy_infra::db::entities::audit_log::Column::CreatedAt.gte(dt.naive_utc()),
-            );
-        }
+    if let Some(ref from_date) = query.from_date
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date)
+    {
+        find = find
+            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.gte(dt.naive_utc()));
     }
-    if let Some(ref to_date) = query.to_date {
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(to_date) {
-            find = find.filter(
-                oxploy_infra::db::entities::audit_log::Column::CreatedAt.lte(dt.naive_utc()),
-            );
-        }
+    if let Some(ref to_date) = query.to_date
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(to_date)
+    {
+        find = find
+            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.lte(dt.naive_utc()));
     }
 
     // Most recent first.
@@ -204,7 +233,6 @@ pub async fn export_audit_logs(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

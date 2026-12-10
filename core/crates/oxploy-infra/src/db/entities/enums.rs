@@ -1,6 +1,8 @@
 //! SeaORM enum definitions matching Dokploy's 24 PostgreSQL enums.
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq, clippy::doc_markdown)]
+#![allow(missing_docs)]
+
+use std::fmt;
 
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,20 @@ pub enum ApplicationStatus {
     Done,
     #[sea_orm(string_value = "error")]
     Error,
+    /// Some containers run and others do not, or a running one is unhealthy;
+    /// written by the status poller (RUN-032).
+    #[sea_orm(string_value = "degraded")]
+    Degraded,
+    /// Nothing runs and the user did not stop it (RUN-032).
+    #[sea_orm(string_value = "exited")]
+    Exited,
+    /// A container is being restarted after a crash (RUN-032).
+    #[sea_orm(string_value = "restarting")]
+    Restarting,
+    /// Paused by the user on the standalone runtime: nothing serves until it
+    /// is unpaused (RUN-036).
+    #[sea_orm(string_value = "paused")]
+    Paused,
 }
 
 /// Certificate type enum.
@@ -124,6 +140,8 @@ pub enum SourceType {
     Gitea,
     #[sea_orm(string_value = "drop")]
     Drop,
+    #[sea_orm(string_value = "dockerfile")]
+    Dockerfile,
 }
 
 /// Build type enum.
@@ -293,6 +311,14 @@ pub enum DatabaseType {
     WebServer,
     #[sea_orm(string_value = "libsql")]
     Libsql,
+    #[sea_orm(string_value = "clickhouse")]
+    Clickhouse,
+    #[sea_orm(string_value = "sqlite")]
+    Sqlite,
+    #[sea_orm(string_value = "postgis")]
+    Postgis,
+    #[sea_orm(string_value = "timescaledb")]
+    Timescaledb,
 }
 
 /// Backup type enum.
@@ -341,6 +367,369 @@ pub enum GitProviderType {
     Gitea,
 }
 
+/// Kind of a row in the `job` table: which payload it carries, and so which
+/// worker runs it (decision D-06).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "job_kind")]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    /// An application deployment: `oxploy_jobs::job::DeployJob`.
+    #[sea_orm(string_value = "deploy")]
+    Deploy,
+    /// A compose deployment: `oxploy_jobs::job::ComposeDeployJob`.
+    #[sea_orm(string_value = "compose_deploy")]
+    ComposeDeploy,
+    /// A database container deployment: `oxploy_jobs::job::DatabaseDeployJob`.
+    #[sea_orm(string_value = "database_deploy")]
+    DatabaseDeploy,
+    /// A database or compose backup: `oxploy_jobs::job::BackupJob`.
+    #[sea_orm(string_value = "backup")]
+    Backup,
+    /// A database restore: `oxploy_jobs::job::RestoreJob`.
+    #[sea_orm(string_value = "restore")]
+    Restore,
+    /// A compose volume restore: `oxploy_jobs::job::VolumeRestoreJob`.
+    #[sea_orm(string_value = "volume_restore")]
+    VolumeRestore,
+    /// A restore of the web server's own files: `oxploy_jobs::job::WebServerRestoreJob`.
+    #[sea_orm(string_value = "web_server_restore")]
+    WebServerRestore,
+    /// Docker resource cleanup on a server: `oxploy_jobs::job::CleanupJob`.
+    #[sea_orm(string_value = "cleanup")]
+    Cleanup,
+    /// A clone of a resource, or a move of one to another server:
+    /// `oxploy_jobs::job::ResourceTransferJob`.
+    #[sea_orm(string_value = "resource_transfer")]
+    ResourceTransfer,
+    /// A run of a `build` resource: `oxploy_jobs::job::BuildJob`.
+    #[sea_orm(string_value = "build")]
+    Build,
+    /// A dump imported into a database: `oxploy_jobs::job::DatabaseImportJob`.
+    #[sea_orm(string_value = "database_import")]
+    DatabaseImport,
+    /// A controlled upgrade of the proxy image of a server:
+    /// `oxploy_jobs::proxy_ops::ProxyUpgradeJob` (PRX-011).
+    #[sea_orm(string_value = "proxy_upgrade")]
+    ProxyUpgrade,
+    /// Every route of a server written again from the database:
+    /// `oxploy_jobs::proxy_reconcile::ProxyReconcileJob` (PRX-020).
+    #[sea_orm(string_value = "proxy_reconcile")]
+    ProxyReconcile,
+    /// Packages updated on a server: `oxploy_jobs::server_patching::ServerUpdateJob`
+    /// (SRV-010).
+    #[sea_orm(string_value = "server_update")]
+    ServerUpdate,
+    /// A server rebooted: `oxploy_jobs::server_patching::ServerRebootJob`
+    /// (SRV-012).
+    #[sea_orm(string_value = "server_reboot")]
+    ServerReboot,
+    /// A server created at a cloud provider and made one of Oxploy's:
+    /// `oxploy_jobs::cloud_provision::CloudProvisionJob` (CLD-002).
+    #[sea_orm(string_value = "cloud_provision")]
+    CloudProvision,
+    /// A server moved to another Oxploy instance:
+    /// `oxploy_jobs::server_transfer::ServerTransferJob` (SRV-022).
+    #[sea_orm(string_value = "server_transfer")]
+    ServerTransfer,
+}
+
+impl JobKind {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Deploy => "deploy",
+            Self::ComposeDeploy => "compose_deploy",
+            Self::DatabaseDeploy => "database_deploy",
+            Self::Backup => "backup",
+            Self::Restore => "restore",
+            Self::VolumeRestore => "volume_restore",
+            Self::WebServerRestore => "web_server_restore",
+            Self::Cleanup => "cleanup",
+            Self::ResourceTransfer => "resource_transfer",
+            Self::Build => "build",
+            Self::DatabaseImport => "database_import",
+            Self::ProxyUpgrade => "proxy_upgrade",
+            Self::ProxyReconcile => "proxy_reconcile",
+            Self::ServerUpdate => "server_update",
+            Self::ServerReboot => "server_reboot",
+            Self::CloudProvision => "cloud_provision",
+            Self::ServerTransfer => "server_transfer",
+        }
+    }
+}
+
+/// Which older deployments of an application a new one cancels (JOB-008).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "cancel_superseded")]
+#[serde(rename_all = "snake_case")]
+pub enum CancelSuperseded {
+    /// A new deployment cancels nothing; older ones run in order.
+    #[sea_orm(string_value = "never")]
+    Never,
+    /// It cancels the ones still waiting for a worker.
+    #[sea_orm(string_value = "queued_only")]
+    QueuedOnly,
+    /// It cancels the ones waiting and asks a running one to stop.
+    #[sea_orm(string_value = "queued_and_running")]
+    QueuedAndRunning,
+}
+
+impl fmt::Display for CancelSuperseded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl CancelSuperseded {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::QueuedOnly => "queued_only",
+            Self::QueuedAndRunning => "queued_and_running",
+        }
+    }
+}
+
+/// Where the `www.` variant of an application's hosts goes (PRX-015): both are
+/// served, the bare host goes to `www.`, or `www.` goes to the bare host.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "www_redirect")]
+#[serde(rename_all = "snake_case")]
+pub enum WwwRedirect {
+    /// Both the bare host and its `www.` variant are served.
+    #[sea_orm(string_value = "none")]
+    None,
+    /// A bare host is redirected to `www.` before it.
+    #[sea_orm(string_value = "www")]
+    Www,
+    /// A `www.` host is redirected to the bare host.
+    #[sea_orm(string_value = "non_www")]
+    NonWww,
+}
+
+impl fmt::Display for WwwRedirect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl WwwRedirect {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Www => "www",
+            Self::NonWww => "non_www",
+        }
+    }
+}
+
+/// Application container health check probe type (RUN-021).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "health_check_type")]
+#[serde(rename_all = "snake_case")]
+pub enum HealthCheckType {
+    /// HTTP probe against a local path/port with status code and optional body check.
+    #[sea_orm(string_value = "http")]
+    Http,
+    /// Shell command executed inside the container (`CMD-SHELL`).
+    #[sea_orm(string_value = "cmd")]
+    Cmd,
+}
+
+impl HealthCheckType {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Cmd => "cmd",
+        }
+    }
+}
+
+impl fmt::Display for HealthCheckType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Display for JobKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Status of a row in the `job` table (decision D-06).
+///
+/// The queue's transition function is the only writer of this column. It
+/// refuses every move that is not in its table, so a finished job is never
+/// reopened and a job that is not queued is never claimed.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "job_status")]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    /// Waiting for a worker. `run_after` may still be in the future.
+    #[sea_orm(string_value = "queued")]
+    Queued,
+    /// Claimed: `locked_by` names the worker, which refreshes `heartbeat_at` while it runs.
+    #[sea_orm(string_value = "running")]
+    Running,
+    /// Asked to stop while running. Its worker stops it and moves it to `Cancelled`.
+    #[sea_orm(string_value = "cancel_requested")]
+    CancelRequested,
+    /// Finished without an error.
+    #[sea_orm(string_value = "done")]
+    Done,
+    /// Finished with an error, kept in `error`.
+    #[sea_orm(string_value = "failed")]
+    Failed,
+    /// Stopped before it finished, or cancelled before it started.
+    #[sea_orm(string_value = "cancelled")]
+    Cancelled,
+    /// Its worker stopped heartbeating: the process died or lost the database.
+    #[sea_orm(string_value = "interrupted")]
+    Interrupted,
+}
+
+impl JobStatus {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::CancelRequested => "cancel_requested",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+impl fmt::Display for JobStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What kind of principal started a job (JOB-017, P02.S08).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "job_actor")]
+#[serde(rename_all = "snake_case")]
+pub enum JobActor {
+    /// A user with a session.
+    #[sea_orm(string_value = "user")]
+    User,
+    /// A user through an API key; `actor_id` is still the user.
+    #[sea_orm(string_value = "api_key")]
+    ApiKey,
+    /// The public deploy-by-token route of an application; `actor_id` is the application.
+    #[sea_orm(string_value = "deploy_token")]
+    DeployToken,
+    /// A Git provider webhook; `actor_id` is the provider.
+    #[sea_orm(string_value = "webhook")]
+    Webhook,
+    /// A cron schedule; `actor_id` is the schedule.
+    #[sea_orm(string_value = "schedule")]
+    Schedule,
+    /// The server itself: boot, a cron of its own, or a path that names no one.
+    #[sea_orm(string_value = "system")]
+    System,
+}
+
+impl JobActor {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::ApiKey => "api_key",
+            Self::DeployToken => "deploy_token",
+            Self::Webhook => "webhook",
+            Self::Schedule => "schedule",
+            Self::System => "system",
+        }
+    }
+}
+
+impl fmt::Display for JobActor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Service type enum (for mounts, backups, etc.).
 #[derive(
     Debug,
@@ -372,6 +761,11 @@ pub enum ServiceType {
     Compose,
     #[sea_orm(string_value = "libsql")]
     Libsql,
+    /// A database whose row is in `engine_database`: KeyDB, Dragonfly, ClickHouse, SQLite,
+    /// Valkey, PostGIS, TimescaleDB and RustFS, told apart by its row, which names its engine
+    /// (P07.S08, P07.S11).
+    #[sea_orm(string_value = "engine_database")]
+    EngineDatabase,
 }
 
 /// Mount type enum.
@@ -545,6 +939,96 @@ pub enum ServerTypeEnum {
     Build,
 }
 
+/// What a builder is (BLD-022, P05.S14).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "builder_type")]
+#[serde(rename_all = "snake_case")]
+pub enum BuilderTypeEnum {
+    /// A server Oxploy reaches over SSH.
+    #[sea_orm(string_value = "server")]
+    Server,
+    /// An EC2 instance that exists for one run of a build.
+    #[sea_orm(string_value = "aws")]
+    Aws,
+}
+
+/// What became of a cloud instance a builder started (BLD-022, P05.S14).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "cloud_instance_status")]
+#[serde(rename_all = "snake_case")]
+pub enum CloudInstanceStatus {
+    /// Asked for, and the provider has not answered yet.
+    #[sea_orm(string_value = "starting")]
+    Starting,
+    /// Started, and the run that asked for it has not ended.
+    #[sea_orm(string_value = "up")]
+    Up,
+    /// The run ended, and the provider has not confirmed the termination.
+    #[sea_orm(string_value = "terminating")]
+    Terminating,
+    /// Terminated, or gone before it was asked to.
+    #[sea_orm(string_value = "terminated")]
+    Terminated,
+}
+
+impl BuilderTypeEnum {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Aws => "aws",
+        }
+    }
+}
+
+impl fmt::Display for BuilderTypeEnum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl CloudInstanceStatus {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Up => "up",
+            Self::Terminating => "terminating",
+            Self::Terminated => "terminated",
+        }
+    }
+}
+
+impl fmt::Display for CloudInstanceStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Schedule type enum.
 #[derive(
     Debug,
@@ -566,8 +1050,8 @@ pub enum ScheduleType {
     Compose,
     #[sea_orm(string_value = "server")]
     Server,
-    #[sea_orm(string_value = "dokploy-server")]
-    DokployServer,
+    #[sea_orm(string_value = "local-server")]
+    LocalServer,
 }
 
 /// Shell type enum.
@@ -687,4 +1171,157 @@ pub enum VaultProviderType {
     Scaleway,
     #[sea_orm(string_value = "phase")]
     Phase,
+}
+
+/// How Oxploy took a webhook delivery (GIT-019).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "webhook_delivery_status")]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookDeliveryStatus {
+    /// Carried out: Oxploy answered with a success.
+    #[sea_orm(string_value = "success")]
+    Success,
+    /// Not trusted: no configured secret signed it, or none is configured to check it.
+    #[sea_orm(string_value = "rejected")]
+    Rejected,
+    /// Could not be read: no event header, or a body that is not what the host sends.
+    #[sea_orm(string_value = "invalid")]
+    Invalid,
+    /// An error on the side of Oxploy while it was carried out.
+    #[sea_orm(string_value = "failed")]
+    Failed,
+}
+
+impl WebhookDeliveryStatus {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Rejected => "rejected",
+            Self::Invalid => "invalid",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl fmt::Display for WebhookDeliveryStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a webhook delivery did (GIT-019). Nothing at all for one that was
+/// not carried out.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "webhook_delivery_outcome")]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookDeliveryOutcome {
+    /// Deploys or previews were queued for it.
+    #[sea_orm(string_value = "triggered")]
+    Triggered,
+    /// Its commit message asks to skip, or no changed file is in the watch paths.
+    #[sea_orm(string_value = "skipped")]
+    Skipped,
+    /// Nothing is deployed from it: another event, or no application for what it names.
+    #[sea_orm(string_value = "ignored")]
+    Ignored,
+    /// The previews of a pull request it closed were taken down.
+    #[sea_orm(string_value = "closed")]
+    Closed,
+    /// A ping, which was answered and nothing more.
+    #[sea_orm(string_value = "pong")]
+    Pong,
+    /// It was not carried out.
+    #[sea_orm(string_value = "none")]
+    None,
+}
+
+impl WebhookDeliveryOutcome {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Triggered => "triggered",
+            Self::Skipped => "skipped",
+            Self::Ignored => "ignored",
+            Self::Closed => "closed",
+            Self::Pong => "pong",
+            Self::None => "none",
+        }
+    }
+}
+
+impl fmt::Display for WebhookDeliveryOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Where the run of the command of a schedule is (OBS-022): running, ended
+/// without an error, or failed.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    DeriveActiveEnum,
+    sea_orm::EnumIter,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "schedule_execution_status")]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleExecutionStatus {
+    /// The command is running. A run the panel was killed during is left here.
+    #[sea_orm(string_value = "running")]
+    Running,
+    /// The command ended with the exit code 0.
+    #[sea_orm(string_value = "success")]
+    Success,
+    /// The command ended with another exit code, could not run, or has nothing to run.
+    #[sea_orm(string_value = "failed")]
+    Failed,
+}
+
+impl ScheduleExecutionStatus {
+    /// The name the column stores and JSON sends.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Success => "success",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl fmt::Display for ScheduleExecutionStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }

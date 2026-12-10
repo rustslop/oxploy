@@ -1,6 +1,6 @@
 //! Shared notification types.
 
-#![allow(clippy::unusual_byte_groupings, clippy::missing_const_for_fn)]
+#![allow(clippy::unusual_byte_groupings)]
 
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +62,7 @@ impl std::fmt::Display for NotificationChannel {
 }
 
 /// Events that can trigger a notification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationEvent {
     /// Application deployed successfully.
@@ -81,9 +81,96 @@ pub enum NotificationEvent {
     DockerCleanup,
     /// Server resource threshold exceeded.
     ServerThreshold,
+    /// A resource's live status changed (NTF-009, emitted by P04.S08).
+    ContainerStatusChanged,
+    /// A resource was stopped because it reached the restart limit (NTF-010,
+    /// emitted by P04.S08).
+    RestartLimitReached,
+    /// A newer image exists for an application that checks for one (NTF-027,
+    /// emitted by the image update check, P05.S11).
+    ImageUpdateAvailable,
+    /// The proxy of a server runs an older version than the recommended one
+    /// (PRX-011, emitted by the daily proxy version check).
+    ProxyOutdated,
+    /// The proxy of a server stopped answering and the watchdog restarted it,
+    /// or Docker restarted it on its own (PRX-019, emitted by the proxy
+    /// watchdog).
+    ProxyDown,
+    /// A server has package updates waiting (SRV-010, emitted by the daily
+    /// patch check).
+    ServerUpdatesPending,
+    /// Making a server at a cloud provider failed, and the server stays
+    /// there until it is deleted (CLD-007, emitted by the job that makes it).
+    CloudProvisionFailed,
+    /// The health monitor restarted an application that kept failing, or
+    /// stopped restarting it at the limit of its policy (OBS-023, emitted by
+    /// the health monitor).
+    AppUnhealthy,
+    /// A backup failed, or a schedule made none in time (NTF-011, emitted by
+    /// the backup safety net, P08.S04).
+    BackupFailed,
+    /// A server stopped answering its check, and the message that says it
+    /// answers again (NTF-012, emitted by the health jobs, P11.S05).
+    ServerUnreachable,
+    /// The disk of a server is fuller than its threshold (NTF-013, emitted by
+    /// the health jobs, P11.S05).
+    HighDiskUsage,
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016,
+    /// emitted by the certificate check, P09.S07).
+    CertificateExpiring,
+    /// An API token runs out in less than 7 days (NTF-017, emitted by the
+    /// token check, P14.S04).
+    ApiTokenExpiring,
+    /// A scheduled task finished, well or badly (NTF-018). Its success and its
+    /// failure are two messages of one event.
+    ScheduledTask,
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028).
+    SwarmUnhealthy,
+    /// A server agent or component version does not match the panel (NTF-028).
+    VersionMismatch,
+    /// Scheduled weekly summary digest (NTF-030).
+    WeeklyDigest,
 }
 
 impl NotificationEvent {
+    /// Every event of the catalog, in the order a channel's settings list
+    /// them.
+    pub const ALL: [Self; 25] = [
+        Self::AppDeploy,
+        Self::AppBuildError,
+        Self::DatabaseBackup,
+        Self::VolumeBackup,
+        Self::ServerBackup,
+        Self::ServerRestart,
+        Self::DockerCleanup,
+        Self::ServerThreshold,
+        Self::ContainerStatusChanged,
+        Self::RestartLimitReached,
+        Self::ImageUpdateAvailable,
+        Self::ProxyOutdated,
+        Self::ProxyDown,
+        Self::ServerUpdatesPending,
+        Self::CloudProvisionFailed,
+        Self::AppUnhealthy,
+        Self::BackupFailed,
+        Self::ServerUnreachable,
+        Self::HighDiskUsage,
+        Self::CertificateExpiring,
+        Self::ApiTokenExpiring,
+        Self::ScheduledTask,
+        Self::SwarmUnhealthy,
+        Self::VersionMismatch,
+        Self::WeeklyDigest,
+    ];
+
+    /// The event that `name` names, as [`as_str`](Self::as_str) spells it.
+    /// `None` when the catalog has no such event, so a name read from a
+    /// stored alert or a routing table never has to fail the one holding it.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|event| event.as_str() == name)
+    }
+
     /// Returns a human-readable label for the event.
     #[must_use]
     pub fn label(&self) -> &'static str {
@@ -96,6 +183,23 @@ impl NotificationEvent {
             Self::ServerRestart => "Server Restart",
             Self::DockerCleanup => "Docker Cleanup",
             Self::ServerThreshold => "Server Threshold",
+            Self::ContainerStatusChanged => "Status Changed",
+            Self::RestartLimitReached => "Restart Limit",
+            Self::ImageUpdateAvailable => "Image Update",
+            Self::ProxyOutdated => "Proxy Outdated",
+            Self::ProxyDown => "Proxy Down",
+            Self::ServerUpdatesPending => "Server Updates",
+            Self::CloudProvisionFailed => "Cloud Provision Failed",
+            Self::AppUnhealthy => "App Unhealthy",
+            Self::BackupFailed => "Backup Failed",
+            Self::ServerUnreachable => "Server Unreachable",
+            Self::HighDiskUsage => "High Disk Usage",
+            Self::CertificateExpiring => "Certificate Expiring",
+            Self::ApiTokenExpiring => "API Token Expiring",
+            Self::ScheduledTask => "Scheduled Task",
+            Self::SwarmUnhealthy => "Swarm Unhealthy",
+            Self::VersionMismatch => "Version Mismatch",
+            Self::WeeklyDigest => "Weekly Digest",
         }
     }
 
@@ -111,7 +215,40 @@ impl NotificationEvent {
             Self::ServerRestart => "server_restart",
             Self::DockerCleanup => "docker_cleanup",
             Self::ServerThreshold => "server_threshold",
+            Self::ContainerStatusChanged => "container_status_changed",
+            Self::RestartLimitReached => "restart_limit_reached",
+            Self::ImageUpdateAvailable => "image_update_available",
+            Self::ProxyOutdated => "proxy_outdated",
+            Self::ProxyDown => "proxy_down",
+            Self::ServerUpdatesPending => "server_updates_pending",
+            Self::CloudProvisionFailed => "cloud_provision_failed",
+            Self::AppUnhealthy => "app_unhealthy",
+            Self::BackupFailed => "backup_failed",
+            Self::ServerUnreachable => "server_unreachable",
+            Self::HighDiskUsage => "high_disk_usage",
+            Self::CertificateExpiring => "certificate_expiring",
+            Self::ApiTokenExpiring => "api_token_expiring",
+            Self::ScheduledTask => "scheduled_task",
+            Self::SwarmUnhealthy => "swarm_unhealthy",
+            Self::VersionMismatch => "version_mismatch",
+            Self::WeeklyDigest => "weekly_digest",
         }
+    }
+
+    /// Returns `true` when this event is a deployment, backup result, or digest
+    /// and must never be throttled (NTF-019, NTF-030).
+    #[must_use]
+    pub fn is_throttle_exempt(&self) -> bool {
+        matches!(
+            self,
+            Self::AppDeploy
+                | Self::AppBuildError
+                | Self::DatabaseBackup
+                | Self::VolumeBackup
+                | Self::ServerBackup
+                | Self::BackupFailed
+                | Self::WeeklyDigest
+        )
     }
 }
 
@@ -122,7 +259,9 @@ impl std::fmt::Display for NotificationEvent {
 }
 
 /// Message severity level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 pub enum Severity {
     /// Informational.
     #[default]
@@ -134,6 +273,30 @@ pub enum Severity {
 }
 
 impl Severity {
+    /// Every severity level in ascending order.
+    pub const ALL: [Self; 3] = [Self::Info, Self::Warn, Self::Error];
+
+    /// Parse a lowercase severity name (`"info"`, `"warn"`/`"warning"`, `"error"`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "info" => Some(Self::Info),
+            "warn" | "warning" => Some(Self::Warn),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+
+    /// Numeric rank in ascending order (`Info = 0`, `Warn = 1`, `Error = 2`).
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Info => 0,
+            Self::Warn => 1,
+            Self::Error => 2,
+        }
+    }
+
     /// Returns the string representation.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
@@ -220,7 +383,7 @@ impl NotificationMessage {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -242,7 +405,7 @@ mod tests {
         ];
         // Verify all 12 channels produce non-empty strings
         for ch in &channels {
-            assert!(!ch.as_str().is_empty());
+            assert_ne!(ch.as_str(), "");
             assert_eq!(ch.to_string(), ch.as_str());
         }
         assert_eq!(channels.len(), 12);
@@ -276,8 +439,8 @@ mod tests {
         ];
         assert_eq!(events.len(), 8);
         for ev in &events {
-            assert!(!ev.label().is_empty());
-            assert!(!ev.as_str().is_empty());
+            assert_ne!(ev.label(), "");
+            assert_ne!(ev.as_str(), "");
         }
     }
 

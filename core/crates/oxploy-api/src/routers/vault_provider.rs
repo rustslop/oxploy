@@ -5,11 +5,11 @@
 //! stored AES-256-GCM encrypted and masked in responses. Assignment of a
 //! provider to compose services is stored in the `assignments` JSON column.
 //!
-//! The deploy-time env-ref resolution hook (`${{ vault.PATH }}` style) is
-//! documented for the compose pipeline (compose-templates plan cross-ref);
-//! this router exposes CRUD + testConnection + listSecretNames.
+//! A deploy reads a secret when a variable refers to one as
+//! `${{vault.provider/name}}` (`oxploy_jobs::vault`, P15.S05); the link of an
+//! application or of a compose to a provider is `routers::secret_manager`.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::crypto;
 use crate::error::ApiError;
@@ -20,14 +20,16 @@ use axum::{
     extract::{Path, Query, State},
 };
 use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use oxploy_infra::db::services::secret_manager_link;
+use oxploy_providers::vault::{SecretManager, SecretManagerClient, VaultError};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 use oxploy_infra::db::entities::enums::VaultProviderType;
 use oxploy_infra::db::entities::vault_provider as entity;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct VaultProviderResponse {
     pub id: String,
     pub name: String,
@@ -135,6 +137,7 @@ fn decrypt_sensitive(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateVaultProviderRequest {
     pub name: String,
     pub provider_type: String,
@@ -143,6 +146,15 @@ pub struct CreateVaultProviderRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/vault-providers",
+    operation_id = "vault_provider_create_vault_provider",
+    tag = "vault_provider",
+    request_body = CreateVaultProviderRequest,
+    responses((status = OK, body = VaultProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_vault_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -168,12 +180,22 @@ pub async fn create_vault_provider(
     Ok(Json(VaultProviderResponse::from(created)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListVaultProvidersQuery {
     pub organization_id: Option<String>,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/vault-providers",
+    operation_id = "vault_provider_list_vault_providers",
+    tag = "vault_provider",
+    params(ListVaultProvidersQuery),
+    responses((status = OK, body = Vec<VaultProviderResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_vault_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -189,6 +211,15 @@ pub async fn list_vault_providers(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/vault-providers/{id}",
+    operation_id = "vault_provider_get_vault_provider",
+    tag = "vault_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = VaultProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_vault_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -204,6 +235,7 @@ pub async fn get_vault_provider(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateVaultProviderRequest {
     pub name: Option<String>,
     pub config: Option<serde_json::Value>,
@@ -212,6 +244,16 @@ pub struct UpdateVaultProviderRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/vault-providers/{id}",
+    operation_id = "vault_provider_update_vault_provider",
+    tag = "vault_provider",
+    params(("id" = String, Path)),
+    request_body = UpdateVaultProviderRequest,
+    responses((status = OK, body = VaultProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_vault_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -245,6 +287,15 @@ pub async fn update_vault_provider(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/vault-providers/{id}",
+    operation_id = "vault_provider_delete_vault_provider",
+    tag = "vault_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_vault_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -255,104 +306,102 @@ pub async fn delete_vault_provider(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("vault provider {id} not found")))?;
-    entity::Entity::delete_by_id(existing.vault_provider_id).exec(&state.db).await?;
+    let tx = state.db.begin().await?;
+    entity::Entity::delete_by_id(existing.vault_provider_id.clone()).exec(&tx).await?;
+    // A link to a provider that is gone reads as none (P15.S05).
+    secret_manager_link::unlink_provider(&tx, &existing.vault_provider_id).await?;
+    tx.commit().await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 // ---------------------------------------------------------------------------
-// Provider connectivity
+// Provider connectivity (P15.S04)
 // ---------------------------------------------------------------------------
 
-fn config_string(config: &serde_json::Value, key: &str) -> Option<String> {
-    config.get(key).and_then(|v| v.as_str()).map(str::to_owned)
+/// The client of a stored provider, with its config decrypted for the time of
+/// one request.
+pub(crate) async fn provider_client(
+    state: &AppState,
+    id: &str,
+) -> Result<SecretManagerClient, ApiError> {
+    let provider = entity::Entity::find_by_id(id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("vault provider {id} not found")))?;
+    let manager = match provider.provider_type {
+        VaultProviderType::Hashicorp => SecretManager::Hashicorp,
+        VaultProviderType::Infisical => SecretManager::Infisical,
+        VaultProviderType::Aws => SecretManager::Aws,
+        VaultProviderType::Doppler => SecretManager::Doppler,
+        VaultProviderType::Azure => SecretManager::Azure,
+        VaultProviderType::Scaleway => SecretManager::Scaleway,
+        VaultProviderType::Phase => SecretManager::Phase,
+    };
+    let config = decrypt_sensitive(state.encryption_key.as_deref(), &provider.config)?;
+    SecretManagerClient::new(manager, &config).map_err(ApiError::from)
 }
 
-async fn http_get_json(url: &str, token: &str) -> Result<serde_json::Value, ApiError> {
-    let client = reqwest::Client::builder()
-        .use_rustls_tls()
-        .build()
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let resp = client
-        .get(url)
-        .bearer_auth(token)
-        .header("X-Vault-Token", token)
-        .send()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("vault request failed: {e}")))?;
-    let status = resp.status();
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("vault response parse failed: {e}")))?;
-    if !status.is_success() {
-        return Err(ApiError::Upstream(format!("vault returned {status}")));
+impl From<VaultError> for ApiError {
+    fn from(error: VaultError) -> Self {
+        match error {
+            // A field the manager needs is not in the stored config: what was
+            // saved is incomplete, and the provider was never asked.
+            VaultError::MissingConfig { .. } => Self::BadRequest(error.to_string()),
+            other => Self::Upstream(other.to_string()),
+        }
     }
-    Ok(body)
 }
 
-/// Test that the provider endpoint + token authenticate.
+/// Test that the provider accepts the credentials stored for it. Read access
+/// is enough for every manager: nothing is written to it.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/vault-providers/{id}/test-connection",
+    operation_id = "vault_provider_test_vault_provider_connection",
+    tag = "vault_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_vault_provider_connection(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let provider = entity::Entity::find_by_id(&id)
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("vault provider {id} not found")))?;
-    let config = decrypt_sensitive(state.encryption_key.as_deref(), &provider.config)?;
-
-    match provider.provider_type {
-        VaultProviderType::Hashicorp => {
-            let endpoint = config_string(&config, "apiUrl")
-                .ok_or_else(|| ApiError::BadRequest("apiUrl missing from config".into()))?;
-            let token = config_string(&config, "token")
-                .ok_or_else(|| ApiError::BadRequest("token missing from config".into()))?;
-            http_get_json(&format!("{endpoint}/v1/sys/health"), &token).await?;
-            Ok(Json(serde_json::json!({ "ok": true })))
-        }
-        other => Err(ApiError::Unavailable(format!(
-            "testConnection for vault provider type '{other:?}' is not implemented yet"
-        ))),
-    }
+    provider_client(&state, &id).await?.test_connection().await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-/// List the secret names visible to the provider credentials.
+/// The names of the secrets the credentials of a provider reach. Each is a
+/// reference a deploy can read. A value is never part of an answer.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SecretNames {
+    pub names: Vec<String>,
+}
+
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/vault-providers/{id}/secrets",
+    operation_id = "vault_provider_list_vault_secret_names",
+    tag = "vault_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = SecretNames)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_vault_secret_names(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<SecretNames>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let provider = entity::Entity::find_by_id(&id)
-        .one(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("vault provider {id} not found")))?;
-    let config = decrypt_sensitive(state.encryption_key.as_deref(), &provider.config)?;
-
-    match provider.provider_type {
-        VaultProviderType::Hashicorp => {
-            let endpoint = config_string(&config, "apiUrl")
-                .ok_or_else(|| ApiError::BadRequest("apiUrl missing from config".into()))?;
-            let token = config_string(&config, "token")
-                .ok_or_else(|| ApiError::BadRequest("token missing from config".into()))?;
-            let mount = config_string(&config, "secretsMount").unwrap_or_else(|| "secret".into());
-            let body =
-                http_get_json(&format!("{endpoint}/v1/{mount}/metadata?list=true"), &token).await?;
-            let keys = body.pointer("/data/keys").cloned().unwrap_or(serde_json::Value::Null);
-            Ok(Json(serde_json::json!({ "secrets": keys })))
-        }
-        other => Err(ApiError::Unavailable(format!(
-            "listSecretNames for vault provider type '{other:?}' is not implemented yet"
-        ))),
-    }
+    let names = provider_client(&state, &id).await?.list_secret_names().await?;
+    Ok(Json(SecretNames { names }))
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

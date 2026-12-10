@@ -347,7 +347,7 @@ fn resolve_placeholder<S: BuildHasher>(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -474,7 +474,7 @@ mod tests {
     fn generate_username_is_lowercase() {
         let username = generate_username();
         assert_eq!(username, username.to_ascii_lowercase());
-        assert!(!username.is_empty());
+        assert_ne!(username, "");
     }
 
     #[test]
@@ -498,7 +498,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(result.token.split('.').count(), 3); // header.payload.signature
-        assert!(!result.token.is_empty());
+        assert_ne!(result.token, "");
     }
 
     #[test]
@@ -508,7 +508,7 @@ mod tests {
             payload: Some(serde_json::json!({"sub": "user123"})),
             ..Default::default()
         });
-        assert!(!result.token.is_empty());
+        assert_ne!(result.token, "");
         assert_eq!(result.token.split('.').count(), 3);
     }
 

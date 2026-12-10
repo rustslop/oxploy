@@ -115,12 +115,12 @@
 
 	const typeDefaults: Record<string, { key: string; value: string }[]> = {
 		hashicorp: [{ key: "url", value: "" }, { key: "token", value: "" }],
-		infisical: [{ key: "api_token", value: "" }, { key: "project_id", value: "" }],
-		aws: [{ key: "access_key_id", value: "" }, { key: "secret_access_key", value: "" }],
-		doppler: [{ key: "api_token", value: "" }],
-		azure: [{ key: "client_id", value: "" }, { key: "client_secret", value: "" }],
-		scaleway: [{ key: "access_key", value: "" }, { key: "secret_key", value: "" }],
-		phase: [{ key: "app_token", value: "" }],
+		infisical: [{ key: "client_id", value: "" }, { key: "client_secret", value: "" }, { key: "project_id", value: "" }, { key: "environment_slug", value: "" }],
+		aws: [{ key: "region", value: "" }, { key: "access_key_id", value: "" }, { key: "secret_access_key", value: "" }],
+		doppler: [{ key: "service_token", value: "" }],
+		azure: [{ key: "vault_uri", value: "" }, { key: "tenant_id", value: "" }, { key: "client_id", value: "" }, { key: "client_secret", value: "" }],
+		scaleway: [{ key: "project_id", value: "" }, { key: "secret_key", value: "" }],
+		phase: [{ key: "token", value: "" }, { key: "app_id", value: "" }, { key: "env", value: "" }],
 	};
 </script>
 
@@ -307,7 +307,7 @@
 	<DialogContent class="sm:max-w-md">
 		<DialogHeader>
 			<DialogTitle>Secret names — {secretsProvider?.name}</DialogTitle>
-			<DialogDescription>Secret names visible to this provider (HashiCorp KV v2).</DialogDescription>
+			<DialogDescription>Secret names this provider can read.</DialogDescription>
 		</DialogHeader>
 		<div class="flex flex-col gap-2 py-2">
 			{#if secretsLoading}

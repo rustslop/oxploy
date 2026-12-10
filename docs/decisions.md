@@ -8,7 +8,7 @@ These are yours to make. Work proceeds on the default until you say otherwise.
 
 | ID | Question | Default | Why it matters | Affects |
 |---|---|---|---|---|
-| **O-1** | Which license? | **Apache-2.0 only** | `Cargo.toml` says `MIT OR Apache-2.0`, but there is no LICENSE file. Much of the code was translated from Apache-2.0 Dokploy files, and that does not sit cleanly with also offering MIT | P00.S02 |
+| **O-1** | Which license? | **Apache-2.0 only** | P00.S02 applied the default: `LICENSE` and `NOTICE` exist and `core/Cargo.toml` declares `Apache-2.0`. Much of the code was translated from Apache-2.0 Dokploy files, and that does not sit cleanly with also offering MIT | P00.S02 |
 | **O-2** | Build Stripe billing and license keys? | **No.** Delete the stubs at 1.0 | They only matter for a hosted service or for selling features. Both upstreams built them for their own businesses | P19.S01 |
 | **O-3** | Build canvas views and traffic charts? | **No, not for 1.0.** The data arrives in P12 | They conflict with your dead-simple frontend instruction | P19.S02 |
 | **O-4** | Run GitHub Actions runners? | **No, not for 1.0** | Running untrusted CI on deploy hosts is a security decision of its own | P19.S03 |
@@ -74,3 +74,9 @@ Procedures, scripted actions and Git-based resource sync are in scope, in P20. T
 
 ### D-18: Keep the Rust stack
 Axum, SeaORM, bollard, git2 (plus the `git` CLI for LFS), russh, tokio-cron-scheduler. Remove only `apalis`. Update the toolchain each quarter. **Why:** all are in use and working, and changing them buys no feature.
+
+### D-20: A dead lint allowance inside a frozen migration stays
+A migration that the sha256 ledger `core/crates/oxploy-infra/tests/migrations-append-only.txt` records is not changed to remove a lint allowance that silences nothing. Frozen history wins, and the exception is pinned by a test that counts the allowances of the files the ledger lists, so that it cannot grow quietly. **Why:** decided on 2026-11-29 for the one outer allowance P00.S21 found (REP-037). Editing a frozen file to tidy an attribute trades a verified ledger for a cosmetic gain. The inner allowances of REP-032 are the same question and have their own row and step, REP-032 and P00.S19.
+
+### D-21: Implement first, verify at the end
+Until the first full verification pass, every remaining step is implemented before any of them is verified. A step is accepted when its Do text is implemented, the whole workspace compiles with every test target and passes clippy, and its rows say 🟡 "implemented, not yet verified". The verification pass then takes the implemented steps in plan order: the failing test from the Acceptance line, the Verify command on the real thing, and the fix. ✅ keeps its meaning. **Why:** the owner decided this on 2026-12-02, after nine days in which the sweep closed about 30 steps and did not move the scoreboard, 170 of 585 reference features before and after. Most of that time went into proving test infrastructure on an emulated Docker host, where one smoke run takes 17 to 30 minutes and a step ran it five or more times. Implementing first makes the missing work visible sooner. The cost is known: a bug in an early step is found later, on top of the steps built over it, so the hard debugging moves into the verification pass.

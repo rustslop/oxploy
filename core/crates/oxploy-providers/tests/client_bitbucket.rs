@@ -1,6 +1,6 @@
 //! Integration tests for Bitbucket API client.
 
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 
 use oxploy_providers::ProviderError;
 use oxploy_providers::bitbucket::BitbucketClient;

@@ -3,8 +3,6 @@
 //! Compose file validation: required fields, dependency cycle detection,
 //! container_name uniqueness, and label format checks.
 
-#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
-
 use std::collections::{HashMap, HashSet};
 
 use tracing::instrument;
@@ -100,10 +98,14 @@ pub fn validate_compose(spec: &ComposeSpecification) -> Result<(), Vec<Validatio
             errors.push(ValidationError::MissingImageOrBuild { name: name.clone() });
         }
 
-        // Validate label keys
+        // Validate label keys. A key a variable fills in is left to Compose:
+        // Docker reads the key only after the variable is resolved.
         if let Some(labels) = &svc.labels {
             let label_keys = extract_label_keys(labels);
             for key in &label_keys {
+                if key.contains('$') {
+                    continue;
+                }
                 if let Err(reason) = validate_label_key(key) {
                     errors.push(ValidationError::InvalidLabel {
                         service: name.clone(),
@@ -278,7 +280,7 @@ fn dfs_cycle(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::compose::parse_compose;

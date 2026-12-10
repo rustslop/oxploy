@@ -4,13 +4,13 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [features]
 default = []
-cloud = []
-test-sqlite = ["sea-orm/sqlx-sqlite"]
 
 [dependencies]
+oxploy-auth = { path = "../oxploy-auth" }
 oxploy-domain = { path = "../oxploy-domain" }
 sea-orm = { workspace = true }
 sea-orm-migration = { workspace = true }
@@ -19,13 +19,9 @@ git2 = { workspace = true }
 russh = { workspace = true }
 russh-sftp = { workspace = true }
 tokio = { workspace = true }
-tempfile = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-bytes = { workspace = true }
-time = { workspace = true }
-reqwest = { workspace = true }
 aws-sdk-s3 = { workspace = true }
 aws-config = { workspace = true }
 base64 = "0.22"
@@ -34,13 +30,15 @@ ulid = { workspace = true }
 chrono = { workspace = true }
 futures-core = "0.3"
 futures-util = { workspace = true }
-ssh-key = "0.6"
+sha2 = { workspace = true }
+hmac = { workspace = true }
+reqwest = { workspace = true }
 tar = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "aes-crypto"] }
+rcgen = { workspace = true }
 
 [dev-dependencies]
 oxploy-test-support = { path = "../oxploy-test-support" }
-rstest = { workspace = true }
-insta = { workspace = true }
 
 [lints]
 workspace = true

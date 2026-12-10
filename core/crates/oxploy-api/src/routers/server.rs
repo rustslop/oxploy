@@ -1,15 +1,11 @@
 //! Server management endpoints.
 
-#![allow(
-    missing_docs,
-    clippy::missing_errors_doc,
-    clippy::option_map_or_none,
-    clippy::unnecessary_lazy_evaluations
-)]
+#![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::routers::proxy_sync;
 use crate::state::AppState;
 use axum::{
     Json,
@@ -17,13 +13,16 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
-use oxploy_infra::process::ProcessExecutor;
+use oxploy_infra::db::entities::enums::ServerTypeEnum;
+use oxploy_infra::process::LocalExecutor;
+use oxploy_infra::server::ServerExecutor;
+use oxploy_infra::server::provision::CheckStatus;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for server resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ServerResponse {
     pub id: String,
     pub name: String,
@@ -33,12 +32,63 @@ pub struct ServerResponse {
     pub status: String,
     pub server_type: String,
     pub organization_id: String,
+    pub jump_server_id: Option<String>,
+    pub runtime_target: String,
+    pub sysbox_installed: bool,
+    /// The proxy the server routes through: `traefik`, `caddy` or `none`.
+    pub proxy_type: String,
+    /// The domain this server generates its default URLs under, when it has
+    /// one; `traefik.me` without one (DOM-013).
+    pub wildcard_domain: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// The cloud provider that made the server; `None` for one added by its
+    /// address (CLD-002).
+    pub cloud: Option<CloudSummary>,
+}
+
+/// What the row of a server says of the cloud provider that made it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CloudSummary {
+    /// The provider.
+    pub provider: String,
+    /// The region it was asked in.
+    pub region: Option<String>,
+    /// The size it was asked with.
+    pub size: Option<String>,
+    /// The image it was asked from.
+    pub image: Option<String>,
+    /// Whether Oxploy finished making the server one of its own: `creating`,
+    /// `provisioning`, `ready` or `failed`.
+    pub provision_status: String,
+    /// Why making it failed; `None` when it did not.
+    pub provision_error: Option<String>,
+    /// What the provider last said of the server.
+    pub status: Option<String>,
+    /// When the provider was last asked, in seconds since the epoch.
+    pub status_checked_at: Option<i64>,
+}
+
+impl CloudSummary {
+    /// The summary of `m`, where a cloud provider made it.
+    pub(crate) fn of(m: &oxploy_infra::db::entities::server::Model) -> Option<Self> {
+        let provider = m.cloud_provider.as_deref()?;
+        Some(Self {
+            provider: provider.to_owned(),
+            region: m.cloud_region.clone(),
+            size: m.cloud_size.clone(),
+            image: m.cloud_image.clone(),
+            provision_status: m.cloud_provision_status.clone().unwrap_or_default(),
+            provision_error: m.cloud_provision_error.clone(),
+            status: m.cloud_status.clone(),
+            status_checked_at: m.cloud_status_checked_at,
+        })
+    }
 }
 
 impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
     fn from(m: oxploy_infra::db::entities::server::Model) -> Self {
+        let cloud = CloudSummary::of(&m);
         Self {
             id: m.server_id,
             name: m.name,
@@ -54,14 +104,29 @@ impl From<oxploy_infra::db::entities::server::Model> for ServerResponse {
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_default(),
             organization_id: m.organization_id,
+            jump_server_id: m.jump_server_id,
+            runtime_target: m.runtime_target,
+            sysbox_installed: m.sysbox_installed,
+            proxy_type: m.proxy_type,
+            wildcard_domain: m.wildcard_domain,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
+            cloud,
         }
     }
 }
 
 /// List all servers.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers",
+    operation_id = "server_list_servers",
+    tag = "server",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<ServerResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_servers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -72,13 +137,91 @@ pub async fn list_servers(
         oxploy_infra::db::entities::server::Entity,
     >(&state.db, params.page as u64, params.limit())
     .await?;
-    let items: Vec<ServerResponse> = result.data.into_iter().map(ServerResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let caller_org = auth.organization_id();
+    let items: Vec<ServerResponse> = result
+        .data
+        .into_iter()
+        .filter(|s| {
+            caller_org.as_ref().is_none_or(|org| s.organization_id == *org)
+                && auth.can_access_server(&s.server_id)
+        })
+        .map(ServerResponse::from)
+        .collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+}
+
+/// Validate an optional `jump_server_id` for a server create or update.
+///
+/// Rejects `"local"`, self-references, missing jump servers, cycles, and chains
+/// exceeding [`oxploy_infra::ssh::MAX_JUMP_HOPS`].
+async fn validate_jump_server_id(
+    db: &sea_orm::DatabaseConnection,
+    self_id: Option<&str>,
+    jump_server_id: Option<&str>,
+) -> Result<(), ApiError> {
+    let Some(start_id) = jump_server_id.filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+
+    let field_err = |msg: String| {
+        let mut fields = std::collections::HashMap::new();
+        fields.insert("jump_server_id".to_owned(), vec![msg]);
+        ApiError::Validation { fields }
+    };
+
+    if oxploy_infra::server::is_local_server_id(Some(start_id)) {
+        return Err(field_err("jump_server_id cannot refer to the local server".to_owned()));
+    }
+    if self_id == Some(start_id) {
+        return Err(field_err("a server cannot use itself as its own jump server".to_owned()));
+    }
+
+    let mut visited = std::collections::HashSet::new();
+    if let Some(id) = self_id {
+        visited.insert(id.to_owned());
+    }
+
+    let mut current_id = start_id.to_owned();
+    let mut hops = 0usize;
+    loop {
+        if !visited.insert(current_id.clone()) {
+            return Err(field_err(format!(
+                "jump server cycle detected involving server {current_id}"
+            )));
+        }
+        hops += 1;
+        if hops > oxploy_infra::ssh::MAX_JUMP_HOPS {
+            return Err(field_err(format!(
+                "jump server chain exceeds maximum depth of {}",
+                oxploy_infra::ssh::MAX_JUMP_HOPS
+            )));
+        }
+
+        let jump = oxploy_infra::db::services::core::find_server_by_id(db, &current_id)
+            .await?
+            .ok_or_else(|| field_err(format!("jump server {current_id} not found")))?;
+
+        match jump.jump_server_id.filter(|s| !s.is_empty()) {
+            Some(next) => {
+                if oxploy_infra::server::is_local_server_id(Some(&next)) {
+                    return Err(field_err(
+                        "jump_server_id chain cannot refer to the local server".to_owned(),
+                    ));
+                }
+                current_id = next;
+            }
+            None => break,
+        }
+    }
+
+    Ok(())
 }
 
 /// Request body for creating a server.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateServerRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -94,10 +237,39 @@ pub struct CreateServerRequest {
     pub server_type: Option<String>,
     #[garde(length(min = 1))]
     pub organization_id: String,
+    #[garde(skip)]
+    pub jump_server_id: Option<String>,
+    #[garde(skip)]
+    pub runtime_target: Option<String>,
+}
+
+pub(crate) fn validate_runtime_target(
+    raw: Option<&str>,
+) -> Result<Option<oxploy_domain::RuntimeTarget>, ApiError> {
+    let Some(value) = raw.filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    oxploy_domain::RuntimeTarget::parse(value).map(Some).ok_or_else(|| {
+        let mut fields = std::collections::HashMap::new();
+        fields.insert(
+            "runtime_target".to_owned(),
+            vec![format!("invalid runtime_target '{value}': expected 'swarm' or 'standalone'")],
+        );
+        ApiError::Validation { fields }
+    })
 }
 
 /// Create a new server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers",
+    operation_id = "server_create_server",
+    tag = "server",
+    request_body = CreateServerRequest,
+    responses((status = OK, body = ServerResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -105,6 +277,9 @@ pub async fn create_server(
 ) -> Result<Json<ServerResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
     body.validate()?;
+    validate_jump_server_id(&state.db, None, body.jump_server_id.as_deref()).await?;
+    let runtime_target = validate_runtime_target(body.runtime_target.as_deref())?;
+
     let server = oxploy_infra::db::services::core::create_server(
         &state.db,
         body.name.clone(),
@@ -116,10 +291,20 @@ pub async fn create_server(
     )
     .await?;
 
-    // Apply optional SSH key if provided.
-    if body.ssh_key_id.is_some() {
+    let jump_server_id = body.jump_server_id.and_then(crate::routers::proxy_sync::non_empty);
+
+    // Apply optional SSH key, jump server, and runtime target if provided.
+    if body.ssh_key_id.is_some() || jump_server_id.is_some() || runtime_target.is_some() {
         let mut active: oxploy_infra::db::entities::server::ActiveModel = server.clone().into();
-        active.ssh_key_id = Set(body.ssh_key_id);
+        if body.ssh_key_id.is_some() {
+            active.ssh_key_id = Set(body.ssh_key_id);
+        }
+        if jump_server_id.is_some() {
+            active.jump_server_id = Set(jump_server_id);
+        }
+        if let Some(target) = runtime_target {
+            active.runtime_target = Set(target.as_str().to_owned());
+        }
         let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
         return Ok(Json(ServerResponse::from(updated)));
     }
@@ -129,6 +314,15 @@ pub async fn create_server(
 
 /// Get a server by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}",
+    operation_id = "server_get_server",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ServerResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -138,22 +332,44 @@ pub async fn get_server(
     let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    auth.require_org_match(&server.organization_id, &format!("server {id}"))?;
+    if !auth.can_access_server(&server.server_id) {
+        return Err(ApiError::NotFound(format!("server {id} not found")));
+    }
     Ok(Json(ServerResponse::from(server)))
 }
 
 /// Request body for updating a server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateServerRequest {
     pub name: Option<String>,
     pub ip_address: Option<String>,
     pub port: Option<i32>,
     pub username: Option<String>,
     pub ssh_key_id: Option<String>,
+    pub jump_server_id: Option<String>,
+    pub runtime_target: Option<String>,
 }
 
 /// Update a server by ID.
+///
+/// A request naming `ip_address` has the records of the enabled domains on
+/// the server whose host a zone of a DNS provider covers follow the new
+/// address (DNS-011): within this request while they are few, and logged and
+/// not answered when there are many.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/servers/{id}",
+    operation_id = "server_update_server",
+    tag = "server",
+    params(("id" = String, Path)),
+    request_body = UpdateServerRequest,
+    responses((status = OK, body = ServerResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -165,6 +381,60 @@ pub async fn update_server(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
+    validate_jump_server_id(&state.db, Some(&id), body.jump_server_id.as_deref()).await?;
+    let runtime_target = validate_runtime_target(body.runtime_target.as_deref())?;
+
+    if runtime_target == Some(oxploy_domain::RuntimeTarget::Swarm) {
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        let allow_privileged =
+            oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|s| s.allow_privileged_container_options);
+        let apps = oxploy_infra::db::entities::application::Entity::find()
+            .filter(oxploy_infra::db::entities::application::Column::ServerId.eq(&id))
+            .all(&state.db)
+            .await?;
+        let mut conflicts = Vec::new();
+        for app in &apps {
+            let opts = oxploy_domain::container_options::AppContainerOptions {
+                limits_memory_swap: app.limits_memory_swap.as_deref(),
+                limits_memory_swappiness: app.limits_memory_swappiness,
+                limits_cpuset: app.limits_cpuset.as_deref(),
+                limits_cpu_shares: app.limits_cpu_shares,
+                custom_docker_run_options: app.custom_docker_run_options.as_deref(),
+                custom_labels: app.custom_labels.as_ref(),
+                custom_network_aliases: app.custom_network_aliases.as_ref(),
+                gpu_enabled: app.gpu_enabled,
+                gpu_driver: app.gpu_driver.as_deref(),
+                gpu_count: app.gpu_count.as_deref(),
+                gpu_device_ids: app.gpu_device_ids.as_ref(),
+                gpu_options: app.gpu_options.as_deref(),
+                container_runtime: app.container_runtime.as_deref(),
+                is_consistent_container_name_enabled: app.is_consistent_container_name_enabled,
+                custom_container_name: app.custom_container_name.as_deref(),
+            };
+            if let Err(errs) =
+                oxploy_domain::container_options::validate_container_options_for_runtime(
+                    oxploy_domain::RuntimeTarget::Swarm,
+                    &opts,
+                    allow_privileged,
+                )
+            {
+                let reasons =
+                    errs.into_iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ");
+                conflicts.push(format!("application '{}': {reasons}", app.app_name));
+            }
+        }
+        if !conflicts.is_empty() {
+            return Err(ApiError::Validation {
+                fields: std::collections::HashMap::from([("runtime_target".to_owned(), conflicts)]),
+            });
+        }
+    }
+
+    let address_named = body.ip_address.is_some();
     let mut active: oxploy_infra::db::entities::server::ActiveModel = existing.into();
     if let Some(name) = body.name {
         active.name = Set(name);
@@ -181,53 +451,637 @@ pub async fn update_server(
     if let Some(ssh_key_id) = body.ssh_key_id {
         active.ssh_key_id = Set(Some(ssh_key_id));
     }
+    if let Some(jump_server_id) = body.jump_server_id {
+        active.jump_server_id = Set(crate::routers::proxy_sync::non_empty(jump_server_id));
+    }
+    if let Some(target) = runtime_target {
+        active.runtime_target = Set(target.as_str().to_owned());
+    }
 
     let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
+    oxploy_infra::ssh::SshPool::global().evict(&id).await;
+    // The records are seen to once the row is written, so that they point at
+    // the address just stored.
+    if address_named {
+        super::managed_dns::follow_server_address(&state, Some(&id)).await;
+    }
     Ok(Json(ServerResponse::from(updated)))
+}
+
+/// The proxy a server routes through, with what the UI warns about.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/proxy",
+    operation_id = "server_get_server_proxy",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn get_server_proxy(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<proxy_sync::ProxyStatus>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server_id = server_id_or_404(&state, &id).await?;
+    let proxy_type = proxy_sync::server_proxy_type(&state.db, server_id.as_deref()).await?;
+    Ok(Json(proxy_sync::ProxyStatus::of(proxy_type)))
+}
+
+/// The wildcard domain of a server, and what its default URLs are generated
+/// under without one.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct WildcardDomain {
+    /// The domain of the server, when it has one.
+    pub wildcard_domain: Option<String>,
+    /// What a default URL is generated under: the server's own domain, else
+    /// `traefik.me`.
+    pub effective_domain: String,
+    /// Where `effective_domain` comes from: `server` or `default`.
+    pub source: &'static str,
+}
+
+/// The wildcard domain of a server (DOM-013): `local` names the local host.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/wildcard-domain",
+    operation_id = "server_get_server_wildcard_domain",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = WildcardDomain)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn get_server_wildcard_domain(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<WildcardDomain>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server_id = server_id_or_404(&state, &id).await?;
+    let wildcard_domain =
+        oxploy_jobs::proxy_routes::wildcard_domain_for_server(&state.db, server_id.as_deref())
+            .await;
+    Ok(Json(wildcard_domain_status(wildcard_domain)))
+}
+
+/// Request body for the wildcard domain of a server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct UpdateWildcardDomainRequest {
+    /// A domain such as `example.com`, of which every generated URL of the
+    /// server is a subdomain. A leading `*.` is accepted and dropped. Empty
+    /// or `null` removes the domain, and the server goes back to `traefik.me`.
+    pub wildcard_domain: Option<String>,
+}
+
+/// Set the wildcard domain of a server (DOM-013).
+///
+/// Only what is generated from now on uses it: domains and applications that
+/// exist keep the names they have.
+#[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/wildcard-domain",
+    operation_id = "server_update_server_wildcard_domain",
+    tag = "server",
+    params(("id" = String, Path)),
+    request_body = UpdateWildcardDomainRequest,
+    responses((status = OK, body = WildcardDomain)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn update_server_wildcard_domain(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateWildcardDomainRequest>,
+) -> Result<Json<WildcardDomain>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    let server_id = server_id_or_404(&state, &id).await?;
+    let wildcard_domain = match &body.wildcard_domain {
+        Some(raw) => proxy_sync::parse_wildcard_domain(raw)?,
+        None => None,
+    };
+    proxy_sync::store_server_wildcard_domain(
+        &state.db,
+        server_id.as_deref(),
+        wildcard_domain.as_deref(),
+    )
+    .await?;
+    Ok(Json(wildcard_domain_status(wildcard_domain)))
+}
+
+/// What a server generates its default URLs under.
+fn wildcard_domain_status(wildcard_domain: Option<String>) -> WildcardDomain {
+    let source = if wildcard_domain.is_some() { "server" } else { "default" };
+    WildcardDomain {
+        effective_domain: wildcard_domain
+            .clone()
+            .unwrap_or_else(|| oxploy_domain::constants::DEFAULT_WILDCARD_DOMAIN.to_owned()),
+        source,
+        wildcard_domain,
+    }
+}
+
+/// `None` for the local host (`local`, or empty), `Some(id)` once the server
+/// is known to exist.
+async fn server_id_or_404(state: &AppState, id: &str) -> Result<Option<String>, ApiError> {
+    if oxploy_infra::server::is_local_server_id(Some(id)) {
+        return Ok(None);
+    }
+    oxploy_infra::db::services::core::find_server_by_id(&state.db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    Ok(Some(id.to_owned()))
+}
+
+/// Make the access log of a server follow the proxy it switches to (OBS-029),
+/// take the block Oxploy wrote out of its `traefik.yml` as it leaves Traefik
+/// (OBS-033), and write the trusted proxies it names into the configuration
+/// of the new proxy (OBS-035), or take out of it those it named before, where
+/// it names none now (OBS-039).
+///
+/// All go through the `ServerContext` of the server; `None` where there is
+/// none of them to do.
+///
+/// # Errors
+///
+/// [`ApiError::Upstream`] where the server cannot be reached, or its
+/// configuration or log cannot be dealt with. The proxy is not switched
+/// then.
+async fn follow_access_log(
+    state: &AppState,
+    server_id: Option<&str>,
+    previous: oxploy_proxy::ProxyType,
+    proxy_type: oxploy_proxy::ProxyType,
+) -> Result<Option<oxploy_jobs::traffic::SwitchedLog>, ApiError> {
+    // `none` has no access log of Oxploy's, and where neither the analytics
+    // nor the switch of the request log is on there is nothing to follow.
+    // Where only the switch is on, `follow_switch` puts the `accessLog` block
+    // into the `traefik.yml` a switch to Traefik starts from (OBS-034).
+    // A block of Oxploy's in the `traefik.yml` the server leaves is taken out
+    // all the same, with the analytics off (OBS-033).
+    let followed = proxy_type != oxploy_proxy::ProxyType::None
+        && oxploy_jobs::proxy_routes::access_log_on(&state.db, server_id).await;
+    let taken_out =
+        oxploy_jobs::traffic::takes_out_access_log(&state.db, server_id, previous).await;
+    // Where the server names trusted proxies, `follow_switch` writes them into
+    // the configuration of the new proxy before its container starts
+    // (OBS-035); where it names none and that configuration names a list Oxploy
+    // wrote, it takes the list out (OBS-039).
+    let proxies_written =
+        oxploy_jobs::traffic::writes_trusted_proxies(&state.db, server_id, proxy_type).await;
+    if !followed && !taken_out && !proxies_written {
+        return Ok(None);
+    }
+    let ctx = state.resolve_server(server_id).await.map_err(|e| {
+        ApiError::Upstream(format!(
+            "the server could not be reached, so its proxy was not switched: {e}"
+        ))
+    })?;
+    let followed = oxploy_jobs::traffic::follow_switch(
+        &state.db,
+        &ctx,
+        server_id,
+        previous,
+        proxy_type,
+        &state.config.data_dir,
+    )
+    .await;
+    ctx.close().await;
+    followed.map_err(|e| {
+        ApiError::Upstream(format!(
+            "the access log or the trusted proxies of this server could not be made to follow the switch to {proxy_type}, so its proxy was not switched: {e}"
+        ))
+    })
+}
+
+/// Request body for switching the proxy of a server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct SwitchProxyRequest {
+    /// `traefik`, `caddy` or `none`.
+    pub proxy_type: String,
+    /// Must be `true`: the switch rewrites the routing config of every
+    /// application on the server.
+    pub confirm: bool,
+}
+
+/// Switch the proxy a server routes through (D-08).
+///
+/// Needs `confirm`. Stores the choice, then rewrites the routing config of
+/// every application on the server through the new proxy, of every running
+/// preview and of its auth service of forward auth (PRX-034), and on the local
+/// host that of the panel itself (DOM-019), and replaces the old proxy
+/// container by the new one: on the local host with its saved ports and env,
+/// on a remote server with the first config of the new proxy written and its
+/// image pulled through that server's `ServerContext` (PRX-025). When the
+/// container cannot be replaced, or the panel's routes cannot be written, the
+/// response says why, as it lists each application, preview and the auth
+/// service whose routes the new proxy could not write.
+///
+/// Where the traffic analytics of the server are on, its access log follows
+/// the proxy (OBS-029): the `accessLog` block is put into `traefik.yml` where
+/// the new proxy is Traefik, the log of the new proxy is counted from its
+/// end, and that is stored with the choice, in one transaction. Where that
+/// cannot be done the proxy is not switched, and the error says why. Where
+/// the log of the old proxy was left is kept in the same transaction, and
+/// the collector reads that log once more when the hour of the switch has
+/// closed (OBS-032).
+///
+/// Where the switch of the request log of the host is on and its analytics
+/// are off, a switch to Traefik puts the `accessLog` block into `traefik.yml`
+/// all the same, before the container starts, and nothing is counted (OBS-034):
+/// the Requests and Access Logs pages keep their entries.
+///
+/// Where the server leaves Traefik and the switch of the request log is off,
+/// the `accessLog` block Oxploy wrote into its `traefik.yml` is taken out
+/// before the Traefik container goes, with the analytics on or off (OBS-033),
+/// and that is stored with the choice too: nothing counts that log from then
+/// on, and a Traefik the server comes back to writes none where nothing asks
+/// for it. Where the block cannot be taken out the proxy is not switched.
+///
+/// Where the server names trusted proxies, they are written into the
+/// configuration of the new proxy before its container starts, as a `PUT` on
+/// the traffic of the server does (OBS-035): the `servers` block of its
+/// Caddyfile or the `forwardedHeaders.trustedIPs` of its `traefik.yml`, so
+/// that behind a trusted proxy the visitor is the client's address under
+/// either. `GET /servers/{id}/traffic` names the same proxies before and
+/// after. Where they cannot be written the proxy is not switched.
+///
+/// Where the server names none and the configuration of the new proxy names a
+/// list Oxploy wrote into it before, that list is taken out before its
+/// container starts (OBS-039), so the proxy takes `X-Forwarded-For` from what
+/// is saved and from nothing else; where it cannot be taken out the proxy is
+/// not switched. What the new proxy names is kept with the choice.
+///
+/// A switch of the local host to Caddy is refused with `422` before anything
+/// is stored while the settings ask for HTTPS with certificate type `custom`
+/// and name no certificate, since Caddy could not route the panel (PRX-031).
+#[instrument(skip_all, fields(server_id = %id))]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/proxy",
+    operation_id = "server_switch_server_proxy",
+    tag = "server",
+    params(("id" = String, Path)),
+    request_body = SwitchProxyRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn switch_server_proxy(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SwitchProxyRequest>,
+) -> Result<Json<proxy_sync::ProxySwitch>, ApiError> {
+    use sea_orm::TransactionTrait;
+
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    if !body.confirm {
+        return Err(ApiError::BadRequest(
+            "confirm must be true: switching the proxy rewrites the routing config of every application on the server".into(),
+        ));
+    }
+    let proxy_type =
+        oxploy_proxy::ProxyType::from_str_ci(&body.proxy_type).map_err(ApiError::BadRequest)?;
+    let server_id = server_id_or_404(&state, &id).await?;
+    let previous = proxy_sync::server_proxy_type(&state.db, server_id.as_deref()).await?;
+    if previous == proxy_type {
+        return Ok(Json(proxy_sync::ProxySwitch {
+            previous,
+            proxy_type,
+            changed: false,
+            applications: Vec::new(),
+            previews: Vec::new(),
+            panel: None,
+            forward_auth: None,
+            proxy_container_replaced: None,
+            note: None,
+        }));
+    }
+    proxy_sync::require_panel_routable(&state.db, server_id.as_deref(), proxy_type).await?;
+    // The access log of the new proxy is put into its configuration, and
+    // where its log ends is read, before its container starts (OBS-029); the
+    // block Oxploy wrote into the `traefik.yml` the server leaves is taken
+    // out before that container goes (OBS-033); and the trusted proxies the
+    // server names are written into the configuration of the new proxy
+    // (OBS-035), or those it named before taken out of it (OBS-039).
+    let followed = follow_access_log(&state, server_id.as_deref(), previous, proxy_type).await?;
+    let tx = state.db.begin().await?;
+    proxy_sync::store_server_proxy_type(&tx, server_id.as_deref(), proxy_type).await?;
+    // Where the analytics of the server are on, the log of the proxy it
+    // leaves is kept, to be read once more when the hour of this switch has
+    // closed (OBS-032): before the offset moves to the log of the new proxy.
+    oxploy_jobs::traffic::keep_left_log(&tx, server_id.as_deref(), previous, chrono::Utc::now())
+        .await?;
+    if let Some(followed) = followed {
+        oxploy_jobs::traffic::keep_switch(&tx, server_id.as_deref(), followed).await?;
+    }
+    tx.commit().await?;
+    let mut switched = proxy_sync::regenerate_server_routes(
+        &state.db,
+        &state.config.data_dir,
+        server_id.as_deref(),
+        previous,
+        proxy_type,
+    )
+    .await?;
+
+    let mut notes: Vec<String> = Vec::new();
+    if server_id.is_none() {
+        match proxy_sync::replace_local_proxy_container(&state, previous, proxy_type).await {
+            Ok(()) => switched.proxy_container_replaced = Some(true),
+            Err(e) => {
+                switched.proxy_container_replaced = Some(false);
+                notes.push(format!("the proxy container was not replaced: {e}"));
+            }
+        }
+    } else {
+        match oxploy_jobs::proxy_routes::replace_proxy_container(
+            &state.db,
+            server_id.as_deref(),
+            &state.config.data_dir,
+            previous,
+            proxy_type,
+        )
+        .await
+        {
+            Ok(()) => switched.proxy_container_replaced = Some(true),
+            Err(e) => {
+                switched.proxy_container_replaced = Some(false);
+                notes.push(format!("the proxy container was not replaced: {e}"));
+            }
+        }
+    }
+    if let Some(panel) = &switched.panel
+        && let Some(error) = &panel.error
+    {
+        notes.push(format!("the panel's routes were not written for the new proxy: {error}"));
+    }
+    let unrouted = switched.applications.iter().any(|a| a.error.is_some())
+        || switched.previews.iter().any(|p| p.error.is_some())
+        || switched.forward_auth.as_ref().is_some_and(|auth| auth.error.is_some());
+    if unrouted {
+        notes.push(
+            "an application, a preview or the auth service listed with an error asks an option the new proxy cannot honour: remove it, or switch back"
+                .to_owned(),
+        );
+    }
+    switched.note = (!notes.is_empty()).then(|| notes.join("; "));
+    Ok(Json(switched))
+}
+
+/// The body of `DELETE /servers/{id}`: what else is deleted with the server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteServerRequest {
+    /// Whether a server made at a cloud provider is deleted there too. It is
+    /// never deleted there unless this is `true` (CLD-007).
+    pub delete_cloud_server: Option<bool>,
 }
 
 /// Delete a server by ID.
 ///
-/// Servers-monitoring task 5: deletion is blocked while the server still has
-/// active services (applications or composes targeting it) — mirrors
-/// upstream `haveActiveServices`.
+/// A server is not deleted while something deploys on it (SRV-015): an
+/// application, also one that names it among the servers it deploys to, a
+/// compose, or a database. The 409 lists them by kind and by name, as
+/// upstream's `haveActiveServices` refuses without saying what it found.
+///
+/// A server a cloud provider made is deleted there only where the request
+/// says so, with `delete_cloud_server: true` (CLD-007). Without the field the
+/// request is refused, so that none is deleted by a request that did not
+/// think of it; with `false` the row goes and the server stays at the
+/// provider, and is billed there. Where it is deleted there and the provider
+/// does not do it, the row stays and the request fails. Hostinger has no
+/// call that deletes a virtual machine: it is asked not to renew it, and the
+/// answer's `cloud_server_note` says so.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/servers/{id}",
+    operation_id = "server_delete_server",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_server(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    body: Option<Json<DeleteServerRequest>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
 
-    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-    let apps = oxploy_infra::db::entities::application::Entity::find()
-        .filter(oxploy_infra::db::entities::application::Column::ServerId.eq(&id))
-        .all(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to list applications: {e}")))?;
-    let composes = oxploy_infra::db::entities::compose::Entity::find()
-        .filter(oxploy_infra::db::entities::compose::Column::ServerId.eq(&id))
-        .all(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to list composes: {e}")))?;
-
-    if !apps.is_empty() || !composes.is_empty() {
+    let resources = resources_on(&state.db, &id).await.map_err(|e| {
+        ApiError::Internal(format!("failed to list the resources of the server: {e}"))
+    })?;
+    if !resources.is_empty() {
         return Err(ApiError::Conflict(format!(
-            "server {id} has active services ({} application(s), {} compose(s)); remove or move them before deleting the server",
-            apps.len(),
-            composes.len()
+            "server {id} has active resources; remove or move them before deleting the server: {}",
+            resources.join("; ")
         )));
+    }
+
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let dependent_servers = oxploy_infra::db::entities::server::Entity::find()
+        .filter(oxploy_infra::db::entities::server::Column::JumpServerId.eq(&id))
+        .all(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to list dependent servers: {e}")))?;
+    if !dependent_servers.is_empty() {
+        return Err(ApiError::Conflict(format!(
+            "server {id} is used as a jump server by {} server(s); update or remove them before deleting it",
+            dependent_servers.len()
+        )));
+    }
+
+    let row = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to read the server: {e}")))?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    // A tunnel Oxploy made at Cloudflare (DNS-015) is deleted there by
+    // `disable`, which needs the row of the server: without it the tunnel and
+    // the record pointing at it would stay for good.
+    let made_tunnel = row.cloudflare_tunnel_id.is_some();
+    if made_tunnel {
+        return Err(ApiError::Conflict(format!(
+            "server {id} has a Cloudflare Tunnel made at Cloudflare through a DNS provider; \
+             disable it (POST /servers/{id}/cloudflare-tunnel/disable) before deleting the \
+             server: that deletes the tunnel and its record there"
+        )));
+    }
+
+    // The server a cloud provider made is deleted there only where the
+    // request says so.
+    let mut cloud_server_deleted = false;
+    // What deleting did, where the provider does not delete a server now.
+    let mut cloud_server_note = None;
+    if let Some(provider) = row.cloud_provider.as_deref() {
+        if super::proxy_ops::proxy_job_in_flight(
+            &state.db,
+            oxploy_infra::db::entities::enums::JobKind::CloudProvision,
+            Some(&id),
+        )
+        .await?
+        {
+            return Err(ApiError::Conflict(
+                "a job is making this server ready; let it end before deleting the server"
+                    .to_owned(),
+            ));
+        }
+        // A server this instance gave away is deleted at the provider by
+        // the instance that manages it now, which holds the account
+        // (SRV-022).
+        if oxploy_infra::server::transfer::transferred_away(&state.db, &id).await?
+            && body.as_ref().is_some_and(|Json(body)| body.delete_cloud_server == Some(true))
+        {
+            return Err(ApiError::Conflict(format!(
+                "server {id} was transferred to another instance, which manages it and deletes it \
+                 at {provider}: delete its row here without delete_cloud_server"
+            )));
+        }
+        let said = body.as_ref().and_then(|Json(body)| body.delete_cloud_server);
+        let Some(delete) = said else {
+            return Err(ApiError::Validation {
+                fields: std::collections::HashMap::from([(
+                    "delete_cloud_server".to_owned(),
+                    vec![format!(
+                        "must say whether the server at {provider} is deleted there too: true or \
+                         false"
+                    )],
+                )]),
+            });
+        };
+        if delete {
+            cloud_server_deleted = super::cloud::delete_at_provider(&state, &row).await?;
+            cloud_server_note = oxploy_cloud::CloudProvider::parse(provider)
+                .and_then(oxploy_cloud::CloudProvider::delete_note);
+        }
     }
 
     let res = oxploy_infra::db::services::core::delete_server(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("server {id} not found")));
     }
-    Ok(Json(serde_json::json!({"ok": true})))
+    let _ = oxploy_infra::db::entities::server_health::Entity::delete_by_id(id.clone())
+        .exec(&state.db)
+        .await;
+    let _ = oxploy_infra::db::entities::docker_cleanup_execution::Entity::delete_many()
+        .filter(oxploy_infra::db::entities::docker_cleanup_execution::Column::ServerId.eq(&id))
+        .exec(&state.db)
+        .await;
+    oxploy_infra::ssh::SshPool::global().evict(&id).await;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "cloud_server_deleted": cloud_server_deleted,
+        "cloud_server_note": cloud_server_note,
+    })))
+}
+
+/// What deploys on the server `id` (SRV-015): one entry per kind that has
+/// rows there, naming them. An application is on the server its `server_id`
+/// names and on each of the other servers it deploys to; a database is a row
+/// of one of the six engine tables, or one of `engine_database`, named by its
+/// engine. Empty where nothing deploys on the server.
+async fn resources_on(
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+) -> Result<Vec<String>, sea_orm::DbErr> {
+    use oxploy_infra::db::entities::{self, application, application_server, engine_database};
+    use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
+
+    // The names of the rows of one table that are on the server, or their
+    // `app_name` where the name is blank.
+    macro_rules! named {
+        ($table:ident) => {{
+            entities::$table::Entity::find()
+                .filter(entities::$table::Column::ServerId.eq(id))
+                .order_by_asc(entities::$table::Column::Name)
+                .all(db)
+                .await?
+                .into_iter()
+                .map(|row| label(&row.name, &row.app_name))
+                .collect::<Vec<_>>()
+        }};
+    }
+
+    let also_on: Vec<String> = application_server::Entity::find()
+        .filter(application_server::Column::ServerId.eq(id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|row| row.application_id)
+        .collect();
+    let mut on_server = Condition::any().add(application::Column::ServerId.eq(id));
+    if !also_on.is_empty() {
+        on_server = on_server.add(application::Column::ApplicationId.is_in(also_on));
+    }
+    let applications: Vec<String> = application::Entity::find()
+        .filter(on_server)
+        .order_by_asc(application::Column::Name)
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|row| label(&row.name, &row.app_name))
+        .collect();
+
+    let mut listed = Vec::new();
+    if !applications.is_empty() {
+        listed.push(format!("applications: {}", applications.join(", ")));
+    }
+    let composes = named!(compose);
+    if !composes.is_empty() {
+        listed.push(format!("composes: {}", composes.join(", ")));
+    }
+    let mut databases = Vec::new();
+    for (engine, names) in [
+        ("postgres", named!(postgres)),
+        ("mysql", named!(mysql)),
+        ("mariadb", named!(mariadb)),
+        ("mongo", named!(mongo)),
+        ("redis", named!(redis)),
+        ("libsql", named!(libsql)),
+    ] {
+        databases.extend(names.into_iter().map(|name| format!("{engine} {name}")));
+    }
+    databases.extend(
+        engine_database::Entity::find()
+            .filter(engine_database::Column::ServerId.eq(id))
+            .order_by_asc(engine_database::Column::Name)
+            .all(db)
+            .await?
+            .into_iter()
+            .map(|row| format!("{} {}", row.engine, label(&row.name, &row.app_name))),
+    );
+    if !databases.is_empty() {
+        listed.push(format!("databases: {}", databases.join(", ")));
+    }
+    Ok(listed)
+}
+
+/// A row's name, or its `app_name` where the name is blank.
+fn label(name: &str, app_name: &str) -> String {
+    if name.trim().is_empty() { app_name.to_owned() } else { name.to_owned() }
 }
 
 /// Test the SSH connection to a server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/test",
+    operation_id = "server_test_connection",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_connection(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -238,22 +1092,44 @@ pub async fn test_connection(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    // Attempt an SSH connection.
     let addr = format!("{}:{}", server.ip_address, server.port);
-    let result = tokio::net::TcpStream::connect(&addr).await;
-
-    match result {
-        Ok(_stream) => Ok(Json(serde_json::json!({
-            "ok": true,
-            "connected": true,
-            "message": format!("Successfully connected to {addr}")
-        }))),
-        Err(e) => Err(ApiError::Upstream(format!("Failed to connect to {addr}: {e}"))),
+    if server.ssh_key_id.is_some() || server.jump_server_id.is_some() {
+        let known_hosts_path =
+            oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
+        match oxploy_infra::ssh::SshPool::global()
+            .acquire_for_server(&state.db, &server.server_id, &known_hosts_path)
+            .await
+        {
+            Ok(_) => Ok(Json(serde_json::json!({
+                "ok": true,
+                "connected": true,
+                "message": format!("Successfully connected to {addr}")
+            }))),
+            Err(e) => Err(ApiError::Upstream(format!("Failed to connect to {addr}: {e}"))),
+        }
+    } else {
+        let result = tokio::net::TcpStream::connect(&addr).await;
+        match result {
+            Ok(_stream) => Ok(Json(serde_json::json!({
+                "ok": true,
+                "connected": true,
+                "message": format!("Successfully connected to {addr}")
+            }))),
+            Err(e) => Err(ApiError::Upstream(format!("Failed to connect to {addr}: {e}"))),
+        }
     }
 }
 
 /// Return the total number of servers.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/count",
+    operation_id = "server_count",
+    tag = "server",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn count(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -267,12 +1143,50 @@ pub async fn count(
     Ok(Json(serde_json::json!({"count": all.len()})))
 }
 
-/// Validate server configuration (SSH + Docker connectivity).
+/// The checks of a validation, in the order a report holds them, for a
+/// server that could not be reached: as
+/// [`oxploy_infra::server::provision::check_prerequisites`] names them.
+const NOT_REACHED: [&str; 11] = [
+    "ssh",
+    "docker_version",
+    "rclone",
+    "swarm",
+    "builders",
+    "directories",
+    "network",
+    "sudo",
+    "docker_group",
+    "disk",
+    "memory",
+];
+
+/// What a check of a server that could not be reached says.
+const NOT_CHECKED: &str = "not checked";
+
+/// Validate a server: each check reported on its own (SRV-004).
 ///
-/// For local server: checks Docker daemon directly.
-/// For remote servers: checks TCP reachability on SSH port and Docker daemon
-/// via the configured Docker host (if SSH-tunneled).
+/// `checks` holds `ssh` and then every check of
+/// [`oxploy_infra::server::provision::check_prerequisites`], each with what
+/// it saw: sudo, the version of Docker, the docker group, Swarm, the
+/// network, the directories, the builders, the disk and the memory. One that
+/// fails hides none of the others, so a server with no Docker shows that
+/// check failed and the rest as they are. `ssh`, `docker` and `valid` say
+/// whether a deploy can run there: the server is reached, the local host
+/// needing no SSH, and its Docker daemon answers.
+///
+/// A server that cannot be reached is an answer and not a failed request,
+/// as before: `ssh` is false, every other check says it was not checked, and
+/// `message` says why.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/validate",
+    operation_id = "server_validate",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn validate(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -283,29 +1197,89 @@ pub async fn validate(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    let is_local = server.server_id == "local";
-    let ssh_ok = if is_local {
-        true
+    // The checks of the local host run in the shell of the panel itself and
+    // open no context, which would ask for a Docker client the host may not have.
+    let local = oxploy_infra::server::is_local_server_id(Some(&server.server_id));
+    let reached: Result<ServerExecutor, String> = if local {
+        Ok(ServerExecutor::Local(LocalExecutor::new()))
     } else {
-        let addr = format!("{}:{}", server.ip_address, server.port);
-        tokio::net::TcpStream::connect(&addr).await.is_ok()
+        match oxploy_infra::server::ServerContext::resolve(&state.db, Some(&server.server_id)).await
+        {
+            Ok(ctx) => {
+                let executor = ctx.executor().clone();
+                ctx.close().await;
+                Ok(executor)
+            }
+            Err(err) => Err(err.to_string()),
+        }
     };
 
-    let docker_ok = state.docker.ping().await.is_ok();
+    let checks = match reached {
+        Ok(executor) => {
+            let report = oxploy_infra::server::provision::check_prerequisites(&executor)
+                .await
+                .map_err(|e| ApiError::Internal(format!("validation failed: {e}")))?;
+            let detail = if local {
+                "the local host needs no SSH".to_owned()
+            } else {
+                format!("connected to {}:{} as {}", server.ip_address, server.port, server.username)
+            };
+            let mut checks = vec![CheckStatus { name: "ssh".to_owned(), passed: true, detail }];
+            checks.extend(report.checks);
+            checks
+        }
+        Err(reason) => NOT_REACHED
+            .iter()
+            .enumerate()
+            .map(|(index, name)| CheckStatus {
+                name: (*name).to_owned(),
+                passed: false,
+                detail: if index == 0 {
+                    reason.clone()
+                } else {
+                    format!("{NOT_CHECKED}: the server could not be reached")
+                },
+            })
+            .collect(),
+    };
 
-    Ok(Json(serde_json::json!({
-        "ssh": ssh_ok,
-        "docker": docker_ok,
-        "valid": ssh_ok && docker_ok
-    })))
+    let of = |name: &str| checks.iter().find(|check| check.name == name);
+    let ssh = of("ssh").is_some_and(|check| check.passed);
+    let docker = of("docker_version").is_some_and(|check| check.passed);
+    let valid = ssh && docker;
+    let mut answer = serde_json::json!({
+        "ssh": ssh,
+        "docker": docker,
+        "valid": valid,
+        "checks": checks,
+    });
+    if !valid {
+        // The first of the two a deploy needs that failed says why.
+        let failed = of("ssh").filter(|check| !check.passed).or_else(|| of("docker_version"));
+        if let Some(failed) = failed {
+            answer["message"] = serde_json::json!(failed.detail);
+        }
+    }
+    Ok(Json(answer))
 }
 
-/// Read monitoring metrics for a server's containers.
+/// Read monitoring metrics for a server (OBS-006).
 ///
-/// Servers-monitoring task 4: remote servers with an enabled metrics config
-/// are read from their monitoring-agent HTTP API; the local server (and any
-/// unreachable agent) falls back to the rolling JSONL sample store.
+/// A remote server answers what its agent pushed, as the panel keeps it
+/// ([`crate::routers::agent::metrics_of`]); where no agent pushed since the
+/// panel started, the answer says that and how to install one, instead of
+/// reading another server's store. The local server answers from the rolling
+/// JSONL store of the panel host, which its own sampler writes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/metrics",
+    operation_id = "server_get_server_metrics",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server_metrics(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -316,40 +1290,26 @@ pub async fn get_server_metrics(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    // Remote agent path.
     if server.server_id != "local" {
-        let enabled = server
-            .metrics_config
-            .get("enabled")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        let port =
-            server.metrics_config.get("port").and_then(serde_json::Value::as_u64).unwrap_or(3000);
-        if enabled
-            && let Ok(resp) = reqwest::Client::new()
-                .get(format!("http://{}:{port}/metrics", server.ip_address))
-                .timeout(std::time::Duration::from_secs(3))
-                .send()
-                .await
-            && let Ok(payload) = resp.json::<serde_json::Value>().await
-        {
-            return Ok(Json(serde_json::json!({
-                "source": "agent",
-                "metrics": payload,
-            })));
-        }
+        let answer = crate::routers::agent::metrics_of(&state, &server);
+        let answer = serde_json::to_value(answer)
+            .map_err(|e| ApiError::Internal(format!("metrics could not be written: {e}")))?;
+        return Ok(Json(answer));
     }
 
-    // Local / fallback path: rolling JSONL store.
+    // Local: rolling JSONL store.
     let store = oxploy_monitoring::storage::SampleStore::new(
         std::path::PathBuf::from(&state.config.data_dir).join("monitoring"),
     );
     // Load metrics for all containers on this server
-    let all_containers = state
-        .docker
-        .list_containers()
+    let ctx = state
+        .resolve_server(Some(&server.server_id))
         .await
         .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+    let list_res = ctx.docker().list_containers().await;
+    ctx.close().await;
+    let all_containers =
+        list_res.map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
 
     let mut metrics = Vec::new();
     for c in &all_containers {
@@ -369,6 +1329,15 @@ pub async fn get_server_metrics(
 
 /// Get the current server time.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/time",
+    operation_id = "server_get_server_time",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server_time(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -386,6 +1355,15 @@ pub async fn get_server_time(
 
 /// Get the default command for a server (docker CLI path).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/default-command",
+    operation_id = "server_get_default_command",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_default_command(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -402,6 +1380,15 @@ pub async fn get_default_command(
 
 /// Get server with populated SSH key details.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/ssh-key",
+    operation_id = "server_with_ssh_key",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn with_ssh_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -419,13 +1406,12 @@ pub async fn with_ssh_key(
         "port": server.port,
     });
 
-    if let Some(ref ssh_key_id) = server.ssh_key_id {
-        if let Ok(Some(key)) =
+    if let Some(ref ssh_key_id) = server.ssh_key_id
+        && let Ok(Some(key)) =
             oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id).await
-        {
-            response["sshKeyName"] = serde_json::Value::String(key.name);
-            response["sshKeyId"] = serde_json::Value::String(ssh_key_id.clone());
-        }
+    {
+        response["sshKeyName"] = serde_json::Value::String(key.name);
+        response["sshKeyId"] = serde_json::Value::String(ssh_key_id.clone());
     }
 
     Ok(Json(response))
@@ -433,6 +1419,15 @@ pub async fn with_ssh_key(
 
 /// Run initial setup on a remote server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/setup",
+    operation_id = "server_setup",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn setup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -453,6 +1448,15 @@ pub async fn setup(
 
 /// Run initial setup on a remote server, returning a deployment ID for log streaming.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/setup-with-logs",
+    operation_id = "server_setup_with_logs",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn setup_with_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -479,97 +1483,21 @@ pub async fn setup_with_logs(
     })))
 }
 
-/// Request body for setting up monitoring on a server.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetupMonitoringRequest {
-    pub refresh_rate: Option<u32>,
-    pub port: Option<u32>,
-}
-
-/// Configure monitoring on a remote server.
-///
-/// Servers-monitoring task 4: persists the metrics config (refresh rate,
-/// agent port) and, for remote servers with an SSH key, deploys the
-/// monitoring-agent container over SSH (docker.sock mounted read-only,
-/// restart policy always). Master plan §2 ruling 5 keeps oxploy's own
-/// metrics in rolling JSON; the agent is the remote-host data source the
-/// `GET /servers/{id}/metrics` endpoint reads via its HTTP API.
-#[instrument(skip_all)]
-pub async fn setup_monitoring(
-    auth: AuthUser,
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<SetupMonitoringRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Create, ResourceType::Server)?;
-    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
-
-    // Update the server's metrics_config with the provided refresh_rate
-    let mut metrics = server.metrics_config.as_object().cloned().unwrap_or_default();
-    metrics.insert("enabled".to_string(), serde_json::json!(true));
-    let refresh_rate = body.refresh_rate.unwrap_or(30);
-    metrics.insert("refreshRate".to_string(), serde_json::json!(refresh_rate));
-    let agent_port = body.port.unwrap_or(3000);
-    metrics.insert("port".to_string(), serde_json::json!(agent_port));
-
-    let server_for_ssh = server.clone();
-    let mut active: oxploy_infra::db::entities::server::ActiveModel = server.into();
-    active.metrics_config = sea_orm::Set(serde_json::Value::Object(metrics));
-    use sea_orm::ActiveModelTrait;
-    active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
-
-    // Ensure monitoring directory exists
-    let monitoring_dir = std::path::PathBuf::from(&state.config.data_dir).join("monitoring");
-    let _ = std::fs::create_dir_all(&monitoring_dir);
-
-    // Remote servers: deploy the monitoring agent container via SSH.
-    // The script interpolates the server id only after a strict slug check
-    // plus numeric values — no other user-controlled strings reach the shell.
-    let agent_deployed = if server_for_ssh.server_id != "local"
-        && server_for_ssh.ssh_key_id.is_some()
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        && !id.is_empty()
-    {
-        let client = connect_server_ssh(&state, &server_for_ssh).await?;
-        let executor = oxploy_infra::process::RemoteExecutor::new(&client);
-        let script = format!(
-            "docker rm -f oxploy-monitoring-agent 2>/dev/null; \
-             docker run -d --name oxploy-monitoring-agent --restart always \
-             -v /var/run/docker.sock:/var/run/docker.sock:ro \
-             -p {agent_port}:3000 \
-             -e REFRESH_RATE={refresh_rate} \
-             -e SERVER_ID={id} \
-             {AGENT_IMAGE}"
-        );
-        executor.exec(&script).await.map(|o| o.success()).unwrap_or(false)
-    } else {
-        false
-    };
-
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "message": "Monitoring configured",
-        "serverId": id,
-        "agentDeployed": agent_deployed,
-        "agentImage": AGENT_IMAGE,
-    })))
-}
-
-/// Monitoring agent image reference (env-overridable).
-const AGENT_IMAGE: &str = match option_env!("OXPLOY_MONITORING_AGENT_IMAGE") {
-    Some(image) => image,
-    None => "ghcr.io/oxploy/monitoring-agent:latest",
-};
-
 /// Run a security audit on a server.
 ///
 /// Servers-monitoring task 3: real checks (ufw/firewalld, sshd password
 /// auth / root login, fail2ban, unattended-upgrades, non-root sudo)
 /// executed via SSH on remote servers, or locally for the web server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/security",
+    operation_id = "server_security",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -596,39 +1524,34 @@ pub async fn security(
     Ok(Json(report))
 }
 
-/// Open an SSH connection to a stored server using its configured key.
+/// Acquire a pooled SSH connection to a stored server (honoring any jump server).
 ///
-/// Shared helper for security audits, monitoring-agent deployment and other
-/// remote operations (servers-monitoring tasks 3/4).
+/// Shared helper for security audits, monitoring-agent deployment, provisioning,
+/// and other remote operations.
 async fn connect_server_ssh(
     state: &AppState,
     server: &oxploy_infra::db::entities::server::Model,
-) -> Result<oxploy_infra::ssh::SshClient, ApiError> {
+) -> Result<std::sync::Arc<oxploy_infra::ssh::SshClient>, ApiError> {
     let ssh_key_id = server.ssh_key_id.as_ref().ok_or_else(|| {
         ApiError::BadRequest(format!("server {} has no SSH key configured", server.server_id))
     })?;
 
-    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
+    let _ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
 
     let known_hosts_path =
         oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
-    oxploy_infra::ssh::SshClient::connect_with_key_memory(
-        &server.ip_address,
-        u16::try_from(server.port).unwrap_or(22),
-        &server.username,
-        &ssh_key.private_key,
-        None,
-        &known_hosts_path,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))
+    oxploy_infra::ssh::SshPool::global()
+        .acquire_for_server(&state.db, &server.server_id, &known_hosts_path)
+        .await
+        .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))
 }
 
 /// Request body for updating a server's builds concurrency.
 #[derive(Debug, Deserialize, garde::Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateBuildsConcurrencyRequest {
     #[garde(range(min = 1, max = 64))]
     pub builds_concurrency: i32,
@@ -640,6 +1563,15 @@ pub struct UpdateBuildsConcurrencyRequest {
 /// prefill the real per-server value instead of defaulting to 1 and
 /// clobbering it on save. Same auth level as the setter.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/builds-concurrency",
+    operation_id = "server_get_builds_concurrency",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_builds_concurrency(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -657,9 +1589,19 @@ pub async fn get_builds_concurrency(
 
 /// Update the per-server builds concurrency limit.
 ///
-/// Servers-monitoring task 6 (DB-backed; enforced in the job layer by
-/// `oxploy_jobs::concurrency::enforce_builds_concurrency`).
+/// Stored on `server.buildsConcurrency` and enforced at claim time by
+/// `oxploy_jobs::queue::claim`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/servers/{id}/builds-concurrency",
+    operation_id = "server_update_builds_concurrency",
+    tag = "server",
+    params(("id" = String, Path)),
+    request_body = UpdateBuildsConcurrencyRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_builds_concurrency(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -681,11 +1623,90 @@ pub async fn update_builds_concurrency(
     })))
 }
 
+/// Request body for updating a server's deployment queue length limit.
+#[derive(Debug, Deserialize, garde::Validate)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct UpdateDeploymentQueueLimitRequest {
+    #[garde(range(min = 1, max = 10_000))]
+    pub deployment_queue_limit: i32,
+}
+
+/// Get a server's deployment queue length limit (JOB-005).
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/deployment-queue-limit",
+    operation_id = "server_get_deployment_queue_limit",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn get_deployment_queue_limit(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    Ok(Json(serde_json::json!({
+        "server_id": server.server_id,
+        "deployment_queue_limit": server.deployment_queue_limit,
+    })))
+}
+
+/// Update a server's deployment queue length limit (JOB-005).
+///
+/// Stored on `server.deployment_queue_limit` and enforced by
+/// `oxploy_jobs::queue::enqueue`.
+#[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/servers/{id}/deployment-queue-limit",
+    operation_id = "server_update_deployment_queue_limit",
+    tag = "server",
+    params(("id" = String, Path)),
+    request_body = UpdateDeploymentQueueLimitRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn update_deployment_queue_limit(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateDeploymentQueueLimitRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    body.validate()?;
+    let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::server::ActiveModel = server.into();
+    active.deployment_queue_limit = Set(body.deployment_queue_limit);
+    let updated = oxploy_infra::db::services::core::update_server(&state.db, active).await?;
+    Ok(Json(serde_json::json!({
+        "server_id": updated.server_id,
+        "deployment_queue_limit": updated.deployment_queue_limit,
+    })))
+}
+
 /// Get the detected public IP of the server.
 ///
 /// For local servers, queries an external IP echo service.
 /// For remote servers, returns the stored IP from the server record.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/public-ip",
+    operation_id = "server_public_ip",
+    tag = "server",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn public_ip(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -725,6 +1746,15 @@ pub async fn public_ip(
 
 /// Build / provision a server.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/build",
+    operation_id = "server_build_servers",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn build_servers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -742,8 +1772,25 @@ pub async fn build_servers(
     })))
 }
 
-/// Provision a remote server via SSH: install Docker, init Swarm, create network.
+/// Provision a remote server via SSH, as its type asks: install Docker, init
+/// Swarm, create network (SRV-003).
+///
+/// A server of type `build` gets the nixpacks, railpack and pack CLIs in the
+/// place of the Traefik layout. A deploy server gets its proxy on top: the
+/// one its `proxy_type` names, started on the server where none runs, so that
+/// what is deployed there is reachable. Provisioning a server again changes
+/// nothing. The answer says in `proxy_error` when the proxy could not be made
+/// to run; the server is otherwise ready then.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/setup-server",
+    operation_id = "server_setup_server",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn setup_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -755,37 +1802,46 @@ pub async fn setup_server(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    let ssh_key_id = server
-        .ssh_key_id
-        .as_ref()
-        .ok_or_else(|| ApiError::BadRequest(format!("server {id} has no SSH key configured")))?;
+    let _port = super::valid_port(server.port)?;
+    let client = connect_server_ssh(&state, &server).await?;
 
-    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
-
-    let known_hosts_path =
-        oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
-    let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
-        &server.ip_address,
-        super::valid_port(server.port)?,
-        &server.username,
-        &ssh_key.private_key,
-        None,
-        &known_hosts_path,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
-
-    let result = oxploy_infra::server::provision::provision_server(&client)
+    let opts = oxploy_infra::server::provision::ProvisionOptions {
+        build_server: server.server_type == ServerTypeEnum::Build,
+    };
+    let mut result = oxploy_infra::server::provision::provision_server_full(&client, opts.clone())
         .await
         .map_err(|e| ApiError::Internal(format!("server provisioning failed: {e}")))?;
+
+    if !opts.build_server {
+        let proxy = oxploy_jobs::proxy_routes::ensure_proxy_container(
+            &state.db,
+            Some(&server.server_id),
+            &state.config.data_dir,
+        )
+        .await;
+        result.proxy_running = Some(match proxy {
+            Ok(running) => running,
+            Err(e) => {
+                result.proxy_error = Some(e);
+                false
+            }
+        });
+    }
 
     Ok(Json(result))
 }
 
 /// Check prerequisites on a remote server via SSH (Docker version, Swarm status, etc.).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/prerequisites",
+    operation_id = "server_check_server_prerequisites",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn check_server_prerequisites(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -797,37 +1853,119 @@ pub async fn check_server_prerequisites(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
-    let ssh_key_id = server
-        .ssh_key_id
-        .as_ref()
-        .ok_or_else(|| ApiError::BadRequest(format!("server {id} has no SSH key configured")))?;
+    let _port = super::valid_port(server.port)?;
+    let client = connect_server_ssh(&state, &server).await?;
 
-    let ssh_key = oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, ssh_key_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("SSH key {ssh_key_id} not found")))?;
-
-    let known_hosts_path =
-        oxploy_infra::ssh::SshClient::default_known_hosts_path(&state.config.data_dir);
-    let client = oxploy_infra::ssh::SshClient::connect_with_key_memory(
-        &server.ip_address,
-        super::valid_port(server.port)?,
-        &server.username,
-        &ssh_key.private_key,
-        None,
-        &known_hosts_path,
-    )
-    .await
-    .map_err(|e| ApiError::Internal(format!("SSH connection failed: {e}")))?;
-
-    let report = oxploy_infra::server::provision::check_prerequisites(&client)
+    let executor = oxploy_infra::process::RemoteExecutor::new(&client);
+    let report = oxploy_infra::server::provision::check_prerequisites(&executor)
         .await
         .map_err(|e| ApiError::Internal(format!("prerequisites check failed: {e}")))?;
 
     Ok(Json(report))
 }
 
+/// Check whether the Sysbox OCI runtime (`sysbox-runc`) is installed on a server (RUN-030).
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/sysbox/status",
+    operation_id = "server_sysbox_status",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn sysbox_status(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+
+    let is_local = oxploy_infra::server::is_local_server_id(Some(&id));
+    let server_row = if is_local {
+        oxploy_infra::db::services::core::find_server_by_id(&state.db, &id).await?
+    } else {
+        Some(
+            oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+                .await?
+                .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?,
+        )
+    };
+
+    let ctx = state
+        .resolve_server(if is_local { None } else { Some(&id) })
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to connect to server {id}: {e}")))?;
+    let status = oxploy_infra::server::check_sysbox_installed(&ctx).await;
+    ctx.close().await;
+    let status = status
+        .map_err(|e| ApiError::Upstream(format!("failed to check Sysbox status on {id}: {e}")))?;
+
+    if let Some(row) = server_row
+        && row.sysbox_installed != status.installed
+    {
+        let mut active: oxploy_infra::db::entities::server::ActiveModel = row.into();
+        active.sysbox_installed = Set(status.installed);
+        let _ = oxploy_infra::db::services::core::update_server(&state.db, active).await;
+    }
+
+    Ok(Json(serde_json::json!({
+        "server_id": id,
+        "installed": status.installed,
+        "runtime": status.runtime,
+        "detected_runtimes": status.detected_runtimes,
+    })))
+}
+
+/// Install the pinned Sysbox OCI runtime (`sysbox-runc`) on a Debian/Ubuntu server (RUN-030).
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/servers/{id}/sysbox/install",
+    operation_id = "server_install_sysbox",
+    tag = "server",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn install_sysbox(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<oxploy_infra::server::SysboxInstallResult>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Server)?;
+
+    let is_local = oxploy_infra::server::is_local_server_id(Some(&id));
+    let server_row = if is_local {
+        oxploy_infra::db::services::core::find_server_by_id(&state.db, &id).await?
+    } else {
+        Some(
+            oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
+                .await?
+                .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?,
+        )
+    };
+
+    let ctx = state
+        .resolve_server(if is_local { None } else { Some(&id) })
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to connect to server {id}: {e}")))?;
+    let result = oxploy_infra::server::install_sysbox(&ctx).await;
+    ctx.close().await;
+    let result = result
+        .map_err(|e| ApiError::Upstream(format!("Sysbox installation failed on {id}: {e}")))?;
+
+    if let Some(row) = server_row {
+        let mut active: oxploy_infra::db::entities::server::ActiveModel = row.into();
+        active.sysbox_installed = Set(result.installed);
+        let _ = oxploy_infra::db::services::core::update_server(&state.db, active).await;
+    }
+
+    Ok(Json(result))
+}
+
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use oxploy_infra::db::entities::enums::{ServerStatus, ServerTypeEnum};
@@ -851,6 +1989,41 @@ mod tests {
             ssh_key_id: None,
             metrics_config: serde_json::json!({}),
             builds_concurrency: 1,
+            deployment_queue_limit: oxploy_jobs::concurrency::DEFAULT_DEPLOYMENT_QUEUE_LIMIT,
+            jump_server_id: None,
+            runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
+            cloudflare_tunnel_token: None,
+            cloudflare_tunnel_ssh_hostname: None,
+            cloudflare_tunnel_id: None,
+            cloudflare_tunnel_account_id: None,
+            cloudflare_tunnel_dns_provider_id: None,
+            patch_check_result: None,
+            patch_check_error: None,
+            patch_checked_at: None,
+            terminal_enabled: true,
+            terminal_allowed_ips: None,
+            cloud_provider: None,
+            cloud_provider_token_id: None,
+            cloud_provider_server_id: None,
+            cloud_region: None,
+            cloud_size: None,
+            cloud_image: None,
+            cloud_init_script_id: None,
+            cloud_provision_status: None,
+            cloud_provision_error: None,
+            cloud_status: None,
+            cloud_status_checked_at: None,
+            agent_token_hash: None,
+            agent_token_issued_at: None,
+            agent_panel_url: None,
+            agent_interval_secs: 10,
+            agent_last_push_at: None,
+            agent_version: None,
+            log_drain: None,
+            telemetry_provider_ids: None,
         }
     }
 
@@ -891,19 +2064,11 @@ mod tests {
     }
 
     #[test]
-    fn setup_monitoring_request_deserialization() {
-        let json = r#"{"refresh_rate": 30, "port": 9100}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.refresh_rate, Some(30));
-        assert_eq!(req.port, Some(9100));
-    }
-
-    #[test]
     fn server_response_status_not_empty() {
         let model = make_server_model();
         let resp = ServerResponse::from(model);
-        assert!(!resp.status.is_empty());
-        assert!(!resp.server_type.is_empty());
+        assert_ne!(resp.status, "");
+        assert_ne!(resp.server_type, "");
     }
 
     #[test]
@@ -916,7 +2081,7 @@ mod tests {
     fn server_model_empty_command() {
         let mut model = make_server_model();
         model.command = String::new();
-        assert!(model.command.is_empty());
+        assert_eq!(model.command, "");
     }
 
     // ── CreateServerRequest deserialize tests ──────────────────────────────
@@ -1163,63 +2328,6 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // ── SetupMonitoringRequest deserialize tests ───────────────────────────
-
-    #[test]
-    fn setup_monitoring_request_all_fields() {
-        let json = r#"{"refresh_rate": 60, "port": 9090}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.refresh_rate, Some(60));
-        assert_eq!(req.port, Some(9090));
-    }
-
-    #[test]
-    fn setup_monitoring_request_empty_object() {
-        let req: SetupMonitoringRequest = serde_json::from_str("{}").unwrap();
-        assert!(req.refresh_rate.is_none());
-        assert!(req.port.is_none());
-    }
-
-    #[test]
-    fn setup_monitoring_request_null_fields() {
-        let json = r#"{"refresh_rate": null, "port": null}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert!(req.refresh_rate.is_none());
-        assert!(req.port.is_none());
-    }
-
-    #[test]
-    fn setup_monitoring_request_zero_values() {
-        let json = r#"{"refresh_rate": 0, "port": 0}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.refresh_rate, Some(0));
-        assert_eq!(req.port, Some(0));
-    }
-
-    #[test]
-    fn setup_monitoring_request_only_refresh_rate() {
-        let json = r#"{"refresh_rate": 120}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.refresh_rate, Some(120));
-        assert!(req.port.is_none());
-    }
-
-    #[test]
-    fn setup_monitoring_request_only_port() {
-        let json = r#"{"port": 3000}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert!(req.refresh_rate.is_none());
-        assert_eq!(req.port, Some(3000));
-    }
-
-    #[test]
-    fn setup_monitoring_request_large_values() {
-        let json = r#"{"refresh_rate": 4294967295, "port": 4294967295}"#;
-        let req: SetupMonitoringRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.refresh_rate, Some(u32::MAX));
-        assert_eq!(req.port, Some(u32::MAX));
-    }
-
     // ── ServerResponse serialize tests ─────────────────────────────────────
 
     #[test]
@@ -1233,6 +2341,12 @@ mod tests {
             status: "active".to_string(),
             server_type: "remote".to_string(),
             organization_id: "org_prod".to_string(),
+            jump_server_id: None,
+            runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
+            cloud: None,
             created_at: "2025-06-15T10:30:00Z".to_string(),
             updated_at: "2025-06-15T12:00:00Z".to_string(),
         };
@@ -1260,6 +2374,12 @@ mod tests {
             status: String::new(),
             server_type: String::new(),
             organization_id: String::new(),
+            jump_server_id: None,
+            runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
+            cloud: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1287,6 +2407,12 @@ mod tests {
             status: "idle".to_string(),
             server_type: "local".to_string(),
             organization_id: "org_rt".to_string(),
+            jump_server_id: None,
+            runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
+            cloud: None,
             created_at: "2024-01-01".to_string(),
             updated_at: "2024-12-31".to_string(),
         };
@@ -1308,6 +2434,12 @@ mod tests {
             status: String::new(),
             server_type: String::new(),
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
+            cloud: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1323,8 +2455,8 @@ mod tests {
         // Verify the status and server_type fields contain the enum string values
         let status_str = json["status"].as_str().unwrap();
         let server_type_str = json["server_type"].as_str().unwrap();
-        assert!(!status_str.is_empty());
-        assert!(!server_type_str.is_empty());
+        assert_ne!(status_str, "");
+        assert_ne!(server_type_str, "");
     }
 
     #[test]
@@ -1338,6 +2470,12 @@ mod tests {
             status: "activo".to_string(),
             server_type: "remoto".to_string(),
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: "swarm".to_string(),
+            sysbox_installed: false,
+            proxy_type: "traefik".to_string(),
+            wildcard_domain: None,
+            cloud: None,
             created_at: "2025-01-01".to_string(),
             updated_at: "2025-01-01".to_string(),
         };
@@ -1358,6 +2496,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -1372,6 +2512,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1386,6 +2528,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1400,6 +2544,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1414,6 +2560,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: String::new(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1428,6 +2576,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1442,6 +2592,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1456,6 +2608,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1470,6 +2624,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1484,6 +2640,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1498,6 +2656,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -1512,6 +2672,8 @@ mod tests {
             ssh_key_id: None,
             server_type: None,
             organization_id: "org_1".to_string(),
+            jump_server_id: None,
+            runtime_target: None,
         };
         assert!(req.validate().is_ok());
     }

@@ -65,6 +65,32 @@ impl BuildType {
         !matches!(self, Self::Static)
     }
 
+    /// The RAM the host that runs this builder needs, as its authors
+    /// document it. Railpack's floor is the 4 GB Pier documents. No floor is
+    /// documented for the other builders, so they have none: nothing is
+    /// claimed of them, and no host is called too small for them.
+    #[must_use]
+    pub const fn min_host_memory_bytes(self) -> Option<u64> {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        match self {
+            Self::Railpack => Some(4 * GIB),
+            _ => None,
+        }
+    }
+
+    /// The builder's name as a build log writes it.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Dockerfile => "Dockerfile",
+            Self::Nixpacks => "Nixpacks",
+            Self::Railpack => "Railpack",
+            Self::HerokuBuildpacks => "Heroku buildpack",
+            Self::PaketoBuildpacks => "Paketo buildpack",
+            Self::Static => "static",
+        }
+    }
+
     /// Default build type for new applications.
     #[must_use]
     pub fn default_for_new() -> Self {
@@ -302,7 +328,6 @@ mod tests {
         assert_eq!(json, "\"dockerfile\"");
     }
 
-    #[allow(clippy::unwrap_used)]
     #[test]
     fn test_serde_rejects_unknown_variant() {
         let result = serde_json::from_str::<BuildType>("\"unknown_build_type\"");

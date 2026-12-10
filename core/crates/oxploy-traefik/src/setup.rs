@@ -3,20 +3,12 @@
 //! Creates the required directory layout for Traefik's file provider and
 //! writes the default dynamic and static configuration files.
 
-// J-39 (run 6): the blanket `clippy::cognitive_complexity` allow was removed
-// from this list; the one function that genuinely exceeds the threshold
-// carries a targeted, reasoned `#[expect]` at its definition instead.
-#![allow(
-    clippy::missing_errors_doc,
-    clippy::doc_markdown,
-    clippy::missing_const_for_fn,
-    clippy::if_not_else,
-    clippy::default_trait_access
-)]
+#![allow(clippy::default_trait_access)]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use oxploy_proxy::{ProxyInitialConfig, ProxyInitialFile};
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument, warn};
 
@@ -39,6 +31,89 @@ pub mod ports {
     pub const HTTPS: u16 = 443;
     /// Default HTTP/3 port (UDP).
     pub const HTTP3: u16 = 443;
+}
+
+// ---------------------------------------------------------------------------
+// Entrypoint ports
+// ---------------------------------------------------------------------------
+
+/// The ports Traefik listens on inside its container: those of the
+/// entrypoints of `traefik.yml`.
+///
+/// `oxploy setup` moves them to `TRAEFIK_PORT`, `TRAEFIK_SSL_PORT` and
+/// `TRAEFIK_HTTP3_PORT` and binds the container on them, so a container made
+/// again is bound on them too (PRX-028).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryPointPorts {
+    /// The port `entryPoints.web.address` names.
+    pub web: u16,
+    /// The port `entryPoints.websecure.address` names.
+    pub websecure: u16,
+    /// The port `entryPoints.websecure.http3.advertisedPort` names, the one
+    /// `oxploy setup` binds for HTTP/3.
+    pub http3: u16,
+}
+
+impl EntryPointPorts {
+    /// Those of the config [`default_main_config_yaml`] writes.
+    pub const DEFAULT: Self =
+        Self { web: ports::HTTP, websecure: ports::HTTPS, http3: ports::HTTP3 };
+
+    /// Those of the `traefik.yml` under `traefik_dir`.
+    #[must_use]
+    pub fn read(traefik_dir: &Path) -> Self {
+        std::fs::read_to_string(traefik_dir.join("traefik.yml"))
+            .map_or(Self::DEFAULT, |yaml| Self::from_yaml(&yaml))
+    }
+
+    /// Those of the text of a `traefik.yml`. A file that does not parse, or a
+    /// node that names no port, leaves the default of that entrypoint.
+    #[must_use]
+    pub fn from_yaml(yaml: &str) -> Self {
+        let defaults = Self::DEFAULT;
+        let Ok(root) = serde_yaml::from_str::<serde_yaml::Value>(yaml) else {
+            return defaults;
+        };
+        let entry_points = root.get("entryPoints");
+        let point = |name: &str| entry_points.and_then(|points| points.get(name));
+        let address = |name: &str| {
+            point(name)
+                .and_then(|entry| entry.get("address"))
+                .and_then(serde_yaml::Value::as_str)
+                .and_then(port_of_address)
+        };
+        let websecure = address("websecure").unwrap_or(defaults.websecure);
+        Self {
+            web: address("web").unwrap_or(defaults.web),
+            websecure,
+            // Traefik advertises the port of `websecure` where `advertisedPort` names none.
+            http3: point("websecure")
+                .and_then(|entry| entry.get("http3"))
+                .and_then(|http3| http3.get("advertisedPort"))
+                .and_then(yaml_port)
+                .unwrap_or(websecure),
+        }
+    }
+}
+
+/// The port an entrypoint address names: `:8080`, `0.0.0.0:8443` or
+/// `[::]:443/udp`.
+fn port_of_address(address: &str) -> Option<u16> {
+    let address =
+        address.strip_suffix("/tcp").or_else(|| address.strip_suffix("/udp")).unwrap_or(address);
+    address
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.trim().parse::<u16>().ok())
+        .filter(|port| *port > 0)
+}
+
+/// The port a YAML node names, as a number or as text.
+fn yaml_port(value: &serde_yaml::Value) -> Option<u16> {
+    value
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse::<u16>().ok()))
+        .filter(|port| *port > 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -398,22 +473,37 @@ pub async fn setup_traefik(base_path: &Path) -> Result<(), TraefikError> {
     Ok(())
 }
 
+/// The first config of Traefik as files under the data dir of a server
+/// (PRX-025).
+///
+/// It is what [`setup_traefik_sync`] writes under a Traefik config dir, for
+/// a caller that is not on that server. A file that is there already is left
+/// alone: `traefik.yml` holds an admin's edits and the DNS-01 challenge, and
+/// `acme.json` the certificates Traefik was given.
+#[must_use]
+pub fn initial_config() -> ProxyInitialConfig {
+    fn file(path: &str, content: String, mode: Option<u32>) -> ProxyInitialFile {
+        ProxyInitialFile {
+            path: PathBuf::from("traefik").join(path),
+            content: content.into_bytes(),
+            mode,
+            replace_existing: None,
+        }
+    }
+    ProxyInitialConfig {
+        directories: DIR_NAMES.iter().map(|name| PathBuf::from("traefik").join(name)).collect(),
+        files: vec![
+            file("traefik.yml", default_main_config_yaml(), None),
+            file("dynamic/middlewares.yml", default_middlewares_yaml(), None),
+            file("dynamic/acme.json", "{}".to_owned(), Some(0o600)),
+        ],
+    }
+}
+
 /// Synchronous version of [`setup_traefik`].
 ///
 /// Performs the same directory initialization and config writing, but uses
 /// blocking I/O.
-// J-39 (run 6): the file-level cognitive_complexity allow is gone. This
-// function is the single remaining hot spot (measured 63 against a threshold
-// of 25): it is a strictly ordered, idempotent bootstrap sequence (ensure
-// dirs → ensure static traefik.yml → ensure dynamic configs → ensure acme
-// material) where every step legitimately branches on inspect/exists checks.
-// Splitting it would scatter one linear provisioning flow across helpers
-// without removing any real branch, so the threshold exceedance carries a
-// targeted, reasoned expectation instead.
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "linear idempotent bootstrap sequence; branching is inherent, see comment"
-)]
 #[instrument(fields(base_path = %base_path.display()))]
 pub fn setup_traefik_sync(base_path: &Path) -> Result<(), TraefikError> {
     info!("setting up Traefik directories under {}", base_path.display());
@@ -460,7 +550,7 @@ pub fn setup_traefik_sync(base_path: &Path) -> Result<(), TraefikError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

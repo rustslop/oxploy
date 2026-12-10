@@ -30,6 +30,15 @@ pub struct ServeArgs {
     /// Public URL of the admin UI (for password-reset links, CORS, etc.).
     #[arg(long, env = "OXPLOY_ADMIN_URL", default_value = "http://localhost:3000")]
     pub admin_url: String,
+    /// Base URL of the remote template registry (meta.json + blueprints
+    /// layout). The default host is not deployed yet, so point this at any
+    /// layout-compatible registry to get a remote catalog (TPL-012).
+    #[arg(
+        long,
+        env = "OXPLOY_TEMPLATES_REGISTRY",
+        default_value = oxploy_templates::registry::DEFAULT_REGISTRY_URL
+    )]
+    pub templates_registry: String,
     /// Skip infrastructure verification (for docker-compose dev).
     #[arg(long)]
     pub no_setup: bool,
@@ -84,7 +93,6 @@ fn is_loopback_bind(bind: &str) -> bool {
 
 /// Start the HTTP server with graceful shutdown.
 // Complexity is inherent: startup sequence wires every subsystem in order.
-#[allow(clippy::cognitive_complexity)]
 pub async fn run(args: ServeArgs) -> Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Oxploy starting");
 
@@ -117,6 +125,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         data_dir: args.data_dir.clone(),
         admin_dir,
         admin_url: args.admin_url.clone(),
+        templates_registry_url: args.templates_registry.clone(),
     };
 
     tracing::info!(
@@ -126,9 +135,18 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let db = Database::connect(&args.database_url).await?;
     tracing::info!("Database connected");
 
-    // Cancel any deployments stuck in "Running" from a previous crash.
-    // This must happen before the scheduler or HTTP server starts, to
-    // ensure advisory locks are not held by ghost deployments.
+    // A fresh panel makes its setup token here and shows it once: only its
+    // holder can create the first administrator (IAM-037). A token already
+    // made is not shown again, and a panel with an administrator needs none.
+    match oxploy_infra::setup::issue_setup_token(&db).await {
+        Ok(Some(token)) => crate::setup_token::show(&token),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(
+            error = %e,
+            "the setup token could not be made: `oxploy setup-token` prints one"
+        ),
+    }
+
     // Re-apply the persisted Traefik dashboard preference (defer
     // R-dashboard-startup): `toggle-apply` is the only path that writes the
     // `api.dashboard` flag into the static config, so a preference saved
@@ -150,10 +168,36 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         Err(e) => tracing::warn!(error = %e, "could not load web server settings at boot"),
     }
 
-    match oxploy_infra::db::services::core::cancel_stale_running_deployments(&db).await {
-        Ok(0) => tracing::info!("no stale deployments to cancel"),
-        Ok(n) => tracing::info!(n, "cancelled stale running deployments from previous session"),
-        Err(e) => tracing::warn!(error = %e, "failed to cancel stale deployments — continuing"),
+    // Crash recovery (P02.S06): the jobs the last run of this server left
+    // held go back on the queue or fail, and the deployments nothing can
+    // resume are cancelled. What the volume backups that no worker runs
+    // stopped is started again (P08.S08). This must happen before the worker
+    // pool or the HTTP server starts, so that a job put back is claimed at
+    // once and no deployment is being created while the ones without a job
+    // are found.
+    match oxploy_jobs::recovery::at_boot(&db).await {
+        Ok(found) => {
+            tracing::info!(
+                requeued = found.jobs.requeued.len(),
+                failed = found.jobs.failed.len(),
+                cancelled_deployments = found.never_resumed,
+                terminated_cloud_instances = found.cloud_instances_terminated,
+                volumes_let_go = found.volumes_let_go,
+                "recovered what the previous run of the server left"
+            );
+            if !found.jobs.failed.is_empty() {
+                // Best-effort, as every notification: `notify_event` logs and
+                // swallows the errors of a channel.
+                let notify_db = db.clone();
+                tokio::spawn(async move {
+                    oxploy_jobs::recovery::notify_failed(&notify_db, &found.jobs.failed).await;
+                });
+            }
+        }
+        Err(e) => tracing::warn!(
+            error = %e,
+            "could not recover the jobs the previous run of the server left — continuing"
+        ),
     }
 
     let docker = oxploy_infra::docker::DockerClient::connect_defaults()?;
@@ -164,7 +208,49 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         verify_infrastructure(&docker).await;
     }
 
-    let mut state = AppState::new(db.clone(), config.clone(), docker.clone());
+    // Every route of every server is written again from the database as the
+    // daemon starts (PRX-020), a minute from now so that each proxy container
+    // is up to read its files. The jobs are on the queue, so the task history
+    // holds what each did.
+    {
+        let boot_db = db.clone();
+        let data_dir = args.data_dir.clone();
+        tokio::spawn(async move {
+            match oxploy_jobs::proxy_reconcile::enqueue_for_all_servers(
+                &boot_db,
+                &data_dir,
+                oxploy_jobs::proxy_reconcile::STARTUP_DELAY,
+            )
+            .await
+            {
+                Ok(0) => tracing::info!("no route reconcile was queued at startup"),
+                Ok(n) => tracing::info!(
+                    servers = n,
+                    "route reconcile queued at startup for every server"
+                ),
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "the route reconcile could not be queued at startup for every server"
+                ),
+            }
+        });
+    }
+
+    let mut state = AppState::new(db.clone(), config.clone());
+
+    // Start the durable job queue worker pool (P02.S03), with the sweeper of
+    // the jobs of dead workers (P02.S06) and of the dumps the ended imports
+    // left under the data directory (P07.S09). A move of an application or a
+    // compose has the job switch its row and then see to the records of its
+    // domains, which need the DNS providers and not the database alone
+    // (DNS-014).
+    let workers = oxploy_jobs::worker::WorkerPool::spawn(
+        &db,
+        docker.clone(),
+        oxploy_jobs::worker::DEFAULT_WORKER_COUNT,
+        &args.data_dir,
+        oxploy_api::routers::managed_dns::move_followup(state.clone()),
+    );
 
     // Start the cron scheduler (loads enabled schedules from DB)
     let scheduler = oxploy_jobs::scheduler::JobScheduler::new(
@@ -175,10 +261,12 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     .await
     .map_err(|e| anyhow::anyhow!("failed to create scheduler: {e}"))?;
 
+    // The monitoring sampler keeps the containers of the local server in the
+    // history the API answers from (OBS-009): one store for both.
+    scheduler.share_history(state.container_history.clone());
+
     let schedule_count = scheduler.load_from_db().await.unwrap_or(0);
     tracing::info!(schedule_count, "scheduler loaded");
-
-    scheduler.start().await.map_err(|e| anyhow::anyhow!("failed to start scheduler: {e}"))?;
 
     // Register nightly Docker cleanup crons from server settings
     match scheduler.register_cleanup_crons().await {
@@ -187,9 +275,40 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         Err(e) => tracing::warn!(error = %e, "failed to register cleanup crons — continuing"),
     }
 
+    // Missed runs (P02.S07): a backup that fell due while the server was off
+    // is put once on the queue now, as its cron would have put it (P02.S12),
+    // and the channels are told of any other cron that missed its run. Before
+    // the scheduler starts, so that no cron fires while the missed runs are
+    // told apart from the fired ones.
+    match scheduler.catch_up_missed_runs().await {
+        Ok(caught_up) => tracing::info!(
+            replayed = caught_up.replayed.len(),
+            notified = caught_up.notified.len(),
+            "caught up the cron runs that fell due while the server was off"
+        ),
+        Err(e) => tracing::warn!(
+            error = %e,
+            "could not tell which cron runs fell due while the server was off — continuing"
+        ),
+    }
+
+    scheduler.start().await.map_err(|e| anyhow::anyhow!("failed to start scheduler: {e}"))?;
+
     // Share the scheduler with the API layer for live schedule management
     let scheduler_arc = std::sync::Arc::new(scheduler);
+    // DST watchdog: re-register tz-aware crons when the instance zone's UTC
+    // offset moves (tokio-cron-scheduler 0.15 snapshots the offset at
+    // registration; without this, every tz-aware cron fires an hour off
+    // after a daylight-saving transition until it is re-saved or restarted).
+    scheduler_arc.spawn_dst_watchdog();
     state.scheduler = Some(scheduler_arc.clone());
+
+    // The periodic image update check (APP-020, P05.S11): every five minutes,
+    // the same check `POST /applications/image-update/run` starts now.
+    oxploy_api::routers::image_update::spawn_poller(state.clone());
+    oxploy_api::routers::proxy_ops::spawn_version_check(state.clone());
+    // The panel updates itself inside the window its settings name (P16.S04).
+    oxploy_api::routers::update::spawn_auto_update(state.clone());
 
     let app = oxploy_api::app(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
 
@@ -210,8 +329,31 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         .await;
     });
 
-    axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+    // Periodically reap idle or dead pooled SSH connections and disconnect all
+    // pooled sessions on graceful shutdown (EXE-013, P03.S07).
+    let (ssh_shutdown_tx, ssh_shutdown_rx) = tokio::sync::watch::channel(false);
+    let ssh_reaper = oxploy_infra::ssh::SshPool::global().spawn_reaper(ssh_shutdown_rx);
 
+    // Graceful shutdown (P02.S06). The signal stops the HTTP server and, at
+    // the same moment, the queue workers stop claiming. What they are running
+    // gets SHUTDOWN_GRACE to finish; after that the pool lets it go, back on
+    // the queue, so it runs again when the server comes back.
+    let stopper = workers.stopper();
+    let shutdown = async move {
+        shutdown_signal().await;
+        stopper.stop();
+    };
+    axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
+
+    let outcome = workers.finish(oxploy_jobs::worker::SHUTDOWN_GRACE).await;
+    let _ = ssh_shutdown_tx.send(true);
+    let _ = ssh_reaper.await;
+    tracing::info!(
+        finished = outcome.finished,
+        released = outcome.released,
+        stuck = outcome.stuck,
+        "queue workers stopped"
+    );
     tracing::info!("Server shut down gracefully");
     Ok(())
 }
@@ -340,7 +482,7 @@ async fn verify_infrastructure(docker: &oxploy_infra::docker::DockerClient) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -424,8 +566,18 @@ mod tests {
         assert_eq!(args.secret, "change-me-in-production");
         assert_eq!(args.data_dir, "/var/lib/oxploy");
         assert_eq!(args.admin_url, "http://localhost:3000");
+        // TPL-012: the registry default is the compiled-in Oxploy host
+        // (not deployed yet — overridable precisely because of that).
+        assert_eq!(args.templates_registry, oxploy_templates::registry::DEFAULT_REGISTRY_URL);
         assert!(args.admin_dir.is_none());
         assert!(!args.no_setup);
+    }
+
+    #[test]
+    fn serve_args_templates_registry_flag_via_cli() {
+        let args = parse_serve(&["--templates-registry", "http://registry.internal:8080"])
+            .expect("should parse");
+        assert_eq!(args.templates_registry, "http://registry.internal:8080");
     }
 
     #[test]
@@ -471,6 +623,7 @@ mod tests {
             data_dir: "/tmp".to_owned(),
             admin_dir: None,
             admin_url: "http://localhost:3000".to_owned(),
+            templates_registry: oxploy_templates::registry::DEFAULT_REGISTRY_URL.to_owned(),
             no_setup: false,
             allow_default_secret: allow,
         }

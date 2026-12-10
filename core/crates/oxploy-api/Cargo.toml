@@ -4,8 +4,10 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
+oxploy-cloud = { path = "../oxploy-cloud" }
 oxploy-domain = { path = "../oxploy-domain" }
 oxploy-auth = { path = "../oxploy-auth" }
 oxploy-infra = { path = "../oxploy-infra" }
@@ -15,15 +17,14 @@ oxploy-monitoring = { path = "../oxploy-monitoring" }
 oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-templates = { path = "../oxploy-templates" }
 oxploy-providers = { path = "../oxploy-providers" }
+oxploy-proxy = { path = "../oxploy-proxy" }
 ring = { workspace = true }
+rsa = { workspace = true }
 bollard = { workspace = true }
 reqwest = { workspace = true }
-axum = { workspace = true, features = ["ws"] }
-tower = { workspace = true }
+axum = { workspace = true, features = ["ws", "multipart"] }
 tower-http = { workspace = true }
 http = { workspace = true }
-utoipa = { workspace = true }
-utoipa-swagger-ui = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
@@ -31,34 +32,46 @@ toml = { workspace = true }
 garde = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-thiserror = { workspace = true }
+# Calling the panel's own router in process: a tool call of the MCP endpoint is a
+# request to it (PLT-017).
+tower = { workspace = true }
 time = { workspace = true }
-bytes = { workspace = true }
 tower_governor = { workspace = true }
 ulid = { workspace = true }
 sea-orm = { workspace = true }
 futures = { workspace = true }
 futures-util = { workspace = true }
-tokio-stream = { workspace = true }
 base64 = { workspace = true }
 hex = { workspace = true }
 rand = { workspace = true }
 chrono = { workspace = true }
+chrono-tz = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
 url = { workspace = true }
 tempfile = { workspace = true }
+# The OpenAPI document, built from the annotations on the handlers (P16.S01).
+utoipa = { version = "6", features = ["preserve_order"] }
+# Swagger UI at `/api/docs` over that document. `vendored` serves the UI from the
+# crate: the build downloads nothing.
+utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }
 
 [dev-dependencies]
 oxploy-test-support = { path = "../oxploy-test-support" }
+# The scenarios of the E2E suite: the test that holds every Stable feature of the maturity
+# registry to one of them asks the suite for its table (PLT-026).
+oxploy-e2e = { path = "../oxploy-e2e" }
+tracing-subscriber = { workspace = true }
 serde_json = { workspace = true }
 serde_urlencoded = "0.7"
-tower = { workspace = true }
 tokio = { workspace = true }
 
 [features]
 default = []
-cloud = []
+# Stripe billing only (IAM-025 / P14.S02 removed the cloud gate everywhere
+# else, per D-02: self-hosted users get the whole product). Decision O-2
+# schedules these routes for deletion or a real build in P19.S01.
+billing = []
 
 [lints]
 workspace = true

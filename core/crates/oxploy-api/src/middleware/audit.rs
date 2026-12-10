@@ -9,9 +9,6 @@
 //! - Public auth endpoints (login, register, forgot-password, reset-password)
 //! - WebSocket upgrade requests (any request with `Connection: Upgrade`)
 
-#![cfg(feature = "cloud")]
-#![allow(clippy::missing_docs_in_private_items)]
-
 use axum::extract::Request;
 use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;
@@ -37,6 +34,11 @@ const SKIP_PATHS: &[&str] = &[
     "/api/v1/auth/register",
     "/api/v1/auth/forgot-password",
     "/api/v1/auth/reset-password",
+    "/api/v1/auth/step-up",
+    "/api/v1/auth/cli/start",
+    "/api/v1/auth/cli/poll",
+    "/api/v1/auth/cli/approve",
+    "/api/v1/auth/cli/deny",
     "/api/v1/settings/version",
     "/api/v1/settings/stats",
     "/api/v1/settings/requests/active",
@@ -99,7 +101,8 @@ pub async fn audit_middleware_with_state(
     let (user_id, user_email, user_role) = match &maybe_auth {
         Some(auth) => {
             let role = match auth.member_role() {
-                oxploy_auth::MemberRole::Owner => "admin",
+                oxploy_auth::MemberRole::Owner => "owner",
+                oxploy_auth::MemberRole::Admin => "admin",
                 oxploy_auth::MemberRole::Member => "member",
             };
             (
@@ -143,41 +146,23 @@ pub async fn audit_middleware_with_state(
 }
 
 // ---------------------------------------------------------------------------
-// AuditLogLayer (tower Layer wrapper)
+// Wiring
 // ---------------------------------------------------------------------------
 
-/// Tower layer that wraps the audit middleware.
-///
-/// Use this when composing layers on a router:
-///
-/// ```ignore
-/// use oxploy_api::middleware::AuditLogLayer;
-///
-/// let api_router = Router::new()
-///     .route("/applications", get(list).post(create))
-///     .layer(AuditLogLayer);
-/// ```
-pub struct AuditLogLayer;
-
-impl<S> tower::Layer<S> for AuditLogLayer {
-    type Service = axum::middleware::FromFnLayer<S, AppState, audit_middleware_with_state>;
-
-    fn layer(&self, inner: S) -> Self::Service {
-        axum::middleware::from_fn_with_state(inner, audit_middleware_with_state)
-    }
-}
+// Apply the middleware with `axum::middleware::from_fn_with_state(state,
+// audit::audit_middleware_with_state)`; spelling the resulting layer type by
+// hand does not compile, so there is no wrapper here.
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 /// Check if the request is a WebSocket upgrade.
-fn is_ws_upgrade(headers: &HeaderMap) -> bool {
+pub(super) fn is_ws_upgrade(headers: &HeaderMap) -> bool {
     headers
         .get(http::header::CONNECTION)
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.eq_ignore_ascii_case("upgrade"))
-        .unwrap_or(false)
+        .is_some_and(|v| v.eq_ignore_ascii_case("upgrade"))
 }
 
 /// Map an HTTP method to an audit action string.
@@ -287,7 +272,7 @@ fn path_to_resource_id(path: &str) -> Option<String> {
         if id.is_empty() || matches!(*id, "search" | "count" | "export" | "templates") {
             None
         } else {
-            Some(id.to_owned())
+            Some((*id).to_owned())
         }
     })
 }

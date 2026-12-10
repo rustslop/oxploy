@@ -1,27 +1,39 @@
-//! Environment variable types and three-level scoped resolver.
+//! Environment variable types and the scoped resolver.
 //!
 //! Provides types for representing environment variable values (plain, secret,
 //! reference) and a resolver that substitutes variable references in strings.
 //!
-//! ## Three-level resolution hierarchy
+//! ## Five scopes
 //!
-//! Variables are resolved from three scopes:
+//! A bare name takes the value of the scope that comes first here:
 //!
-//! 1. **Project** scope — broadest, shared across all environments
+//! 1. **Service** scope — the variables of the application (highest priority)
 //! 2. **Environment** scope — per-environment overrides
-//! 3. **Service** scope — per-application overrides (highest priority)
+//! 3. **Project** scope — shared across the environments of a project
+//! 4. **Server** scope — the variables of the server the application deploys
+//!    on (ENV-004)
+//! 5. **Team** scope — the variables of the team, the organization the project
+//!    belongs to (lowest priority, ENV-004)
 //!
 //! ## Reference syntax
 //!
 //! - `${{project.VAR}}` — resolve from project-level variables
 //! - `${{environment.VAR}}` — resolve from environment-level variables
-//! - `${{VAR}}` — resolve from service scope, falling back to environment,
-//!   then project
+//! - `${{server.VAR}}` — resolve from the variables of the server
+//! - `${{team.VAR}}` — resolve from the variables of the team
+//! - `${{VAR}}` — the first scope of the five that has the name
+//! - `${{vault.provider/name}}` — a secret of a vault provider (P15.S05,
+//!   SEC-006): see [`VaultReference`]
+//! - `[[VAR]]` — an instance variable, put in before anything else is read
+//!   (P15.S06, ENV-011): see [`interpolate_instance`]. A name that is not one
+//!   is an error, never an empty value.
 //!
 //! Legacy `$VAR` and `${VAR}` patterns are also supported (resolved from the
 //! merged flat scope).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use regex::Regex;
 
@@ -90,18 +102,28 @@ pub struct EnvPair {
 // EnvScopes
 // ---------------------------------------------------------------------------
 
-/// Three-level variable scopes for environment resolution.
+/// The variable scopes for environment resolution.
 ///
 /// Variables at lower priority scopes are overridden by higher priority scopes
-/// when performing bare `${{VAR}}` lookups.
+/// when performing bare `${{VAR}}` lookups: service, environment, project,
+/// server, team.
 #[derive(Debug, Clone, Default)]
 pub struct EnvScopes {
-    /// Project-level variables (lowest priority).
+    /// Project-level variables, over the server and the team.
     pub project: HashMap<String, String>,
-    /// Environment-level variables (medium priority).
+    /// Environment-level variables, over the project.
     pub environment: HashMap<String, String>,
     /// Service-level variables (highest priority).
     pub service: HashMap<String, String>,
+    /// The variables of the server the application deploys on, over the team.
+    pub server: HashMap<String, String>,
+    /// The variables of the team, the organization of the project (lowest
+    /// priority).
+    pub team: HashMap<String, String>,
+    /// The values of the secrets that references name, by [`VaultReference::key`]
+    /// (P15.S05). A deploy reads them from the vault providers first and hands
+    /// them here; the resolver looks no secret up itself.
+    pub vault: HashMap<String, String>,
 }
 
 impl EnvScopes {
@@ -118,13 +140,41 @@ impl EnvScopes {
         environment: HashMap<String, String>,
         service: HashMap<String, String>,
     ) -> Self {
-        Self { project, environment, service }
+        Self { project, environment, service, ..Self::default() }
     }
 
-    /// Build a flat merged map (project → environment → service override).
+    /// The same scopes with the variables of the server the application
+    /// deploys on and of its team (ENV-004).
+    #[must_use]
+    pub fn with_shared(
+        mut self,
+        server: HashMap<String, String>,
+        team: HashMap<String, String>,
+    ) -> Self {
+        self.server = server;
+        self.team = team;
+        self
+    }
+
+    /// The same scopes with the secrets that references name, as a deploy read
+    /// them (P15.S05).
+    #[must_use]
+    pub fn with_vault(mut self, vault: HashMap<String, String>) -> Self {
+        self.vault = vault;
+        self
+    }
+
+    /// Build a flat merged map (team → server → project → environment →
+    /// service override).
     #[must_use]
     pub fn merged(&self) -> HashMap<String, String> {
-        let mut out = self.project.clone();
+        let mut out = self.team.clone();
+        for (k, v) in &self.server {
+            out.insert(k.clone(), v.clone());
+        }
+        for (k, v) in &self.project {
+            out.insert(k.clone(), v.clone());
+        }
         for (k, v) in &self.environment {
             out.insert(k.clone(), v.clone());
         }
@@ -139,11 +189,14 @@ impl EnvScopes {
         match scope {
             "project" => self.project.get(name).cloned(),
             "environment" => self.environment.get(name).cloned(),
+            "server" => self.server.get(name).cloned(),
+            "team" => self.team.get(name).cloned(),
             _ => None,
         }
     }
 
-    /// Look up a variable with fallback: service → environment → project.
+    /// Look up a variable with fallback: service → environment → project →
+    /// server → team.
     fn fallback_lookup(&self, name: &str) -> Option<String> {
         if let Some(v) = self.service.get(name) {
             return Some(v.clone());
@@ -151,8 +204,183 @@ impl EnvScopes {
         if let Some(v) = self.environment.get(name) {
             return Some(v.clone());
         }
-        self.project.get(name).cloned()
+        if let Some(v) = self.project.get(name) {
+            return Some(v.clone());
+        }
+        if let Some(v) = self.server.get(name) {
+            return Some(v.clone());
+        }
+        self.team.get(name).cloned()
     }
+}
+
+// ---------------------------------------------------------------------------
+// VaultReference
+// ---------------------------------------------------------------------------
+
+/// One reference to a secret of a vault provider, as `${{vault.provider/name}}`
+/// names it (P15.S05, SEC-006).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultReference {
+    /// The vault provider, by its id or by its name.
+    pub provider: String,
+    /// The secret in it, as the reference writes it.
+    pub name: String,
+}
+
+impl VaultReference {
+    /// What a table of values knows the secret by: the reference as it is
+    /// written, without `vault.`.
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.provider, self.name)
+    }
+
+    /// The secret as its manager reads it, which is a name of
+    /// `GET /vault-providers/{id}/secrets`. Where one secret holds several
+    /// values that name ends in `:field`, and a reference may write that `:`
+    /// as `#`.
+    #[must_use]
+    pub fn secret_name(&self) -> Cow<'_, str> {
+        let split_at = |separator: char| {
+            self.name
+                .rsplit_once(separator)
+                .filter(|(path, field)| !path.is_empty() && !field.is_empty())
+        };
+        if split_at(':').is_some() {
+            return Cow::Borrowed(&self.name);
+        }
+        match split_at('#') {
+            Some((path, field)) => Cow::Owned(format!("{path}:{field}")),
+            None => Cow::Borrowed(&self.name),
+        }
+    }
+}
+
+/// The text between `${{vault.` and `}}`.
+#[allow(clippy::expect_used)]
+static VAULT_REFERENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\$\{\{vault\.([^}]*)\}\}").expect("the vault reference regex is a valid constant")
+});
+
+/// The reference in the text between `${{vault.` and `}}`.
+fn parse_vault_reference(text: &str) -> Result<VaultReference, DomainError> {
+    let invalid = || DomainError::InvalidVaultReference { reference: format!("${{vault.{text}}}") };
+    let (provider, name) = text.split_once('/').ok_or_else(invalid)?;
+    if provider.is_empty() || name.is_empty() {
+        return Err(invalid());
+    }
+    Ok(VaultReference { provider: provider.to_owned(), name: name.to_owned() })
+}
+
+/// The references to a secret of a vault provider in `text`, each once, in the
+/// order they come (P15.S05).
+///
+/// # Errors
+///
+/// [`DomainError::InvalidVaultReference`] for a reference that is not shaped
+/// as `${{vault.provider/name}}`.
+pub fn vault_references_in(text: &str) -> Result<Vec<VaultReference>, DomainError> {
+    let mut references = Vec::new();
+    for cap in VAULT_REFERENCE_RE.captures_iter(text) {
+        let reference = parse_vault_reference(cap.get(1).map_or("", |m| m.as_str()))?;
+        if !references.contains(&reference) {
+            references.push(reference);
+        }
+    }
+    Ok(references)
+}
+
+/// `text` with every reference to a secret of a vault provider replaced by its
+/// value from `values`, which a caller keeps by [`VaultReference::key`].
+///
+/// Every other character stays as written: `$VAR`, `${VAR}`, `$$` and
+/// `${{scope.NAME}}` are left to what reads the text later. This is for an
+/// environment that was resolved before it was recorded, as a rollback
+/// snapshot's was, and for the `.env` text of a compose, which Docker reads.
+///
+/// # Errors
+///
+/// [`DomainError::InvalidVaultReference`] for a malformed reference, and
+/// [`DomainError::VaultSecretUnresolved`] for one that `values` does not have.
+pub fn resolve_vault_only<S: std::hash::BuildHasher>(
+    text: &str,
+    values: &HashMap<String, String, S>,
+) -> Result<String, DomainError> {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for cap in VAULT_REFERENCE_RE.captures_iter(text) {
+        let Some(whole) = cap.get(0) else { continue };
+        out.push_str(&text[at..whole.start()]);
+        let reference = parse_vault_reference(cap.get(1).map_or("", |m| m.as_str()))?;
+        let value = values
+            .get(&reference.key())
+            .ok_or_else(|| DomainError::VaultSecretUnresolved { reference: reference.key() })?;
+        out.push_str(value);
+        at = whole.end();
+    }
+    out.push_str(&text[at..]);
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Instance variables (P15.S06, ENV-011)
+// ---------------------------------------------------------------------------
+
+/// A reference to an instance variable: `[[`, a variable name and `]]`.
+#[allow(clippy::expect_used)]
+static INSTANCE_REFERENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[\[([A-Za-z_][A-Za-z0-9_.-]*)\]\]")
+        .expect("the instance reference regex is a valid constant")
+});
+
+/// The instance variables that `text` refers to as `[[NAME]]`: their names,
+/// each once, in the order they come. Brackets around anything else, such as
+/// `[[1, 2]]`, are no reference.
+#[must_use]
+pub fn instance_references_in(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in INSTANCE_REFERENCE_RE.captures_iter(text).map(|cap| cap[1].to_owned()) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// `text` with every `[[NAME]]` replaced by the value of that instance
+/// variable, and every other character as it was written (P15.S06).
+///
+/// A value is put in as it is: nothing in it is read as a reference here.
+/// Where what reads the text later would, as [`EnvResolver`] does a `$`, the
+/// caller escapes that character in the values it hands on.
+///
+/// # Errors
+///
+/// [`DomainError::UnknownInstanceVariable`] for a name that `variables` does
+/// not have, and [`DomainError::EmptyInstanceVariable`] for one whose value is
+/// empty: a deployment never gets an empty value in place of a reference.
+pub fn interpolate_instance<S: std::hash::BuildHasher>(
+    text: &str,
+    variables: &HashMap<String, String, S>,
+) -> Result<String, DomainError> {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for cap in INSTANCE_REFERENCE_RE.captures_iter(text) {
+        let Some(whole) = cap.get(0) else { continue };
+        let name = cap.get(1).map_or("", |m| m.as_str());
+        let value = variables
+            .get(name)
+            .ok_or_else(|| DomainError::UnknownInstanceVariable { name: name.to_owned() })?;
+        if value.is_empty() {
+            return Err(DomainError::EmptyInstanceVariable { name: name.to_owned() });
+        }
+        out.push_str(&text[at..whole.start()]);
+        out.push_str(value);
+        at = whole.end();
+    }
+    out.push_str(&text[at..]);
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -170,21 +398,25 @@ struct ResolverPatterns {
 
 /// Apply collected replacements to a string, applying in reverse order
 /// to preserve offsets. The `lookup` closure resolves a variable name
-/// to its value (or returns `None`).
+/// to its value (or returns an error).
 fn apply_replacements(
     input: &str,
     replacements: &[(usize, usize, String, String)],
-    lookup: impl Fn(&str) -> Option<String>,
+    mut lookup: impl FnMut(&str) -> Result<String, DomainError>,
 ) -> Result<String, DomainError> {
     let mut result = input.to_owned();
     // Apply in reverse order so earlier offsets stay valid
     for (start, end, _, name) in replacements.iter().rev() {
-        let value =
-            lookup(name).ok_or_else(|| DomainError::EnvResolution { name: name.clone() })?;
+        let value = lookup(name)?;
         result.replace_range(*start..*end, &value.replace("$$", "\x00"));
     }
     Ok(result)
 }
+
+/// What a replacement asks for, as [`apply_replacements`] hands it on: a
+/// reference to a secret starts with this, and the rest is its
+/// [`VaultReference::key`].
+const VAULT_LOOKUP: &str = "vault:";
 
 /// Resolves environment variable references in strings.
 ///
@@ -192,7 +424,12 @@ fn apply_replacements(
 ///
 /// - `${{project.VAR}}` — resolve from project scope
 /// - `${{environment.VAR}}` — resolve from environment scope
-/// - `${{VAR}}` — resolve from service scope with fallback to environment/project
+/// - `${{server.VAR}}` — resolve from the variables of the server
+/// - `${{team.VAR}}` — resolve from the variables of the team
+/// - `${{VAR}}` — the first of service, environment, project, server and team
+///   that has the name
+/// - `${{vault.provider/name}}` — a secret of a vault provider, from the `vault`
+///   map of the scopes (P15.S05)
 /// - `$VAR` / `${VAR}` — legacy pattern, resolved from merged flat scope
 /// - `$$` — escaped literal `$` (produces a single `$`)
 #[derive(Debug)]
@@ -224,10 +461,11 @@ impl<'a> EnvResolver<'a> {
         }
     }
 
-    /// Create a new resolver with three-level scopes.
+    /// Create a new resolver with every scope.
     ///
-    /// Supports `${{project.VAR}}`, `${{environment.VAR}}`, `${{VAR}}`,
-    /// plus legacy `$VAR` / `${VAR}` resolved from the merged scope.
+    /// Supports `${{project.VAR}}`, `${{environment.VAR}}`, `${{server.VAR}}`,
+    /// `${{team.VAR}}`, `${{VAR}}`, plus legacy `$VAR` / `${VAR}` resolved from
+    /// the merged scope.
     #[must_use]
     #[allow(clippy::similar_names, clippy::expect_used)]
     pub fn with_scopes(scopes: EnvScopes) -> Self {
@@ -249,11 +487,53 @@ impl<'a> EnvResolver<'a> {
 
     /// Resolve all variable references in the input string.
     ///
+    /// A reference to a secret of a vault provider takes its value from the
+    /// `vault` map of the scopes (P15.S05). Once put in, a secret is data, not
+    /// a template: no `$`, `${{…}}` or other reference in it is read.
+    ///
     /// # Errors
     ///
     /// - [`DomainError::EnvResolution`] if a referenced variable is not found.
     /// - [`DomainError::CircularEnvReference`] if a cycle is detected.
+    /// - [`DomainError::InvalidVaultReference`] for a malformed reference to a
+    ///   secret, and [`DomainError::VaultSecretUnresolved`] for one that the
+    ///   `vault` map does not have.
     pub fn resolve(&self, input: &str) -> Result<String, DomainError> {
+        self.resolve_with(input, &mut |reference: &VaultReference| {
+            self.scopes
+                .as_ref()
+                .and_then(|scopes| scopes.vault.get(&reference.key()))
+                .map(|value| value.replace('$', "\x00"))
+                .ok_or_else(|| DomainError::VaultSecretUnresolved { reference: reference.key() })
+        })
+    }
+
+    /// The references to a secret of a vault provider that resolving `input`
+    /// reads, each once (P15.S05): also those that come through a chain, as
+    /// `A=${{vault.…}}` read through `${{team.A}}`. A deploy asks this first,
+    /// then reads the secrets, then resolves.
+    ///
+    /// # Errors
+    ///
+    /// What [`Self::resolve`] returns, except for a secret that was not read:
+    /// one that is missing here is nothing found.
+    pub fn vault_references(&self, input: &str) -> Result<Vec<VaultReference>, DomainError> {
+        let mut wanted: Vec<VaultReference> = Vec::new();
+        self.resolve_with(input, &mut |reference| {
+            if !wanted.contains(reference) {
+                wanted.push(reference.clone());
+            }
+            Ok(String::new())
+        })?;
+        Ok(wanted)
+    }
+
+    /// [`Self::resolve`] with every reference to a secret answered by `vault`.
+    fn resolve_with(
+        &self,
+        input: &str,
+        vault: &mut dyn FnMut(&VaultReference) -> Result<String, DomainError>,
+    ) -> Result<String, DomainError> {
         let input = input.replace("$$", "\x00");
         let mut result = input;
         let mut max_iterations = 20;
@@ -267,6 +547,18 @@ impl<'a> EnvResolver<'a> {
 
             // Collect all scoped replacements: (start, end, replacement, lookup_key)
             let mut replacements: Vec<(usize, usize, String, String)> = Vec::new();
+
+            for cap in VAULT_REFERENCE_RE.captures_iter(&result) {
+                let Some(whole) = cap.get(0) else { continue };
+                let reference = parse_vault_reference(cap.get(1).map_or("", |m| m.as_str()))?;
+                let lookup_key = format!("{VAULT_LOOKUP}{}", reference.key());
+                if global_seen.contains(&lookup_key) {
+                    return Err(DomainError::CircularEnvReference {
+                        name: format!("vault.{}", reference.key()),
+                    });
+                }
+                replacements.push((whole.start(), whole.end(), lookup_key.clone(), lookup_key));
+            }
 
             for cap in self.patterns.scoped.captures_iter(&result) {
                 let full = match cap.get(0) {
@@ -301,8 +593,15 @@ impl<'a> EnvResolver<'a> {
                 for (_, _, key, _) in &replacements {
                     global_seen.insert(key.clone());
                 }
-                result =
-                    apply_replacements(&result, &replacements, |name| self.resolve_name(name))?;
+                result = apply_replacements(&result, &replacements, |name| {
+                    name.strip_prefix(VAULT_LOOKUP).map_or_else(
+                        || {
+                            self.resolve_name(name)
+                                .ok_or_else(|| DomainError::EnvResolution { name: name.to_owned() })
+                        },
+                        |key| parse_vault_reference(key).and_then(|reference| vault(&reference)),
+                    )
+                })?;
                 continue;
             }
 
@@ -317,9 +616,7 @@ impl<'a> EnvResolver<'a> {
                 let var_name = cap
                     .get(1)
                     .or_else(|| cap.get(2))
-                    .map(|m| m.as_str())
-                    .unwrap_or_default()
-                    .to_owned();
+                    .map_or_else(String::new, |m| m.as_str().to_owned());
                 let lookup_key = format!("legacy:{var_name}");
                 if global_seen.contains(&lookup_key) {
                     return Err(DomainError::CircularEnvReference { name: var_name });
@@ -334,8 +631,10 @@ impl<'a> EnvResolver<'a> {
             for (_, _, key, _) in &legacy_replacements {
                 global_seen.insert(key.clone());
             }
-            result =
-                apply_replacements(&result, &legacy_replacements, |name| self.resolve_name(name))?;
+            result = apply_replacements(&result, &legacy_replacements, |name| {
+                self.resolve_name(name)
+                    .ok_or_else(|| DomainError::EnvResolution { name: name.to_owned() })
+            })?;
         }
 
         Ok(result.replace('\x00', "$"))
@@ -496,26 +795,372 @@ fn env_line(name: &str, value: &serde_json::Value) -> Result<String, EnvFormatEr
     Ok(format!("{name}={text}"))
 }
 
-fn is_valid_env_name(name: &str) -> bool {
+/// Whether `name` can be a variable name: a letter or `_`, then letters,
+/// digits, `_`, `.` and `-`.
+#[must_use]
+pub fn is_valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 /// Read a stored env column into pairs, including older JSON-shaped rows.
+///
+/// A JSON object holds a value with line breaks as it is, which a `KEY=VALUE`
+/// line cannot (P15.S02).
 #[must_use]
 pub fn parse_stored_env(stored: &str) -> Vec<(String, String)> {
     let trimmed = stored.trim();
     if trimmed.starts_with(['{', '[', '"'])
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
     {
-        if let Ok(lines) = normalize_env_input(&value) {
-            return lines.lines().filter_map(EnvResolver::parse_env_line).collect();
-        }
-        // JSON, but not a shape that holds variables.
-        return Vec::new();
+        return json_pairs(&value);
+    }
+    // Text that reads as `.env` throughout is read whole, a value with line
+    // breaks included. Any other text is read line by line, as it always was.
+    if let Ok(vars) = parse_env_text(stored) {
+        return vars.into_iter().map(|var| (var.key, var.value)).collect();
     }
     stored.lines().filter_map(EnvResolver::parse_env_line).collect()
+}
+
+/// The variables of a JSON-shaped env column: an object, a `.env` string, or an
+/// array of `KEY=VALUE` strings or of `{name, value}` objects. A name that is
+/// not a variable name, and a value that is not a scalar, are left out.
+fn json_pairs(value: &serde_json::Value) -> Vec<(String, String)> {
+    use serde_json::Value;
+    let scalar = |value: &Value| match value {
+        Value::Null => Some(String::new()),
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .filter(|(name, _)| is_valid_env_name(name))
+            .filter_map(|(name, value)| scalar(value).map(|value| (name.clone(), value)))
+            .collect(),
+        Value::String(text) => text.lines().filter_map(EnvResolver::parse_env_line).collect(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| match item {
+                Value::String(line) => EnvResolver::parse_env_line(line),
+                Value::Object(row) => {
+                    let name = row.get("name")?.as_str()?;
+                    if !is_valid_env_name(name) {
+                        return None;
+                    }
+                    Some((name.to_owned(), scalar(row.get("value")?)?))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `.env` text of per-variable records (P15.S02)
+// ---------------------------------------------------------------------------
+
+/// One variable of a pasted or exported `.env` text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvTextVar {
+    /// Variable name.
+    pub key: String,
+    /// The value as a container receives it.
+    pub value: String,
+    /// The text held the value in single quotes, so nothing in it is to be
+    /// interpolated.
+    pub is_literal: bool,
+}
+
+/// Read `.env` text into variables, to store one record per variable.
+///
+/// Accepts what [`normalize_env_text`] accepts, and also a value in double
+/// quotes that runs over several lines (a key or a certificate), and a value in
+/// single quotes. Inside double quotes, `\n`, `\r`, `\t`, `\"`, `\\` and
+/// `\$` are escapes and anything else stands for itself; inside single quotes
+/// every character stands for itself. A quote that never closes, text after a
+/// closing quote and a line that is not `KEY=VALUE` are errors.
+///
+/// # Errors
+///
+/// Returns an error naming the line for text that does not fit these rules.
+pub fn parse_env_text(text: &str) -> Result<Vec<EnvTextVar>, EnvFormatError> {
+    let text = text.replace("\r\n", "\n");
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut vars = Vec::new();
+    let mut position = 0;
+    while let Some(raw) = lines.get(position) {
+        position += 1;
+        let Some((var, tail)) = read_variable(raw, &lines, &mut position)? else {
+            continue;
+        };
+        let after = tail.trim_start();
+        if !after.is_empty() && !after.starts_with('#') {
+            return Err(EnvFormatError(format!(
+                "{}: text after the closing quote: {after}",
+                var.key
+            )));
+        }
+        vars.push(var);
+    }
+    Ok(vars)
+}
+
+/// The variable the line `raw` starts, with what comes after its value on its
+/// last line. A blank line or a comment is `None`. A quoted value may run on
+/// over the lines after the first, and `position` then moves past them all.
+///
+/// # Errors
+///
+/// Returns an error for a line that is not `KEY=VALUE`, for a name that is not
+/// a variable name, and for a quote that never closes.
+fn read_variable(
+    raw: &str,
+    lines: &[&str],
+    position: &mut usize,
+) -> Result<Option<(EnvTextVar, String)>, EnvFormatError> {
+    let bare = raw.trim_start();
+    if bare.is_empty() || bare.starts_with('#') {
+        return Ok(None);
+    }
+    let bare = bare.strip_prefix("export ").map_or(bare, str::trim_start);
+    let Some((name, rest)) = bare.split_once('=') else {
+        return Err(EnvFormatError(format!("not a KEY=VALUE line: {raw}")));
+    };
+    let name = name.trim();
+    if !is_valid_env_name(name) {
+        return Err(EnvFormatError(format!("invalid variable name: {name:?}")));
+    }
+    let rest = rest.trim_start();
+    let (value, is_literal, tail) = match rest.chars().next() {
+        Some('"') => {
+            let (quoted, tail) = take_quoted(lines, position, &rest[1..], '"', true)?;
+            (unescape(&quoted), false, tail)
+        }
+        Some('\'') => {
+            let (quoted, tail) = take_quoted(lines, position, &rest[1..], '\'', false)?;
+            (quoted, true, tail)
+        }
+        _ => (rest.trim_end().to_owned(), false, String::new()),
+    };
+    Ok(Some((EnvTextVar { key: name.to_owned(), value, is_literal }, tail)))
+}
+
+/// `text` as `.env` text with the value of every variable replaced by what
+/// `value` returns for it (P15.S05).
+///
+/// A comment, a blank line, a line that holds no variable a [`parse_env_text`]
+/// would read, and a variable whose value comes back as it was written stay as
+/// they were, byte for byte. A variable whose value changed is written again as
+/// [`format_env_text`] writes it.
+///
+/// # Errors
+///
+/// Whatever `value` returns.
+pub fn map_env_values<E>(
+    text: &str,
+    mut value: impl FnMut(&EnvTextVar) -> Result<String, E>,
+) -> Result<String, E> {
+    let normalized = text.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let mut parts: Vec<String> = Vec::new();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut changed = false;
+    let mut position = 0;
+    while let Some(raw) = lines.get(position) {
+        let first = position;
+        position += 1;
+        let (var, tail) = match read_variable(raw, &lines, &mut position) {
+            Ok(Some(read)) => read,
+            Ok(None) => {
+                kept.push(raw);
+                continue;
+            }
+            Err(_) => {
+                kept.extend(&lines[first..position]);
+                continue;
+            }
+        };
+        let after = tail.trim_start();
+        let rewritten = if after.is_empty() || after.starts_with('#') {
+            let new = value(&var)?;
+            (new != var.value).then(|| format!("{}={}", var.key, encode_env_value(&new, false)))
+        } else {
+            None
+        };
+        match rewritten {
+            Some(line) => {
+                if !kept.is_empty() {
+                    parts.push(kept.join("\n"));
+                    kept.clear();
+                }
+                parts.push(line);
+                changed = true;
+            }
+            None => kept.extend(&lines[first..position]),
+        }
+    }
+    if !changed {
+        return Ok(text.to_owned());
+    }
+    if !kept.is_empty() {
+        parts.push(kept.join("\n"));
+    }
+    Ok(parts.join("\n"))
+}
+
+/// Read the value of a quoted variable, which starts in `first` and may run on
+/// over the lines after it. Returns the value between the quotes and what comes
+/// after the closing quote on its line. A backslash escapes the next character
+/// only when `honours_backslash` is set.
+///
+/// # Errors
+///
+/// Returns an error when the closing quote never comes.
+fn take_quoted(
+    lines: &[&str],
+    position: &mut usize,
+    first: &str,
+    quote: char,
+    honours_backslash: bool,
+) -> Result<(String, String), EnvFormatError> {
+    let mut buffer = first.to_owned();
+    let mut from = 0;
+    loop {
+        let mut after_backslash = false;
+        for (at, ch) in buffer[from..].char_indices() {
+            if after_backslash {
+                after_backslash = false;
+            } else if honours_backslash && ch == '\\' {
+                after_backslash = true;
+            } else if ch == quote {
+                return Ok((buffer[..from + at].to_owned(), buffer[from + at + 1..].to_owned()));
+            }
+        }
+        match lines.get(*position) {
+            Some(next) => {
+                *position += 1;
+                from = buffer.len();
+                buffer.push('\n');
+                buffer.push_str(next);
+            }
+            None => return Err(EnvFormatError("a quoted value is never closed".to_owned())),
+        }
+    }
+}
+
+/// The escapes of a double-quoted value.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some(escaped @ ('"' | '\\' | '$')) => out.push(escaped),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Write variables as `.env` text that [`parse_env_text`] reads back with the
+/// same values. A literal value goes in single quotes; a value with a line
+/// break goes in double quotes over several lines.
+#[must_use]
+pub fn format_env_text(vars: &[EnvTextVar]) -> String {
+    vars.iter()
+        .map(|var| format_env_line(&var.key, &var.value, var.is_literal))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One line of `.env` text: the name, and the value as [`format_env_text`]
+/// writes it.
+///
+/// A line whose value runs over several lines holds those line breaks inside
+/// its quotes.
+#[must_use]
+pub fn format_env_line(key: &str, value: &str, is_literal: bool) -> String {
+    format!("{key}={}", encode_env_value(value, is_literal))
+}
+
+/// The value in the sealed text of a line of a stored environment (P15.S08).
+///
+/// The text is the value itself. A blob written before P15.S08 holds the `.env`
+/// text of the value in its place, quotes included, so a text that is a quoted
+/// value from end to end is read as one: that is the only form in which the two
+/// differ, since a value nothing would read is written as it is.
+#[must_use]
+pub fn sealed_env_value(sealed: &str) -> String {
+    quoted_value(sealed).unwrap_or_else(|| sealed.to_owned())
+}
+
+/// The text to seal in a stored environment for `value` (P15.S08).
+///
+/// It is the value itself, or, for a value that [`sealed_env_value`] would read
+/// as a quoted line, the `.env` text of it, which reads back as the value. A
+/// reader of the blob cannot tell one from the other, so this is what keeps
+/// every value whole.
+#[must_use]
+pub fn sealable_env_value(value: &str) -> String {
+    if quoted_value(value).is_some() { encode_env_value(value, false) } else { value.to_owned() }
+}
+
+/// The value of `text` when all of it is one quoted `.env` value, with nothing
+/// after the closing quote but a comment.
+fn quoted_value(text: &str) -> Option<String> {
+    let quote @ ('"' | '\'') = text.chars().next()? else {
+        return None;
+    };
+    let (inner, tail) = take_quoted(&[], &mut 0, &text[1..], quote, quote == '"').ok()?;
+    let after = tail.trim_start();
+    if !after.is_empty() && !after.starts_with('#') {
+        return None;
+    }
+    Some(if quote == '"' { unescape(&inner) } else { inner })
+}
+
+/// One `.env` value: as it is when nothing would read a character of it, else
+/// quoted so that nothing is.
+fn encode_env_value(value: &str, is_literal: bool) -> String {
+    if is_literal && !value.contains('\'') {
+        return format!("'{value}'");
+    }
+    let plain = value.trim() == value
+        && !value.starts_with(['\'', '"', '#'])
+        && !value.contains(['\'', '"', '\\', '$', '`', '\n', '\r', '\t'])
+        && !value.contains(" #");
+    if plain {
+        return value.to_owned();
+    }
+    let mut out = String::from("\"");
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '$' => out.push_str("\\$"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -523,7 +1168,7 @@ pub fn parse_stored_env(stored: &str) -> Vec<(String, String)> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::{normalize_env_input, parse_stored_env};
     use serde_json::json;
@@ -606,7 +1251,7 @@ mod tests {
             vec![("A".to_owned(), "1".to_owned())]
         );
         assert_eq!(parse_stored_env("A=1\nB=2").len(), 2);
-        assert!(parse_stored_env("").is_empty());
+        assert_eq!(parse_stored_env(""), [] as [(std::string::String, std::string::String); 0]);
         // A real value that merely starts with `{` is a normal line.
         assert_eq!(parse_stored_env("A={x}"), vec![("A".to_owned(), "{x}".to_owned())]);
     }

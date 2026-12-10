@@ -7,8 +7,6 @@
 //! [`ConfigWriter`] is the high-level entry point that knows about the Traefik
 //! directory layout (`dynamic/{appName}.yml`) and naming conventions.
 
-#![allow(clippy::missing_errors_doc)]
-
 use std::path::{Path, PathBuf};
 
 use tracing::{debug, info, instrument};
@@ -330,7 +328,7 @@ pub fn delete_config(path: &Path) -> Result<(), TraefikError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::fs;
@@ -518,7 +516,7 @@ mod tests {
         fs::write(writer.dynamic_dir().join("access.log"), "").unwrap();
 
         let apps = writer.list_app_configs().unwrap();
-        assert!(apps.is_empty());
+        assert_eq!(apps, [] as [String; 0]);
     }
 
     #[test]
@@ -528,7 +526,7 @@ mod tests {
 
         // dynamic/ does not exist
         let apps = writer.list_app_configs().unwrap();
-        assert!(apps.is_empty());
+        assert_eq!(apps, [] as [String; 0]);
     }
 
     #[test]

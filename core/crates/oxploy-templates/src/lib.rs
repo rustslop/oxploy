@@ -2,9 +2,11 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod catalog;
 pub mod compose;
 pub mod dockerfile;
 pub mod helpers;
+pub mod magic;
 pub mod nginx;
 pub mod processors;
 pub mod registry;
@@ -28,12 +30,7 @@ pub enum TemplateError {
 pub type TemplateResult<T> = Result<T, TemplateError>;
 
 #[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::literal_string_with_formatting_args
-)]
+#[allow(clippy::unwrap_used, clippy::literal_string_with_formatting_args)]
 mod tests {
 
     use std::collections::HashMap;
@@ -518,7 +515,7 @@ mod tests {
 
             assert!(template.config.isolated.is_none());
             // isolated !== false => true
-            assert!(template.config.isolated != Some(false));
+            assert_ne!(template.config.isolated, Some(false));
         }
 
         #[test]
@@ -564,7 +561,7 @@ mod tests {
 
             let result = process_template(&template, &schema);
             assert!(result.domains.is_empty());
-            assert!(result.envs.is_empty());
+            assert_eq!(result.envs, [] as [String; 0]);
             assert!(result.mounts.is_empty());
         }
     }

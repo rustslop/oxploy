@@ -23,14 +23,14 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 580 | 167 | 65 | 348 | 29% |
-| Dokploy | 296 | 166 | 59 | 71 | 56% |
-| Coolify | 329 | 117 | 49 | 163 | 36% |
-| Komodo | 79 | 27 | 4 | 48 | 34% |
-| Pier | 107 | 55 | 7 | 45 | 51% |
-| Temps | 128 | 34 | 4 | 90 | 27% |
-| Ployer | 38 | 20 | 5 | 13 | 53% |
-| Oxploy engineering (O) | 65 | 23 | 16 | 26 | 35% |
+| **All reference features** | 603 | 170 | 343 | 90 | 28% |
+| Dokploy | 308 | 168 | 136 | 4 | 55% |
+| Coolify | 342 | 118 | 216 | 8 | 35% |
+| Komodo | 79 | 27 | 39 | 13 | 34% |
+| Pier | 108 | 56 | 33 | 19 | 52% |
+| Temps | 129 | 34 | 35 | 60 | 26% |
+| Ployer | 38 | 20 | 18 | 0 | 53% |
+| Oxploy engineering (O) | 305 | 71 | 201 | 33 | 23% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -38,25 +38,25 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 | Plan | Title | Steps | Features | ✅ | 🟡 | ❌ | Done | Est. days left | Depends on |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 9 | 21 | 13 | 3 | 5 | 62% | 16 | — |
-| P01 | [Test harness](plans/01-test-harness.md) | 5 | 10 | 3 | 3 | 4 | 30% | 28 | P00 |
-| P02 | [Durable job engine](plans/02-job-engine.md) | 8 | 18 | 2 | 6 | 10 | 11% | 30 | P00, P01 |
-| P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 18 | 2 | 3 | 13 | 11% | 35 | P00, P01, P02 |
-| P04 | [Runtime targets and container settings](plans/04-runtime.md) | 9 | 36 | 7 | 3 | 26 | 19% | 50 | P00, P01, P02, P03 |
-| P05 | [Applications and builds](plans/05-applications.md) | 15 | 68 | 28 | 8 | 32 | 41% | 66 | P00, P01, P02, P03, P04, P10 |
-| P06 | [Compose and one-click services](plans/06-compose-services.md) | 7 | 34 | 15 | 3 | 16 | 44% | 22 | P00, P01, P02, P03, P04, P08 |
-| P07 | [Databases](plans/07-databases.md) | 7 | 33 | 12 | 3 | 18 | 36% | 48 | P00, P01, P02, P03, P04, P09 |
-| P08 | [Backups and restore](plans/08-backups.md) | 6 | 24 | 8 | 4 | 12 | 33% | 23 | P00, P01, P02, P03, P07, P13 |
-| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 12 | 48 | 18 | 3 | 27 | 38% | 52 | P00, P01, P02, P03, P04, P11, P13 |
-| P10 | [Git providers and webhooks](plans/10-git-providers.md) | 5 | 20 | 7 | 5 | 8 | 35% | 9 | P00, P01 |
-| P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 13 | 55 | 19 | 3 | 33 | 35% | 67 | P00, P01, P02, P03, P13 |
-| P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 7 | 23 | 8 | 1 | 14 | 35% | 29 | P00, P01, P02, P03, P13 |
-| P13 | [Notifications](plans/13-notifications.md) | 4 | 31 | 11 | 1 | 19 | 35% | 8 | P00, P01, P02 |
-| P14 | [Identity and access](plans/14-identity-access.md) | 11 | 37 | 15 | 3 | 19 | 41% | 44 | P00, P01, P13 |
-| P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 7 | 22 | 7 | 4 | 11 | 32% | 29 | P00, P01, P02, P03 |
-| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 8 | 26 | 11 | 6 | 9 | 42% | 45 | P00, P01, P02, P03, P08, P14 |
-| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 11 | 23 | 3 | 17 | 3 | 13% | 32 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
-| P18 | [Release 1.0](plans/18-release.md) | 8 | 10 | 0 | 2 | 8 | 0% | 30 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
+| P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 27 | 43 | 40 | 2 | 1 | 93% | 3 | — |
+| P01 | [Test harness](plans/01-test-harness.md) | 20 | 27 | 17 | 6 | 4 | 63% | 17 | P00 |
+| P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 4 | 29 | 0 | 12% | 36 | P00, P01 |
+| P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 18 | 0 | 10% | 35 | P00, P01, P02 |
+| P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 38 | 7 | 31 | 0 | 18% | 51 | P00, P01, P02, P03 |
+| P05 | [Applications and builds](plans/05-applications.md) | 31 | 91 | 29 | 62 | 0 | 32% | 87 | P00, P01, P02, P03, P04, P10 |
+| P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 16 | 40 | 0 | 29% | 43 | P00, P01, P02, P03, P04, P08 |
+| P07 | [Databases](plans/07-databases.md) | 22 | 49 | 12 | 35 | 2 | 24% | 69 | P00, P01, P02, P03, P04, P09 |
+| P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 8 | 20 | 2 | 27% | 33 | P00, P01, P02, P03, P07, P13 |
+| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 31 | 71 | 18 | 53 | 0 | 25% | 77 | P00, P01, P02, P03, P04, P11, P13 |
+| P10 | [Git providers and webhooks](plans/10-git-providers.md) | 59 | 75 | 7 | 68 | 0 | 9% | 69 | P00, P01 |
+| P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 17 | 59 | 19 | 40 | 0 | 32% | 71 | P00, P01, P02, P03, P13 |
+| P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 26 | 42 | 8 | 34 | 0 | 19% | 50 | P00, P01, P02, P03, P13 |
+| P13 | [Notifications](plans/13-notifications.md) | 5 | 32 | 11 | 21 | 0 | 34% | 9 | P00, P01, P02 |
+| P14 | [Identity and access](plans/14-identity-access.md) | 12 | 40 | 18 | 22 | 0 | 45% | 43 | P00, P01, P13 |
+| P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 7 | 17 | 0 | 29% | 31 | P00, P01, P02, P03 |
+| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 34 | 14 | 20 | 0 | 41% | 55 | P00, P01, P02, P03, P08, P14 |
+| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 28 | 46 | 3 | 22 | 21 | 7% | 61 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
+| P18 | [Release 1.0](plans/18-release.md) | 9 | 10 | 0 | 3 | 7 | 0% | 33 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
 | P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 0 | 0 | 11 | 0% | 45 | P18 |
 | P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 0 | 0 | 13 | 0% | 84 | P18 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 663 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 873 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 
@@ -76,7 +76,7 @@ Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify ro
 
 | Status | Meaning |
 |---|---|
-| ✅ Done | Works end to end. The row cites its evidence: "live" means it ran in `scripts/smoke.sh`, otherwise code and tests |
+| ✅ Done | Works end to end. The row cites its evidence: "live" means it ran in the smoke script of P00.S09 (scripts/smoke.sh, which P01.S07 deleted); a run of the E2E runner is cited as `just e2e smoke`, with where it ran; otherwise code and tests |
 | 🟡 Partial | Some of it works. The row says what does not |
 | ❌ To do | Does not exist, or does not work at all |
 
@@ -94,7 +94,7 @@ python3 scripts/check_plan.py --next
 
 ### Milestone 1: It installs and deploys
 
-*Exit test: `scripts/smoke.sh` passes on a clean machine with no workarounds.*
+*Exit test: `just e2e smoke` passes on a clean machine with no workarounds.*
 
 | Do | Why |
 |---|---|
@@ -197,9 +197,15 @@ It fails when:
 - the order of work below breaks a dependency, or leaves out a plan
 - this scoreboard is out of date
 
-So the chain holds: **reference unit → feature → step → acceptance test**. The checker proves that the plan is connected. It cannot prove that the plan is right. Only running the code does that, which is why `scripts/smoke.sh` exists, and why P01 replaces it with a full suite.
+So the chain holds: **reference unit → feature → step → acceptance test**. The checker proves that the plan is connected. It cannot prove that the plan is right. Only running the code does that, which is why `just e2e smoke` exists, and why P01 grows it into a full suite.
 
 When you finish a step: update its feature rows, then run `python3 scripts/check_plan.py --write`, and commit the result with the code.
+
+## Recurring maintenance
+
+| Cadence | Task |
+|---|---|
+| Quarterly (next: 2027-02) | Update the Rust toolchain to current stable, per [D-18](decisions.md#d18-keep-the-rust-stack): bump `channel` in `core/rust-toolchain.toml`, `rust-version` in `core/Cargo.toml`, the `toolchain:` pins in `.github/workflows/ci.yml`, the `FROM rust:` base tag in `core/Dockerfile` and `EXPECTED_TOOLCHAIN` in `core/crates/oxploy-api/tests/toolchain_tests.rs` together, then `cargo update` and fix any new clippy findings. The test is red until all the pins agree, and it pins the `allow`-attribute baseline so a bump cannot buy silence. `cargo update` on its own does not keep the AWS SDK compiling: hold it at the release train named in the `[advisories]` header of `core/deny.toml`, then retest the AWS-SDK advisory ignores there and in `core/.cargo/audit.toml`. The SDK is held back by its own release mixing and by russh, not by the toolchain (found in P00.S08) |
 
 ## All docs
 

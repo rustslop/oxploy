@@ -10,7 +10,8 @@ const DEFAULT_PAGE_SIZE: usize = 50;
 const MAX_PAGE_SIZE: usize = 200;
 
 /// Query parameters for paginated list endpoints.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct PaginationParams {
     /// Page number (1-based).
     #[serde(default = "default_page")]
@@ -83,7 +84,7 @@ impl FromRequestParts<()> for PaginationParams {
 }
 
 /// Wrapper for paginated responses.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PaginatedResponse<T> {
     /// The items on this page.
     pub data: Vec<T>,

@@ -1,6 +1,6 @@
 //! Maps to: dokploy/packages/server/src/db/schema/dns-provider.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use sea_orm::entity::prelude::*;
 
@@ -21,6 +21,9 @@ pub struct Model {
     pub organization_id: String,
     #[sea_orm(column_name = "createdAt")]
     pub created_at: String,
+    /// When the zones of the provider were last read into `dns_provider_zone`
+    /// (P09.S08). `None` until the first sync.
+    pub zones_synced_at: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

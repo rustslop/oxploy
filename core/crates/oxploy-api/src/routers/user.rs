@@ -1,6 +1,6 @@
 //! User management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -9,17 +9,21 @@ use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
-use axum::http::header::COOKIE;
+use axum::http::header::{COOKIE, SET_COOKIE};
 use garde::Validate;
 use oxploy_auth::{hash_password, verify_password};
 use oxploy_domain::permission_resolver::resolve_permissions;
 use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set,
+    TransactionTrait, sea_query::Expr,
+};
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 use tracing::instrument;
 
 /// Response returned for individual user resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct UserResponse {
     pub id: String,
     pub email: String,
@@ -28,6 +32,7 @@ pub struct UserResponse {
     pub last_name: Option<String>,
     pub avatar_url: Option<String>,
     pub two_factor_enabled: bool,
+    pub force_password_reset: bool,
     pub created_at: String,
     /// True only on the `/user/me` payload of an impersonation session
     /// (DIV-23) — drives the "viewing as" banner in the admin SPA.
@@ -45,6 +50,7 @@ impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
             last_name: if m.last_name.is_empty() { None } else { Some(m.last_name) },
             avatar_url: m.image,
             two_factor_enabled: m.two_factor_enabled.unwrap_or(false),
+            force_password_reset: m.force_password_reset,
             created_at: m.created_at_text,
             is_impersonated: false,
         }
@@ -53,6 +59,14 @@ impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
 
 /// Get the currently authenticated user.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/me",
+    operation_id = "user_get_current_user",
+    tag = "user",
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_current_user(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -83,6 +97,15 @@ pub async fn get_current_user(
 
 /// List all users.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users",
+    operation_id = "user_list_users",
+    tag = "user",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<UserResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_users(
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
@@ -118,6 +141,15 @@ pub struct CreateUserRequest {
 // the register path (argon2id credentials account), instead of removing the
 // field for a future invite-token flow.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/users",
+    operation_id = "user_create_user",
+    tag = "user",
+    request_body = Object,
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -163,8 +195,121 @@ pub async fn create_user(
     Ok(Json(UserResponse::from(user)))
 }
 
+/// Request body for creating a user with explicit credentials (admin-only, IAM-026).
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct CreateUserWithCredentialsRequest {
+    #[garde(email, length(min = 1, max = 255))]
+    pub email: String,
+    #[garde(length(min = 8, max = 128))]
+    pub password: String,
+    #[garde(length(max = 100))]
+    pub first_name: Option<String>,
+    #[garde(length(max = 100))]
+    pub last_name: Option<String>,
+    #[serde(default)]
+    #[garde(skip)]
+    pub is_admin: Option<bool>,
+    /// Require the user to change their password on first login (IAM-027).
+    #[serde(default)]
+    #[garde(skip)]
+    pub force_password_reset: Option<bool>,
+}
+
+/// Create a user with explicit credentials (admin-only, IAM-026).
+///
+/// Works even when public registration is disabled, allowing admins to
+/// provision accounts with an explicit password, optional admin flag, and
+/// optional `force_password_reset` flag.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/users/with-credentials",
+    operation_id = "user_create_user_with_credentials",
+    tag = "user",
+    request_body = CreateUserWithCredentialsRequest,
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn create_user_with_credentials(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<CreateUserWithCredentialsRequest>,
+) -> Result<Json<UserResponse>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    if oxploy_infra::db::services::auth::find_user_by_email(&state.db, &body.email).await?.is_some()
+    {
+        return Err(ApiError::Conflict(format!("user {} already exists", body.email)));
+    }
+
+    let password_hash =
+        hash_password(&body.password).map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let txn = state.db.begin().await?;
+    let mut created = oxploy_infra::db::services::auth::create_user(
+        &txn,
+        body.email.clone(),
+        body.is_admin.unwrap_or(false),
+    )
+    .await?;
+
+    if body.first_name.is_some() || body.last_name.is_some() || body.force_password_reset.is_some()
+    {
+        let mut active: oxploy_infra::db::entities::user::ActiveModel = created.into();
+        if let Some(first_name) = body.first_name {
+            active.first_name = Set(first_name);
+        }
+        if let Some(last_name) = body.last_name {
+            active.last_name = Set(last_name);
+        }
+        if let Some(force_reset) = body.force_password_reset {
+            active.force_password_reset = Set(force_reset);
+        }
+        created = active.update(&txn).await?;
+    }
+
+    oxploy_infra::db::services::auth::create_account(
+        &txn,
+        created.id.clone(),
+        "credentials".to_owned(),
+        created.email.clone(),
+        Some(password_hash),
+    )
+    .await?;
+
+    txn.commit().await?;
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        &created.email,
+        "admin",
+        "admin.create_user_with_credentials",
+        "user",
+        Some(&created.id),
+        Some(&created.email),
+        None,
+    )
+    .await;
+
+    Ok(Json(UserResponse::from(created)))
+}
+
 /// Get a user by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/{id}",
+    operation_id = "user_get_user",
+    tag = "user",
+    params(("id" = String, Path)),
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -180,6 +325,7 @@ pub async fn get_user(
 /// Request body for updating a user.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateUserRequest {
     #[garde(email)]
     pub email: Option<String>,
@@ -189,6 +335,10 @@ pub struct UpdateUserRequest {
     pub last_name: Option<String>,
     #[garde(length(min = 8, max = 128))]
     pub password: Option<String>,
+    /// Require the user to change their password on next login (admin-only, IAM-027).
+    #[serde(default)]
+    #[garde(skip)]
+    pub force_password_reset: Option<bool>,
 }
 
 /// Update a user by ID.
@@ -197,6 +347,16 @@ pub struct UpdateUserRequest {
 // credentials account, or creates one when the user had none (e.g. users
 // created before this fix or OAuth-only accounts).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/users/{id}",
+    operation_id = "user_update_user",
+    tag = "user",
+    params(("id" = String, Path)),
+    request_body = UpdateUserRequest,
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_user(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -204,11 +364,25 @@ pub async fn update_user(
     Json(body): Json<UpdateUserRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::User)?;
+    if body.force_password_reset.is_some() {
+        auth.require_admin()?;
+    }
     body.validate()?;
     let existing = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
 
+    if body.password.is_some()
+        && oxploy_infra::db::services::groups::is_service_user(&state.db, &id).await?
+    {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "password".to_owned(),
+                vec!["a service user has no password: it signs in by no method".to_owned()],
+            ))
+            .collect(),
+        });
+    }
     let mut active: oxploy_infra::db::entities::user::ActiveModel = existing.into();
     if let Some(email) = body.email {
         active.email = Set(email);
@@ -219,8 +393,15 @@ pub async fn update_user(
     if let Some(last_name) = body.last_name {
         active.last_name = Set(last_name);
     }
+    if let Some(force_reset) = body.force_password_reset {
+        active.force_password_reset = Set(force_reset);
+    }
 
     let updated = oxploy_infra::db::services::auth::update_user(&state.db, &id, active).await?;
+
+    if body.force_password_reset == Some(true) {
+        oxploy_infra::db::services::auth::revoke_user_sessions(&state.db, &id).await?;
+    }
 
     if let Some(password) = body.password {
         let password_hash =
@@ -251,23 +432,55 @@ pub async fn update_user(
 }
 
 /// Delete a user by ID.
+///
+/// Refuses with `409 Conflict` if the user is the sole owner of any
+/// organization, and cleans up all sessions, API keys, accounts, 2FA records,
+/// passkeys, memberships, and pending deletion codes in one transaction.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/users/{id}",
+    operation_id = "user_delete_user",
+    tag = "user",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_user(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::User)?;
-    let res = oxploy_infra::db::services::auth::delete_user(&state.db, &id).await?;
-    if res.rows_affected == 0 {
-        return Err(ApiError::NotFound(format!("user {id} not found")));
-    }
+    let target = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
+
+    let txn = state.db.begin().await?;
+    delete_user_account_in_txn(&txn, &target.id).await?;
+    txn.commit().await?;
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        &target.email,
+        "admin",
+        "admin.delete_user",
+        "user",
+        Some(&target.id),
+        Some(&target.email),
+        None,
+    )
+    .await;
+
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
 /// Request body for updating the current user's profile.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateProfileRequest {
     #[garde(length(max = 100))]
     pub first_name: Option<String>,
@@ -279,6 +492,15 @@ pub struct UpdateProfileRequest {
 
 /// Update the current user's own profile.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/users/profile",
+    operation_id = "user_update_profile",
+    tag = "user",
+    request_body = UpdateProfileRequest,
+    responses((status = OK, body = UserResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_profile(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -307,6 +529,7 @@ pub async fn update_profile(
 
 /// Request body for changing the current user's password.
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ChangePasswordRequest {
     #[garde(length(min = 1))]
     pub current_password: String,
@@ -315,15 +538,30 @@ pub struct ChangePasswordRequest {
 }
 
 /// Change the current user's password.
+///
+/// Any authenticated user may change their own password (including while
+/// `force_password_reset` is set; completing the change clears the flag).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/force-password-reset",
+    operation_id = "user_change_password",
+    tag = "user",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn change_password(
     State(state): State<AppState>,
     headers: HeaderMap,
     auth: AuthUser,
     Json(body): Json<ChangePasswordRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_permission(Action::Update, ResourceType::User)?;
     body.validate()?;
+    let user_model = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
     let account = oxploy_infra::db::services::auth::find_credentials_account_by_user(
         &state.db,
         &auth.user_id(),
@@ -337,27 +575,41 @@ pub async fn change_password(
     if !valid {
         return Err(ApiError::BadRequest("current password is incorrect".into()));
     }
+    if user_model.force_password_reset && body.new_password == body.current_password {
+        return Err(ApiError::BadRequest(
+            "new password must be different from the current password".into(),
+        ));
+    }
 
     let new_hash =
         hash_password(&body.new_password).map_err(|e| ApiError::Internal(e.to_string()))?;
 
+    let current_session_id = current_session_id(&state.db, &headers).await?;
+    use oxploy_infra::db::entities::{session, user};
+
+    let txn = state.db.begin().await?;
     let mut active: oxploy_infra::db::entities::account::ActiveModel = account.into();
     active.password = Set(Some(new_hash));
-    oxploy_infra::db::services::auth::update_credentials_account(&state.db, active).await?;
+    oxploy_infra::db::services::auth::update_credentials_account(&txn, active).await?;
+
+    if user_model.force_password_reset {
+        let mut user_active: user::ActiveModel = user_model.into();
+        user_active.force_password_reset = Set(false);
+        user_active.update(&txn).await?;
+    }
 
     // Privilege-relevant change: revoke every OTHER live session (the
     // current one, identified by the cookie, survives).
-    let current_session_id = current_session_id(&state.db, &headers).await?;
-    use oxploy_infra::db::entities::session;
     session::Entity::update_many()
-        .col_expr(session::Column::IsRevoked, sea_orm::sea_query::Expr::value(true))
+        .col_expr(session::Column::IsRevoked, Expr::value(true))
         .filter(session::Column::UserId.eq(&auth.user_id()))
         .filter(session::Column::IsRevoked.eq(false))
         .filter(current_session_id.as_deref().map_or_else(sea_orm::Condition::any, |sid| {
             sea_orm::Condition::all().add(session::Column::Id.ne(sid))
         }))
-        .exec(&state.db)
+        .exec(&txn)
         .await?;
+    txn.commit().await?;
 
     crate::routers::admin::record_auth_audit(
         &state.db,
@@ -373,7 +625,462 @@ pub async fn change_password(
     )
     .await;
 
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(serde_json::json!({"ok": true, "force_password_reset": false})))
+}
+
+// ---------------------------------------------------------------------------
+// Self-service account deletion with emailed confirmation code (IAM-022)
+// ---------------------------------------------------------------------------
+
+/// Lifetime of an emailed account-deletion confirmation code (15 minutes).
+const ACCOUNT_DELETE_CODE_TTL_SECS: i64 = 900;
+
+/// Verification table identifier prefix for account-deletion codes.
+fn account_delete_identifier(user_id: &str) -> String {
+    format!("account-delete:{user_id}")
+}
+
+/// Generate a 12-character uppercase hex confirmation code (48 bits of entropy).
+fn generate_account_delete_code() -> String {
+    use rand::Rng;
+    let bytes: [u8; 6] = rand::rng().random();
+    let mut code = String::with_capacity(12);
+    for b in bytes {
+        let _ = write!(code, "{b:02X}");
+    }
+    code
+}
+
+/// Normalize a user-supplied confirmation code for hashing/comparison.
+fn normalize_deletion_code(code: &str) -> String {
+    code.trim().to_ascii_uppercase()
+}
+
+/// One organization blocking a user from deleting their account.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AccountDeletionBlocker {
+    pub organization_id: String,
+    pub organization_name: String,
+    pub reason: String,
+}
+
+/// Result of checking whether the current user may delete their account.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AccountDeletionCheckResponse {
+    pub can_delete: bool,
+    pub blockers: Vec<AccountDeletionBlocker>,
+}
+
+/// Request body to confirm self-service account deletion with the emailed code.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct ConfirmAccountDeletionRequest {
+    #[garde(length(min = 1, max = 128))]
+    pub code: String,
+}
+
+/// Find every organization where `user_id` is the sole owner.
+///
+/// A user is blocked from deleting their account while they are the only owner
+/// of any organization (either via `organization.owner_id` or a `"owner"`
+/// membership row with no other `"owner"` member). Ownership must be
+/// transferred or the organization deleted first.
+pub(crate) async fn find_account_deletion_blockers(
+    db: &impl ConnectionTrait,
+    user_id: &str,
+) -> Result<Vec<AccountDeletionBlocker>, ApiError> {
+    use oxploy_infra::db::entities::{member, organization};
+    use std::collections::BTreeMap;
+
+    let mut candidate_orgs: BTreeMap<String, organization::Model> = BTreeMap::new();
+
+    // 1. Organizations where this user is `owner_id`.
+    for org in organization::Entity::find()
+        .filter(organization::Column::OwnerId.eq(user_id))
+        .all(db)
+        .await?
+    {
+        candidate_orgs.insert(org.id.clone(), org);
+    }
+
+    // 2. Organizations where this user holds a `"owner"` membership row.
+    let owner_memberships = member::Entity::find()
+        .filter(member::Column::UserId.eq(user_id))
+        .filter(member::Column::Role.eq("owner"))
+        .all(db)
+        .await?;
+    for m in owner_memberships {
+        if !candidate_orgs.contains_key(&m.organization_id)
+            && let Some(org) = organization::Entity::find_by_id(&m.organization_id).one(db).await?
+        {
+            candidate_orgs.insert(org.id.clone(), org);
+        }
+    }
+
+    let mut blockers = Vec::new();
+    for (org_id, org) in candidate_orgs {
+        let other_owner = member::Entity::find()
+            .filter(member::Column::OrganizationId.eq(&org_id))
+            .filter(member::Column::Role.eq("owner"))
+            .filter(member::Column::UserId.ne(user_id))
+            .one(db)
+            .await?;
+
+        if other_owner.is_none() {
+            blockers.push(AccountDeletionBlocker {
+                organization_id: org.id.clone(),
+                organization_name: org.name.clone(),
+                reason: format!(
+                    "Sole owner of organization \"{}\" — transfer ownership or delete the organization first",
+                    org.name
+                ),
+            });
+        }
+    }
+
+    Ok(blockers)
+}
+
+/// Delete a user and all their sessions, tokens, credentials, and memberships
+/// inside an open transaction.
+///
+/// Refuses with `409 Conflict` when the user is still a sole organization
+/// owner. If the user is `organization.owner_id` on an organization that has
+/// another `"owner"` member, `organization.owner_id` is reassigned to that
+/// co-owner first so the `ON DELETE CASCADE` FK does not destroy the
+/// organization.
+async fn delete_user_account_in_txn(
+    txn: &sea_orm::DatabaseTransaction,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::{
+        account, api_key, backup, invitation, member, organization, passkey, session, sso_provider,
+        two_factor, user, verification,
+    };
+
+    let blockers = find_account_deletion_blockers(txn, user_id).await?;
+    if !blockers.is_empty() {
+        let reasons: Vec<&str> = blockers.iter().map(|b| b.reason.as_str()).collect();
+        return Err(ApiError::Conflict(format!(
+            "cannot delete account while sole owner: {}",
+            reasons.join("; ")
+        )));
+    }
+
+    // Reassign `organization.owner_id` for any org where a co-owner exists so
+    // `organization.owner_id ON DELETE CASCADE` never deletes the org.
+    let owned_orgs = organization::Entity::find()
+        .filter(organization::Column::OwnerId.eq(user_id))
+        .all(txn)
+        .await?;
+    for org in owned_orgs {
+        let co_owner = member::Entity::find()
+            .filter(member::Column::OrganizationId.eq(&org.id))
+            .filter(member::Column::Role.eq("owner"))
+            .filter(member::Column::UserId.ne(user_id))
+            .one(txn)
+            .await?
+            .ok_or_else(|| {
+                ApiError::Conflict(format!(
+                    "cannot delete account: sole owner of organization \"{}\"",
+                    org.name
+                ))
+            })?;
+        let mut active: organization::ActiveModel = org.into();
+        active.owner_id = Set(co_owner.user_id);
+        active.update(txn).await?;
+    }
+
+    // Detach nullable user references on org-owned records before deleting user
+    // so `sso_provider.user_id ON DELETE CASCADE` does not wipe org SSO configs.
+    sso_provider::Entity::update_many()
+        .col_expr(sso_provider::Column::UserId, Expr::value(Option::<String>::None))
+        .filter(sso_provider::Column::UserId.eq(user_id))
+        .exec(txn)
+        .await?;
+    backup::Entity::update_many()
+        .col_expr(backup::Column::UserId, Expr::value(Option::<String>::None))
+        .filter(backup::Column::UserId.eq(user_id))
+        .exec(txn)
+        .await?;
+
+    // Explicitly purge all sessions, API keys, verification codes, credentials,
+    // 2FA secrets, passkeys, invitations sent by this user, and memberships.
+    verification::Entity::delete_many()
+        .filter(verification::Column::Identifier.eq(account_delete_identifier(user_id)))
+        .exec(txn)
+        .await?;
+    session::Entity::delete_many().filter(session::Column::UserId.eq(user_id)).exec(txn).await?;
+    session::Entity::delete_many()
+        .filter(session::Column::ImpersonatedBy.eq(user_id))
+        .exec(txn)
+        .await?;
+    api_key::Entity::delete_many()
+        .filter(api_key::Column::ReferenceId.eq(user_id))
+        .exec(txn)
+        .await?;
+    two_factor::Entity::delete_many()
+        .filter(two_factor::Column::UserId.eq(user_id))
+        .exec(txn)
+        .await?;
+    passkey::Entity::delete_many().filter(passkey::Column::UserId.eq(user_id)).exec(txn).await?;
+    account::Entity::delete_many().filter(account::Column::UserId.eq(user_id)).exec(txn).await?;
+    member::Entity::delete_many().filter(member::Column::UserId.eq(user_id)).exec(txn).await?;
+    invitation::Entity::delete_many()
+        .filter(invitation::Column::InviterId.eq(user_id))
+        .exec(txn)
+        .await?;
+
+    let deleted = user::Entity::delete_by_id(user_id).exec(txn).await?;
+    if deleted.rows_affected == 0 {
+        return Err(ApiError::NotFound(format!("user {user_id} not found")));
+    }
+
+    Ok(())
+}
+
+/// Check whether the current user can delete their account (IAM-022).
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/me/delete-account/check",
+    operation_id = "user_check_account_deletion",
+    tag = "user",
+    responses((status = OK, body = AccountDeletionCheckResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn check_account_deletion(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<AccountDeletionCheckResponse>, ApiError> {
+    let blockers = find_account_deletion_blockers(&state.db, &auth.user_id()).await?;
+    Ok(Json(AccountDeletionCheckResponse { can_delete: blockers.is_empty(), blockers }))
+}
+
+/// Start self-service account deletion by emailing a one-time confirmation code (IAM-022).
+///
+/// Blocked with `409 Conflict` when the user is the sole owner of any
+/// organization. Stores only the SHA-256 hash of the code in `verification`.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/users/me/delete-account/request",
+    operation_id = "user_request_account_deletion",
+    tag = "user",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn request_account_deletion(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user_model = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let blockers = find_account_deletion_blockers(&state.db, &user_model.id).await?;
+    if !blockers.is_empty() {
+        let reasons: Vec<&str> = blockers.iter().map(|b| b.reason.as_str()).collect();
+        return Err(ApiError::Conflict(format!(
+            "cannot delete account while sole owner: {}",
+            reasons.join("; ")
+        )));
+    }
+
+    let code = generate_account_delete_code();
+    let code_hash = oxploy_auth::hash_token(&code);
+    let now = chrono::Utc::now().naive_utc();
+    let expires_at =
+        now + chrono::TimeDelta::try_seconds(ACCOUNT_DELETE_CODE_TTL_SECS).unwrap_or_default();
+    let identifier = account_delete_identifier(&user_model.id);
+
+    use oxploy_infra::db::entities::verification;
+    let txn = state.db.begin().await?;
+    verification::Entity::delete_many()
+        .filter(verification::Column::Identifier.eq(&identifier))
+        .exec(&txn)
+        .await?;
+    verification::ActiveModel {
+        id: Set(ulid::Ulid::new().to_string()),
+        identifier: Set(identifier),
+        value: Set(code_hash),
+        expires_at: Set(expires_at),
+        created_at: Set(Some(now)),
+        updated_at: Set(Some(now)),
+    }
+    .insert(&txn)
+    .await?;
+    txn.commit().await?;
+
+    if let Err(e) = send_account_deletion_code_email(&state, &user_model.email, &code).await {
+        tracing::warn!(error = %e, "failed to send account deletion confirmation email");
+    }
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&user_model.id),
+        &user_model.email,
+        &user_model.role,
+        "user.request_account_deletion",
+        "user",
+        Some(&user_model.id),
+        Some(&user_model.email),
+        None,
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "A confirmation code has been sent to your email address.",
+        "expires_in_seconds": ACCOUNT_DELETE_CODE_TTL_SECS,
+    })))
+}
+
+/// Confirm and execute self-service account deletion with the emailed code (IAM-022).
+///
+/// Verifies the code in constant time, re-checks sole-owner blockers, deletes
+/// the user along with every session and API token, and clears the session
+/// cookie.
+#[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/users/me",
+    operation_id = "user_delete_own_account",
+    tag = "user",
+    request_body = ConfirmAccountDeletionRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn delete_own_account(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<ConfirmAccountDeletionRequest>,
+) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
+    body.validate()?;
+    let user_model = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+
+    let identifier = account_delete_identifier(&user_model.id);
+    let normalized = normalize_deletion_code(&body.code);
+
+    use oxploy_infra::db::entities::verification;
+    let txn = state.db.begin().await?;
+
+    // Check sole-owner blockers before touching verification rows so a sole
+    // owner receives a clear 409 Conflict.
+    let blockers = find_account_deletion_blockers(&txn, &user_model.id).await?;
+    if !blockers.is_empty() {
+        let reasons: Vec<&str> = blockers.iter().map(|b| b.reason.as_str()).collect();
+        return Err(ApiError::Conflict(format!(
+            "cannot delete account while sole owner: {}",
+            reasons.join("; ")
+        )));
+    }
+
+    let ver = verification::Entity::find()
+        .filter(verification::Column::Identifier.eq(&identifier))
+        .one(&txn)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest("invalid or expired account deletion code".into()))?;
+
+    let expires_utc =
+        time::OffsetDateTime::from_unix_timestamp(ver.expires_at.and_utc().timestamp())
+            .map_err(|_| ApiError::BadRequest("invalid or expired account deletion code".into()))?;
+    oxploy_auth::verify_token(&ver.value, &normalized, expires_utc)
+        .map_err(|_| ApiError::BadRequest("invalid or expired account deletion code".into()))?;
+
+    delete_user_account_in_txn(&txn, &user_model.id).await?;
+    txn.commit().await?;
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        None,
+        &user_model.email,
+        &user_model.role,
+        "user.delete_account",
+        "user",
+        Some(&user_model.id),
+        Some(&user_model.email),
+        None,
+    )
+    .await;
+
+    let clear_cookie = oxploy_auth::create_clear_cookie();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        SET_COOKIE,
+        clear_cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
+    );
+
+    Ok((
+        headers,
+        Json(serde_json::json!({
+            "ok": true,
+            "deleted_user_id": user_model.id,
+        })),
+    ))
+}
+
+/// Send the account-deletion confirmation code via the first configured email
+/// channel (SMTP `email_notification` first, falling back to `resend`).
+async fn send_account_deletion_code_email(
+    state: &AppState,
+    to: &str,
+    code: &str,
+) -> Result<(), String> {
+    use oxploy_infra::db::entities::{email_notification, resend};
+    use oxploy_notifications::channels::NotificationSender;
+
+    let message = oxploy_notifications::types::NotificationMessage {
+        title: "Confirm Account Deletion".into(),
+        body: format!(
+            "Use this confirmation code to permanently delete your Oxploy account:\n\n{code}\n\nThis code expires in 15 minutes. If you did not request this, ignore this email."
+        ),
+        severity: oxploy_notifications::types::Severity::Warn,
+        url: None,
+        fields: std::collections::BTreeMap::new(),
+    };
+
+    if let Some(config) = email_notification::Entity::find()
+        .one(&state.db)
+        .await
+        .map_err(|e| format!("db lookup: {e}"))?
+    {
+        let sender = oxploy_notifications::channels::EmailSender::new(
+            oxploy_notifications::channels::EmailConfig {
+                smtp_server: config.smtp_server,
+                smtp_port: u16::try_from(config.smtp_port)
+                    .map_err(|_| "smtp port out of range 0-65535".to_string())?,
+                username: config.username,
+                password: config.password,
+                from_address: config.from_address,
+                to_addresses: vec![to.to_owned()],
+            },
+        )
+        .map_err(|e| format!("email sender: {e}"))?;
+        sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
+        return Ok(());
+    }
+
+    if let Some(config) =
+        resend::Entity::find().one(&state.db).await.map_err(|e| format!("db lookup: {e}"))?
+    {
+        let sender = oxploy_notifications::channels::ResendSender::new(
+            reqwest::Client::new(),
+            config.api_key,
+            config.from_address,
+            vec![to.to_owned()],
+        );
+        sender.send(&message).await.map_err(|e| format!("resend send: {e}"))?;
+        return Ok(());
+    }
+
+    tracing::info!("no email notification channel configured — skipping account deletion email");
+    Ok(())
 }
 
 /// Resolve the caller's current session id from the cookie (best-effort).
@@ -400,7 +1107,7 @@ async fn current_session_id(
 // ---------------------------------------------------------------------------
 
 /// A live session of the current user.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SessionResponse {
     pub id: String,
     pub ip_address: Option<String>,
@@ -415,6 +1122,14 @@ pub struct SessionResponse {
 
 /// List the current user's live sessions (the device manager view).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/me/sessions",
+    operation_id = "user_list_sessions",
+    tag = "user",
+    responses((status = OK, body = Vec<SessionResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_sessions(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -450,6 +1165,15 @@ pub async fn list_sessions(
 
 /// Revoke one of the current user's sessions.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/users/me/sessions/{id}",
+    operation_id = "user_revoke_session",
+    tag = "user",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn revoke_session(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -488,6 +1212,14 @@ pub async fn revoke_session(
 
 /// List the current user's bookmarked template ids.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/me/bookmarks",
+    operation_id = "user_list_bookmarks",
+    tag = "user",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_bookmarks(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -502,6 +1234,15 @@ pub async fn list_bookmarks(
 
 /// Toggle a template bookmark; returns the new state.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/users/me/bookmarks/{template_id}",
+    operation_id = "user_toggle_bookmark",
+    tag = "user",
+    params(("template_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn toggle_bookmark(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -544,6 +1285,14 @@ pub async fn toggle_bookmark(
 /// user's default-organization membership (auth-org task 6: the resolver
 /// reads `member.can_*` / `accessed_*`).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/users/me/permissions",
+    operation_id = "user_get_permissions",
+    tag = "user",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_permissions(
     State(state): State<AppState>,
     auth: crate::extractors::AuthUser,
@@ -595,7 +1344,6 @@ async fn membership(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -613,6 +1361,7 @@ mod tests {
             last_name: Some("Smith".into()),
             avatar_url: Some("https://example.com/avatar.png".into()),
             two_factor_enabled: true,
+            force_password_reset: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             is_impersonated: false,
         };
@@ -637,6 +1386,7 @@ mod tests {
             last_name: None,
             avatar_url: None,
             two_factor_enabled: false,
+            force_password_reset: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             is_impersonated: false,
         };
@@ -658,6 +1408,7 @@ mod tests {
             last_name: Some(String::new()),
             avatar_url: Some(String::new()),
             two_factor_enabled: false,
+            force_password_reset: false,
             created_at: "2025-03-01T00:00:00Z".into(),
             is_impersonated: false,
         };
@@ -869,6 +1620,7 @@ mod tests {
             first_name: None,
             last_name: None,
             password: None,
+            force_password_reset: None,
         };
         assert!(req.validate().is_err());
     }
@@ -880,6 +1632,7 @@ mod tests {
             first_name: None,
             last_name: None,
             password: None,
+            force_password_reset: None,
         };
         assert!(req.validate().is_err());
     }
@@ -891,6 +1644,7 @@ mod tests {
             first_name: None,
             last_name: None,
             password: None,
+            force_password_reset: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -902,6 +1656,7 @@ mod tests {
             first_name: None,
             last_name: None,
             password: Some("short".into()),
+            force_password_reset: None,
         };
         assert!(req.validate().is_err());
     }
@@ -913,6 +1668,7 @@ mod tests {
             first_name: None,
             last_name: None,
             password: Some("longpassword".into()),
+            force_password_reset: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -924,6 +1680,7 @@ mod tests {
             first_name: Some("a".repeat(101)),
             last_name: None,
             password: None,
+            force_password_reset: None,
         };
         assert!(req.validate().is_err());
     }
@@ -935,6 +1692,7 @@ mod tests {
             first_name: None,
             last_name: Some("b".repeat(101)),
             password: None,
+            force_password_reset: None,
         };
         assert!(req.validate().is_err());
     }

@@ -1,72 +1,158 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
+	import { HardDriveDownload, Plus } from "lucide-svelte";
+	import { serverSettingsApi, serversApi, sshKeysApi, type Server } from "$lib/api/client";
+	import TerminalComponent from "$lib/components/Terminal.svelte";
+	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
+	import ResourceTable, { type Column } from "$lib/components/shared/ResourceTable.svelte";
+	import TypedConfirm from "$lib/components/shared/TypedConfirm.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
-	import { Input } from "$lib/components/ui/input";
-	import { Label } from "$lib/components/ui/label";
-	import { Badge } from "$lib/components/ui/badge";
-	import { Separator } from "$lib/components/ui/separator";
 	import {
-		Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
+		Dialog,
+		DialogContent,
+		DialogDescription,
+		DialogHeader,
+		DialogTitle,
 	} from "$lib/components/ui/dialog";
-	import {
-		DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
-	} from "$lib/components/ui/dropdown-menu";
-	import { Plus, MoreVertical, Trash2, Server, Zap, CheckCircle2, XCircle, X, Loader2, Pencil, Terminal, HardDriveDownload } from "lucide-svelte";
-	import TerminalComponent from "$lib/components/Terminal.svelte";
-	import { serverSettingsApi } from "$lib/api/client";
-	import { serversApi, sshKeysApi, type Server as ServerType } from "$lib/api/client";
+	import { Label } from "$lib/components/ui/label";
+	import CloudProviders from "./CloudProviders.svelte";
+	import ServerDetail from "./ServerDetail.svelte";
 
-	let createOpen = $state(false);
-	let editOpen = $state(false);
-	let editingServer: ServerType | null = $state(null);
-	let deleteOpen = $state(false);
-	let deletingServer: ServerType | null = $state(null);
-	let testingServer: string | null = $state(null);
-	let testResult: { ok: boolean; docker_version: string | null } | null = $state(null);
-	let formName = $state("");
-	let formIp = $state("");
-	let formPort = $state("22");
-	let formUsername = $state("root");
-	let formSshKeyId = $state("");
-
+	const LOCAL = "local";
 	const servers = useQuery(() => serversApi.list());
 	const sshKeys = useQuery(() => sshKeysApi.list());
 
+	const columns: Column<Server>[] = [
+		{ label: "Name", value: (row) => row.name },
+		{ label: "Address", value: (row) => `${row.username}@${row.ip_address}:${row.port}`, class: "font-mono text-xs" },
+		{ label: "Role", value: (row) => row.server_type },
+		{ label: "Made at", value: (row) => (row.cloud ? `${row.cloud.provider}, ${row.cloud.provision_status}` : null) },
+	];
+
+	// The server whose validation, security and updates are shown; none until one is picked. The panel's own
+	// host is reached under `local`, whether or not the list names it.
+	let pickedId = $state("");
+	const picked = $derived.by(() => {
+		if (!pickedId) return null;
+		return (
+			servers.data?.find((server) => server.id === pickedId) ??
+			(pickedId === LOCAL ? { id: LOCAL, name: "the panel's own server", cloud: null } : null)
+		);
+	});
+
+	// ── Add a server by its address, and edit one ───────────────────────
+
+	type ServerValues = { name: string; ip_address: string; port: number | null; username: string; ssh_key_id: string };
+	const emptyServer: ServerValues = { name: "", ip_address: "", port: 22, username: "root", ssh_key_id: "" };
+	const keyOptions = $derived((sshKeys.data ?? []).map((key) => ({ value: key.id, label: key.name })));
+	const fields = $derived<Field<ServerValues>[]>([
+		{ kind: "text", name: "name", label: "Name", required: true, placeholder: "prod-server" },
+		{ kind: "text", name: "ip_address", label: "IP address", required: true, placeholder: "10.0.0.1" },
+		{ kind: "number", name: "port", label: "Port", required: true, min: 1, max: 65535 },
+		{ kind: "text", name: "username", label: "Username", required: true },
+		{ kind: "select", name: "ssh_key_id", label: "SSH key", placeholder: "Default (password)", options: keyOptions },
+	]);
+
+	let createOpen = $state(false);
+	let createValues = $state<ServerValues>({ ...emptyServer });
+	// The request takes the name, the address, the port, the user, the organization and the key alone.
 	const createMut = useMutation(
-		// J-44: BE CreateServerRequest (routers/server.rs:81) has no
-		// app_name/docker_path — BE derives app_name from `name`.
-		(body: { name: string; ip_address: string; port: number; username: string; organization_id: string; ssh_key_id?: string | null }) =>
-			serversApi.create(body),
+		(values: ServerValues) =>
+			serversApi.create({
+				name: values.name.trim(),
+				ip_address: values.ip_address.trim(),
+				port: values.port ?? 22,
+				username: values.username.trim(),
+				organization_id: "default",
+				ssh_key_id: values.ssh_key_id || null,
+			}),
 		{
 			onSuccess: () => {
-				servers.refetch();
 				createOpen = false;
-				formName = "";
-				formIp = "";
-				formPort = "22";
-				formUsername = "root";
-				formSshKeyId = "";
+				createValues = { ...emptyServer };
+				void servers.refetch();
 			},
 		},
 	);
 
-	const deleteMut = useMutation(
-		(id: string) => serversApi.delete(id),
+	let editing = $state<Server | null>(null);
+	let editValues = $state<ServerValues>({ ...emptyServer });
+	// The key the server has is not sent by the list, so the field left alone keeps it.
+	const editFields = $derived<Field<ServerValues>[]>(
+		fields.map((field) =>
+			field.name === "ssh_key_id"
+				? { ...field, placeholder: "Keep the key the server has" }
+				: field,
+		),
+	);
+	const editMut = useMutation(
+		(target: { id: string; values: ServerValues }) =>
+			serversApi.update(target.id, {
+				name: target.values.name.trim(),
+				ip_address: target.values.ip_address.trim(),
+				port: target.values.port ?? undefined,
+				username: target.values.username.trim(),
+				...(target.values.ssh_key_id ? { ssh_key_id: target.values.ssh_key_id } : {}),
+			}),
 		{
 			onSuccess: () => {
-				servers.refetch();
-				deleteOpen = false;
-				deletingServer = null;
+				editing = null;
+				void servers.refetch();
+			},
+		},
+	);
+	function openEdit(server: Server) {
+		editValues = {
+			name: server.name,
+			ip_address: server.ip_address,
+			port: server.port,
+			username: server.username || "root",
+			ssh_key_id: "",
+		};
+		editMut.reset();
+		editing = server;
+	}
+
+	// ── Delete ──────────────────────────────────────────────────────────
+
+	let deleting = $state<Server | null>(null);
+	// A server a cloud provider made is deleted there only where this is ticked (CLD-007).
+	let deleteThere = $state(false);
+	let deletedNote = $state<string | null>(null);
+	const deleteMut = useMutation(
+		(target: { server: Server; atProvider: boolean }) =>
+			serversApi.delete(
+				target.server.id,
+				target.server.cloud ? { delete_cloud_server: target.atProvider } : undefined,
+			),
+		{
+			onSuccess: (answer, target) => {
+				deletedNote = target.server.cloud
+					? [
+							answer.cloud_server_deleted
+								? `${target.server.name} was deleted at ${target.server.cloud.provider}.`
+								: `${target.server.name} was removed here and stays at ${target.server.cloud.provider}, where it is billed until it is deleted there.`,
+							answer.cloud_server_note,
+						]
+							.filter(Boolean)
+							.join(" ")
+					: null;
+				if (pickedId === target.server.id) pickedId = "";
+				deleting = null;
+				deleteThere = false;
+				void servers.refetch();
 			},
 		},
 	);
 
-	// plan task 16 — per-server SSH terminal modal
-	let terminalServer: ServerType | null = $state(null);
+	// ── The terminal of a server ────────────────────────────────────────
 
-	// plan task 16 — storage-cleanup dialog (web-server settings actions)
+	let terminalServer: Server | null = $state(null);
+
+	// ── Storage cleanup: the actions of the panel host ──────────────────
+
 	let cleanupOpen = $state(false);
 	let cleanupLog = $state<string[]>([]);
 	let cleanupRunning = $state(false);
@@ -89,289 +175,171 @@
 			cleanupRunning = false;
 		}
 	}
-
-	async function testConnection(id: string) {
-		testingServer = id;
-		testResult = null;
-		try {
-			testResult = await serversApi.testConnection(id);
-		} catch {
-			testResult = { ok: false, docker_version: null };
-		}
-		testingServer = null;
-	}
-
-	const editMut = useMutation(
-		(body: { id: string; name?: string; ip_address?: string; port?: number; username?: string; ssh_key_id?: string | null; docker_path?: string | null }) =>
-			serversApi.update(body.id, body),
-		{
-			onSuccess: () => {
-				servers.refetch();
-				editOpen = false;
-				editingServer = null;
-			},
-		},
-	);
-
-	function openEdit(srv: ServerType) {
-		editingServer = srv;
-		formName = srv.name;
-		formIp = srv.ip_address;
-		formPort = srv.port?.toString() || "22";
-		formUsername = srv.username || "root";
-		formSshKeyId = srv.ssh_key_id || "";
-		editOpen = true;
-	}
-
-	function handleEdit() {
-		if (!editingServer) return;
-		// J-44: BE UpdateServerRequest (routers/server.rs:145) has no
-		// docker_path — dropped from the wire here too.
-		editMut.mutate({
-			id: editingServer.id,
-			name: formName.trim() || undefined,
-			ip_address: formIp.trim() || undefined,
-			port: parseInt(formPort) || undefined,
-			username: formUsername.trim() || undefined,
-			ssh_key_id: formSshKeyId || null,
-		});
-	}
-
-	function handleCreate() {
-		if (!formName.trim() || !formIp.trim()) return;
-		createMut.mutate({
-			name: formName.trim(),
-			ip_address: formIp.trim(),
-			port: parseInt(formPort) || 22,
-			username: formUsername.trim() || "root",
-			organization_id: "default",
-			ssh_key_id: formSshKeyId || null,
-		});
-	}
-
-	const statusColor: Record<string, string> = {
-		active: "bg-emerald-500",
-		inactive: "bg-muted-foreground/40",
-		offline: "bg-red-500",
-	};
 </script>
 
 <div class="w-full">
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
-		<div class="rounded-xl bg-background shadow-md p-6 flex flex-col gap-6 h-full">
-			<div class="flex items-center justify-between">
-				<div class="flex items-center gap-2">
+		<div class="rounded-xl bg-background shadow-md p-6 flex flex-col gap-6">
+			<div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+				<div>
 					<h1 class="text-2xl font-semibold tracking-tight">Servers</h1>
+					<p class="text-sm text-muted-foreground">
+						The servers Oxploy deploys to, each with its validation, its security tools and its updates.
+					</p>
 				</div>
 				<div class="flex items-center gap-2">
 					<Button variant="outline" onclick={() => { cleanupOpen = true; cleanupLog = []; }}>
 						<HardDriveDownload class="size-4" />
 						Storage Cleanup
 					</Button>
-					<Dialog open={createOpen} onOpenChange={(v) => createOpen = v}>
-					<DialogTrigger>
-						<Button>
-							<Plus class="size-4" />
-							Add Server
-						</Button>
-					</DialogTrigger>
-					<DialogContent>
-						<DialogHeader>
-							<DialogTitle>Add Server</DialogTitle>
-							<DialogDescription>Connect a remote server via SSH.</DialogDescription>
-						</DialogHeader>
-						<div class="flex flex-col gap-4 py-4">
-							<div class="flex flex-col gap-2">
-								<Label for="srv-name">Name</Label>
-								<Input id="srv-name" placeholder="prod-server" bind:value={formName} />
-							</div>
-							<div class="grid grid-cols-3 gap-3">
-								<div class="col-span-2 flex flex-col gap-2">
-									<Label for="srv-ip">IP Address</Label>
-									<Input id="srv-ip" placeholder="10.0.0.1" bind:value={formIp} />
-								</div>
-								<div class="flex flex-col gap-2">
-									<Label for="srv-port">Port</Label>
-									<Input id="srv-port" placeholder="22" bind:value={formPort} />
-								</div>
-							</div>
-							<div class="flex flex-col gap-2">
-								<Label for="srv-user">Username</Label>
-								<Input id="srv-user" placeholder="root" bind:value={formUsername} />
-							</div>
-							<div class="flex flex-col gap-2">
-								<Label for="srv-ssh">SSH Key</Label>
-								<select id="srv-ssh" bind:value={formSshKeyId} class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
-									<option value="">Default (password)</option>
-									{#if sshKeys.data}
-										{#each sshKeys.data as key (key.id)}
-											<option value={key.id}>{key.name}</option>
-										{/each}
-									{/if}
-								</select>
-								<p class="text-xs text-muted-foreground">Configure keys in <a href="/dashboard/settings/ssh-keys" class="text-primary hover:underline">SSH Keys settings</a></p>
-							</div>
-						</div>
-						<DialogFooter>
-							<DialogClose>
-								<Button variant="outline">Cancel</Button>
-							</DialogClose>
-							<Button onclick={handleCreate} disabled={!formName.trim() || !formIp.trim() || createMut.isPending}>
-								{createMut.isPending ? "Adding..." : "Add Server"}
-							</Button>
-						</DialogFooter>
-					</DialogContent>
-				</Dialog>
+					<Button onclick={() => { createMut.reset(); createOpen = true; }}>
+						<Plus class="size-4" />
+						Add Server
+					</Button>
 				</div>
 			</div>
 
-			{#if servers.isLoading}
-				<div class="animate-pulse flex flex-col gap-3">
-					{#each Array(3) as _}
-						<div class="h-16 bg-muted rounded-lg"></div>
-					{/each}
-				</div>
-			{:else if !servers.data?.length}
-				<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-					<Server class="size-10 text-muted-foreground/40" />
-					<div>
-						<p class="text-sm font-medium">No servers configured</p>
-						<p class="text-xs text-muted-foreground mt-1">Add a server to deploy applications remotely.</p>
-					</div>
-				</div>
-			{:else}
-				<div class="flex flex-col divide-y rounded-xl border">
-					{#each servers.data as srv (srv.id)}
-						<div class="flex items-center gap-4 px-5 py-4 hover:bg-muted/40 transition-colors">
-							<span class="size-2 rounded-full shrink-0 {statusColor[srv.server_status] ?? statusColor.inactive}"></span>
-							<div class="flex flex-col min-w-0 flex-1">
-								<span class="text-sm font-medium">{srv.name}</span>
-								<span class="text-xs text-muted-foreground">{srv.username}@{srv.ip_address}:{srv.port}</span>
-							</div>
-							<span class="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground">{srv.server_type}</span>
-							<DropdownMenu>
-								<DropdownMenuTrigger>
-									<Button variant="ghost" size="icon" class="size-8">
-										<MoreVertical class="size-4" />
-									</Button>
-								</DropdownMenuTrigger>
-								<DropdownMenuContent align="end">
-									<DropdownMenuItem onclick={() => (terminalServer = srv)}>
-										<Terminal class="size-4 mr-2" />
-										SSH Terminal
-									</DropdownMenuItem>
-									<DropdownMenuItem onclick={() => testConnection(srv.id)} disabled={testingServer === srv.id}>
-										{#if testingServer === srv.id}
-											<Loader2 class="size-4 mr-2 animate-spin" />
-										{:else}
-											<Zap class="size-4 mr-2" />
-										{/if}
-										Test Connection
-									</DropdownMenuItem>
-									<DropdownMenuItem onclick={() => openEdit(srv)}>
-										<Pencil class="size-4 mr-2" />
-										Edit
-									</DropdownMenuItem>
-									<DropdownMenuSeparator />
-									<DropdownMenuItem class="text-red-600 focus:text-red-600" onclick={() => { deletingServer = srv; deleteOpen = true; }}>
-										<Trash2 class="size-4 mr-2" />
-										Delete
-									</DropdownMenuItem>
-								</DropdownMenuContent>
-							</DropdownMenu>
-						</div>
-					{/each}
-				</div>
+			<ResourceTable
+				{columns}
+				rows={servers.data}
+				loading={servers.isLoading}
+				error={servers.error}
+				emptyText="No server yet. Add one by its address, or create one at a cloud provider below."
+				onRetry={() => servers.refetch()}
+			>
+				{#snippet actions(server)}
+					<Button variant="ghost" size="sm" onclick={() => (pickedId = server.id)} aria-label="Manage {server.name}">
+						Manage
+					</Button>
+					<Button variant="ghost" size="sm" onclick={() => (terminalServer = server)} aria-label="Open a terminal on {server.name}">
+						Terminal
+					</Button>
+					<Button variant="ghost" size="sm" onclick={() => openEdit(server)} aria-label="Edit {server.name}">Edit</Button>
+					<Button
+						variant="ghost"
+						size="sm"
+						class="text-destructive hover:text-destructive"
+						onclick={() => { deleteMut.reset(); deleteThere = false; deleting = server; }}
+						aria-label="Delete {server.name}"
+					>
+						Delete
+					</Button>
+				{/snippet}
+			</ResourceTable>
+			{#if deletedNote}
+				<p role="status" class="text-sm text-muted-foreground">{deletedNote}</p>
 			{/if}
+
+			<div class="flex flex-col gap-2 sm:w-72">
+				<Label for="server-detail-server">Validation, security and updates of</Label>
+				<select
+					id="server-detail-server"
+					class="dark:bg-input/30 border-input focus-visible:border-ring focus-visible:ring-ring/50 h-8 w-full min-w-0 rounded-lg border bg-transparent px-2.5 py-1 text-base outline-none md:text-sm"
+					bind:value={pickedId}
+				>
+					<option value="">Choose a server</option>
+					<option value={LOCAL}>This host (the panel's own server)</option>
+					{#each servers.data ?? [] as server (server.id)}
+						<option value={server.id}>{server.name}</option>
+					{/each}
+				</select>
+			</div>
+			{#key pickedId}
+				{#if picked}
+					<ServerDetail
+						serverId={picked.id}
+						name={picked.name}
+						local={picked.id === LOCAL}
+						cloud={picked.cloud !== null && picked.cloud !== undefined}
+					/>
+				{/if}
+			{/key}
+
+			<h2 class="pt-4 text-lg font-semibold tracking-tight">Cloud providers</h2>
+			<CloudProviders
+				oncreated={(serverId) => {
+					pickedId = serverId;
+					void servers.refetch();
+				}}
+			/>
 		</div>
 	</Card>
 </div>
 
-{#if testResult}
-	<div class="fixed bottom-4 right-4 z-50 flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg border {testResult.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950 dark:border-emerald-800 dark:text-emerald-300' : 'bg-red-50 border-red-200 text-red-700 dark:bg-red-950 dark:border-red-800 dark:text-red-300'}">
-		{#if testResult.ok}
-			<CheckCircle2 class="size-4" />
-			<span class="text-sm font-medium">Connected</span>
-			{#if testResult.docker_version}
-				<span class="text-xs opacity-70">Docker {testResult.docker_version}</span>
-			{/if}
-		{:else}
-			<XCircle class="size-4" />
-			<span class="text-sm font-medium">Connection failed</span>
+<Dialog open={createOpen} onOpenChange={(open) => (createOpen = open)}>
+	<DialogContent class="sm:max-w-md">
+		<DialogHeader>
+			<DialogTitle>Add Server</DialogTitle>
+			<DialogDescription>Connect a remote server over SSH.</DialogDescription>
+		</DialogHeader>
+		<ResourceForm
+			fields={fields}
+			bind:values={createValues}
+			submitLabel="Add Server"
+			pending={createMut.isPending}
+			error={createMut.error}
+			fieldErrors={createMut.fields}
+			onsubmit={() => createMut.mutate(createValues)}
+			oncancel={() => (createOpen = false)}
+		/>
+	</DialogContent>
+</Dialog>
+
+<Dialog open={editing !== null} onOpenChange={(open) => { if (!open) editing = null; }}>
+	<DialogContent class="sm:max-w-md">
+		<DialogHeader>
+			<DialogTitle>Edit {editing?.name}</DialogTitle>
+			<DialogDescription>The address and the user Oxploy reaches the server with.</DialogDescription>
+		</DialogHeader>
+		{#if editing}
+			{@const server = editing}
+			<ResourceForm
+				fields={editFields}
+				bind:values={editValues}
+				submitLabel="Save"
+				pending={editMut.isPending}
+				error={editMut.error}
+				fieldErrors={editMut.fields}
+				onsubmit={() => editMut.mutate({ id: server.id, values: editValues })}
+				oncancel={() => (editing = null)}
+			/>
 		{/if}
-		<Button variant="ghost" size="icon" class="size-6 ml-2" onclick={() => testResult = null}>
-			<X class="size-3" />
-		</Button>
-	</div>
-{/if}
-
-<Dialog open={deleteOpen} onOpenChange={(v) => deleteOpen = v}>
-	<DialogContent>
-		<DialogHeader>
-			<DialogTitle>Delete Server</DialogTitle>
-			<DialogDescription>
-				Are you sure you want to remove "{deletingServer?.name}"? Applications running on this server will be affected.
-			</DialogDescription>
-		</DialogHeader>
-		<DialogFooter>
-			<DialogClose>
-				<Button variant="outline">Cancel</Button>
-			</DialogClose>
-			<Button variant="destructive" onclick={() => deletingServer && deleteMut.mutate(deletingServer.id)} disabled={deleteMut.isPending}>
-				{deleteMut.isPending ? "Deleting..." : "Delete"}
-			</Button>
-		</DialogFooter>
 	</DialogContent>
 </Dialog>
 
-<!-- Edit Server Dialog -->
-<Dialog open={editOpen} onOpenChange={(v) => { editOpen = v; if (!v) editingServer = null; }}>
-	<DialogContent>
-		<DialogHeader>
-			<DialogTitle>Edit Server</DialogTitle>
-			<DialogDescription>Update server connection settings.</DialogDescription>
-		</DialogHeader>
-		<div class="flex flex-col gap-4 py-4">
-			<div class="flex flex-col gap-2">
-				<Label for="edit-name">Name</Label>
-				<Input id="edit-name" bind:value={formName} />
-			</div>
-			<div class="grid grid-cols-3 gap-3">
-				<div class="col-span-2 flex flex-col gap-2">
-					<Label for="edit-ip">IP Address</Label>
-					<Input id="edit-ip" bind:value={formIp} />
-				</div>
-				<div class="flex flex-col gap-2">
-					<Label for="edit-port">Port</Label>
-					<Input id="edit-port" bind:value={formPort} />
-				</div>
-			</div>
-			<div class="flex flex-col gap-2">
-				<Label for="edit-user">Username</Label>
-				<Input id="edit-user" bind:value={formUsername} />
-			</div>
-			<div class="flex flex-col gap-2">
-				<Label for="edit-ssh">SSH Key</Label>
-				<select id="edit-ssh" bind:value={formSshKeyId} class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
-					<option value="">Default (password)</option>
-					{#if sshKeys.data}
-						{#each sshKeys.data as key (key.id)}
-							<option value={key.id}>{key.name}</option>
-						{/each}
-					{/if}
-				</select>
-			</div>
-		</div>
-		<DialogFooter>
-			<Button variant="outline" onclick={() => { editOpen = false; editingServer = null; }}>Cancel</Button>
-			<Button onclick={handleEdit} disabled={!formName.trim() || !formIp.trim() || editMut.isPending}>
-				{editMut.isPending ? "Saving..." : "Save Changes"}
-			</Button>
-		</DialogFooter>
-	</DialogContent>
-</Dialog>
+<TypedConfirm
+	open={deleting !== null}
+	title={deleting ? `Delete ${deleting.name}?` : ""}
+	description={deleting?.cloud
+		? `${deleting.cloud.provider} made this server. Say whether it is deleted there too.`
+		: "The server is removed from Oxploy. What runs on it is not stopped, and nothing can be deployed to it from here."}
+	expected={deleting?.name ?? ""}
+	confirmLabel="Delete"
+	pending={deleteMut.isPending}
+	error={deleteMut.error}
+	onconfirm={() => {
+		if (deleting) deleteMut.mutate({ server: deleting, atProvider: deleteThere });
+	}}
+	onopenchange={(open) => {
+		if (!open) {
+			deleting = null;
+			deleteThere = false;
+		}
+	}}
+>
+	{#snippet children()}
+		{#if deleting?.cloud}
+			<Label class="font-normal" for="delete-at-provider">
+				<input id="delete-at-provider" type="checkbox" class="accent-primary" bind:checked={deleteThere} />
+				Also delete it at {deleting.cloud.provider}
+			</Label>
+			<p class="text-xs text-muted-foreground">
+				Left unticked, the server stays there, and is billed there, until it is deleted by hand.
+			</p>
+		{/if}
+	{/snippet}
+</TypedConfirm>
 
-<!-- SSH Terminal Modal (plan task 16) -->
 {#if terminalServer}
 	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onclick={() => (terminalServer = null)}>
 		<div class="bg-background rounded-xl shadow-lg border w-[90vw] max-w-4xl h-[80vh] flex flex-col" onclick={(e) => e.stopPropagation()}>
@@ -386,7 +354,6 @@
 	</div>
 {/if}
 
-<!-- Storage Cleanup Dialog (plan task 16) -->
 <Dialog open={cleanupOpen} onOpenChange={(v) => (cleanupOpen = v)}>
 	<DialogContent class="sm:max-w-md">
 		<DialogHeader>

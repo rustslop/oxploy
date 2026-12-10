@@ -260,7 +260,7 @@ pub fn process_template(template: &CompleteTemplate, schema: &Schema) -> Process
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::helpers::Schema;
@@ -278,7 +278,7 @@ mod tests {
         };
         let result = process_template(&template, &test_schema());
         assert!(result.domains.is_empty());
-        assert!(result.envs.is_empty());
+        assert_eq!(result.envs, [] as [String; 0]);
         assert!(result.mounts.is_empty());
     }
 

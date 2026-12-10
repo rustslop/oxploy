@@ -1,6 +1,6 @@
 //! Organization management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -13,7 +13,8 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set,
+    TransactionTrait, sea_query::Expr,
 };
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -31,7 +32,7 @@ fn validate_role(role: &str) -> Result<(), ApiError> {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct OrganizationResponse {
     pub id: String,
     pub name: String,
@@ -57,6 +58,7 @@ impl From<oxploy_infra::db::entities::organization::Model> for OrganizationRespo
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateOrganizationRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -65,6 +67,15 @@ pub struct CreateOrganizationRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/organizations",
+    operation_id = "organization_create_organization",
+    tag = "organization",
+    request_body = CreateOrganizationRequest,
+    responses((status = OK, body = OrganizationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -79,6 +90,15 @@ pub async fn create_organization(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}",
+    operation_id = "organization_get_organization",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = OrganizationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -88,11 +108,13 @@ pub async fn get_organization(
     let org = oxploy_infra::db::services::core::find_organization_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("organization {id} not found")))?;
+    auth.require_org_match(&org.id, &format!("organization {id}"))?;
     Ok(Json(OrganizationResponse::from(org)))
 }
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateOrganizationRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -104,6 +126,16 @@ pub struct UpdateOrganizationRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/organizations/{id}",
+    operation_id = "organization_update_organization",
+    tag = "organization",
+    params(("id" = String, Path)),
+    request_body = UpdateOrganizationRequest,
+    responses((status = OK, body = OrganizationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -128,6 +160,15 @@ pub async fn update_organization(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations",
+    operation_id = "organization_list_organizations",
+    tag = "organization",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<OrganizationResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_organizations(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -148,7 +189,7 @@ pub async fn list_organizations(
 // ---------------------------------------------------------------------------
 
 /// A organization membership row.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct MemberResponse {
     pub id: String,
     pub organization_id: String,
@@ -169,6 +210,15 @@ async fn member_email(db: &sea_orm::DatabaseConnection, user_id: &str) -> Option
 
 /// List the members of an organization.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/members",
+    operation_id = "organization_list_members",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<MemberResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_members(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -197,7 +247,7 @@ pub async fn list_members(
 }
 
 /// An organization invitation.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct InvitationResponse {
     pub id: String,
     pub organization_id: String,
@@ -223,6 +273,7 @@ impl From<oxploy_infra::db::entities::invitation::Model> for InvitationResponse 
 /// Request body for inviting a member.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct InviteMemberRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -239,6 +290,16 @@ pub struct InviteMemberRequest {
 /// also returned to the (owner/admin) caller so onboarding is possible
 /// without email.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/invitations",
+    operation_id = "organization_invite_member",
+    tag = "organization",
+    params(("id" = String, Path)),
+    request_body = InviteMemberRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn invite_member(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -330,12 +391,21 @@ pub async fn invite_member(
 
 /// List pending/accepted invitations for an organization.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/invitations",
+    operation_id = "organization_list_invitations",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<InvitationResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_invitations(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<InvitationResponse>>, ApiError> {
-    require_org_owner_or_admin(&auth, &state, &id).await?;
+    require_org_owner_or_admin_read(&auth, &state, &id).await?;
     use oxploy_infra::db::entities::invitation;
     let invitations = invitation::Entity::find()
         .filter(invitation::Column::OrganizationId.eq(&id))
@@ -346,6 +416,15 @@ pub async fn list_invitations(
 
 /// Revoke (cancel or reject) an invitation.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/organizations/{id}/invitations/{invitation_id}",
+    operation_id = "organization_remove_invitation",
+    tag = "organization",
+    params(("id" = String, Path), ("invitation_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_invitation(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -369,26 +448,51 @@ pub async fn remove_invitation(
 /// Request body for accepting an invitation (public route).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AcceptInvitationRequest {
     #[garde(length(min = 1, max = 128))]
     pub token: String,
     /// Must match the invited email.
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
+    /// Password used to create an account when the invited email does not have
+    /// one yet (allows invite onboarding while public registration is off,
+    /// IAM-026).
+    #[serde(default)]
+    #[garde(length(min = 8, max = 128))]
+    pub password: Option<String>,
+    /// Optional first name when creating an account during invite acceptance.
+    #[serde(default)]
+    #[garde(length(max = 100))]
+    pub first_name: Option<String>,
+    /// Optional last name when creating an account during invite acceptance.
+    #[serde(default)]
+    #[garde(length(max = 100))]
+    pub last_name: Option<String>,
 }
 
 /// Accept an invitation (public, rate-limited at the router level).
 ///
 /// Validates token existence, pending status, expiry, and that the accepting
-/// email matches the invited one. The invited user must already have an
-/// account; membership is created with the invited role.
+/// email matches the invited one. Succeeds even when public registration is
+/// disabled (IAM-026): if no account exists yet and `password` is provided, the
+/// user and credentials account are created atomically alongside the
+/// membership row.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/auth/accept-invitation",
+    operation_id = "organization_accept_invitation",
+    tag = "organization",
+    request_body = AcceptInvitationRequest,
+    responses((status = OK, body = Object)),
+)]
 pub async fn accept_invitation(
     State(state): State<AppState>,
     Json(body): Json<AcceptInvitationRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     body.validate()?;
-    use oxploy_infra::db::entities::{invitation, member};
+    use oxploy_infra::db::entities::{invitation, member, user};
 
     // Look up by token hash — plaintext tokens are never stored.
     let invitation = invitation::Entity::find_by_id(oxploy_auth::hash_token(body.token.trim()))
@@ -408,26 +512,63 @@ pub async fn accept_invitation(
         return Err(bad());
     }
 
-    let user = oxploy_infra::db::services::auth::find_user_by_email(&state.db, &invitation.email)
-        .await?
-        .ok_or_else(|| {
+    let existing_user =
+        oxploy_infra::db::services::auth::find_user_by_email(&state.db, &invitation.email).await?;
+
+    let password_hash = if existing_user.is_none() {
+        let raw_password = body.password.as_deref().ok_or_else(|| {
             ApiError::BadRequest(
-                "no account exists for the invited email — register first, then accept".into(),
+                "no account exists for the invited email — provide a password to create one, or register with the invitation token".into(),
             )
         })?;
+        Some(
+            oxploy_auth::hash_password(raw_password)
+                .map_err(|e| ApiError::Internal(e.to_string()))?,
+        )
+    } else {
+        None
+    };
 
     let invitation_org_id = invitation.organization_id.clone();
     let txn = state.db.begin().await?;
+
+    let user_id = if let Some(u) = existing_user {
+        u.id
+    } else {
+        let mut created =
+            oxploy_infra::db::services::auth::create_user(&txn, invitation.email.clone(), false)
+                .await?;
+        if body.first_name.is_some() || body.last_name.is_some() {
+            let mut active: user::ActiveModel = created.into();
+            if let Some(first_name) = body.first_name {
+                active.first_name = Set(first_name);
+            }
+            if let Some(last_name) = body.last_name {
+                active.last_name = Set(last_name);
+            }
+            created = active.update(&txn).await?;
+        }
+        oxploy_infra::db::services::auth::create_account(
+            &txn,
+            created.id.clone(),
+            "credentials".to_owned(),
+            created.email.clone(),
+            password_hash,
+        )
+        .await?;
+        created.id
+    };
+
     let existing = member::Entity::find()
         .filter(member::Column::OrganizationId.eq(&invitation.organization_id))
-        .filter(member::Column::UserId.eq(&user.id))
+        .filter(member::Column::UserId.eq(&user_id))
         .one(&txn)
         .await?;
     if existing.is_none() {
-        create_member_row(
+        create_member_row_in_txn(
             &txn,
             &invitation.organization_id,
-            &user.id,
+            &user_id,
             invitation.role.as_deref().unwrap_or("member"),
         )
         .await?;
@@ -437,12 +578,17 @@ pub async fn accept_invitation(
     used.update(&txn).await?;
     txn.commit().await?;
 
-    Ok(Json(serde_json::json!({"ok": true, "organization_id": invitation_org_id})))
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "organization_id": invitation_org_id,
+        "user_id": user_id,
+    })))
 }
 
 /// Request body for changing a member's role.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateMemberRoleRequest {
     #[garde(length(min = 1, max = 64))]
     pub role: String,
@@ -450,6 +596,16 @@ pub struct UpdateMemberRoleRequest {
 
 /// Change a member's role. The organization owner cannot be demoted.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/organizations/{id}/members/{member_id}/role",
+    operation_id = "organization_update_member_role",
+    tag = "organization",
+    params(("id" = String, Path), ("member_id" = String, Path)),
+    request_body = UpdateMemberRoleRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_member_role(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -475,6 +631,19 @@ pub async fn update_member_role(
     if target.user_id == org.owner_id {
         return Err(ApiError::Forbidden("the organization owner's role cannot be changed".into()));
     }
+    // A service user is a member and stays one: its keys hold what its
+    // groups grant, never the rights of an admin or an owner (IAM-034).
+    if body.role != "member"
+        && oxploy_infra::db::services::groups::is_service_user(&state.db, &target.user_id).await?
+    {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "role".to_owned(),
+                vec!["a service user has the member role".to_owned()],
+            ))
+            .collect(),
+        });
+    }
 
     // Privilege change: invalidate the affected user's sessions so the new
     // role takes effect on next authentication.
@@ -488,6 +657,15 @@ pub async fn update_member_role(
 
 /// Remove a member from an organization. The owner cannot be removed.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/organizations/{id}/members/{member_id}",
+    operation_id = "organization_remove_member",
+    tag = "organization",
+    params(("id" = String, Path), ("member_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn remove_member(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -518,8 +696,8 @@ pub async fn remove_member(
 }
 
 /// Insert a member row with default (all-false) granular permissions.
-async fn create_member_row(
-    db: &sea_orm::DatabaseTransaction,
+pub(crate) async fn create_member_row_in_txn(
+    db: &impl ConnectionTrait,
     organization_id: &str,
     user_id: &str,
     role: &str,
@@ -549,29 +727,39 @@ async fn create_member_row(
         accessed_services: Set(None),
         accessed_git_providers: Set(None),
         accessed_servers: Set(None),
+        environment_access_tiers: Set(None),
     }
     .insert(db)
     .await
     .map_err(ApiError::from)
 }
 
-/// Revoke every live session for a user (privilege invalidation).
+/// Revoke every live session for a user (privilege invalidation). The
+/// query lives in `services::auth` because SCIM deprovisioning and role
+/// changes share it.
 async fn revoke_user_sessions(
     db: &sea_orm::DatabaseConnection,
     user_id: &str,
 ) -> Result<(), ApiError> {
-    use oxploy_infra::db::entities::session;
-    session::Entity::update_many()
-        .col_expr(session::Column::IsRevoked, Expr::value(true))
-        .filter(session::Column::UserId.eq(user_id))
-        .filter(session::Column::IsRevoked.eq(false))
-        .exec(db)
-        .await?;
-    Ok(())
+    oxploy_infra::db::services::auth::revoke_user_sessions(db, user_id)
+        .await
+        .map_err(ApiError::from)
 }
 
-/// Ensure the caller is the organization owner or a platform admin.
+/// Ensure the caller is the organization owner or a platform admin (and
+/// holds `root` scope when authenticated via an API token).
 async fn require_org_owner_or_admin(
+    auth: &AuthUser,
+    state: &AppState,
+    org_id: &str,
+) -> Result<(), ApiError> {
+    auth.require_root_if_api_key()?;
+    require_org_owner_or_admin_read(auth, state, org_id).await
+}
+
+/// Ensure the caller is the organization owner or a platform admin for
+/// read-only organization administration endpoints.
+async fn require_org_owner_or_admin_read(
     auth: &AuthUser,
     state: &AppState,
     org_id: &str,
@@ -620,12 +808,25 @@ pub struct UpdateMemberPermissionsRequest {
     pub can_delete_environments: Option<bool>,
     #[garde(skip)]
     pub can_create_environments: Option<bool>,
+    /// IDs of projects the member may access (`null` = unrestricted).
+    #[garde(skip)]
+    pub accessed_projects: Option<Vec<String>>,
+    /// IDs of environments the member may access (`null` = unrestricted).
+    #[garde(skip)]
+    pub accessed_environments: Option<Vec<String>>,
+    /// IDs of services (applications/compose) the member may access (`null` = unrestricted).
+    #[garde(skip)]
+    pub accessed_services: Option<Vec<String>>,
     /// IDs of servers the member may access (`null` = unrestricted).
     #[garde(skip)]
     pub accessed_servers: Option<Vec<String>>,
     /// IDs of git providers the member may access (`null` = unrestricted).
     #[garde(skip)]
     pub accessed_git_providers: Option<Vec<String>>,
+    /// Per-environment access tier overrides (`environment_id -> "read"|"deploy"|"write"|"admin"`).
+    #[garde(skip)]
+    pub environment_access_tiers:
+        Option<std::collections::BTreeMap<String, oxploy_domain::permissions::AccessTier>>,
 }
 
 fn ids_json(ids: &[String]) -> sea_orm::prelude::Json {
@@ -634,6 +835,16 @@ fn ids_json(ids: &[String]) -> sea_orm::prelude::Json {
 
 /// Update a member's granular permission flags and resource scopes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/organizations/{id}/members/{member_id}/permissions",
+    operation_id = "organization_update_member_permissions",
+    tag = "organization",
+    params(("id" = String, Path), ("member_id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_member_permissions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -684,11 +895,25 @@ pub async fn update_member_permissions(
     if let Some(v) = body.can_create_environments {
         active.can_create_environments = Set(v);
     }
+    if let Some(ref ids) = body.accessed_projects {
+        active.accessed_projects = Set(Some(ids_json(ids)));
+    }
+    if let Some(ref ids) = body.accessed_environments {
+        active.accessed_environments = Set(Some(ids_json(ids)));
+    }
+    if let Some(ref ids) = body.accessed_services {
+        active.accessed_services = Set(Some(ids_json(ids)));
+    }
     if let Some(ref ids) = body.accessed_servers {
         active.accessed_servers = Set(Some(ids_json(ids)));
     }
     if let Some(ref ids) = body.accessed_git_providers {
         active.accessed_git_providers = Set(Some(ids_json(ids)));
+    }
+    if let Some(ref tiers) = body.environment_access_tiers {
+        let json = serde_json::to_value(tiers)
+            .map_err(|e| ApiError::Internal(format!("failed to serialize access tiers: {e}")))?;
+        active.environment_access_tiers = Set(Some(json));
     }
     let updated = active.update(&state.db).await?;
     revoke_user_sessions(&state.db, &updated.user_id).await?;
@@ -697,35 +922,1323 @@ pub async fn update_member_permissions(
 }
 
 // ---------------------------------------------------------------------------
-// Organization lifecycle (auth-org plan task 2)
+// Organization lifecycle (auth-org plan task 2 + P14.S03 IAM-022 / IAM-030)
 // ---------------------------------------------------------------------------
 
-/// Delete an organization (owner/admin only, guarded against live children).
+/// Request body for transferring organization ownership to another member (IAM-022).
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct TransferOwnershipRequest {
+    /// User ID of the existing organization member who will become the owner.
+    #[garde(length(min = 1, max = 128))]
+    pub new_owner_id: String,
+}
+
+/// Transfer organization ownership to another member of the organization (IAM-022).
+///
+/// Only the current organization owner or a platform admin may transfer
+/// ownership. Promotes the target member to `"owner"` with unrestricted
+/// permissions, updates `organization.owner_id`, and demotes the previous
+/// owner's membership row to `"admin"` so the former owner can subsequently
+/// leave or delete their account.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/transfer-ownership",
+    operation_id = "organization_transfer_ownership",
+    tag = "organization",
+    params(("id" = String, Path)),
+    request_body = TransferOwnershipRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn transfer_ownership(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<TransferOwnershipRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_org_owner_or_admin(&auth, &state, &id).await?;
+    body.validate()?;
+
+    use oxploy_infra::db::entities::{member, organization};
+    let org = organization::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("organization {id} not found")))?;
+
+    if org.owner_id == body.new_owner_id {
+        return Err(ApiError::BadRequest("user is already the organization owner".into()));
+    }
+
+    let target_member = member::Entity::find()
+        .filter(member::Column::OrganizationId.eq(&id))
+        .filter(member::Column::UserId.eq(&body.new_owner_id))
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| {
+            ApiError::BadRequest("new owner must already be a member of this organization".into())
+        })?;
+
+    let previous_owner_id = org.owner_id.clone();
+    let txn = state.db.begin().await?;
+
+    let mut org_active: organization::ActiveModel = org.into();
+    org_active.owner_id = Set(body.new_owner_id.clone());
+    org_active.update(&txn).await?;
+
+    let mut new_owner_active: member::ActiveModel = target_member.into();
+    new_owner_active.role = Set("owner".to_owned());
+    new_owner_active.can_create_projects = Set(true);
+    new_owner_active.can_access_to_ssh_keys = Set(true);
+    new_owner_active.can_create_services = Set(true);
+    new_owner_active.can_delete_projects = Set(true);
+    new_owner_active.can_delete_services = Set(true);
+    new_owner_active.can_access_to_docker = Set(true);
+    new_owner_active.can_access_to_api = Set(true);
+    new_owner_active.can_access_to_git_providers = Set(true);
+    new_owner_active.can_access_to_traefik_files = Set(true);
+    new_owner_active.can_delete_environments = Set(true);
+    new_owner_active.can_create_environments = Set(true);
+    new_owner_active.accessed_projects = Set(None);
+    new_owner_active.accessed_environments = Set(None);
+    new_owner_active.accessed_services = Set(None);
+    new_owner_active.accessed_git_providers = Set(None);
+    new_owner_active.accessed_servers = Set(None);
+    new_owner_active.environment_access_tiers = Set(None);
+    new_owner_active.update(&txn).await?;
+
+    if let Some(prev_member) = member::Entity::find()
+        .filter(member::Column::OrganizationId.eq(&id))
+        .filter(member::Column::UserId.eq(&previous_owner_id))
+        .one(&txn)
+        .await?
+    {
+        let mut prev_active: member::ActiveModel = prev_member.into();
+        prev_active.role = Set("admin".to_owned());
+        prev_active.update(&txn).await?;
+    }
+
+    txn.commit().await?;
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        Some(&id),
+        Some(&auth.user_id()),
+        "",
+        "owner",
+        "organization.transfer_ownership",
+        "organization",
+        Some(&id),
+        None,
+        Some(&body.new_owner_id),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "organization_id": id,
+        "previous_owner_id": previous_owner_id,
+        "owner_id": body.new_owner_id,
+    })))
+}
+
+/// Summary of one resource that will be removed when an organization is deleted.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct ResourceSummary {
+    pub id: String,
+    pub name: String,
+}
+
+/// Breakdown of every resource owned by an organization (IAM-030).
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct OrganizationDeletionResources {
+    pub projects: Vec<ResourceSummary>,
+    pub environments_count: usize,
+    pub applications: Vec<ResourceSummary>,
+    pub composes: Vec<ResourceSummary>,
+    pub databases: Vec<ResourceSummary>,
+    pub servers: Vec<ResourceSummary>,
+    pub git_providers: Vec<ResourceSummary>,
+    pub ssh_keys: Vec<ResourceSummary>,
+    pub registries: Vec<ResourceSummary>,
+    pub destinations: Vec<ResourceSummary>,
+    pub certificates: Vec<ResourceSummary>,
+    pub notifications: Vec<ResourceSummary>,
+    pub networks: Vec<ResourceSummary>,
+    pub dns_providers: Vec<ResourceSummary>,
+    pub vault_providers: Vec<ResourceSummary>,
+    pub telemetry_providers: Vec<ResourceSummary>,
+    pub cloud_provider_tokens: Vec<ResourceSummary>,
+    pub cloud_init_scripts: Vec<ResourceSummary>,
+    pub ai_providers: Vec<ResourceSummary>,
+    pub custom_roles: Vec<ResourceSummary>,
+    pub sso_providers: Vec<ResourceSummary>,
+    pub scim_providers: Vec<ResourceSummary>,
+    pub tags: Vec<ResourceSummary>,
+    pub schedules: Vec<ResourceSummary>,
+    pub members_count: usize,
+    pub invitations_count: usize,
+}
+
+/// Preview response listing every resource that organization deletion removes (IAM-030).
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct OrganizationDeletionPreview {
+    pub organization_id: String,
+    pub organization_name: String,
+    /// Exact text the caller must supply in `confirm_name` when calling
+    /// `DELETE /organizations/{id}`.
+    pub confirmation_text: String,
+    pub total_resources: usize,
+    pub resources: OrganizationDeletionResources,
+}
+
+/// Request body for deleting an organization with typed confirmation (IAM-030).
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct DeleteOrganizationRequest {
+    /// Typed confirmation matching the organization's exact name.
+    #[garde(length(min = 1, max = 255))]
+    pub confirm_name: String,
+}
+
+/// Internal ID snapshot collected alongside the preview so the purge removes
+/// the exact set of resources reported.
+struct OrgCleanupIds {
+    project_ids: Vec<String>,
+    environment_ids: Vec<String>,
+    application_ids: Vec<String>,
+    compose_ids: Vec<String>,
+    postgres_ids: Vec<String>,
+    mysql_ids: Vec<String>,
+    mariadb_ids: Vec<String>,
+    mongo_ids: Vec<String>,
+    redis_ids: Vec<String>,
+    libsql_ids: Vec<String>,
+    engine_database_ids: Vec<String>,
+    server_ids: Vec<String>,
+    git_provider_ids: Vec<String>,
+    destination_ids: Vec<String>,
+    notifications: Vec<oxploy_infra::db::entities::notification::Model>,
+    member_user_ids: Vec<String>,
+}
+
+async fn collect_organization_deletion_data(
+    db: &impl ConnectionTrait,
+    org: &oxploy_infra::db::entities::organization::Model,
+) -> Result<(OrganizationDeletionPreview, OrgCleanupIds), ApiError> {
+    use oxploy_infra::db::entities::{
+        ai, application, certificate, cloud_init_script, cloud_provider_token, compose,
+        custom_role, destination, dns_provider, engine_database, environment, git_provider,
+        invitation, libsql, mariadb, member, mongo, mysql, network, notification, postgres,
+        project, redis, registry, schedule, scim_provider, server, ssh_key, sso_provider, tag,
+        telemetry_provider, vault_provider,
+    };
+
+    let org_id = &org.id;
+
+    let projects_rows =
+        project::Entity::find().filter(project::Column::OrganizationId.eq(org_id)).all(db).await?;
+    let project_ids: Vec<String> = projects_rows.iter().map(|p| p.project_id.clone()).collect();
+    let projects: Vec<ResourceSummary> = projects_rows
+        .into_iter()
+        .map(|p| ResourceSummary { id: p.project_id, name: p.name })
+        .collect();
+
+    let env_rows = if project_ids.is_empty() {
+        Vec::new()
+    } else {
+        environment::Entity::find()
+            .filter(environment::Column::ProjectId.is_in(project_ids.clone()))
+            .all(db)
+            .await?
+    };
+    let environment_ids: Vec<String> = env_rows.iter().map(|e| e.environment_id.clone()).collect();
+
+    let (
+        applications,
+        application_ids,
+        composes,
+        compose_ids,
+        databases,
+        postgres_ids,
+        mysql_ids,
+        mariadb_ids,
+        mongo_ids,
+        redis_ids,
+        libsql_ids,
+        engine_database_ids,
+    ) = if environment_ids.is_empty() {
+        (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+    } else {
+        let app_rows = application::Entity::find()
+            .filter(application::Column::EnvironmentId.is_in(environment_ids.clone()))
+            .all(db)
+            .await?;
+        let app_ids: Vec<String> = app_rows.iter().map(|a| a.application_id.clone()).collect();
+        let apps: Vec<ResourceSummary> = app_rows
+            .into_iter()
+            .map(|a| ResourceSummary { id: a.application_id, name: a.name })
+            .collect();
+
+        let comp_rows = compose::Entity::find()
+            .filter(compose::Column::EnvironmentId.is_in(environment_ids.clone()))
+            .all(db)
+            .await?;
+        let comp_ids: Vec<String> = comp_rows.iter().map(|c| c.compose_id.clone()).collect();
+        let comps: Vec<ResourceSummary> = comp_rows
+            .into_iter()
+            .map(|c| ResourceSummary { id: c.compose_id, name: c.name })
+            .collect();
+
+        let mut dbs = Vec::new();
+        let pg_rows = postgres::Entity::find()
+            .filter(postgres::Column::EnvironmentId.is_in(environment_ids.clone()))
+            .all(db)
+            .await?;
+        let pg_ids: Vec<String> = pg_rows.iter().map(|r| r.postgres_id.clone()).collect();
+        dbs.extend(
+            pg_rows.into_iter().map(|r| ResourceSummary { id: r.postgres_id, name: r.name }),
+        );
+
+        let my_rows = mysql::Entity::find()
+            .filter(mysql::Column::EnvironmentId.is_in(environment_ids.clone()))
+            .all(db)
+            .await?;
+        let my_ids: Vec<String> = my_rows.iter().map(|r| r.mysql_id.clone()).collect();
+        dbs.extend(my_rows.into_iter().map(|r| ResourceSummary { id: r.mysql_id, name: r.name }));
+
+        let ma_rows = mariadb::Entity::find()
+            .filter(mariadb::Column::EnvironmentId.is_in(environment_ids.clone()))
+            .all(db)
+            .await?;
+        let ma_ids: Vec<String> = ma_rows.iter().map(|r| r.mariadb_id.clone()).collect();
+        dbs.extend(ma_rows.into_iter().map(|r| ResourceSummary { id: r.mariadb_id, name: r.name }));
+
+        let mo_rows = mongo::Entity::find()
+            .filter(mongo::Column::EnvironmentId.is_in(environment_ids.clone()))
+            .all(db)
+            .await?;
+        let mo_ids: Vec<String> = mo_rows.iter().map(|r| r.mongo_id.clone()).collect();
+        dbs.extend(mo_rows.into_iter().map(|r| ResourceSummary { id: r.mongo_id, name: r.name }));
+
+        let re_rows = redis::Entity::find()
+            .filter(redis::Column::EnvironmentId.is_in(environment_ids.clone()))
+            .all(db)
+            .await?;
+        let re_ids: Vec<String> = re_rows.iter().map(|r| r.redis_id.clone()).collect();
+        dbs.extend(re_rows.into_iter().map(|r| ResourceSummary { id: r.redis_id, name: r.name }));
+
+        let li_rows = libsql::Entity::find()
+            .filter(libsql::Column::EnvironmentId.is_in(environment_ids.clone()))
+            .all(db)
+            .await?;
+        let li_ids: Vec<String> = li_rows.iter().map(|r| r.libsql_id.clone()).collect();
+        dbs.extend(li_rows.into_iter().map(|r| ResourceSummary { id: r.libsql_id, name: r.name }));
+
+        let ed_rows = engine_database::Entity::find()
+            .filter(engine_database::Column::EnvironmentId.is_in(environment_ids.clone()))
+            .all(db)
+            .await?;
+        let ed_ids: Vec<String> = ed_rows.iter().map(|r| r.engine_database_id.clone()).collect();
+        dbs.extend(
+            ed_rows.into_iter().map(|r| ResourceSummary { id: r.engine_database_id, name: r.name }),
+        );
+
+        (
+            apps, app_ids, comps, comp_ids, dbs, pg_ids, my_ids, ma_ids, mo_ids, re_ids, li_ids,
+            ed_ids,
+        )
+    };
+
+    let server_rows =
+        server::Entity::find().filter(server::Column::OrganizationId.eq(org_id)).all(db).await?;
+    let server_ids: Vec<String> = server_rows.iter().map(|s| s.server_id.clone()).collect();
+    let servers: Vec<ResourceSummary> = server_rows
+        .into_iter()
+        .map(|s| ResourceSummary { id: s.server_id, name: s.name })
+        .collect();
+
+    let gp_rows = git_provider::Entity::find()
+        .filter(git_provider::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?;
+    let git_provider_ids: Vec<String> = gp_rows.iter().map(|g| g.git_provider_id.clone()).collect();
+    let git_providers: Vec<ResourceSummary> = gp_rows
+        .into_iter()
+        .map(|g| ResourceSummary { id: g.git_provider_id, name: g.name })
+        .collect();
+
+    let ssh_keys: Vec<ResourceSummary> = ssh_key::Entity::find()
+        .filter(ssh_key::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|k| ResourceSummary { id: k.ssh_key_id, name: k.name })
+        .collect();
+
+    let registries: Vec<ResourceSummary> = registry::Entity::find()
+        .filter(registry::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|r| ResourceSummary { id: r.registry_id, name: r.registry_name })
+        .collect();
+
+    let dest_rows = destination::Entity::find()
+        .filter(destination::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?;
+    let destination_ids: Vec<String> = dest_rows.iter().map(|d| d.destination_id.clone()).collect();
+    let destinations: Vec<ResourceSummary> = dest_rows
+        .into_iter()
+        .map(|d| ResourceSummary { id: d.destination_id, name: d.name })
+        .collect();
+
+    let certificates: Vec<ResourceSummary> = certificate::Entity::find()
+        .filter(certificate::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|c| ResourceSummary { id: c.certificate_id, name: c.name })
+        .collect();
+
+    let notif_rows = notification::Entity::find()
+        .filter(notification::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?;
+    let notifications: Vec<ResourceSummary> = notif_rows
+        .iter()
+        .map(|n| ResourceSummary { id: n.notification_id.clone(), name: n.name.clone() })
+        .collect();
+
+    let networks: Vec<ResourceSummary> = network::Entity::find()
+        .filter(network::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|n| ResourceSummary { id: n.network_id, name: n.name })
+        .collect();
+
+    let dns_providers: Vec<ResourceSummary> = dns_provider::Entity::find()
+        .filter(dns_provider::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|d| ResourceSummary { id: d.dns_provider_id, name: d.name })
+        .collect();
+
+    let vault_providers: Vec<ResourceSummary> = vault_provider::Entity::find()
+        .filter(vault_provider::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|v| ResourceSummary { id: v.vault_provider_id, name: v.name })
+        .collect();
+
+    let telemetry_providers: Vec<ResourceSummary> = telemetry_provider::Entity::find()
+        .filter(telemetry_provider::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|t| ResourceSummary { id: t.telemetry_provider_id, name: t.name })
+        .collect();
+
+    let cloud_provider_tokens: Vec<ResourceSummary> = cloud_provider_token::Entity::find()
+        .filter(cloud_provider_token::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|t| ResourceSummary { id: t.cloud_provider_token_id, name: t.name })
+        .collect();
+
+    let cloud_init_scripts: Vec<ResourceSummary> = cloud_init_script::Entity::find()
+        .filter(cloud_init_script::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|s| ResourceSummary { id: s.cloud_init_script_id, name: s.name })
+        .collect();
+
+    let ai_providers: Vec<ResourceSummary> = ai::Entity::find()
+        .filter(ai::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|a| ResourceSummary { id: a.ai_id, name: a.name })
+        .collect();
+
+    let custom_roles: Vec<ResourceSummary> = custom_role::Entity::find()
+        .filter(custom_role::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|r| ResourceSummary { id: r.id, name: r.name })
+        .collect();
+
+    let sso_providers: Vec<ResourceSummary> = sso_provider::Entity::find()
+        .filter(sso_provider::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|p| ResourceSummary { id: p.id, name: p.provider_id })
+        .collect();
+
+    let scim_providers: Vec<ResourceSummary> = scim_provider::Entity::find()
+        .filter(scim_provider::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|p| ResourceSummary { id: p.id, name: p.provider_id })
+        .collect();
+
+    let tags: Vec<ResourceSummary> = tag::Entity::find()
+        .filter(tag::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|t| ResourceSummary { id: t.tag_id, name: t.name })
+        .collect();
+
+    let schedules: Vec<ResourceSummary> = schedule::Entity::find()
+        .filter(schedule::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|s| ResourceSummary { id: s.schedule_id, name: s.name })
+        .collect();
+
+    let member_rows =
+        member::Entity::find().filter(member::Column::OrganizationId.eq(org_id)).all(db).await?;
+    let members_count = member_rows.len();
+    let member_user_ids: Vec<String> = member_rows.into_iter().map(|m| m.user_id).collect();
+
+    let invitations_count = invitation::Entity::find()
+        .filter(invitation::Column::OrganizationId.eq(org_id))
+        .all(db)
+        .await?
+        .len();
+
+    let total_resources = projects.len()
+        + applications.len()
+        + composes.len()
+        + databases.len()
+        + servers.len()
+        + git_providers.len()
+        + ssh_keys.len()
+        + registries.len()
+        + destinations.len()
+        + certificates.len()
+        + notifications.len()
+        + networks.len()
+        + dns_providers.len()
+        + vault_providers.len()
+        + telemetry_providers.len()
+        + cloud_provider_tokens.len()
+        + cloud_init_scripts.len()
+        + ai_providers.len()
+        + custom_roles.len()
+        + sso_providers.len()
+        + scim_providers.len()
+        + tags.len()
+        + schedules.len();
+
+    let preview = OrganizationDeletionPreview {
+        organization_id: org.id.clone(),
+        organization_name: org.name.clone(),
+        confirmation_text: org.name.clone(),
+        total_resources,
+        resources: OrganizationDeletionResources {
+            projects,
+            environments_count: environment_ids.len(),
+            applications,
+            composes,
+            databases,
+            servers,
+            git_providers,
+            ssh_keys,
+            registries,
+            destinations,
+            certificates,
+            notifications,
+            networks,
+            dns_providers,
+            vault_providers,
+            telemetry_providers,
+            cloud_provider_tokens,
+            cloud_init_scripts,
+            ai_providers,
+            custom_roles,
+            sso_providers,
+            scim_providers,
+            tags,
+            schedules,
+            members_count,
+            invitations_count,
+        },
+    };
+
+    let ids = OrgCleanupIds {
+        project_ids,
+        environment_ids,
+        application_ids,
+        compose_ids,
+        postgres_ids,
+        mysql_ids,
+        mariadb_ids,
+        mongo_ids,
+        redis_ids,
+        libsql_ids,
+        engine_database_ids,
+        server_ids,
+        git_provider_ids,
+        destination_ids,
+        notifications: notif_rows,
+        member_user_ids,
+    };
+
+    Ok((preview, ids))
+}
+
+/// Purge all project/environment/service/database records owned by an organization.
+async fn purge_project_subtree(
+    txn: &sea_orm::DatabaseTransaction,
+    org_id: &str,
+    ids: &OrgCleanupIds,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::{
+        application, application_health_monitor, application_health_result, application_server,
+        backup, backup_execution, build, ci_token, compose, compose_policy,
+        compose_service_database, deployment, domain, engine_database, environment, libsql,
+        mariadb, mongo, mount, mysql, patch, port, postgres, preview_deployment, project,
+        project_tag, redirect, redis, resource_status, resource_transfer, rollback, schedule,
+        schedule_execution, security, service_dependency, volume_backup, volume_backup_hold,
+    };
+
+    // Collect all schedules tied to this org, its apps, composes, or servers.
+    let mut sched_cond = sea_orm::Condition::any().add(schedule::Column::OrganizationId.eq(org_id));
+    if !ids.application_ids.is_empty() {
+        sched_cond =
+            sched_cond.add(schedule::Column::ApplicationId.is_in(ids.application_ids.clone()));
+    }
+    if !ids.compose_ids.is_empty() {
+        sched_cond = sched_cond.add(schedule::Column::ComposeId.is_in(ids.compose_ids.clone()));
+    }
+    if !ids.server_ids.is_empty() {
+        sched_cond = sched_cond.add(schedule::Column::ServerId.is_in(ids.server_ids.clone()));
+    }
+    let sched_ids: Vec<String> = schedule::Entity::find()
+        .filter(sched_cond.clone())
+        .all(txn)
+        .await?
+        .into_iter()
+        .map(|s| s.schedule_id)
+        .collect();
+    if !sched_ids.is_empty() {
+        schedule_execution::Entity::delete_many()
+            .filter(schedule_execution::Column::ScheduleId.is_in(sched_ids.clone()))
+            .exec(txn)
+            .await?;
+        schedule::Entity::delete_many()
+            .filter(schedule::Column::ScheduleId.is_in(sched_ids))
+            .exec(txn)
+            .await?;
+    }
+
+    // Backups & volume backups linked to org destinations or org resources.
+    let mut backup_cond = sea_orm::Condition::any();
+    if !ids.destination_ids.is_empty() {
+        backup_cond = backup_cond
+            .add(backup::Column::DestinationId.is_in(ids.destination_ids.clone()))
+            .add(backup::Column::ReplicaDestinationId.is_in(ids.destination_ids.clone()));
+    }
+    if !ids.compose_ids.is_empty() {
+        backup_cond = backup_cond.add(backup::Column::ComposeId.is_in(ids.compose_ids.clone()));
+    }
+    if !ids.postgres_ids.is_empty() {
+        backup_cond = backup_cond.add(backup::Column::PostgresId.is_in(ids.postgres_ids.clone()));
+    }
+    if !ids.mysql_ids.is_empty() {
+        backup_cond = backup_cond.add(backup::Column::MysqlId.is_in(ids.mysql_ids.clone()));
+    }
+    if !ids.mariadb_ids.is_empty() {
+        backup_cond = backup_cond.add(backup::Column::MariadbId.is_in(ids.mariadb_ids.clone()));
+    }
+    if !ids.mongo_ids.is_empty() {
+        backup_cond = backup_cond.add(backup::Column::MongoId.is_in(ids.mongo_ids.clone()));
+    }
+    if !ids.libsql_ids.is_empty() {
+        backup_cond = backup_cond.add(backup::Column::LibsqlId.is_in(ids.libsql_ids.clone()));
+    }
+    if !ids.engine_database_ids.is_empty() {
+        backup_cond = backup_cond
+            .add(backup::Column::EngineDatabaseId.is_in(ids.engine_database_ids.clone()));
+    }
+    if !backup_cond.is_empty() {
+        let backup_ids: Vec<String> = backup::Entity::find()
+            .filter(backup_cond)
+            .all(txn)
+            .await?
+            .into_iter()
+            .map(|b| b.backup_id)
+            .collect();
+        if !backup_ids.is_empty() {
+            backup_execution::Entity::delete_many()
+                .filter(backup_execution::Column::BackupId.is_in(backup_ids.clone()))
+                .exec(txn)
+                .await?;
+            backup::Entity::delete_many()
+                .filter(backup::Column::BackupId.is_in(backup_ids))
+                .exec(txn)
+                .await?;
+        }
+    }
+
+    let mut vb_cond = sea_orm::Condition::any();
+    if !ids.destination_ids.is_empty() {
+        vb_cond = vb_cond
+            .add(volume_backup::Column::DestinationId.is_in(ids.destination_ids.clone()))
+            .add(volume_backup::Column::ReplicaDestinationId.is_in(ids.destination_ids.clone()));
+    }
+    if !ids.application_ids.is_empty() {
+        vb_cond =
+            vb_cond.add(volume_backup::Column::ApplicationId.is_in(ids.application_ids.clone()));
+    }
+    if !ids.compose_ids.is_empty() {
+        vb_cond = vb_cond.add(volume_backup::Column::ComposeId.is_in(ids.compose_ids.clone()));
+    }
+    if !vb_cond.is_empty() {
+        volume_backup::Entity::delete_many().filter(vb_cond).exec(txn).await?;
+    }
+
+    // Deployments & rollbacks.
+    let mut dep_cond = sea_orm::Condition::any();
+    if !ids.application_ids.is_empty() {
+        dep_cond =
+            dep_cond.add(deployment::Column::ApplicationId.is_in(ids.application_ids.clone()));
+    }
+    if !ids.compose_ids.is_empty() {
+        dep_cond = dep_cond.add(deployment::Column::ComposeId.is_in(ids.compose_ids.clone()));
+    }
+    if !ids.server_ids.is_empty() {
+        dep_cond = dep_cond.add(deployment::Column::ServerId.is_in(ids.server_ids.clone()));
+    }
+    if !dep_cond.is_empty() {
+        let dep_ids: Vec<String> = deployment::Entity::find()
+            .filter(dep_cond)
+            .all(txn)
+            .await?
+            .into_iter()
+            .map(|d| d.deployment_id)
+            .collect();
+        if !dep_ids.is_empty() {
+            rollback::Entity::delete_many()
+                .filter(rollback::Column::DeploymentId.is_in(dep_ids.clone()))
+                .exec(txn)
+                .await?;
+            deployment::Entity::delete_many()
+                .filter(deployment::Column::DeploymentId.is_in(dep_ids))
+                .exec(txn)
+                .await?;
+        }
+    }
+
+    // Application-scoped children.
+    if !ids.application_ids.is_empty() {
+        let a = ids.application_ids.clone();
+        application_health_result::Entity::delete_many()
+            .filter(application_health_result::Column::ApplicationId.is_in(a.clone()))
+            .exec(txn)
+            .await?;
+        application_health_monitor::Entity::delete_many()
+            .filter(application_health_monitor::Column::ApplicationId.is_in(a.clone()))
+            .exec(txn)
+            .await?;
+        application_server::Entity::delete_many()
+            .filter(application_server::Column::ApplicationId.is_in(a.clone()))
+            .exec(txn)
+            .await?;
+        ci_token::Entity::delete_many()
+            .filter(ci_token::Column::ApplicationId.is_in(a.clone()))
+            .exec(txn)
+            .await?;
+        preview_deployment::Entity::delete_many()
+            .filter(preview_deployment::Column::ApplicationId.is_in(a.clone()))
+            .exec(txn)
+            .await?;
+        domain::Entity::delete_many()
+            .filter(domain::Column::ApplicationId.is_in(a.clone()))
+            .exec(txn)
+            .await?;
+        port::Entity::delete_many()
+            .filter(port::Column::ApplicationId.is_in(a.clone()))
+            .exec(txn)
+            .await?;
+        redirect::Entity::delete_many()
+            .filter(redirect::Column::ApplicationId.is_in(a.clone()))
+            .exec(txn)
+            .await?;
+        security::Entity::delete_many()
+            .filter(security::Column::ApplicationId.is_in(a.clone()))
+            .exec(txn)
+            .await?;
+        patch::Entity::delete_many()
+            .filter(patch::Column::ApplicationId.is_in(a.clone()))
+            .exec(txn)
+            .await?;
+        mount::Entity::delete_many()
+            .filter(mount::Column::ApplicationId.is_in(a))
+            .exec(txn)
+            .await?;
+    }
+
+    // Compose-scoped children.
+    if !ids.compose_ids.is_empty() {
+        let c = ids.compose_ids.clone();
+        compose_service_database::Entity::delete_many()
+            .filter(compose_service_database::Column::ComposeId.is_in(c.clone()))
+            .exec(txn)
+            .await?;
+        domain::Entity::delete_many()
+            .filter(domain::Column::ComposeId.is_in(c.clone()))
+            .exec(txn)
+            .await?;
+        patch::Entity::delete_many()
+            .filter(patch::Column::ComposeId.is_in(c.clone()))
+            .exec(txn)
+            .await?;
+        mount::Entity::delete_many().filter(mount::Column::ComposeId.is_in(c)).exec(txn).await?;
+    }
+
+    // Database-scoped mounts.
+    let mut db_mount_cond = sea_orm::Condition::any();
+    if !ids.postgres_ids.is_empty() {
+        db_mount_cond =
+            db_mount_cond.add(mount::Column::PostgresId.is_in(ids.postgres_ids.clone()));
+    }
+    if !ids.mysql_ids.is_empty() {
+        db_mount_cond = db_mount_cond.add(mount::Column::MysqlId.is_in(ids.mysql_ids.clone()));
+    }
+    if !ids.mariadb_ids.is_empty() {
+        db_mount_cond = db_mount_cond.add(mount::Column::MariadbId.is_in(ids.mariadb_ids.clone()));
+    }
+    if !ids.mongo_ids.is_empty() {
+        db_mount_cond = db_mount_cond.add(mount::Column::MongoId.is_in(ids.mongo_ids.clone()));
+    }
+    if !ids.redis_ids.is_empty() {
+        db_mount_cond = db_mount_cond.add(mount::Column::RedisId.is_in(ids.redis_ids.clone()));
+    }
+    if !ids.libsql_ids.is_empty() {
+        db_mount_cond = db_mount_cond.add(mount::Column::LibsqlId.is_in(ids.libsql_ids.clone()));
+    }
+    if !ids.engine_database_ids.is_empty() {
+        db_mount_cond = db_mount_cond
+            .add(mount::Column::EngineDatabaseId.is_in(ids.engine_database_ids.clone()));
+    }
+    if !db_mount_cond.is_empty() {
+        mount::Entity::delete_many().filter(db_mount_cond).exec(txn).await?;
+    }
+
+    // Resource status entries for all org resources.
+    let all_resource_ids: Vec<String> = ids
+        .application_ids
+        .iter()
+        .chain(ids.compose_ids.iter())
+        .chain(ids.postgres_ids.iter())
+        .chain(ids.mysql_ids.iter())
+        .chain(ids.mariadb_ids.iter())
+        .chain(ids.mongo_ids.iter())
+        .chain(ids.redis_ids.iter())
+        .chain(ids.libsql_ids.iter())
+        .chain(ids.engine_database_ids.iter())
+        .cloned()
+        .collect();
+    if !all_resource_ids.is_empty() {
+        resource_status::Entity::delete_many()
+            .filter(resource_status::Column::ResourceId.is_in(all_resource_ids))
+            .exec(txn)
+            .await?;
+    }
+
+    // Environment-scoped services, databases, builds, and transfers.
+    if !ids.environment_ids.is_empty() {
+        let e = ids.environment_ids.clone();
+        resource_transfer::Entity::delete_many()
+            .filter(resource_transfer::Column::EnvironmentId.is_in(e.clone()))
+            .exec(txn)
+            .await?;
+        build::Entity::delete_many()
+            .filter(build::Column::EnvironmentId.is_in(e.clone()))
+            .exec(txn)
+            .await?;
+        application::Entity::delete_many()
+            .filter(application::Column::EnvironmentId.is_in(e.clone()))
+            .exec(txn)
+            .await?;
+        compose::Entity::delete_many()
+            .filter(compose::Column::EnvironmentId.is_in(e.clone()))
+            .exec(txn)
+            .await?;
+        postgres::Entity::delete_many()
+            .filter(postgres::Column::EnvironmentId.is_in(e.clone()))
+            .exec(txn)
+            .await?;
+        mysql::Entity::delete_many()
+            .filter(mysql::Column::EnvironmentId.is_in(e.clone()))
+            .exec(txn)
+            .await?;
+        mariadb::Entity::delete_many()
+            .filter(mariadb::Column::EnvironmentId.is_in(e.clone()))
+            .exec(txn)
+            .await?;
+        mongo::Entity::delete_many()
+            .filter(mongo::Column::EnvironmentId.is_in(e.clone()))
+            .exec(txn)
+            .await?;
+        redis::Entity::delete_many()
+            .filter(redis::Column::EnvironmentId.is_in(e.clone()))
+            .exec(txn)
+            .await?;
+        libsql::Entity::delete_many()
+            .filter(libsql::Column::EnvironmentId.is_in(e.clone()))
+            .exec(txn)
+            .await?;
+        engine_database::Entity::delete_many()
+            .filter(engine_database::Column::EnvironmentId.is_in(e))
+            .exec(txn)
+            .await?;
+    }
+
+    if !ids.server_ids.is_empty() {
+        volume_backup_hold::Entity::delete_many()
+            .filter(volume_backup_hold::Column::ServerId.is_in(ids.server_ids.clone()))
+            .exec(txn)
+            .await?;
+    }
+
+    if !ids.project_ids.is_empty() {
+        let p = ids.project_ids.clone();
+        project_tag::Entity::delete_many()
+            .filter(project_tag::Column::ProjectId.is_in(p.clone()))
+            .exec(txn)
+            .await?;
+        service_dependency::Entity::delete_many()
+            .filter(service_dependency::Column::ProjectId.is_in(p.clone()))
+            .exec(txn)
+            .await?;
+        compose_policy::Entity::delete_many()
+            .filter(compose_policy::Column::ProjectId.is_in(p.clone()))
+            .exec(txn)
+            .await?;
+        environment::Entity::delete_many()
+            .filter(environment::Column::ProjectId.is_in(p))
+            .exec(txn)
+            .await?;
+    }
+
+    project::Entity::delete_many()
+        .filter(project::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+
+    Ok(())
+}
+
+/// Purge all servers, notifications, git providers, and org-scoped settings
+/// tables owned by an organization.
+async fn purge_org_infra_and_channels(
+    txn: &sea_orm::DatabaseTransaction,
+    org_id: &str,
+    ids: &OrgCleanupIds,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::{
+        ai, bitbucket, certificate, cloud_init_script, cloud_provider_token, custom_notification,
+        custom_role, destination, discord, dns_provider, docker_cleanup_execution,
+        email_notification, forward_auth_settings, git_provider, gitea, github, gitlab, gotify,
+        job, lark, mattermost, network, notification, notification_route_channel, ntfy,
+        organization_role, pushover, registry, resend, scim_provider, server, server_certificate,
+        server_health, server_import, server_registry, server_traffic, server_transfer, slack,
+        ssh_key, sso_provider, tag, teams, telegram, telemetry_provider, traffic_rollup,
+        vault_provider,
+    };
+
+    // Server children and servers (must precede `cloud_provider_token` due to
+    // ON DELETE RESTRICT on `server.cloudProviderTokenId`).
+    server_import::Entity::delete_many()
+        .filter(server_import::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    if !ids.server_ids.is_empty() {
+        let s = ids.server_ids.clone();
+        server_certificate::Entity::delete_many()
+            .filter(server_certificate::Column::ServerId.is_in(s.clone()))
+            .exec(txn)
+            .await?;
+        server_health::Entity::delete_many()
+            .filter(server_health::Column::ServerId.is_in(s.clone()))
+            .exec(txn)
+            .await?;
+        server_registry::Entity::delete_many()
+            .filter(server_registry::Column::ServerId.is_in(s.clone()))
+            .exec(txn)
+            .await?;
+        server_traffic::Entity::delete_many()
+            .filter(server_traffic::Column::ServerId.is_in(s.clone()))
+            .exec(txn)
+            .await?;
+        server_transfer::Entity::delete_many()
+            .filter(server_transfer::Column::ServerId.is_in(s.clone()))
+            .exec(txn)
+            .await?;
+        traffic_rollup::Entity::delete_many()
+            .filter(traffic_rollup::Column::ServerId.is_in(s.clone()))
+            .exec(txn)
+            .await?;
+        docker_cleanup_execution::Entity::delete_many()
+            .filter(docker_cleanup_execution::Column::ServerId.is_in(s.clone()))
+            .exec(txn)
+            .await?;
+        forward_auth_settings::Entity::delete_many()
+            .filter(forward_auth_settings::Column::ServerId.is_in(s.clone()))
+            .exec(txn)
+            .await?;
+        job::Entity::delete_many().filter(job::Column::ServerId.is_in(s)).exec(txn).await?;
+    }
+    server::Entity::delete_many()
+        .filter(server::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+
+    // Notification channels and their detail rows.
+    if !ids.notifications.is_empty() {
+        let notif_ids: Vec<String> =
+            ids.notifications.iter().map(|n| n.notification_id.clone()).collect();
+        notification_route_channel::Entity::delete_many()
+            .filter(notification_route_channel::Column::NotificationId.is_in(notif_ids))
+            .exec(txn)
+            .await?;
+        notification::Entity::delete_many()
+            .filter(notification::Column::OrganizationId.eq(org_id))
+            .exec(txn)
+            .await?;
+
+        let slack_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.slack_id.clone()).collect();
+        if !slack_ids.is_empty() {
+            slack::Entity::delete_many()
+                .filter(slack::Column::SlackId.is_in(slack_ids))
+                .exec(txn)
+                .await?;
+        }
+        let telegram_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.telegram_id.clone()).collect();
+        if !telegram_ids.is_empty() {
+            telegram::Entity::delete_many()
+                .filter(telegram::Column::TelegramId.is_in(telegram_ids))
+                .exec(txn)
+                .await?;
+        }
+        let discord_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.discord_id.clone()).collect();
+        if !discord_ids.is_empty() {
+            discord::Entity::delete_many()
+                .filter(discord::Column::DiscordId.is_in(discord_ids))
+                .exec(txn)
+                .await?;
+        }
+        let email_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.email_id.clone()).collect();
+        if !email_ids.is_empty() {
+            email_notification::Entity::delete_many()
+                .filter(email_notification::Column::EmailId.is_in(email_ids))
+                .exec(txn)
+                .await?;
+        }
+        let resend_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.resend_id.clone()).collect();
+        if !resend_ids.is_empty() {
+            resend::Entity::delete_many()
+                .filter(resend::Column::ResendId.is_in(resend_ids))
+                .exec(txn)
+                .await?;
+        }
+        let gotify_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.gotify_id.clone()).collect();
+        if !gotify_ids.is_empty() {
+            gotify::Entity::delete_many()
+                .filter(gotify::Column::GotifyId.is_in(gotify_ids))
+                .exec(txn)
+                .await?;
+        }
+        let ntfy_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.ntfy_id.clone()).collect();
+        if !ntfy_ids.is_empty() {
+            ntfy::Entity::delete_many()
+                .filter(ntfy::Column::NtfyId.is_in(ntfy_ids))
+                .exec(txn)
+                .await?;
+        }
+        let mattermost_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.mattermost_id.clone()).collect();
+        if !mattermost_ids.is_empty() {
+            mattermost::Entity::delete_many()
+                .filter(mattermost::Column::MattermostId.is_in(mattermost_ids))
+                .exec(txn)
+                .await?;
+        }
+        let custom_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.custom_id.clone()).collect();
+        if !custom_ids.is_empty() {
+            custom_notification::Entity::delete_many()
+                .filter(custom_notification::Column::CustomId.is_in(custom_ids))
+                .exec(txn)
+                .await?;
+        }
+        let lark_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.lark_id.clone()).collect();
+        if !lark_ids.is_empty() {
+            lark::Entity::delete_many()
+                .filter(lark::Column::LarkId.is_in(lark_ids))
+                .exec(txn)
+                .await?;
+        }
+        let pushover_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.pushover_id.clone()).collect();
+        if !pushover_ids.is_empty() {
+            pushover::Entity::delete_many()
+                .filter(pushover::Column::PushoverId.is_in(pushover_ids))
+                .exec(txn)
+                .await?;
+        }
+        let teams_ids: Vec<String> =
+            ids.notifications.iter().filter_map(|n| n.teams_id.clone()).collect();
+        if !teams_ids.is_empty() {
+            teams::Entity::delete_many()
+                .filter(teams::Column::TeamsId.is_in(teams_ids))
+                .exec(txn)
+                .await?;
+        }
+    }
+
+    // Git providers and provider-specific rows.
+    if !ids.git_provider_ids.is_empty() {
+        let gp = ids.git_provider_ids.clone();
+        github::Entity::delete_many()
+            .filter(github::Column::GitProviderId.is_in(gp.clone()))
+            .exec(txn)
+            .await?;
+        gitlab::Entity::delete_many()
+            .filter(gitlab::Column::GitProviderId.is_in(gp.clone()))
+            .exec(txn)
+            .await?;
+        bitbucket::Entity::delete_many()
+            .filter(bitbucket::Column::GitProviderId.is_in(gp.clone()))
+            .exec(txn)
+            .await?;
+        gitea::Entity::delete_many()
+            .filter(gitea::Column::GitProviderId.is_in(gp))
+            .exec(txn)
+            .await?;
+    }
+    git_provider::Entity::delete_many()
+        .filter(git_provider::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+
+    // Remaining org-scoped tables.
+    cloud_provider_token::Entity::delete_many()
+        .filter(cloud_provider_token::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    cloud_init_script::Entity::delete_many()
+        .filter(cloud_init_script::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    ssh_key::Entity::delete_many()
+        .filter(ssh_key::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    registry::Entity::delete_many()
+        .filter(registry::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    destination::Entity::delete_many()
+        .filter(destination::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    certificate::Entity::delete_many()
+        .filter(certificate::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    network::Entity::delete_many()
+        .filter(network::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    dns_provider::Entity::delete_many()
+        .filter(dns_provider::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    vault_provider::Entity::delete_many()
+        .filter(vault_provider::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    telemetry_provider::Entity::delete_many()
+        .filter(telemetry_provider::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    ai::Entity::delete_many().filter(ai::Column::OrganizationId.eq(org_id)).exec(txn).await?;
+    tag::Entity::delete_many().filter(tag::Column::OrganizationId.eq(org_id)).exec(txn).await?;
+    custom_role::Entity::delete_many()
+        .filter(custom_role::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    organization_role::Entity::delete_many()
+        .filter(organization_role::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    let org_sso_provider_ids: Vec<String> = sso_provider::Entity::find()
+        .filter(sso_provider::Column::OrganizationId.eq(org_id))
+        .all(txn)
+        .await?
+        .into_iter()
+        .map(|p| p.provider_id)
+        .collect();
+    if !org_sso_provider_ids.is_empty() {
+        use oxploy_infra::db::entities::{saml_pending_request, saml_replay_entry};
+        saml_pending_request::Entity::delete_many()
+            .filter(saml_pending_request::Column::ProviderId.is_in(org_sso_provider_ids.clone()))
+            .exec(txn)
+            .await?;
+        saml_replay_entry::Entity::delete_many()
+            .filter(saml_replay_entry::Column::ProviderId.is_in(org_sso_provider_ids))
+            .exec(txn)
+            .await?;
+    }
+    sso_provider::Entity::delete_many()
+        .filter(sso_provider::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+    scim_provider::Entity::delete_many()
+        .filter(scim_provider::Column::OrganizationId.eq(org_id))
+        .exec(txn)
+        .await?;
+
+    Ok(())
+}
+
+/// Preview every resource that will be removed if the organization is deleted (IAM-030).
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations/{id}/delete-preview",
+    operation_id = "organization_preview_organization_deletion",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = OrganizationDeletionPreview)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn preview_organization_deletion(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<OrganizationDeletionPreview>, ApiError> {
+    require_org_owner_or_admin_read(&auth, &state, &id).await?;
+
+    use oxploy_infra::db::entities::organization as org_entity;
+    let org = org_entity::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("organization {id} not found")))?;
+
+    let (preview, _) = collect_organization_deletion_data(&state.db, &org).await?;
+    Ok(Json(preview))
+}
+
+/// Delete an organization and clean up all of its Oxploy records in one
+/// transaction (IAM-030, owner/admin only).
+///
+/// Requires `confirm_name` matching the organization's exact name. Nothing is
+/// stopped on remote servers; all projects, environments, applications,
+/// composes, databases, servers, keys, registries, providers, notifications,
+/// schedules, memberships, and invitations owned by the organization are
+/// removed from Oxploy.
+#[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/organizations/{id}",
+    operation_id = "organization_delete_organization",
+    tag = "organization",
+    params(("id" = String, Path)),
+    request_body = DeleteOrganizationRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_organization(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Json(body): Json<DeleteOrganizationRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_org_owner_or_admin(&auth, &state, &id).await?;
+    body.validate()?;
 
     // Admins bypass require_org_owner_or_admin's lookup, so the existence
     // check here is what guarantees 404 (not ok:true) on a missing id.
-    use oxploy_infra::db::entities::organization as org_entity;
-    if org_entity::Entity::find_by_id(&id).one(&state.db).await?.is_none() {
-        return Err(ApiError::NotFound(format!("organization {id} not found")));
+    use oxploy_infra::db::entities::{invitation, member, organization, session};
+    let org = organization::Entity::find_by_id(&id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("organization {id} not found")))?;
+
+    if body.confirm_name.trim() != org.name {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "confirm_name".to_owned(),
+                vec![format!("must match the organization name \"{}\"", org.name)],
+            ))
+            .collect(),
+        });
     }
 
-    let projects =
-        oxploy_infra::db::services::core::find_projects_by_organization(&state.db, &id).await?;
-    if !projects.is_empty() {
-        return Err(ApiError::Conflict(
-            "organization still contains projects — delete or move them first".into(),
-        ));
-    }
-
-    use oxploy_infra::db::entities::{invitation, member, organization};
     let txn = state.db.begin().await?;
+    let (preview, ids) = collect_organization_deletion_data(&txn, &org).await?;
+
+    purge_project_subtree(&txn, &id, &ids).await?;
+    purge_org_infra_and_channels(&txn, &id, &ids).await?;
+
+    // Clear active_organization_id on every session pointing at this org, and
+    // revoke other members' sessions bound to it.
+    session::Entity::update_many()
+        .col_expr(session::Column::ActiveOrganizationId, Expr::value(Option::<String>::None))
+        .filter(session::Column::ActiveOrganizationId.eq(&id))
+        .exec(&txn)
+        .await?;
+    let other_member_ids: Vec<String> =
+        ids.member_user_ids.into_iter().filter(|uid| uid != &auth.user_id()).collect();
+    if !other_member_ids.is_empty() {
+        session::Entity::update_many()
+            .col_expr(session::Column::IsRevoked, Expr::value(true))
+            .filter(session::Column::UserId.is_in(other_member_ids))
+            .filter(session::Column::IsRevoked.eq(false))
+            .exec(&txn)
+            .await?;
+    }
+
     member::Entity::delete_many().filter(member::Column::OrganizationId.eq(&id)).exec(&txn).await?;
     invitation::Entity::delete_many()
         .filter(invitation::Column::OrganizationId.eq(&id))
@@ -734,11 +2247,37 @@ pub async fn delete_organization(
     organization::Entity::delete_by_id(id.clone()).exec(&txn).await?;
     txn.commit().await?;
 
-    Ok(Json(serde_json::json!({"ok": true})))
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "owner",
+        "organization.delete",
+        "organization",
+        Some(&id),
+        Some(&org.name),
+        None,
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "deleted": preview,
+    })))
 }
 
 /// Set the caller's default (active on login) organization.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/set-default",
+    operation_id = "organization_set_default_organization",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn set_default_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -768,6 +2307,14 @@ pub async fn set_default_organization(
 
 /// List every organization the current user belongs to.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/organizations/mine",
+    operation_id = "organization_list_my_organizations",
+    tag = "organization",
+    responses((status = OK, body = Vec<OrganizationResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_my_organizations(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -790,6 +2337,15 @@ pub async fn list_my_organizations(
 /// Updates `active_organization_id` on every non-revoked session of the
 /// caller (the session-level active org drives request scoping).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/organizations/{id}/activate",
+    operation_id = "organization_activate_organization",
+    tag = "organization",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn activate_organization(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -857,7 +2413,6 @@ async fn send_invitation_email(state: &AppState, to: &str, invite_url: &str) -> 
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

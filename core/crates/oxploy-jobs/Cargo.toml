@@ -4,23 +4,27 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
+oxploy-cloud = { path = "../oxploy-cloud" }
+oxploy-caddy = { path = "../oxploy-caddy" }
 oxploy-domain = { path = "../oxploy-domain" }
+oxploy-proxy = { path = "../oxploy-proxy" }
 oxploy-infra = { path = "../oxploy-infra" }
 oxploy-auth = { path = "../oxploy-auth" }
-oxploy-providers = { path = "../oxploy-providers" }
-oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-notifications = { path = "../oxploy-notifications" }
 oxploy-monitoring = { path = "../oxploy-monitoring" }
+oxploy-providers = { path = "../oxploy-providers" }
+oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-templates = { path = "../oxploy-templates" }
-apalis = { workspace = true }
 tokio = { workspace = true, features = ["process", "fs"] }
 tokio-cron-scheduler = { workspace = true }
+croner = { workspace = true }
+chrono-tz = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
-bytes = { workspace = true }
 time = { workspace = true }
 bollard = { workspace = true }
 sea-orm = { workspace = true }
@@ -29,12 +33,13 @@ serde_yaml = { workspace = true }
 tempfile = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
-rand = { workspace = true }
+sha2 = { workspace = true }
 uuid = { workspace = true }
+nix = { version = "0.31", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
-rstest = { workspace = true }
-insta = { workspace = true }
+oxploy-test-support = { path = "../oxploy-test-support" }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

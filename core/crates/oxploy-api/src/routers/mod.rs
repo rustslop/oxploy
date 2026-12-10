@@ -2,70 +2,118 @@
 
 #![allow(clippy::needless_pass_by_value)]
 
+pub mod acme;
 pub mod admin;
+pub mod adopt;
+pub mod agent;
 pub mod ai;
 pub mod api_key;
+pub mod app_health;
 pub mod application;
 pub mod audit_log;
 pub mod auth;
 pub mod backup;
-#[cfg(feature = "cloud")]
+#[cfg(feature = "billing")]
 pub mod billing;
 pub mod bitbucket;
+pub mod build;
+pub mod builder;
 pub mod certificate;
+pub mod ci_token;
+pub mod cli_login;
+pub mod cloud;
+pub mod cloudflare_tunnel;
 pub mod cluster;
 pub mod compose;
+pub mod compose_databases;
+pub mod compose_discovery;
+pub mod compose_policy;
 pub mod custom_role;
+pub mod database;
+pub mod database_admin;
+pub mod dependencies;
 pub mod deployment;
 pub mod destination;
 pub mod dns_provider;
 pub mod docker;
 pub mod docker_image;
 pub mod domain;
+pub mod env_vars;
 pub mod environment;
+pub mod export;
+pub mod feature_maturity;
+pub mod forward_auth;
 pub mod git_provider;
+pub mod git_provider_account;
 pub mod gitea;
 pub mod github;
+pub mod github_manifest;
 pub mod gitlab;
+pub mod groups;
 pub mod health;
-pub mod libsql;
-pub mod mariadb;
-pub mod mongo;
+pub mod image_update;
+pub mod instance_variable;
+pub mod log_drain;
+pub mod managed_dns;
+pub mod metrics;
 pub mod monitoring;
 pub mod mount;
-pub mod mysql;
 pub mod network;
 pub mod notification;
+pub mod notification_alerts;
+pub mod oauth_settings;
 pub mod organization;
 pub mod overview;
+pub mod panel_domain;
+pub mod passkey;
 pub mod patch;
 pub mod port;
-pub mod postgres;
+pub mod preset;
 pub mod preview_deployment;
 pub mod project;
+pub mod prometheus;
+pub mod proxy_discovery;
+pub mod proxy_ops;
 pub mod proxy_sync;
 pub mod redirects;
-pub mod redis;
 pub mod registry;
+pub mod repository_detect;
+pub mod repository_file;
+pub mod resources;
 pub mod rollbacks;
 pub mod schedule;
+pub mod secret_manager;
 pub mod security;
 pub mod server;
+pub mod server_ca;
+pub mod server_health;
+pub mod server_host;
+pub mod server_security;
+pub mod server_transfer;
+pub mod service_user;
 pub mod settings;
 pub mod ssh_key;
+pub mod step_up;
 pub mod swarm;
+pub mod swarm_resources;
 pub mod tag;
+pub mod task;
+pub mod telemetry_provider;
 pub mod templates;
+pub mod terminals;
+pub mod traffic;
+pub mod transfer;
+pub mod update;
 pub mod user;
 pub mod vault_provider;
 pub mod volume_backups;
+pub mod webhook_delivery;
 
-#[cfg(feature = "cloud")]
 pub mod license;
-#[cfg(feature = "cloud")]
+pub mod manual_webhook;
+pub mod mcp;
 pub mod scim;
 pub mod sso;
-#[cfg(feature = "cloud")]
 pub mod whitelabel;
 
 use crate::state::AppState;
@@ -73,6 +121,111 @@ use crate::ws;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, patch, post, put};
+use oxploy_infra::databases::{
+    ClickhouseStore, DragonflyStore, KeydbStore, LibsqlStore, MariadbStore, MongoStore, MysqlStore,
+    PostgisStore, PostgresStore, RedisStore, RustfsStore, SqliteStore, TimescaledbStore,
+    ValkeyStore,
+};
+
+/// Who starts a task from a request: the signed-in user, and whether they
+/// came with an API key (JOB-017).
+pub(crate) fn actor_of(auth: &crate::extractors::AuthUser) -> oxploy_jobs::queue::Actor {
+    let user_id = auth.user_id();
+    if auth.auth_context().is_api_key {
+        oxploy_jobs::queue::Actor::ApiKey(user_id)
+    } else {
+        oxploy_jobs::queue::Actor::User(user_id)
+    }
+}
+
+/// Require the `attach` capability (IAM-033) when a create or an update
+/// points an application, compose, database or redis service at a server.
+/// An update that leaves the resource on the server it is on asks nothing.
+pub(crate) fn require_attach_to_server(
+    auth: &crate::extractors::AuthUser,
+    requested: Option<&str>,
+    current: Option<&str>,
+) -> Result<(), crate::error::ApiError> {
+    use oxploy_domain::groups::{Capability, CapabilityResource};
+
+    match (named_server(requested), named_server(current)) {
+        (Some(new), Some(old)) if new == old => Ok(()),
+        (Some(_), _) => auth.require_capability(CapabilityResource::Server, Capability::Attach),
+        (None, _) => Ok(()),
+    }
+}
+
+/// `id` trimmed, and `None` when it names no server.
+fn named_server(id: Option<&str>) -> Option<&str> {
+    id.map(str::trim).filter(|id| !id.is_empty())
+}
+
+/// Refuse, with a `409`, the deploy of `what` to `server_id` while this
+/// instance takes remote servers only (SRV-024), before anything is queued
+/// or written for it. The worker refuses the same deploy again where one was
+/// queued without coming through here.
+pub(crate) async fn refuse_local_deploy(
+    db: &sea_orm::DatabaseConnection,
+    server_id: Option<&str>,
+    what: &str,
+) -> Result<(), crate::error::ApiError> {
+    oxploy_jobs::deploy::local_deploy_refusal(
+        oxploy_jobs::deploy::remote_servers_only(db).await?,
+        server_id,
+        what,
+    )
+    .map_or(Ok(()), |reason| Err(crate::error::ApiError::Conflict(reason)))
+}
+
+/// `POST /{engine}/{id}/import` for every engine (P07.S05) and `POST /{engine}/{id}/databases/
+/// {database}/import` for five (P07.S07). They stand beside the engine routers, which take ten
+/// mebibytes at most, because a dump is larger.
+fn database_import_routes(state: &AppState) -> Router<AppState> {
+    use axum::routing::post;
+    const MIB: u64 = 1024 * 1024;
+
+    Router::new()
+        .route("/postgres/{id}/import", post(database::import::<PostgresStore>))
+        // A dump into one logical database of a PostgreSQL, MySQL or MariaDB server (P07.S07).
+        .route(
+            "/postgres/{id}/databases/{database}/import",
+            post(database::import_logical::<PostgresStore>),
+        )
+        .route(
+            "/postgis/{id}/databases/{database}/import",
+            post(database::import_logical::<PostgisStore>),
+        )
+        .route(
+            "/timescaledb/{id}/databases/{database}/import",
+            post(database::import_logical::<TimescaledbStore>),
+        )
+        .route(
+            "/mysql/{id}/databases/{database}/import",
+            post(database::import_logical::<MysqlStore>),
+        )
+        .route(
+            "/mariadb/{id}/databases/{database}/import",
+            post(database::import_logical::<MariadbStore>),
+        )
+        .route("/mysql/{id}/import", post(database::import::<MysqlStore>))
+        .route("/mariadb/{id}/import", post(database::import::<MariadbStore>))
+        .route("/mongo/{id}/import", post(database::import::<MongoStore>))
+        .route("/redis/{id}/import", post(database::import::<RedisStore>))
+        .route("/libsql/{id}/import", post(database::import::<LibsqlStore>))
+        .route("/keydb/{id}/import", post(database::import::<KeydbStore>))
+        .route("/dragonfly/{id}/import", post(database::import::<DragonflyStore>))
+        .route("/clickhouse/{id}/import", post(database::import::<ClickhouseStore>))
+        .route("/sqlite/{id}/import", post(database::import::<SqliteStore>))
+        .route("/valkey/{id}/import", post(database::import::<ValkeyStore>))
+        .route("/postgis/{id}/import", post(database::import::<PostgisStore>))
+        .route("/timescaledb/{id}/import", post(database::import::<TimescaledbStore>))
+        .route("/rustfs/{id}/import", post(database::import::<RustfsStore>))
+        // The limit the route checks as the dump is spooled, and room for the multipart envelope.
+        .layer(DefaultBodyLimit::max(
+            (oxploy_infra::databases::IMPORT_MAX_BYTES + 16 * MIB) as usize,
+        ))
+        .with_state(state.clone())
+}
 
 /// Build the `/api/v1` router with all resource groups.
 pub fn build_api_v1(state: &AppState) -> Router<AppState> {
@@ -91,7 +244,9 @@ pub fn build_api_v1_no_rate_limit(state: &AppState) -> Router<AppState> {
 /// unauthenticated flood CPU. GET-only, zero privileged surface; the burst
 /// headroom keeps probe storms during rolling restarts green.
 fn build_health_routes(rate_limit: bool) -> Router<AppState> {
-    let routes = health::router();
+    // The ask endpoint of on-demand TLS (DOM-016) is public too: the proxy
+    // asks it at a handshake, with no session to offer.
+    let routes = health::router().route("/tls/ask", get(panel_domain::tls_ask));
     if !rate_limit {
         return routes;
     }
@@ -114,6 +269,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/forgot-password", post(auth::forgot_password))
         .route("/auth/reset-password", post(auth::reset_password))
+        .route("/auth/force-password-reset", post(user::change_password))
         .route("/auth/send-verification", post(auth::send_verification))
         .route("/auth/verify-email", post(auth::verify_email))
         .route("/auth/2fa/enroll", post(auth::enroll_2fa))
@@ -121,14 +277,33 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/auth/2fa/challenge", post(auth::challenge_2fa))
         .route("/auth/2fa/disable", post(auth::disable_2fa))
         .route("/auth/2fa/backup-codes", post(auth::generate_backup_codes))
+        // WebAuthn passkeys (IAM-021, P14.S08)
+        .route("/auth/passkey/status", get(passkey::passkey_status))
+        .route("/auth/passkey/register/start", post(passkey::register_start))
+        .route("/auth/passkey/register/finish", post(passkey::register_finish))
+        .route("/auth/passkey/login/start", post(passkey::login_start))
+        .route("/auth/passkey/login/finish", post(passkey::login_finish))
         // Social OAuth sign-in/linking (public credential flows — rate-limited)
+        .route("/auth/oauth/providers", get(oauth_settings::list_public_providers))
         .route("/auth/oauth/{provider}", get(auth::oauth_authorize))
         .route("/auth/oauth/{provider}/callback", get(auth::oauth_callback))
         // Invitation acceptance (public token redemption — rate-limited)
         .route("/auth/accept-invitation", post(organization::accept_invitation))
-        // SSO login/callback (public redirect flows — rate-limited)
+        // SSO login/callback + SAML 2.0 metadata/ACS (public flows — rate-limited)
         .route("/sso/{provider_id}/login", get(sso::sso_login))
-        .route("/sso/{provider_id}/callback", get(sso::sso_callback));
+        .route("/sso/{provider_id}/callback", get(sso::sso_callback))
+        .route("/sso/{provider_id}/metadata", get(sso::saml_metadata))
+        .route("/sso/{provider_id}/acs", post(sso::saml_acs))
+        // A session proves again before it destroys something (IAM-035). It
+        // checks a password or a code, so it sits with the credential routes.
+        .route("/auth/step-up", post(step_up::step_up))
+        // Sign-in of the CLI approved in a browser (IAM-036). `start` and
+        // `poll` carry credentials and no session; the other three take one.
+        .route("/auth/cli/start", post(cli_login::start))
+        .route("/auth/cli/poll", post(cli_login::poll))
+        .route("/auth/cli/request", get(cli_login::request))
+        .route("/auth/cli/approve", post(cli_login::approve))
+        .route("/auth/cli/deny", post(cli_login::deny));
 
     let auth_routes = if rate_limit {
         // Rate-limit auth endpoints: 5 requests per second burst, replenish 1 per 2 s.
@@ -154,14 +329,22 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Auth (rate-limited)
         .merge(auth_routes)
         // Users
-        .route("/users/me", get(user::get_current_user))
+        .route("/users/me", get(user::get_current_user).delete(user::delete_own_account))
+        .route("/users/me/delete-account/check", get(user::check_account_deletion))
+        .route("/users/me/delete-account/request", post(user::request_account_deletion))
         .route("/users/me/permissions", get(user::get_permissions))
         .route("/users/me/sessions", get(user::list_sessions))
+        .route("/users/me/passkeys", get(passkey::list_passkeys))
+        .route(
+            "/users/me/passkeys/{id}",
+            patch(passkey::rename_passkey).delete(passkey::delete_passkey),
+        )
         .route("/users/me/bookmarks", get(user::list_bookmarks))
         .route("/users/me/bookmarks/{template_id}", post(user::toggle_bookmark))
         .route("/users/me/sessions/{id}", delete(user::revoke_session))
         .route("/users/profile", patch(user::update_profile))
         .route("/users/change-password", post(user::change_password))
+        .route("/users/with-credentials", post(user::create_user_with_credentials))
         .route("/users", get(user::list_users).post(user::create_user))
         .route(
             "/users/{id}",
@@ -173,14 +356,58 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(organization::list_organizations).post(organization::create_organization),
         )
         .route("/organizations/mine", get(organization::list_my_organizations))
+        // Groups that hold permissions and capabilities (IAM-032, IAM-033).
+        .route("/capabilities", get(groups::get_capability_matrix))
+        .route("/organizations/{id}/groups", get(groups::list_groups).post(groups::create_group))
+        .route(
+            "/organizations/{id}/env-vars",
+            get(env_vars::list_organization).post(env_vars::create_organization),
+        )
+        .route("/organizations/{id}/env-vars/bulk", post(env_vars::bulk_organization))
+        .route("/organizations/{id}/env-vars/import", post(env_vars::import_organization))
+        .route("/organizations/{id}/env-vars/export", get(env_vars::export_organization))
+        .route(
+            "/organizations/{id}/env-vars/{var_id}",
+            patch(env_vars::update_organization_variable)
+                .delete(env_vars::delete_organization_variable),
+        )
+        .route(
+            "/organizations/{id}/groups/{group_id}",
+            get(groups::get_group).patch(groups::update_group).delete(groups::delete_group),
+        )
+        .route("/organizations/{id}/groups/{group_id}/members", post(groups::add_group_members))
+        .route(
+            "/organizations/{id}/groups/{group_id}/members/{user_id}",
+            delete(groups::remove_group_member),
+        )
+        // Service users: keys without a sign-in (IAM-034).
+        .route(
+            "/organizations/{id}/service-users",
+            get(service_user::list_service_users).post(service_user::create_service_user),
+        )
+        .route(
+            "/organizations/{id}/service-users/{user_id}",
+            get(service_user::get_service_user)
+                .patch(service_user::update_service_user)
+                .delete(service_user::delete_service_user),
+        )
+        .route(
+            "/organizations/{id}/service-users/{user_id}/api-keys",
+            get(service_user::list_service_user_keys).post(service_user::create_service_user_key),
+        )
         .route(
             "/organizations/{id}",
             get(organization::get_organization).patch(organization::update_organization),
         )
         .route("/organizations/{id}", delete(organization::delete_organization))
-        // Org lifecycle (auth-org task 2)
+        // Org lifecycle (auth-org task 2 + P14.S03)
         .route("/organizations/{id}/set-default", post(organization::set_default_organization))
         .route("/organizations/{id}/activate", post(organization::activate_organization))
+        .route("/organizations/{id}/transfer-ownership", post(organization::transfer_ownership))
+        .route(
+            "/organizations/{id}/delete-preview",
+            get(organization::preview_organization_deletion),
+        )
         // Membership & invitations (auth-org task 1)
         .route("/organizations/{id}/members", get(organization::list_members))
         .route(
@@ -217,6 +444,15 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(project::delete_project),
         )
         .route("/projects/{id}/duplicate", post(project::duplicate_project))
+        .route(
+            "/projects/{id}/dependencies",
+            get(dependencies::list_project).post(dependencies::add),
+        )
+        .route("/projects/{id}/dependencies/{dependency_id}", delete(dependencies::remove))
+        .route(
+            "/projects/{id}/compose-policy",
+            get(compose_policy::get_policy).put(compose_policy::update_policy),
+        )
         .route("/projects/{id}/home-stats", get(project::project_home_stats))
         .route("/projects/search", get(project::search_projects))
         .route("/projects/onboarding/status", get(project::get_onboarding_status))
@@ -241,14 +477,61 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(server::get_server).patch(server::update_server).delete(server::delete_server),
         )
         .route("/servers/{id}/test", post(server::test_connection))
+        .route("/servers/{id}/env-vars", get(env_vars::list_server).post(env_vars::create_server))
+        .route("/servers/{id}/env-vars/bulk", post(env_vars::bulk_server))
+        .route("/servers/{id}/env-vars/import", post(env_vars::import_server))
+        .route("/servers/{id}/env-vars/export", get(env_vars::export_server))
+        .route(
+            "/servers/{id}/env-vars/{var_id}",
+            patch(env_vars::update_server_variable).delete(env_vars::delete_server_variable),
+        )
         .route("/servers/{id}/validate", post(server::validate))
         .route("/servers/{id}/metrics", get(server::get_server_metrics))
+        .route("/servers/{id}/containers/metrics", get(metrics::container_histories))
+        .route("/servers/{id}/containers/{container}/metrics", get(metrics::container_history))
         .route("/servers/{id}/time", get(server::get_server_time))
         .route("/servers/{id}/default-command", get(server::get_default_command))
         .route("/servers/{id}/ssh-key", get(server::with_ssh_key))
         .route("/servers/{id}/setup", post(server::setup))
         .route("/servers/{id}/setup-with-logs", post(server::setup_with_logs))
-        .route("/servers/{id}/setup-monitoring", post(server::setup_monitoring))
+        // The metrics agent of a server (OBS-006, OBS-007, OBS-008): its
+        // status, install, upgrade, token rotation and revocation, and removal.
+        .route("/servers/{id}/agent", get(agent::status).delete(agent::uninstall))
+        .route("/servers/{id}/agent/install", post(agent::install))
+        .route("/servers/{id}/agent/upgrade", post(agent::upgrade))
+        .route("/servers/{id}/agent/token/rotate", post(agent::rotate_token))
+        .route("/servers/{id}/agent/token/revoke", post(agent::revoke_token))
+        // The log drain of a server (OBS-014, OBS-015, OBS-016, OBS-017): its
+        // settings, saved with its keys encrypted, and the Fluent Bit
+        // container it runs.
+        .route(
+            "/servers/{id}/log-drain",
+            get(log_drain::status).put(log_drain::save).delete(log_drain::remove),
+        )
+        // Traffic analytics (OBS-019): whether the access log of the proxy
+        // of a server is counted, and what was counted of a resource.
+        .route("/servers/{id}/traffic", get(traffic::server_status).put(traffic::update_server))
+        // Telemetry providers (OBS-018): where an organization sends what its
+        // servers measure and what their containers write, and the collector
+        // of a server that sends there.
+        .route(
+            "/telemetry/providers",
+            get(telemetry_provider::list).post(telemetry_provider::create),
+        )
+        .route("/telemetry/providers/types", get(telemetry_provider::types))
+        .route("/telemetry/providers/test", post(telemetry_provider::test))
+        .route("/telemetry/providers/servers", get(telemetry_provider::server_status))
+        .route(
+            "/telemetry/providers/{id}",
+            get(telemetry_provider::one)
+                .patch(telemetry_provider::update)
+                .delete(telemetry_provider::remove),
+        )
+        .route("/telemetry/providers/{id}/test", post(telemetry_provider::test_saved))
+        .route(
+            "/servers/{id}/telemetry",
+            put(telemetry_provider::deploy).delete(telemetry_provider::remove_on_server),
+        )
         .route("/servers/{id}/security", get(server::security))
         .route("/servers/public-ip", get(server::public_ip))
         .route("/servers/{id}/build", post(server::build_servers))
@@ -257,7 +540,170 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/servers/{id}/builds-concurrency",
             get(server::get_builds_concurrency).patch(server::update_builds_concurrency),
         )
+        .route(
+            "/servers/{id}/deployment-queue-limit",
+            get(server::get_deployment_queue_limit).patch(server::update_deployment_queue_limit),
+        )
+        .route(
+            "/servers/{id}/proxy",
+            get(server::get_server_proxy).post(server::switch_server_proxy),
+        )
+        // The wildcard domain a server generates its default URLs under
+        // (DOM-013, P09.S05); `local` names the local host.
+        .route(
+            "/servers/{id}/wildcard-domain",
+            get(server::get_server_wildcard_domain).put(server::update_server_wildcard_domain),
+        )
+        // The Cloudflare Tunnel of a server (DNS-008, P09.S09): `cloudflared`
+        // as a container Oxploy manages, from an encrypted token.
+        .route("/servers/{id}/cloudflare-tunnel", get(cloudflare_tunnel::status))
+        .route("/servers/{id}/cloudflare-tunnel/enable", post(cloudflare_tunnel::enable))
+        .route("/servers/{id}/cloudflare-tunnel/disable", post(cloudflare_tunnel::disable))
+        .route("/servers/{id}/cloudflare-tunnel/update", post(cloudflare_tunnel::update))
+        // The internal CA of a server (DNS-009, P09.S10): made on demand,
+        // read and downloaded, and rotated with the certificates it signed.
+        .route("/servers/{id}/ca", get(server_ca::status))
+        .route("/servers/{id}/ca/download", get(server_ca::download))
+        .route("/servers/{id}/ca/generate", post(server_ca::generate))
+        .route("/servers/{id}/ca/rotate", post(server_ca::rotate))
+        .route("/servers/{id}/proxy/version", get(proxy_ops::get_server_proxy_version))
+        .route("/servers/{id}/proxy/upgrade", post(proxy_ops::upgrade_server_proxy))
+        .route("/servers/{id}/proxy/overview", get(proxy_ops::get_server_proxy_overview))
+        .route("/servers/{id}/proxy/reconcile", post(proxy_ops::reconcile_server_proxy))
+        .route("/servers/{id}/proxy/discovery", get(proxy_discovery::discover_routers))
+        .route("/servers/{id}/proxy/discovery/import", post(proxy_discovery::import_routers))
+        // Traefik ACME certificate and snapshot management (DOM-010, DOM-011, P09.S07).
+        .route("/servers/{id}/proxy/acme/certificates", get(acme::list_acme_certificates))
+        .route("/servers/{id}/proxy/acme/certificates/delete", post(acme::delete_acme_certificates))
+        .route(
+            "/servers/{id}/proxy/acme/certificates/{cert_id}",
+            delete(acme::delete_acme_certificate),
+        )
+        .route(
+            "/servers/{id}/proxy/acme/snapshots",
+            get(acme::list_acme_snapshots).post(acme::create_acme_snapshot),
+        )
+        .route(
+            "/servers/{id}/proxy/acme/snapshots/{name}/restore",
+            post(acme::restore_acme_snapshot),
+        )
+        .route("/servers/{id}/proxy/acme/snapshots/{name}", delete(acme::delete_acme_snapshot))
+        // Forward auth (P09.S04): the providers that can sign users in, and
+        // the auth service of a server: its status, deploy and removal.
+        .route("/forward-auth/providers", get(sso::list_providers))
+        .route(
+            "/servers/{id}/forward-auth",
+            get(forward_auth::get_forward_auth).delete(forward_auth::remove_forward_auth),
+        )
+        .route("/servers/{id}/forward-auth/deploy", post(forward_auth::deploy_forward_auth))
+        .route(
+            "/settings/panel-port",
+            get(proxy_ops::get_panel_port).post(proxy_ops::set_panel_port),
+        )
         .route("/servers/{id}/prerequisites", get(server::check_server_prerequisites))
+        .route("/servers/{id}/sysbox/status", get(server::sysbox_status))
+        .route("/servers/{id}/sysbox/install", post(server::install_sysbox))
+        // The security tools of a server (SRV-006 to SRV-009, P11.S03):
+        // fail2ban, the ports it exposes, its `sshd`, and its sessions.
+        .route(
+            "/servers/{id}/security/fail2ban",
+            get(server_security::fail2ban_status).put(server_security::configure_fail2ban),
+        )
+        .route(
+            "/servers/{id}/security/fail2ban/enabled",
+            post(server_security::set_fail2ban_enabled),
+        )
+        .route("/servers/{id}/security/fail2ban/ban", post(server_security::ban_ip))
+        .route("/servers/{id}/security/fail2ban/unban", post(server_security::unban_ip))
+        .route("/servers/{id}/security/exposed-ports", get(server_security::exposed_ports))
+        .route("/servers/{id}/security/ssh", get(server_security::ssh_security))
+        .route("/servers/{id}/security/ssh/settings", put(server_security::update_ssh_settings))
+        .route(
+            "/servers/{id}/security/ssh/authorized-keys/{fingerprint}",
+            delete(server_security::remove_authorized_key),
+        )
+        .route("/servers/{id}/security/updates", get(server_security::pending_updates))
+        // The patching of a server (SRV-010 to SRV-012, P11.S04): its updates
+        // as jobs, automatic security updates, and a reboot that waits.
+        .route("/servers/{id}/security/updates/package", post(server_security::update_package))
+        .route("/servers/{id}/security/updates/all", post(server_security::update_all_packages))
+        .route(
+            "/servers/{id}/security/updates/automatic",
+            get(server_security::automatic_security_updates)
+                .put(server_security::configure_automatic_security_updates),
+        )
+        .route("/servers/{id}/security/reboot", post(server_security::reboot_server))
+        .route("/servers/{id}/security/jobs/{job_id}/logs", get(server_security::read_job_logs))
+        .route("/servers/{id}/security/activity", get(server_security::server_activity))
+        .route(
+            "/servers/{id}/security/terminal",
+            get(server_security::terminal_controls).put(server_security::update_terminal_controls),
+        )
+        .route(
+            "/servers/{id}/registries",
+            get(registry::server_registries).put(registry::attach_server_registries),
+        )
+        .route(
+            "/servers/{id}/security/sessions/{terminal}/disconnect",
+            post(server_security::disconnect_session),
+        )
+        // The server-wide container actions (SRV-025), and the host views of a
+        // server (SRV-026, SRV-027): its processes, and the journal of the
+        // units Oxploy allows reading.
+        .route("/servers/{id}/containers/actions", post(server_host::act_on_all_containers))
+        .route("/servers/{id}/processes", get(server_host::processes))
+        .route("/servers/{id}/logs/units", get(server_host::log_units))
+        .route("/servers/{id}/logs", get(server_host::unit_logs))
+        // Per-server health checks, disk thresholds, and Docker cleanup
+        // execution history (SRV-013, SRV-014, SRV-018; P11.S05).
+        .route(
+            "/servers/{id}/health",
+            get(server_health::get_health).put(server_health::update_health),
+        )
+        .route("/servers/{id}/health/check", post(server_health::check_now))
+        .route("/servers/{id}/cleanup-executions", get(server_health::list_cleanup_executions))
+        .route("/servers/{id}/cleanup", post(server_health::run_cleanup))
+        // The named terminal sessions (SRV-028): a session that goes on when
+        // the browser leaves it, shared by every browser attached to it; and
+        // the run of one command through the API, each run in the audit log.
+        // A browser joins a session at `/ws/terminals/{id}`.
+        .route("/terminals", get(terminals::list_terminals).post(terminals::create_terminal))
+        .route("/terminals/execute", post(terminals::execute))
+        .route("/terminals/{id}", get(terminals::get_terminal).delete(terminals::delete_terminal))
+        // Cloud providers (CLD-001, CLD-002, CLD-006, CLD-007; P11.S07): the
+        // tokens that reach an account and what they can order, cloud-init
+        // scripts, and the servers made at a provider.
+        .route("/cloud-providers/tokens", get(cloud::list_tokens).post(cloud::create_token))
+        .route(
+            "/cloud-providers/tokens/{id}",
+            get(cloud::get_token).patch(cloud::update_token).delete(cloud::delete_token),
+        )
+        .route("/cloud-providers/tokens/{id}/validate", post(cloud::validate_token))
+        .route("/cloud-providers/tokens/{id}/regions", get(cloud::list_regions))
+        .route("/cloud-providers/tokens/{id}/sizes", get(cloud::list_sizes))
+        .route("/cloud-providers/tokens/{id}/images", get(cloud::list_images))
+        .route("/cloud-providers/tokens/{id}/ssh-keys", get(cloud::list_ssh_keys))
+        .route("/cloud-providers/servers", post(cloud::create_cloud_server))
+        .route("/cloud-init-scripts", get(cloud::list_init_scripts).post(cloud::create_init_script))
+        .route(
+            "/cloud-init-scripts/{id}",
+            get(cloud::get_init_script)
+                .patch(cloud::update_init_script)
+                .delete(cloud::delete_init_script),
+        )
+        .route("/servers/{id}/cloud", get(cloud::server_cloud))
+        .route("/servers/{id}/cloud/provision", post(cloud::retry_provision))
+        .route("/servers/{id}/cloud/jobs/{job_id}/logs", get(cloud::read_provision_logs))
+        // A server given to another Oxploy instance, and taken from one
+        // (SRV-022, P11.S09).
+        .route("/servers/import/check", get(server_transfer::import_check))
+        .route("/servers/import", post(server_transfer::import))
+        .route("/servers/import/{export_id}", get(server_transfer::import_status))
+        .route(
+            "/servers/{id}/transfer",
+            get(server_transfer::get_transfer).post(server_transfer::start_transfer),
+        )
+        .route("/servers/{id}/transfer/jobs/{job_id}/logs", get(server_transfer::read_logs))
         // Applications
         .route(
             "/applications",
@@ -265,18 +711,55 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/applications/search", get(application::search))
         .route(
+            "/applications/{id}/ci-tokens",
+            get(ci_token::list_ci_tokens).post(ci_token::create_ci_token),
+        )
+        .route("/applications/{id}/ci-tokens/{token_id}", delete(ci_token::revoke_ci_token))
+        .route("/applications/{id}/detect-preset", post(preset::detect_preset))
+        .route("/ci/images", post(ci_token::register_image))
+        .route(
             "/applications/{id}",
             get(application::get_application)
                 .patch(application::update_application)
                 .delete(application::delete_application),
         )
+        .route("/applications/{id}/traffic", get(traffic::application_traffic))
+        // The health monitor of an application (OBS-023): its policy, and its checks.
+        .route(
+            "/applications/{id}/health-monitor",
+            get(app_health::status).put(app_health::update).delete(app_health::remove),
+        )
+        .route("/applications/{id}/health-monitor/results", get(app_health::results))
         .route("/applications/{id}/deploy", post(application::deploy))
         .route("/applications/{id}/stop", post(application::stop))
         .route("/applications/{id}/start", post(application::start))
+        .route("/applications/{id}/pause", post(application::pause))
+        .route("/applications/{id}/unpause", post(application::unpause))
         .route("/applications/{id}/redeploy", post(application::redeploy))
         .route("/applications/{id}/reload", post(application::reload))
+        // The servers an application deploys to (RUN-025): `DELETE
+        // /applications/{id}?server_id=` removes one of them.
+        .route(
+            "/applications/{id}/servers",
+            get(application::list_servers).post(application::add_server),
+        )
         .route("/applications/{id}/environment", get(application::get_environment))
         .route("/applications/{id}/save-environment", post(application::save_environment))
+        // The variables of an application one by one (P15.S02): list, add,
+        // change, remove, bulk, paste as `.env` and export as `.env`.
+        .route(
+            "/applications/{id}/env-vars",
+            get(env_vars::list_application).post(env_vars::create_application),
+        )
+        .route("/applications/{id}/env-vars/bulk", post(env_vars::bulk_application))
+        .route("/applications/{id}/env-vars/import", post(env_vars::import_application))
+        .route("/applications/{id}/env-vars/export", get(env_vars::export_application))
+        .route("/applications/{id}/env-vars/prefill", post(preset::prefill_application_env))
+        .route(
+            "/applications/{id}/env-vars/{var_id}",
+            patch(env_vars::update_application_variable)
+                .delete(env_vars::delete_application_variable),
+        )
         .route("/applications/{id}/save-build-type", post(application::save_build_type))
         .route("/applications/{id}/save-github-provider", post(application::save_github_provider))
         .route("/applications/{id}/save-gitlab-provider", post(application::save_gitlab_provider))
@@ -288,6 +771,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/save-docker-provider", post(application::save_docker_provider))
         .route("/applications/{id}/save-git-provider", post(application::save_git_provider))
         .route(
+            "/applications/{id}/save-dockerfile-provider",
+            post(application::save_dockerfile_provider),
+        )
+        .route(
             "/applications/{id}/disconnect-git-provider",
             post(application::disconnect_git_provider),
         )
@@ -297,33 +784,82 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/{id}/clear-deployments", post(application::clear_deployments))
         .route("/applications/{id}/kill-build", post(application::kill_build))
         .route("/applications/{id}/refresh-token", post(application::refresh_token))
+        // Manual webhook secrets (P10.S04, GIT-014)
+        .route("/applications/{id}/manual-webhook", get(manual_webhook::manual_webhooks))
+        .route(
+            "/applications/{id}/manual-webhook/{host}",
+            put(manual_webhook::set_manual_webhook_secret)
+                .delete(manual_webhook::delete_manual_webhook_secret),
+        )
         .route(
             "/applications/{id}/traefik-config",
             get(application::read_traefik_config).put(application::update_traefik_config),
         )
         .route("/applications/{id}/monitoring", get(application::read_app_monitoring))
-        .route("/applications/{id}/drop-deployment", post(application::drop_deployment))
         .route("/applications/{id}/logs", get(application::read_logs))
         .route("/applications/{id}/move", post(application::move_application))
+        .route("/applications/{id}/clone", post(transfer::clone_application))
+        .route("/applications/{id}/move-server", post(transfer::move_application_server))
+        .route(
+            "/applications/{id}/dependencies",
+            get(dependencies::list_application).post(dependencies::add_application),
+        )
+        .route(
+            "/applications/{id}/dependencies/{dependency_id}",
+            delete(dependencies::remove_application),
+        )
         // One-click nginx demo (apps-builds task 12)
         .route("/applications/nginx-quickstart", post(application::deploy_nginx_quickstart))
+        .route("/applications/adopt", post(adopt::adopt_container))
+        .route("/applications/image-update/run", post(image_update::run_now))
         .route("/applications/{id}/preview-deploy", post(preview_deployment::preview_deploy))
         .route(
             "/applications/{id}/preview-deploy/{preview_id}",
             delete(preview_deployment::destroy_preview_deploy),
         )
+        .route(
+            "/applications/{id}/preview-deploy/{preview_id}/redeploy",
+            post(preview_deployment::redeploy_preview_deploy),
+        )
+        .route("/applications/{id}/patches", get(patch::list_application_patches))
+        .route("/applications/{id}/patches/ensure-repo", post(patch::ensure_application_repo))
+        .route(
+            "/applications/{id}/patches/repo-directories",
+            get(patch::read_application_repo_directories),
+        )
+        .route("/applications/{id}/patches/repo-file", get(patch::read_application_repo_file))
+        .route("/applications/{id}/patches/save-file", post(patch::save_application_file_as_patch))
+        .route(
+            "/applications/{id}/patches/mark-deletion",
+            post(patch::mark_application_file_for_deletion),
+        )
         // Compose
         .route("/compose", get(compose::list_composes).post(compose::create_compose))
         .route("/compose/search", get(compose::search))
+        .route("/compose/discover", get(compose_discovery::discover))
+        .route("/compose/adopt", post(compose_discovery::adopt_project))
         .route(
             "/compose/{id}",
             get(compose::get_compose)
                 .patch(compose::update_compose)
                 .delete(compose::delete_compose),
         )
+        .route("/compose/{id}/traffic", get(traffic::compose_traffic))
         .route("/compose/{id}/deploy", post(compose::deploy))
         .route("/compose/{id}/stop", post(compose::stop))
         .route("/compose/{id}/start", post(compose::start))
+        .route("/compose/{id}/pause", post(compose::pause))
+        .route("/compose/{id}/unpause", post(compose::unpause))
+        .route("/compose/{id}/services/{service}/start", post(compose::start_service))
+        .route("/compose/{id}/services/{service}/stop", post(compose::stop_service))
+        .route("/compose/{id}/services/{service}/restart", post(compose::restart_service))
+        .route("/compose/{id}/services/{service}/run", post(compose::run_service))
+        .route("/compose/{id}/databases", get(compose_databases::list_service_databases))
+        .route(
+            "/compose/{id}/databases/{service}/backup",
+            post(compose_databases::schedule_service_database_backup),
+        )
+        .route("/compose/{id}/commit", post(compose::commit))
         .route("/compose/{id}/redeploy", post(compose::redeploy))
         .route("/compose/{id}/cancel-deployment", post(compose::cancel_deployment))
         .route("/compose/{id}/clean-queues", post(compose::clean_queues))
@@ -333,6 +869,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/disconnect-git-provider", post(compose::disconnect_git_provider))
         .route("/compose/{id}/logs", get(compose::read_logs))
         .route("/compose/{id}/move", post(compose::move_compose))
+        .route("/compose/{id}/clone", post(transfer::clone_compose))
+        .route("/compose/{id}/move-server", post(transfer::move_compose_server))
+        .route("/compose/{id}/move-stateless", post(transfer::move_compose_stateless))
+        .route(
+            "/compose/{id}/dependencies",
+            get(dependencies::list_compose).post(dependencies::add_compose),
+        )
+        .route("/compose/{id}/dependencies/{dependency_id}", delete(dependencies::remove_compose))
         .route("/compose/{id}/load-services", get(compose::load_services))
         .route("/compose/{id}/load-mounts", get(compose::load_mounts_by_service))
         .route("/compose/{id}/fetch-source-type", get(compose::fetch_source_type))
@@ -342,8 +886,25 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/{id}/default-command", get(compose::get_default_command))
         .route("/compose/{id}/environment", get(compose::get_environment))
         .route("/compose/{id}/save-environment", post(compose::save_environment))
+        // The variables of a compose one by one (P15.S02).
+        .route("/compose/{id}/env-vars", get(env_vars::list_compose).post(env_vars::create_compose))
+        .route("/compose/{id}/env-vars/bulk", post(env_vars::bulk_compose))
+        .route("/compose/{id}/env-vars/import", post(env_vars::import_compose))
+        .route("/compose/{id}/env-vars/export", get(env_vars::export_compose))
+        .route("/compose/{id}/env-vars/prefill", post(preset::prefill_compose_env))
+        .route(
+            "/compose/{id}/env-vars/{var_id}",
+            patch(env_vars::update_compose_variable).delete(env_vars::delete_compose_variable),
+        )
+        .route("/compose/{id}/patches", get(patch::list_compose_patches))
+        .route("/compose/{id}/patches/ensure-repo", post(patch::ensure_compose_repo))
+        .route("/compose/{id}/patches/repo-directories", get(patch::read_compose_repo_directories))
+        .route("/compose/{id}/patches/repo-file", get(patch::read_compose_repo_file))
+        .route("/compose/{id}/patches/save-file", post(patch::save_compose_file_as_patch))
+        .route("/compose/{id}/patches/mark-deletion", post(patch::mark_compose_file_for_deletion))
         .route("/compose/templates", get(compose::templates))
         .route("/compose/templates/tags", get(compose::get_tags))
+        .route("/compose/templates/refresh", post(compose::refresh_templates))
         .route("/compose/templates/process", post(compose::process_template))
         .route("/compose/templates/preview", post(compose::preview_template))
         .route("/compose/templates/deploy", post(compose::deploy_template))
@@ -353,6 +914,33 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/ai/deploy", post(compose::ai_deploy))
         // Deployments
         .route("/deployments", get(deployment::list_deployments))
+        .route("/deployments/queue", get(deployment::queue_list))
+        // Task history and saved tasks (JOB-017, JOB-018)
+        .route("/tasks", get(task::list_tasks))
+        .route("/tasks/{id}", get(task::get_task))
+        .route("/tasks/{id}/cancel", post(task::cancel_task))
+        .route("/task-templates", get(task::list_templates).post(task::create_template))
+        .route("/task-templates/{id}", get(task::get_template).delete(task::delete_template))
+        .route("/task-templates/{id}/run", post(task::run_template))
+        // Builds as a resource (BLD-019, BLD-020, BLD-021, BLD-023)
+        // Builders: the machines builds run on (BLD-022)
+        .route("/builders", get(builder::list_builders).post(builder::create_builder))
+        .route(
+            "/builders/{id}",
+            get(builder::get_builder)
+                .patch(builder::update_builder)
+                .delete(builder::delete_builder),
+        )
+        .route("/builds", get(build::list_builds).post(build::create_build))
+        .route(
+            "/builds/{id}",
+            get(build::get_build).patch(build::update_build).delete(build::delete_build),
+        )
+        .route("/builds/{id}/deploy", post(build::deploy_build))
+        .route("/builds/{id}/versions", get(build::list_versions))
+        .route("/builds/{id}/stats", get(build::monthly_stats))
+        .route("/builds/{id}/runs/{job_id}/logs", get(build::read_run_logs))
+        .route("/deployments/type/{type}", get(deployment::list_by_type))
         .route("/deployments/centralized", get(deployment::list_centralized))
         .route("/deployments/application/{id}", get(deployment::list_by_application))
         .route("/deployments/compose/{id}", get(deployment::list_by_compose))
@@ -370,7 +958,15 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/docker/containers/{id}/start", post(docker::start_container))
         .route("/docker/containers/{id}/stop", post(docker::stop_container))
         .route("/docker/containers/{id}/restart", post(docker::restart_container))
+        .route("/docker/containers/{id}/pause", post(docker::pause_container))
+        .route("/docker/containers/{id}/unpause", post(docker::unpause_container))
         .route("/docker/containers/{id}/kill", post(docker::kill_container))
+        // Containers by app name, by label, and of an application or a compose
+        // stack (DCK-004).
+        .route("/docker/containers/by-app-name", get(docker::get_containers_by_app_name))
+        .route("/docker/containers/by-app-label", get(docker::get_containers_by_app_label))
+        .route("/docker/containers/stack/{app_name}", get(docker::get_stack_containers))
+        .route("/docker/containers/service/{app_name}", get(docker::get_service_containers))
         .route("/docker/images", get(docker::list_images))
         .route("/docker/networks", get(docker::list_networks))
         .route("/docker/volumes", get(docker::list_volumes))
@@ -379,6 +975,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/docker/image-config", get(docker_image::get_image_config))
         .route("/docker/images/remove", post(docker_image::remove_image))
         .route("/docker/build-cache", get(docker_image::get_build_cache))
+        // The layers of an image, and the build cache removed (DCK-018).
+        .route("/docker/image-history", get(docker_image::get_image_history))
+        .route("/docker/buildx/prune", post(docker_image::prune_buildx))
         .route("/docker/events", get(docker::get_events))
         .route("/docker/health", get(docker::server_health))
         .route("/docker/containers/{id}/files", get(docker::explore_container_list))
@@ -391,18 +990,47 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/docker/volumes/{name}/config", get(docker::get_volume_config))
         .route("/docker/volumes/{name}/size", get(docker::get_volume_size))
         .route("/docker/volumes/{name}", delete(docker::delete_volume))
+        // The file browser of a volume (DCK-007).
+        .route("/docker/volumes/{name}/files", get(docker::explore_volume_list))
+        .route(
+            "/docker/volumes/{name}/file",
+            get(docker::explore_volume_read)
+                .put(docker::explore_volume_write)
+                .delete(docker::explore_volume_delete),
+        )
         .route("/networks", get(network::list_networks).post(network::create_network))
         .route("/networks/sync", post(network::sync_networks))
         .route("/networks/resync", post(network::resync_networks))
         .route("/networks/import/{name}", post(network::import_network))
+        .route("/networks/prune", post(network::prune_networks))
         .route("/networks/{id}", get(network::inspect_network).delete(network::remove_network))
+        // A network again from its row, and a container attached to or detached
+        // from one (DCK-011).
+        .route("/networks/{id}/recreate", post(network::recreate_network))
+        .route("/networks/{id}/connect", post(network::connect_network))
+        .route("/networks/{id}/disconnect", post(network::disconnect_network))
         .route("/overview", get(overview::overview))
+        // The three views of the overview (OBS-020): every service, the
+        // history of backups, and every domain with what it serves.
+        .route("/overview/services", get(overview::services))
+        .route("/overview/backups", get(overview::backups))
+        .route("/overview/domains", get(overview::domains))
         // Domains
         .route("/domains", get(domain::list_domains).post(domain::create_domain))
         .route("/domains/detect-cdn", get(domain::detect_cdn_provider))
         .route("/domains/validate", get(domain::validate_domain))
         .route("/domains/traefik-me/can-generate", get(domain::can_generate_traefik_me_domains))
         .route("/domains/traefik-me/generate", post(domain::generate_traefik_me_domain_route))
+        // Switch a domain on and off; a disabled one answers 404 (DOM-007).
+        .route("/domains/{id}/toggle", post(domain::toggle_domain))
+        // The domain the others of its application send their requests to
+        // (DOM-018).
+        .route(
+            "/domains/{id}/primary",
+            post(domain::set_primary_domain).delete(domain::unset_primary_domain),
+        )
+        // The Cloudflare Domain Connect URL for the record of a host (DNS-007).
+        .route("/domains/{id}/domain-connect", get(managed_dns::domain_connect_url))
         .route(
             "/domains/{id}",
             get(domain::get_domain).patch(domain::update_domain).delete(domain::delete_domain),
@@ -423,6 +1051,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             post(dns_provider::test_dns_provider_connection),
         )
         .route("/dns-providers/{id}/zones", get(dns_provider::list_dns_zones))
+        // The zones a provider's token reaches, and the records Oxploy made in
+        // them (DNS-006, DNS-003; P09.S08).
+        .route("/dns-providers/{id}/sync-zones", post(managed_dns::sync_dns_zones))
+        .route("/dns-providers/{id}/managed-dns", get(managed_dns::get_managed_dns))
+        .route("/dns-providers/{id}/records/{record_id}", patch(managed_dns::update_dns_record))
         .route(
             "/dns-providers/{id}/records",
             get(dns_provider::list_dns_records)
@@ -445,6 +1078,26 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             post(vault_provider::test_vault_provider_connection),
         )
         .route("/vault-providers/{id}/secrets", get(vault_provider::list_vault_secret_names))
+        // The vault provider an application or a compose is linked to (P15.S05)
+        .route(
+            "/applications/{id}/secret-manager",
+            get(secret_manager::get_application)
+                .put(secret_manager::put_application)
+                .delete(secret_manager::delete_application),
+        )
+        .route(
+            "/applications/{id}/secret-manager/secrets",
+            get(secret_manager::secrets_application),
+        )
+        .route("/applications/{id}/secret-manager/import", post(secret_manager::import_application))
+        .route(
+            "/compose/{id}/secret-manager",
+            get(secret_manager::get_compose)
+                .put(secret_manager::put_compose)
+                .delete(secret_manager::delete_compose),
+        )
+        .route("/compose/{id}/secret-manager/secrets", get(secret_manager::secrets_compose))
+        .route("/compose/{id}/secret-manager/import", post(secret_manager::import_compose))
         // Certificates
         .route(
             "/certificates",
@@ -452,7 +1105,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route(
             "/certificates/{id}",
-            get(certificate::get_certificate).delete(certificate::delete_certificate),
+            get(certificate::get_certificate)
+                .patch(certificate::update_certificate)
+                .delete(certificate::delete_certificate),
         )
         // Registry
         .route("/registry", get(registry::list_registries).post(registry::create_registry))
@@ -474,6 +1129,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         // API Keys
         .route("/api-keys", get(api_key::list_api_keys).post(api_key::create_api_key))
+        .route("/api-keys/check-expiry", post(api_key::check_api_key_expiry))
         .route(
             "/api-keys/{id}",
             get(api_key::get_api_key)
@@ -488,6 +1144,31 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/notifications/channels", get(notification::list_channels))
         .route("/notifications/events", get(notification::list_events))
+        .route("/notifications/email-providers", get(notification::get_email_providers))
+        // Alert history (P13.S04, NTF-029)
+        .route("/notifications/alerts", get(notification_alerts::list_alerts))
+        .route("/notifications/alerts/{id}", get(notification_alerts::get_alert))
+        .route("/notifications/alerts/{id}/close", post(notification_alerts::close_alert))
+        // Event routing rules and coverage report (P13.S04, NTF-031)
+        .route(
+            "/notifications/routes",
+            get(notification_alerts::list_routes).post(notification_alerts::create_route),
+        )
+        .route(
+            "/notifications/routes/{id}",
+            get(notification_alerts::get_route)
+                .patch(notification_alerts::update_route)
+                .delete(notification_alerts::delete_route),
+        )
+        .route("/notifications/routing/coverage", get(notification_alerts::routing_coverage))
+        // Weekly digest settings, preview, and manual trigger (P13.S04, NTF-030)
+        .route(
+            "/notifications/digest/settings",
+            get(notification_alerts::get_digest_settings)
+                .patch(notification_alerts::update_digest_settings),
+        )
+        .route("/notifications/digest/preview", get(notification_alerts::preview_weekly_digest))
+        .route("/notifications/digest/send", post(notification_alerts::send_weekly_digest_now))
         .route(
             "/notifications/{id}",
             get(notification::get_notification)
@@ -505,7 +1186,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/notifications/discord/{id}", patch(notification::update_discord))
         .route("/notifications/discord/{id}/test", post(notification::test_discord))
         .route("/notifications/telegram", post(notification::create_telegram))
-        .route("/notifications/telegram/{id}", patch(notification::update_telegram))
+        .route(
+            "/notifications/telegram/{id}",
+            get(notification::get_telegram).patch(notification::update_telegram),
+        )
         .route("/notifications/telegram/{id}/test", post(notification::test_telegram))
         .route("/notifications/email", post(notification::create_email))
         .route("/notifications/email/{id}", patch(notification::update_email))
@@ -542,16 +1226,29 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/backups/{id}/restore", post(backup::restore_backup))
         .route("/backups/{id}/restore-with-logs", post(backup::restore_with_logs))
+        .route("/backups/{id}/restore-plan", get(backup::restore_plan))
         .route("/backups/{id}/files", get(backup::list_backup_files))
+        .route("/backups/{id}/download-url", get(backup::download_url))
+        .route("/backups/{id}/executions", get(backup::list_backup_executions))
         .route("/backups/{id}/manual/postgres", post(backup::manual_backup_postgres))
         .route("/backups/{id}/manual/mysql", post(backup::manual_backup_mysql))
         .route("/backups/{id}/manual/mariadb", post(backup::manual_backup_mariadb))
         .route("/backups/{id}/manual/mongo", post(backup::manual_backup_mongo))
         .route("/backups/{id}/manual/libsql", post(backup::manual_backup_libsql))
+        .route("/backups/{id}/manual/clickhouse", post(backup::manual_backup_clickhouse))
+        .route("/backups/{id}/manual/sqlite", post(backup::manual_backup_sqlite))
+        .route("/backups/{id}/manual/postgis", post(backup::manual_backup_postgis))
+        .route("/backups/{id}/manual/timescaledb", post(backup::manual_backup_timescaledb))
         .route("/backups/{id}/manual/compose", post(backup::manual_backup_compose))
         .route("/backups/{id}/manual/webserver", post(backup::manual_backup_webserver))
+        .route(
+            "/backups/{id}/manual/service-database",
+            post(backup::manual_backup_service_database),
+        )
         .route("/backups/{id}/restore/compose", post(backup::restore_compose_volume))
         .route("/backups/{id}/restore/webserver", post(backup::restore_webserver))
+        .route("/backups/{id}/restore/clickhouse", post(backup::restore_clickhouse))
+        .route("/backups/{id}/restore/sqlite", post(backup::restore_sqlite))
         // Schedules
         .route("/schedules", get(schedule::list_schedules).post(schedule::create_schedule))
         .route(
@@ -561,8 +1258,18 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(schedule::delete_schedule),
         )
         .route("/schedules/{id}/run", post(schedule::run_schedule_manually))
+        // The history of the runs of a schedule (OBS-022).
+        .route("/schedules/{id}/executions", get(schedule::list_executions))
         // Settings
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
+        .route(
+            "/settings/instance-variables",
+            get(instance_variable::list).post(instance_variable::create),
+        )
+        .route(
+            "/settings/instance-variables/{id}",
+            patch(instance_variable::update).delete(instance_variable::delete),
+        )
         .route("/settings/enterprise", get(settings::get_enterprise_status))
         .route("/settings/build-types", get(settings::list_build_types))
         .route("/settings/reload-server", post(settings::reload_server))
@@ -579,6 +1286,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/settings/save-ssh-key", post(settings::save_ssh_private_key))
         .route("/settings/clean-ssh-key", post(settings::clean_ssh_private_key))
         .route("/settings/assign-domain", post(settings::assign_domain_server))
+        // Where the panel answers: its domain, the nip.io name it is offered
+        // at without one, and the addresses it was reached at before
+        // (DOM-015, DOM-017).
+        .route(
+            "/settings/panel-domain",
+            get(panel_domain::get_panel_domain).post(panel_domain::set_panel_domain),
+        )
+        .route("/settings/panel-domain/{host}", delete(panel_domain::remove_panel_address))
         .route("/settings/server-ip", get(settings::get_server_ip).post(settings::update_server_ip))
         .route("/settings/reload-traefik", post(settings::reload_traefik))
         .route("/settings/toggle-dashboard", post(settings::toggle_dashboard))
@@ -615,9 +1330,18 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/settings/traefik-ports",
             get(settings::get_traefik_ports).post(settings::update_traefik_ports),
         )
-        .route("/settings/version", get(settings::get_dokploy_version))
-        .route("/settings/update-data", post(settings::get_update_data))
-        .route("/settings/update-server", post(settings::update_server))
+        .route("/settings/version", get(settings::get_oxploy_version))
+        .route("/settings/feature-maturity", get(feature_maturity::get_feature_maturity))
+        .route("/settings/proxy-version/check", post(proxy_ops::check_proxy_versions))
+        .route("/settings/certificates/check-expiry", post(acme::check_certificate_expiry))
+        .route("/settings/update-data", post(update::get_update_data))
+        .route("/settings/update-server", post(update::update_server))
+        .route("/settings/update-status", get(update::get_update_status))
+        .route("/settings/changelog", get(update::get_changelog))
+        .route(
+            "/settings/auto-update",
+            get(update::get_auto_update).put(update::update_auto_update),
+        )
         // J-37 probe exemption (reasoned): GET-only, performs a single DB
         // ping and returns no state or secrets — same probe convention as
         // /health. Left without its own governor because it shares the
@@ -634,6 +1358,12 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/settings/builds-concurrency",
             get(settings::get_builds_concurrency).post(settings::update_builds_concurrency),
         )
+        .route(
+            "/settings/deployment-queue-limit",
+            get(settings::get_deployment_queue_limit)
+                .post(settings::update_deployment_queue_limit)
+                .patch(settings::patch_deployment_queue_limit),
+        )
         .route("/settings/requests/active", get(settings::have_activate_requests))
         .route("/settings/requests/toggle", post(settings::toggle_requests))
         .route("/settings/stats-logs", get(settings::read_stats_logs))
@@ -643,8 +1373,34 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(settings::get_log_cleanup_status).post(settings::update_log_cleanup),
         )
         .route("/settings/openapi", get(settings::get_open_api_document))
+        .route(
+            "/settings/registration",
+            get(settings::get_registration_settings).put(settings::set_registration_settings),
+        )
+        .route(
+            "/settings/passkeys",
+            get(settings::get_passkey_settings).put(settings::set_passkey_settings),
+        )
+        .route(
+            "/settings/step-up",
+            get(step_up::get_step_up_settings).put(step_up::set_step_up_settings),
+        )
+        // Whether the MCP server exposes write tools (PLT-017, P16.S06)
+        .route("/settings/mcp", get(mcp::get_mcp_settings).put(mcp::set_mcp_settings))
+        .route(
+            "/settings/api-ip-allowlist",
+            get(settings::get_api_ip_allowlist).put(settings::set_api_ip_allowlist),
+        )
+        .route("/settings/oauth", get(oauth_settings::list_providers))
+        .route(
+            "/settings/oauth/{provider}",
+            get(oauth_settings::get_provider)
+                .put(oauth_settings::upsert_provider)
+                .delete(oauth_settings::delete_provider),
+        )
         // Monitoring
         .route("/monitoring/host", get(monitoring::host_stats))
+        .route("/monitoring/fleet", get(metrics::fleet))
         .route("/monitoring/alert-thresholds", get(monitoring::get_alert_thresholds))
         .route("/monitoring/alert-thresholds", put(monitoring::update_alert_thresholds))
         .route("/monitoring/test-alert", post(monitoring::test_alert))
@@ -655,6 +1411,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // User administration (auth-org task 8)
         .route("/admin/users/{id}/ban", post(admin::ban_user))
         .route("/admin/users/{id}/unban", post(admin::unban_user))
+        .route("/admin/users/{id}/force-password-reset", post(admin::force_password_reset))
         .route("/admin/users/{id}/impersonate", post(admin::impersonate_user))
         .route("/admin/impersonation/stop", post(admin::stop_impersonation))
         // AI
@@ -664,6 +1421,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/ai/test-connection", get(ai::test_ai_connection))
         .route("/ai/analyze-logs", post(ai::analyze_logs))
         .route("/ai/suggest-variants", post(ai::suggest_variants))
+        .route("/ai/enabled", get(ai::list_enabled_ai))
+        .route("/ai/custom-providers", get(ai::get_custom_providers).put(ai::save_custom_providers))
         // Cluster
         .route("/cluster/status", get(cluster::cluster_status))
         .route("/cluster/join", post(cluster::join_cluster))
@@ -672,6 +1431,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/cluster/nodes/{node_id}", delete(cluster::remove_node))
         .route("/cluster/join-tokens", get(cluster::join_tokens))
         .route("/cluster/add-node", post(cluster::add_node))
+        .route("/cluster/add-manager", post(cluster::add_manager))
         // Swarm
         .route("/swarm/services", get(swarm::list_swarm_services))
         .route("/swarm/nodes", get(swarm::list_swarm_nodes))
@@ -680,12 +1440,55 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/swarm/nodes/{node_id}/apps", get(swarm::get_node_apps))
         .route("/swarm/apps/{service_id}", get(swarm::get_app_info))
         .route("/swarm/apps/{service_id}/stats", get(swarm::get_app_stats))
+        // Services and tasks (DCK-020): one service, its removal, its tasks.
+        .route(
+            "/swarm/services/{name}",
+            get(swarm_resources::inspect_service).delete(swarm_resources::remove_service),
+        )
+        .route("/swarm/services/{name}/tasks", get(swarm_resources::list_service_tasks))
+        .route("/swarm/tasks", get(swarm_resources::list_tasks))
+        .route("/swarm/tasks/{id}", get(swarm_resources::inspect_task))
+        // Stacks: what a stack holds, and its removal (DCK-020).
+        .route("/swarm/stacks", get(swarm_resources::list_stacks))
+        .route(
+            "/swarm/stacks/{name}",
+            get(swarm_resources::inspect_stack).delete(swarm_resources::remove_stack),
+        )
+        // Secrets (DCK-019). Docker never gives the data back.
+        .route(
+            "/swarm/secrets",
+            get(swarm_resources::list_secrets).post(swarm_resources::create_secret),
+        )
+        .route(
+            "/swarm/secrets/{id}",
+            get(swarm_resources::inspect_secret)
+                .patch(swarm_resources::update_secret)
+                .delete(swarm_resources::delete_secret),
+        )
+        .route("/swarm/secrets/{id}/rotate", post(swarm_resources::rotate_secret))
+        // Configs (DCK-019).
+        .route(
+            "/swarm/configs",
+            get(swarm_resources::list_configs).post(swarm_resources::create_config),
+        )
+        .route(
+            "/swarm/configs/{id}",
+            get(swarm_resources::inspect_config)
+                .patch(swarm_resources::update_config)
+                .delete(swarm_resources::delete_config),
+        )
+        .route("/swarm/configs/{id}/rotate", post(swarm_resources::rotate_config))
         // Tags
         .route("/tags", get(tag::list_tags).post(tag::create_tag))
         .route("/tags/{id}", get(tag::get_tag).patch(tag::update_tag).delete(tag::delete_tag))
         .route("/tags/{id}/assign", post(tag::assign_tag))
         .route("/tags/{id}/unassign", post(tag::unassign_tag))
         .route("/tags/{id}/bulk-assign", post(tag::bulk_assign_tag))
+        // The resource-agnostic API (PLT-009, PLT-010, PLT-013): one deploy by resource id or
+        // by tag, the list of what it takes, and one search.
+        .route("/deploy", post(resources::deploy))
+        .route("/resources", get(resources::list_resources))
+        .route("/search", get(resources::search))
         // Git Providers
         .route(
             "/git-providers",
@@ -697,23 +1500,73 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .patch(git_provider::update_git_provider)
                 .delete(git_provider::delete_git_provider),
         )
+        .route("/git-providers/{id}/test", post(git_provider::test_git_provider))
+        .route("/git-providers/{id}/toggle-share", post(git_provider::toggle_share))
+        // The webhook delivery history (P10.S05, GIT-019)
+        .route("/webhook-deliveries", get(webhook_delivery::list_webhook_deliveries))
         // GitHub
         .route("/github/installations", get(github::list_github_installations))
         .route("/github/repositories", get(github::list_repositories))
+        .route("/github/{id}/branches", get(github::list_branches))
+        // A file of a repository, for a form to find what it holds (GIT-020)
+        .route("/github/{id}/file", get(github::read_file))
+        // The GitHub account of a provider (P10.S06, GIT-022)
+        .route(
+            "/github/{id}/account",
+            get(git_provider_account::read)
+                .post(git_provider_account::create)
+                .patch(git_provider_account::update)
+                .delete(git_provider_account::delete),
+        )
+        // GitHub App manifest flow (P10.S02)
+        .route("/github/{id}/manifest", post(github_manifest::start_manifest))
+        .route("/github/{id}/manifest/install", get(github_manifest::install_url))
+        .route("/github/{id}/permissions", get(github_manifest::app_permissions))
+        .route("/github/manifest/{id}/callback", get(github_manifest::manifest_callback))
+        .route("/github/manifest/{id}/installed", get(github_manifest::manifest_installed))
         .route("/github/refresh-token", post(github::refresh_github_token))
+        // What a git URL is (P10.S04, GIT-015)
+        .route("/repositories/detect", get(repository_detect::detect_repository))
         // GitLab
         .route("/gitlab/repositories", get(gitlab::list_repositories))
         .route("/gitlab/{id}/branches", get(gitlab::list_branches))
+        .route("/gitlab/{id}/file", get(gitlab::read_file))
+        // The GitLab account of a provider (P10.S06, GIT-022)
+        .route(
+            "/gitlab/{id}/account",
+            get(git_provider_account::read)
+                .post(git_provider_account::create)
+                .patch(git_provider_account::update)
+                .delete(git_provider_account::delete),
+        )
         .route("/gitlab/access-token", post(gitlab::get_access_token))
         .route("/gitlab/refresh-token", post(gitlab::refresh_token))
         // Bitbucket
         .route("/bitbucket/repositories", get(bitbucket::list_repositories))
         .route("/bitbucket/{id}/branches", get(bitbucket::list_branches))
+        .route("/bitbucket/{id}/file", get(bitbucket::read_file))
+        // The Bitbucket account of a provider (P10.S06, GIT-022)
+        .route(
+            "/bitbucket/{id}/account",
+            get(git_provider_account::read)
+                .post(git_provider_account::create)
+                .patch(git_provider_account::update)
+                .delete(git_provider_account::delete),
+        )
         .route("/bitbucket/access-token", post(bitbucket::get_access_token))
         .route("/bitbucket/refresh-token", post(bitbucket::refresh_token))
         // Gitea
         .route("/gitea/repositories", get(gitea::list_repositories))
         .route("/gitea/{id}/branches", get(gitea::list_branches))
+        .route("/gitea/{id}/file", get(gitea::read_file))
+        // The Gitea account of a provider (P10.S06, GIT-022)
+        .route(
+            "/gitea/{id}/account",
+            get(git_provider_account::read)
+                .post(git_provider_account::create)
+                .patch(git_provider_account::update)
+                .delete(git_provider_account::delete),
+        )
         .route("/gitea/access-token", post(gitea::get_access_token))
         .route("/gitea/refresh-token", post(gitea::refresh_token))
         // Destinations
@@ -730,13 +1583,22 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/destinations/{id}/test", post(destination::test_destination))
         // Pre-save connectivity test (databases-backups task 13)
         .route("/destinations/test", post(destination::test_destination_unsaved))
+        // Emergency export (BAK-024): a password-protected zip streamed as the response
+        .route("/export/{kind}/{id}", post(export::export_resource))
         // Patches
         .route("/patches", get(patch::list_patches).post(patch::create_patch))
+        .route("/patches/clean-repos", post(patch::clean_patch_repos))
         .route(
             "/patches/{id}",
             get(patch::get_patch).patch(patch::update_patch).delete(patch::delete_patch),
         )
         .route("/patches/{id}/apply", post(patch::apply_single_patch))
+        .route("/patches/{id}/toggle", post(patch::toggle_patch_enabled))
+        .route("/patches/{id}/ensure-repo", post(patch::ensure_repo))
+        .route("/patches/{id}/repo-directories", get(patch::read_repo_directories))
+        .route("/patches/{id}/repo-file", get(patch::read_repo_file))
+        .route("/patches/{id}/save-file", post(patch::save_file_as_patch))
+        .route("/patches/{id}/mark-deletion", post(patch::mark_file_for_deletion))
         // Rollbacks
         .route("/rollbacks", get(rollbacks::list_rollbacks).post(rollbacks::create_rollback))
         .route("/rollbacks/{id}", get(rollbacks::get_rollback).delete(rollbacks::delete_rollback))
@@ -752,116 +1614,88 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(preview_deployment::get_preview_deployment)
                 .delete(preview_deployment::delete_preview_deployment),
         )
-        // Postgres
-        .route("/postgres", get(postgres::list_postgres).post(postgres::create_postgres))
-        .route("/postgres/search", get(postgres::search))
-        .route("/postgres/{id}", get(postgres::get_postgres).delete(postgres::delete_postgres))
-        .route("/postgres/{id}/deploy", post(postgres::deploy_postgres))
-        .route("/postgres/{id}/deploy-with-logs", post(postgres::deploy_with_logs))
-        .route("/postgres/{id}/stop", post(postgres::stop_postgres))
-        .route("/postgres/{id}/start", post(postgres::start_postgres))
-        .route("/postgres/{id}/rebuild", post(postgres::rebuild))
-        .route("/postgres/{id}/reload", post(postgres::reload))
-        .route("/postgres/{id}/change-password", post(postgres::change_password))
-        .route("/postgres/{id}/change-status", post(postgres::change_status_postgres))
-        .route("/postgres/{id}/save-environment", post(postgres::save_environment_postgres))
-        .route("/postgres/{id}/save-connection", post(postgres::save_connection_postgres))
-        .route("/postgres/{id}/stats", get(postgres::stats_postgres))
-        .route("/postgres/{id}/logs", get(postgres::read_logs))
-        .route("/postgres/{id}/move", post(postgres::move_database))
-        .route("/postgres/{id}/update", post(postgres::update_postgres))
-        // MySQL
-        .route("/mysql", get(mysql::list_mysql).post(mysql::create_mysql))
-        .route("/mysql/search", get(mysql::search))
-        .route("/mysql/{id}", get(mysql::get_mysql).delete(mysql::delete_mysql))
-        .route("/mysql/{id}/deploy", post(mysql::deploy_mysql))
-        .route("/mysql/{id}/deploy-with-logs", post(mysql::deploy_with_logs))
-        .route("/mysql/{id}/stop", post(mysql::stop_mysql))
-        .route("/mysql/{id}/start", post(mysql::start_mysql))
-        .route("/mysql/{id}/rebuild", post(mysql::rebuild))
-        .route("/mysql/{id}/reload", post(mysql::reload))
-        .route("/mysql/{id}/change-password", post(mysql::change_password))
-        .route("/mysql/{id}/change-status", post(mysql::change_status_mysql))
-        .route("/mysql/{id}/save-environment", post(mysql::save_environment_mysql))
-        .route("/mysql/{id}/save-connection", post(mysql::save_connection_mysql))
-        .route("/mysql/{id}/stats", get(mysql::stats_mysql))
-        .route("/mysql/{id}/logs", get(mysql::read_logs))
-        .route("/mysql/{id}/move", post(mysql::move_database))
-        .route("/mysql/{id}/update", post(mysql::update_mysql))
-        // MariaDB
-        .route("/mariadb", get(mariadb::list_mariadb).post(mariadb::create_mariadb))
-        .route("/mariadb/search", get(mariadb::search))
-        .route("/mariadb/{id}", get(mariadb::get_mariadb).delete(mariadb::delete_mariadb))
-        .route("/mariadb/{id}/deploy", post(mariadb::deploy_mariadb))
-        .route("/mariadb/{id}/deploy-with-logs", post(mariadb::deploy_with_logs))
-        .route("/mariadb/{id}/stop", post(mariadb::stop_mariadb))
-        .route("/mariadb/{id}/start", post(mariadb::start_mariadb))
-        .route("/mariadb/{id}/rebuild", post(mariadb::rebuild))
-        .route("/mariadb/{id}/reload", post(mariadb::reload))
-        .route("/mariadb/{id}/change-password", post(mariadb::change_password))
-        .route("/mariadb/{id}/change-status", post(mariadb::change_status_mariadb))
-        .route("/mariadb/{id}/save-environment", post(mariadb::save_environment_mariadb))
-        .route("/mariadb/{id}/save-connection", post(mariadb::save_connection_mariadb))
-        .route("/mariadb/{id}/stats", get(mariadb::stats_mariadb))
-        .route("/mariadb/{id}/logs", get(mariadb::read_logs))
-        .route("/mariadb/{id}/move", post(mariadb::move_database))
-        .route("/mariadb/{id}/update", post(mariadb::update_mariadb))
-        // MongoDB
-        .route("/mongo", get(mongo::list_mongo).post(mongo::create_mongo))
-        .route("/mongo/search", get(mongo::search))
-        .route("/mongo/{id}", get(mongo::get_mongo).delete(mongo::delete_mongo))
-        .route("/mongo/{id}/deploy", post(mongo::deploy_mongo))
-        .route("/mongo/{id}/deploy-with-logs", post(mongo::deploy_with_logs))
-        .route("/mongo/{id}/stop", post(mongo::stop_mongo))
-        .route("/mongo/{id}/start", post(mongo::start_mongo))
-        .route("/mongo/{id}/rebuild", post(mongo::rebuild))
-        .route("/mongo/{id}/reload", post(mongo::reload))
-        .route("/mongo/{id}/change-password", post(mongo::change_password))
-        .route("/mongo/{id}/change-status", post(mongo::change_status_mongo))
-        .route("/mongo/{id}/save-environment", post(mongo::save_environment_mongo))
-        .route("/mongo/{id}/save-connection", post(mongo::save_connection_mongo))
-        .route("/mongo/{id}/stats", get(mongo::stats_mongo))
-        .route("/mongo/{id}/logs", get(mongo::read_logs))
-        .route("/mongo/{id}/move", post(mongo::move_database))
-        .route("/mongo/{id}/update", post(mongo::update_mongo))
-        // Redis
-        .route("/redis", get(redis::list_redis).post(redis::create_redis))
-        .route("/redis/search", get(redis::search))
-        .route("/redis/{id}", get(redis::get_redis).delete(redis::delete_redis))
-        .route("/redis/{id}/deploy", post(redis::deploy_redis))
-        .route("/redis/{id}/deploy-with-logs", post(redis::deploy_with_logs))
-        .route("/redis/{id}/stop", post(redis::stop_redis))
-        .route("/redis/{id}/start", post(redis::start_redis))
-        .route("/redis/{id}/rebuild", post(redis::rebuild))
-        .route("/redis/{id}/reload", post(redis::reload))
-        .route("/redis/{id}/change-password", post(redis::change_password))
-        .route("/redis/{id}/change-status", post(redis::change_status_redis))
-        .route("/redis/{id}/save-environment", post(redis::save_environment_redis))
-        .route("/redis/{id}/save-connection", post(redis::save_connection_redis))
-        .route("/redis/{id}/stats", get(redis::stats_redis))
-        .route("/redis/{id}/logs", get(redis::read_logs))
-        .route("/redis/{id}/move", post(redis::move_database))
-        .route("/redis/{id}/update", post(redis::update_redis))
-        // LibSQL
-        .route("/libsql", get(libsql::list_libsql).post(libsql::create_libsql))
-        .route("/libsql/search", get(libsql::search))
-        .route("/libsql/{id}", get(libsql::get_libsql).delete(libsql::delete_libsql))
-        .route("/libsql/{id}/deploy", post(libsql::deploy_libsql))
-        .route("/libsql/{id}/deploy-with-logs", post(libsql::deploy_with_logs))
-        .route("/libsql/{id}/stop", post(libsql::stop_libsql))
-        .route("/libsql/{id}/start", post(libsql::start_libsql))
-        .route("/libsql/{id}/rebuild", post(libsql::rebuild))
-        .route("/libsql/{id}/reload", post(libsql::reload))
-        .route("/libsql/{id}/change-password", post(libsql::change_password))
-        .route("/libsql/{id}/change-status", post(libsql::change_status_libsql))
-        .route("/libsql/{id}/save-environment", post(libsql::save_environment_libsql))
-        .route("/libsql/{id}/save-connection", post(libsql::save_connection_libsql))
-        .route("/libsql/{id}/stats", get(libsql::stats_libsql))
-        .route("/libsql/{id}/logs", get(libsql::read_logs))
-        .route("/libsql/{id}/move", post(libsql::move_database))
-        .route("/libsql/{id}/update", post(libsql::update_libsql))
+        // Databases: one router for every engine (P07.S02), mounted under the engine's name.
+        // What the one page of a database needs to know about every engine (P17.S05).
+        .route("/database-engines", get(database::describe_engines))
+        // Clone and move-between-servers are mounted for the fourteen engines a transfer can
+        // carry: the six with a table of their own, and eight whose rows are in `engine_database`.
+        .nest("/postgres", database::routes::<PostgresStore>())
+        .route("/postgres/{id}/clone", post(transfer::clone_postgres))
+        .route("/postgres/{id}/move-server", post(transfer::move_postgres_server))
+        .nest("/mysql", database::routes::<MysqlStore>())
+        .route("/mysql/{id}/clone", post(transfer::clone_mysql))
+        .route("/mysql/{id}/move-server", post(transfer::move_mysql_server))
+        .nest("/mariadb", database::routes::<MariadbStore>())
+        .route("/mariadb/{id}/clone", post(transfer::clone_mariadb))
+        .route("/mariadb/{id}/move-server", post(transfer::move_mariadb_server))
+        .nest("/mongo", database::routes::<MongoStore>())
+        .route("/mongo/{id}/clone", post(transfer::clone_mongo))
+        .route("/mongo/{id}/move-server", post(transfer::move_mongo_server))
+        .nest("/redis", database::routes::<RedisStore>())
+        .route("/redis/{id}/clone", post(transfer::clone_redis))
+        .route("/redis/{id}/move-server", post(transfer::move_redis_server))
+        .nest("/libsql", database::routes::<LibsqlStore>())
+        .route("/libsql/{id}/clone", post(transfer::clone_libsql))
+        .route("/libsql/{id}/move-server", post(transfer::move_libsql_server))
+        .nest("/keydb", database::routes::<KeydbStore>())
+        .route("/keydb/{id}/clone", post(transfer::clone_engine_database::<KeydbStore>))
+        .route("/keydb/{id}/move-server", post(transfer::move_engine_database_server::<KeydbStore>))
+        .nest("/dragonfly", database::routes::<DragonflyStore>())
+        .route("/dragonfly/{id}/clone", post(transfer::clone_engine_database::<DragonflyStore>))
+        .route(
+            "/dragonfly/{id}/move-server",
+            post(transfer::move_engine_database_server::<DragonflyStore>),
+        )
+        .nest("/clickhouse", database::routes::<ClickhouseStore>())
+        .route("/clickhouse/{id}/clone", post(transfer::clone_engine_database::<ClickhouseStore>))
+        .route(
+            "/clickhouse/{id}/move-server",
+            post(transfer::move_engine_database_server::<ClickhouseStore>),
+        )
+        .nest("/sqlite", database::routes::<SqliteStore>())
+        .route("/sqlite/{id}/clone", post(transfer::clone_engine_database::<SqliteStore>))
+        .route(
+            "/sqlite/{id}/move-server",
+            post(transfer::move_engine_database_server::<SqliteStore>),
+        )
+        .nest("/valkey", database::routes::<ValkeyStore>())
+        .route("/valkey/{id}/clone", post(transfer::clone_engine_database::<ValkeyStore>))
+        .route(
+            "/valkey/{id}/move-server",
+            post(transfer::move_engine_database_server::<ValkeyStore>),
+        )
+        .nest("/postgis", database::routes::<PostgisStore>())
+        .route("/postgis/{id}/clone", post(transfer::clone_engine_database::<PostgisStore>))
+        .route(
+            "/postgis/{id}/move-server",
+            post(transfer::move_engine_database_server::<PostgisStore>),
+        )
+        .nest("/timescaledb", database::routes::<TimescaledbStore>())
+        .route("/timescaledb/{id}/clone", post(transfer::clone_engine_database::<TimescaledbStore>))
+        .route(
+            "/timescaledb/{id}/move-server",
+            post(transfer::move_engine_database_server::<TimescaledbStore>),
+        )
+        .nest("/rustfs", database::routes::<RustfsStore>())
+        .route("/rustfs/{id}/clone", post(transfer::clone_engine_database::<RustfsStore>))
+        .route(
+            "/rustfs/{id}/move-server",
+            post(transfer::move_engine_database_server::<RustfsStore>),
+        )
+        // Resource transfers (clone and move between servers — P05.S09)
+        .route("/transfers", get(transfer::list_transfers))
+        .route("/transfers/clone", post(transfer::clone_resource))
+        .route("/transfers/move", post(transfer::move_resource))
+        .route("/transfers/{id}", get(transfer::get_transfer))
+        .route("/transfers/{id}/logs", get(transfer::read_transfer_logs))
+        .route("/transfers/{id}/resume", post(transfer::resume_transfer))
+        .route("/transfers/{id}/cancel", post(transfer::cancel_transfer))
         // Mounts
         .route("/mounts", get(mount::list_mounts).post(mount::create_mount))
+        .route("/mounts/bulk", post(mount::bulk_create_mounts))
+        .route("/mounts/bulk-delete", post(mount::bulk_delete_mounts))
+        .route("/mounts/application/{id}/named", get(mount::list_named_by_app))
+        .route("/mounts/service/{service_type}/{service_id}", get(mount::list_by_service))
         .route(
             "/mounts/{id}",
             get(mount::get_mount).patch(mount::update_mount).delete(mount::delete_mount),
@@ -897,7 +1731,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route(
             "/volume-backups/{id}",
-            get(volume_backups::get_volume_backup).delete(volume_backups::delete_volume_backup),
+            get(volume_backups::get_volume_backup)
+                .patch(volume_backups::update_volume_backup)
+                .delete(volume_backups::delete_volume_backup),
+        )
+        .route("/volume-backups/{id}/run", post(volume_backups::run_volume_backup_manually))
+        .route(
+            "/volume-backups/{id}/restore-with-logs",
+            post(volume_backups::restore_volume_backup_with_logs),
         )
         // Custom Roles
         .route("/custom-roles", get(custom_role::list_roles).post(custom_role::create_role))
@@ -922,12 +1763,15 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/templates/{name}/deploy", post(templates::deploy_template))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
-        // Enterprise (cloud) feature routes. These carry their own body
-        // limit (J-41: previously merged AFTER the 10 MiB layer above, so
-        // cloud routes had NO body limit at all).
-        .merge(build_cloud_routes(state))
-        // Billing webhook: unauthenticated Stripe entry point — gets the
-        // public-webhook treatment (rate limit + tight body limit, J-41).
+        // Formerly cloud-gated enterprise routes (SCIM, forward-auth,
+        // license, whitelabel): shipped to every build by IAM-025 / P14.S02.
+        // They carry their own body limit (J-41: previously merged AFTER the
+        // 10 MiB layer above, so they had NO body limit at all).
+        .merge(build_enterprise_routes(state))
+        // Billing (Stripe): the one remaining feature gate, held for the
+        // P19.S01 decision (O-2). The webhook is unauthenticated — it gets
+        // the public-webhook treatment (rate limit + tight body limit, J-41).
+        .merge(build_billing_routes(state))
         .merge(build_billing_webhook_routes(state, rate_limit))
         // File upload routes get a larger body limit (100 MB).
         .merge(
@@ -936,6 +1780,19 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
                 .with_state(state.clone()),
         )
+        // An application's zip upload (SRC-006): the `max_upload_size_mb`
+        // setting refuses the bytes as they arrive, so the route's own limit
+        // only needs to sit above the largest value that setting accepts.
+        .merge(
+            Router::new()
+                .route("/applications/{id}/upload", post(application::upload))
+                .layer(DefaultBodyLimit::max(
+                    (oxploy_infra::upload::MAX_UPLOAD_SIZE_MB_CAP as usize + 16) * 1024 * 1024,
+                ))
+                .with_state(state.clone()),
+        )
+        // A dump imported into a database (P07.S05), with the body limit of a dump.
+        .merge(database_import_routes(state))
         // Public CI deploy-by-token (apps-builds task 7): the opaque
         // per-application refresh token is the credential, no session.
         // Rate-limited like the other credential-checking endpoints
@@ -950,6 +1807,64 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // argon2 hashing on admin/setup, signature checks + log flood on
         // webhooks).
         .merge(build_public_webhook_routes(state, rate_limit))
+        // Public whitelabel branding reads (login page): GET-only, one DB
+        // read (or one file read), so the lenient /health governor profile
+        // is enough (J-37 convention).
+        .merge(build_whitelabel_public_routes(rate_limit))
+        // Where the metrics agents of the servers push what they read: the
+        // token of a server is the credential, no session.
+        .merge(build_agent_ingest_routes(state, rate_limit))
+}
+
+/// Where the metrics agents push what they read (`agent::ingest`).
+///
+/// The token of the server is the credential, checked before the batch is
+/// read. Rate limited per IP, as every endpoint that checks a credential
+/// is. The limit leaves room for the backlog batches that several agents
+/// behind one address send when the panel comes back: an agent posts once
+/// per interval, and at most a handful of batches after an outage.
+fn build_agent_ingest_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
+    let routes = Router::new()
+        .route("/agent/servers/{id}/metrics", post(agent::ingest))
+        .layer(DefaultBodyLimit::max(agent::MAX_BATCH_BYTES));
+
+    if !rate_limit {
+        return routes.with_state(state.clone());
+    }
+    #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
+    let governor_conf = std::sync::Arc::new(
+        tower_governor::governor::GovernorConfigBuilder::default()
+            .per_second(4)
+            .burst_size(60)
+            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .finish()
+            .expect("agent-ingest rate-limit config"),
+    );
+    routes.layer(tower_governor::GovernorLayer::new(governor_conf)).with_state(state.clone())
+}
+
+/// Public whitelabel routes (IAM-028): branding read + logo/favicon files
+/// for the login page, no session. Ships in every build (the cloud gate is
+/// gone — IAM-025 / P14.S02).
+fn build_whitelabel_public_routes(rate_limit: bool) -> Router<AppState> {
+    let routes = Router::new()
+        .route("/whitelabel/public", get(whitelabel::public_whitelabel))
+        .route("/whitelabel/logo", get(whitelabel::serve_logo))
+        .route("/whitelabel/favicon", get(whitelabel::serve_favicon));
+
+    if !rate_limit {
+        return routes;
+    }
+    #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
+    let governor_conf = std::sync::Arc::new(
+        tower_governor::governor::GovernorConfigBuilder::default()
+            .per_second(30)
+            .burst_size(60)
+            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .finish()
+            .expect("whitelabel-public rate-limit config"),
+    );
+    routes.layer(tower_governor::GovernorLayer::new(governor_conf))
 }
 
 /// Public, unauthenticated webhook + admin-setup routes.
@@ -963,6 +1878,7 @@ fn build_public_webhook_routes(state: &AppState, rate_limit: bool) -> Router<App
         .route("/gitlab/webhook", post(gitlab::gitlab_webhook))
         .route("/bitbucket/webhook", post(bitbucket::bitbucket_webhook))
         .route("/gitea/webhook", post(gitea::gitea_webhook))
+        .route("/soft-serve/webhook", post(manual_webhook::soft_serve_webhook))
         .layer(DefaultBodyLimit::max(1024 * 1024));
 
     if rate_limit {
@@ -1033,76 +1949,70 @@ fn build_deploy_token_routes(state: &AppState, rate_limit: bool) -> Router<AppSt
     }
 }
 
-/// Build cloud-only routes (gated behind the `cloud` feature flag).
-///
-/// When the `cloud` Cargo feature is disabled, this returns an empty router
-/// so that the enterprise endpoints simply do not exist.
+/// Formerly cloud-gated enterprise routes, now in every build (IAM-025 /
+/// P14.S02, decision D-02: self-hosted users get the whole product).
 ///
 /// J-41: the router is merged AFTER the main router's 10 MiB
 /// `DefaultBodyLimit` (which therefore does not apply to it), so it applies
-/// its own body limit — the every-route-limited rule holds when `cloud` is
-/// enabled. The unauthenticated Stripe webhook is split out into
-/// [`build_billing_webhook_routes`] with its own rate limit.
-#[cfg(feature = "cloud")]
-fn build_cloud_routes(state: &AppState) -> Router<AppState> {
+/// its own body limit — the every-route-limited rule holds. Stripe billing
+/// is the one feature still gated; see [`build_billing_routes`] and
+/// [`build_billing_webhook_routes`].
+fn build_enterprise_routes(state: &AppState) -> Router<AppState> {
     Router::new()
         // SCIM 2.0 provisioning providers (admin) + protocol surface
         .route("/scim/providers", get(scim::list_providers).post(scim::create_provider))
         .route("/scim/providers/{id}", delete(scim::delete_provider))
         .route("/scim/v2/Users", get(scim::scim_list_users).post(scim::scim_create_user))
-        .route("/scim/v2/Users/{id}", delete(scim::scim_delete_user))
-        // Per-domain forward-auth proxy settings
-        .route("/sso/forward-auth", get(sso::get_forward_auth).put(sso::set_forward_auth))
+        .route(
+            "/scim/v2/Users/{id}",
+            get(scim::scim_get_user).put(scim::scim_put_user).delete(scim::scim_delete_user),
+        )
+        // Groups map to organization roles (P14.S07)
+        .route("/scim/v2/Groups", get(scim::scim_list_groups).post(scim::scim_create_group))
+        .route(
+            "/scim/v2/Groups/{id}",
+            get(scim::scim_get_group).patch(scim::scim_patch_group).delete(scim::scim_delete_group),
+        )
+        // The auth service of the local host (P09.S04)
+        .route("/sso/forward-auth", get(sso::get_forward_auth))
         // License
         .route("/license", get(license::get_license))
         .route("/license/activate", post(license::activate_license))
         .route("/license", delete(license::deactivate_license))
         .route("/license/features", get(license::get_license_features))
-        // Whitelabel
+        // Whitelabel (the public branding reads for the login page live in
+        // build_whitelabel_public_routes below)
         .route("/whitelabel", get(whitelabel::get_whitelabel).put(whitelabel::update_whitelabel))
         .route("/whitelabel/logo", post(whitelabel::upload_logo))
-        // Billing (the webhook lives in build_billing_webhook_routes)
-        .route("/billing/subscription", get(billing::get_subscription))
-        .route("/billing/plans", get(billing::list_plans))
-        .route("/billing/checkout", post(billing::create_checkout))
-        .route("/billing/portal", post(billing::create_portal))
-        .route("/billing/invoices", get(billing::list_invoices))
+        .route("/whitelabel/favicon", post(whitelabel::upload_favicon))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
 }
 
-#[cfg(not(feature = "cloud"))]
-fn build_cloud_routes(_state: &AppState) -> Router<AppState> {
+/// Stripe billing routes — the only surviving feature gate, held for the
+/// P19.S01 decision (O-2). Route bodies live in [`billing`].
+#[cfg(feature = "billing")]
+fn build_billing_routes(state: &AppState) -> Router<AppState> {
+    billing::routes(state)
+}
+
+/// Billing is compiled out without the feature: the routes do not exist.
+#[cfg(not(feature = "billing"))]
+fn build_billing_routes(_state: &AppState) -> Router<AppState> {
     Router::new()
 }
 
 /// Unauthenticated Stripe webhook entry point (J-41/J-42): rate-limited and
 /// body-limited like the other public webhook routes (`Stripe-Signature`
 /// verification + JSON parsing burn CPU; signature failures must not be
-/// floodable).
-#[cfg(feature = "cloud")]
+/// floodable). Compiled out without the `billing` feature.
+#[cfg(feature = "billing")]
 fn build_billing_webhook_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
-    let routes = Router::new()
-        .route("/billing/webhook", post(billing::handle_webhook))
-        .layer(DefaultBodyLimit::max(1024 * 1024));
-
-    if rate_limit {
-        #[allow(clippy::expect_used)] // per_second + burst_size with positive values is infallible
-        let governor_conf = std::sync::Arc::new(
-            tower_governor::governor::GovernorConfigBuilder::default()
-                .per_second(2)
-                .burst_size(5)
-                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
-                .finish()
-                .expect("billing-webhook rate-limit config"),
-        );
-        routes.layer(tower_governor::GovernorLayer::new(governor_conf)).with_state(state.clone())
-    } else {
-        routes.with_state(state.clone())
-    }
+    billing::webhook_routes(state, rate_limit)
 }
 
-#[cfg(not(feature = "cloud"))]
+/// Billing webhook is compiled out without the feature.
+#[cfg(not(feature = "billing"))]
 fn build_billing_webhook_routes(_state: &AppState, _rate_limit: bool) -> Router<AppState> {
     Router::new()
 }
@@ -1113,7 +2023,9 @@ pub fn build_ws_router(state: AppState) -> Router<AppState> {
         .route("/ws/terminal", get(ws::terminal_ws))
         .route("/ws/listen-deployment/{id}", get(ws::deployment_logs_ws))
         .route("/ws/docker-container-logs/{id}", get(ws::container_logs_ws))
+        .route("/ws/compose-service-logs/{id}", get(ws::compose_service_logs_ws))
         .route("/ws/docker-container-terminal/{id}", get(ws::container_terminal_ws))
+        .route("/ws/terminals/{id}", get(ws::terminal_session_ws))
         .route("/ws/listen-docker-stats-monitoring/{id}", get(ws::container_stats_ws))
         .route("/ws/drawer-logs", get(ws::drawer_logs_ws))
         .with_state(state)
@@ -1162,30 +2074,63 @@ pub(crate) fn sql_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
-/// Tear down a database-engine container by `app_name` during DELETE
-/// (J-4 fix, run 6): engine deletes previously removed only the DB rows and
-/// leaked the running container on `oxploy-network`. Best-effort — a 404
-/// means the engine was never deployed; other failures warn but do not
-/// block the row delete (mirrors the application delete teardown).
+/// Tear down a database-engine container by `app_name` on its owning server
+/// during DELETE (J-4 fix, run 6; P03.S03): resolves [`ServerContext`] for
+/// `server_id` and never falls back to local on remote resolution failure.
+/// Best-effort — a 404 means the engine was never deployed; other failures warn
+/// but do not block the row delete (mirrors the application delete teardown).
+///
+/// The directory under `data_dir` that the deploy wrote the database's config file and init
+/// scripts to goes with the container (P07.S04), and the TLS listener of an engine that has one
+/// with it (P07.S22).
 pub(crate) async fn remove_engine_container(
-    docker: &oxploy_infra::docker::DockerClient,
+    db: &sea_orm::DatabaseConnection,
+    engine: oxploy_infra::databases::Engine,
+    server_id: Option<&str>,
     app_name: &str,
+    data_dir: &str,
 ) {
-    if let Err(e) = docker.remove_container(app_name, true).await {
-        match e {
-            oxploy_infra::error::InfraError::Docker(
-                bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
-            ) => {
-                tracing::info!(container = %app_name, "container absent, nothing to remove");
-            }
-            other => {
-                tracing::warn!(
-                    container = %app_name,
-                    error = %other,
-                    "failed to remove engine container during delete (continuing)"
-                );
+    let ctx = match oxploy_infra::server::ServerContext::resolve(db, server_id).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            tracing::warn!(
+                container = %app_name,
+                server_id = ?server_id,
+                error = %e,
+                "failed to resolve server context to remove engine container during delete (continuing)"
+            );
+            return;
+        }
+    };
+    let mut gone = vec![app_name.to_owned()];
+    if engine.tls_listener().is_some() {
+        gone.push(oxploy_infra::databases::tls_listener_name(app_name));
+    }
+    for container in gone {
+        if let Err(e) = ctx.docker().remove_container(&container, true).await {
+            match e {
+                oxploy_infra::error::InfraError::Docker(
+                    bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+                ) => {
+                    tracing::info!(container = %container, "container absent, nothing to remove");
+                }
+                other => {
+                    tracing::warn!(
+                        container = %container,
+                        error = %other,
+                        "failed to remove engine container during delete (continuing)"
+                    );
+                }
             }
         }
+    }
+    let files_dir = std::path::Path::new(data_dir).join("databases").join(app_name);
+    if let Err(e) = ctx.remove_dir_all_if_exists(&files_dir).await {
+        tracing::warn!(
+            directory = %files_dir.display(),
+            error = %e,
+            "failed to remove the files of a database during delete (continuing)"
+        );
     }
 }
 
@@ -1199,6 +2144,102 @@ pub(crate) fn validate_name_arg(name: &str) -> Result<(), crate::error::ApiError
             "{e} (allowed: lowercase letters, digits, '-', '.', starting with a letter or digit)"
         ))
     })
+}
+
+/// Build a single-field 422 `ApiError::Validation`.
+pub(crate) fn field_validation_error(field: &str, message: String) -> crate::error::ApiError {
+    crate::error::ApiError::Validation {
+        fields: std::iter::once((field.to_owned(), vec![message])).collect(),
+    }
+}
+
+/// The 422 that answers a pause or an unpause where Docker cannot keep it:
+/// a Swarm server, or a Swarm stack (RUN-036). `verb` is `pause` or `unpause`.
+pub(crate) fn pause_not_on_swarm(verb: &str) -> crate::error::ApiError {
+    field_validation_error(
+        "runtime_target",
+        format!(
+            "{}ing is not supported on Docker Swarm: a Swarm service has no paused state; switch the target server to the standalone runtime to {verb} it",
+            verb.to_ascii_lowercase()
+        ),
+    )
+}
+
+/// Validate a CPU limit or reservation string at save time (422 on invalid).
+/// Blank strings clear the stored value (`Ok(None)`).
+pub(crate) fn validate_cpu_limit(
+    field: &str,
+    raw: String,
+) -> Result<Option<String>, crate::error::ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    oxploy_domain::swarm::parse_cpu_nano_cpus(trimmed)
+        .map_err(|msg| field_validation_error(field, msg))?;
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Validate a memory limit or reservation string at save time (422 on invalid).
+/// Blank strings clear the stored value (`Ok(None)`).
+pub(crate) fn validate_memory_limit(
+    field: &str,
+    raw: String,
+) -> Result<Option<String>, crate::error::ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    oxploy_domain::swarm::parse_memory_bytes(trimmed)
+        .map_err(|msg| field_validation_error(field, msg))?;
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Normalize and validate a Swarm JSON column at save time (422 on malformed
+/// JSON or schema violation).
+pub(crate) fn validate_swarm_json_field<T>(
+    field: &str,
+    raw: serde_json::Value,
+    parse: fn(&serde_json::Value) -> Result<T, String>,
+) -> Result<Option<serde_json::Value>, crate::error::ApiError> {
+    let normalized = oxploy_domain::swarm::normalize_swarm_json_input(raw)
+        .map_err(|msg| field_validation_error(field, msg))?;
+    if let Some(ref val) = normalized {
+        parse(val).map_err(|msg| field_validation_error(field, msg))?;
+    }
+    Ok(normalized)
+}
+
+/// Validate a shell-word container command string at save time (422 on
+/// unbalanced quotes or trailing backslash). Blank strings clear the stored
+/// value (`Ok(None)`).
+pub(crate) fn validate_command(
+    field: &str,
+    raw: String,
+) -> Result<Option<String>, crate::error::ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    oxploy_domain::command::parse_command(trimmed)
+        .map_err(|err| field_validation_error(field, err.to_string()))?;
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Validate and normalize a container `args` input at save time (422 on
+/// unbalanced quotes, trailing backslash, or non-string array items). Accepts
+/// either a shell-word string or a JSON array of strings; empty input clears
+/// the stored value (`Ok(None)`).
+pub(crate) fn validate_args(
+    field: &str,
+    raw: serde_json::Value,
+) -> Result<Option<serde_json::Value>, crate::error::ApiError> {
+    let parsed = oxploy_domain::command::parse_args_json(&raw)
+        .map_err(|err| field_validation_error(field, err.to_string()))?;
+    if parsed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::json!(parsed)))
 }
 
 #[cfg(test)]
@@ -1306,15 +2347,15 @@ mod shell_quote_tests {
 // ---------------------------------------------------------------------------
 
 /// Pure Stripe `Stripe-Signature` verification, kept feature-independent so
-/// the default test gates cover it even though `billing.rs` is
-/// `cfg(feature = "cloud")`.
+/// the default test gates cover it even though `billing.rs` sits behind the
+/// `billing` feature (the only gate left — IAM-025 / P14.S02).
 ///
 /// Stripe signs `"{timestamp}.{raw_body}"` with HMAC-SHA256 using the
 /// webhook endpoint secret and sends
 /// `Stripe-Signature: t=<ts>,v1=<hex>[,v1=<hex>...]`. Fails CLOSED: any
 /// missing header element, unparsable value, timestamp drift, or signature
 /// mismatch rejects the request.
-#[cfg_attr(not(feature = "cloud"), allow(dead_code))]
+#[cfg_attr(not(feature = "billing"), allow(dead_code))]
 pub(crate) mod stripe_signature {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
@@ -1353,10 +2394,10 @@ pub(crate) mod stripe_signature {
             let value = value.trim();
             if key == "t" {
                 timestamp = value.parse().ok();
-            } else if key == "v1" {
-                if let Ok(bytes) = hex::decode(value) {
-                    signatures.push(bytes);
-                }
+            } else if key == "v1"
+                && let Ok(bytes) = hex::decode(value)
+            {
+                signatures.push(bytes);
             }
         }
 

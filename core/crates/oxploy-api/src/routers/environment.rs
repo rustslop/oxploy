@@ -1,6 +1,6 @@
 //! Environment management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -15,7 +15,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct EnvironmentResponse {
     pub id: String,
     pub name: String,
@@ -40,6 +40,7 @@ impl From<oxploy_infra::db::entities::environment::Model> for EnvironmentRespons
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateEnvironmentRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -51,6 +52,16 @@ pub struct CreateEnvironmentRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/projects/{projectId}/environments",
+    operation_id = "environment_create_environment",
+    tag = "environment",
+    params(("projectId" = String, Path)),
+    request_body = CreateEnvironmentRequest,
+    responses((status = OK, body = EnvironmentResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -72,11 +83,22 @@ pub async fn create_environment(
     Ok(Json(EnvironmentResponse::from(env)))
 }
 
+/// List a project's environments, scoped to that project.
+///
 /// J-17 (run 6): the nested per-project route previously ignored the path
 /// project and paginated the WHOLE environment table, so every project's
 /// environments leaked into the Projects-page navigation (audit live proof:
 /// a foreign `project_id` row returned inside the list). Honor the scoping.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/{projectId}/environments",
+    operation_id = "environment_list_environments",
+    tag = "environment",
+    params(("projectId" = String, Path), PaginationParams),
+    responses((status = OK, body = PaginatedResponse<EnvironmentResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_environments(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -84,9 +106,19 @@ pub async fn list_environments(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<EnvironmentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Environment)?;
-    let envs =
+    let project = oxploy_infra::db::services::core::find_project_by_id(&state.db, &project_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("project {project_id} not found")))?;
+    auth.require_org_match(&project.organization_id, &format!("project {project_id}"))?;
+    if !auth.can_access_project(&project.project_id) {
+        return Err(ApiError::NotFound(format!("project {project_id} not found")));
+    }
+    let envs: Vec<_> =
         oxploy_infra::db::services::core::find_environments_by_project(&state.db, &project_id)
-            .await?;
+            .await?
+            .into_iter()
+            .filter(|e| auth.can_access_environment(&e.environment_id))
+            .collect();
     let total = envs.len();
     let items: Vec<EnvironmentResponse> = envs.into_iter().map(EnvironmentResponse::from).collect();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -95,6 +127,7 @@ pub async fn list_environments(
 /// Request body for duplicating an environment.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DuplicateEnvironmentRequest {
     /// Name for the new (duplicated) environment.
     #[garde(length(min = 1, max = 255))]
@@ -111,6 +144,16 @@ pub struct DuplicateEnvironmentRequest {
 /// and (optionally) description as the source. The new environment gets a
 /// fresh ID and is not marked as default.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/environments/{id}/duplicate",
+    operation_id = "environment_duplicate_environment",
+    tag = "environment",
+    params(("id" = String, Path)),
+    request_body = DuplicateEnvironmentRequest,
+    responses((status = OK, body = EnvironmentResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn duplicate_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -139,6 +182,7 @@ pub async fn duplicate_environment(
 /// Request body for updating an environment.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateEnvironmentRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -148,6 +192,16 @@ pub struct UpdateEnvironmentRequest {
 
 /// Update an environment by ID (proxy-domains task 13).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/environments/{id}",
+    operation_id = "environment_update_environment",
+    tag = "environment",
+    params(("id" = String, Path)),
+    request_body = UpdateEnvironmentRequest,
+    responses((status = OK, body = EnvironmentResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -159,6 +213,13 @@ pub async fn update_environment(
     let existing = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("environment {id} not found")))?;
+    if let Some(project) =
+        oxploy_infra::db::services::core::find_project_by_id(&state.db, &existing.project_id)
+            .await?
+    {
+        auth.require_org_match(&project.organization_id, &format!("environment {id}"))?;
+    }
+    auth.require_environment_access(&existing.environment_id, Action::Update)?;
 
     use sea_orm::ActiveModelTrait as _;
     let mut active: oxploy_infra::db::entities::environment::ActiveModel = existing.into();
@@ -175,6 +236,15 @@ pub async fn update_environment(
 /// Remove an environment by ID — refused while services still reference it
 /// or when it is the project's last/default environment.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/environments/{id}",
+    operation_id = "environment_delete_environment",
+    tag = "environment",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_environment(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -184,6 +254,13 @@ pub async fn delete_environment(
     let existing = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("environment {id} not found")))?;
+    if let Some(project) =
+        oxploy_infra::db::services::core::find_project_by_id(&state.db, &existing.project_id)
+            .await?
+    {
+        auth.require_org_match(&project.organization_id, &format!("environment {id}"))?;
+    }
+    auth.require_environment_access(&existing.environment_id, Action::Delete)?;
 
     let apps = oxploy_infra::db::services::core::find_applications_by_environment(
         &state.db,
@@ -212,7 +289,8 @@ pub async fn delete_environment(
 }
 
 /// Query for environment search.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SearchEnvironmentsQuery {
     pub q: String,
     pub project_id: Option<String>,
@@ -220,6 +298,15 @@ pub struct SearchEnvironmentsQuery {
 
 /// Search environments by name substring (case-insensitive).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/environments/search",
+    operation_id = "environment_search_environments",
+    tag = "environment",
+    params(SearchEnvironmentsQuery),
+    responses((status = OK, body = Vec<EnvironmentResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn search_environments(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -242,7 +329,6 @@ pub async fn search_environments(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

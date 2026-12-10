@@ -36,7 +36,6 @@ pub fn extract_ws_session_cookie(cookie_header: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

@@ -23,6 +23,7 @@ Thumbs.db
 .playwright-mcp
 playwright-report/
 test-results/
+__visual_parity__/
 
 # Env
 .env
@@ -35,3 +36,8 @@ test-results/
 
 # Reference projects (scripts/sync_refs.sh)
 ref/
+
+.kache.toml*
+
+# Python bytecode from scripts/next_steps.py importing check_plan
+__pycache__/

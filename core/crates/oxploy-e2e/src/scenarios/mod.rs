@@ -1,0 +1,1051 @@
+//! Every scenario the runner knows.
+//!
+//! After `doctor` and `smoke` come the twelve scenarios of P01.S03, each
+//! with its own file, in the order its table lists them, and then the
+//! scenarios of the plans after it. A scenario for a feature that is not
+//! built yet is registered with [`Scenario::waiting`], which names the plan
+//! step that enables it.
+
+pub mod app_git_dockerfile;
+pub mod app_git_nixpacks;
+pub mod app_image_deploy;
+pub mod app_limits_applied;
+pub mod app_redeploy_zero_downtime;
+pub mod app_stop_start_delete;
+pub mod backup_restore_postgres;
+pub mod compose_raw_with_domain;
+pub mod crash_recovery;
+pub mod db_lifecycle;
+pub mod db_postgres_persistence;
+pub mod doctor;
+pub mod notification_on_deploy;
+pub mod rbac_denied;
+pub mod smoke;
+pub mod steps;
+pub mod two_node_smoke;
+
+use crate::runner::Scenario;
+
+/// Every scenario, in the order `just e2e` runs them.
+#[must_use]
+pub fn all() -> Vec<Scenario> {
+    vec![
+        Scenario::runnable(
+            "doctor",
+            "Bring a clean environment up, install the product in it, create its admin, and tear it down",
+            doctor::run,
+        ),
+        Scenario::runnable(
+            "smoke",
+            "Every check of the old smoke script, in one clean environment",
+            smoke::run,
+        ),
+        Scenario::runnable(
+            "app_image_deploy",
+            "Docker image app deploys, gets a domain, and answers through the proxy",
+            app_image_deploy::run,
+        ),
+        Scenario::runnable(
+            "app_git_dockerfile",
+            "Public Git repo with a Dockerfile builds and serves",
+            app_git_dockerfile::run,
+        ),
+        Scenario::waiting(
+            "app_git_nixpacks",
+            "Same repo without a Dockerfile, using Nixpacks",
+            "P05.S01",
+            app_git_nixpacks::run,
+        ),
+        Scenario::runnable(
+            "app_redeploy_zero_downtime",
+            "A request loop sees no failures during a redeploy",
+            app_redeploy_zero_downtime::run,
+        ),
+        Scenario::waiting(
+            "app_limits_applied",
+            "CPU and memory limits appear on the running task",
+            "P04.S01",
+            app_limits_applied::run,
+        ),
+        Scenario::runnable(
+            "app_stop_start_delete",
+            "Lifecycle works and delete leaves no Docker objects",
+            app_stop_start_delete::run,
+        ),
+        Scenario::runnable(
+            "compose_raw_with_domain",
+            "Raw compose deploys and routes",
+            compose_raw_with_domain::run,
+        ),
+        Scenario::runnable(
+            "db_postgres_persistence",
+            "Data survives a redeploy",
+            db_postgres_persistence::run,
+        ),
+        Scenario::runnable(
+            "backup_restore_postgres",
+            "Backup to MinIO, drop data, restore, data is back",
+            backup_restore_postgres::run,
+        ),
+        Scenario::runnable(
+            "notification_on_deploy",
+            "A deploy reaches the webhook sink",
+            notification_on_deploy::run,
+        ),
+        Scenario::waiting(
+            "crash_recovery",
+            "Killing the server mid-deploy leaves no stuck state and the queue resumes",
+            "P02.S06",
+            crash_recovery::run,
+        ),
+        Scenario::waiting(
+            "rbac_denied",
+            "A restricted member gets 403 on another project",
+            "P14.S01",
+            rbac_denied::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_smoke",
+            "The two-node topology: a remote node on the test network, registered over the API, and which node holds a service",
+            two_node_smoke::run,
+        ),
+        Scenario::runnable(
+            "db_lifecycle",
+            "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
+            db_lifecycle::run,
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nodes::Topology;
+    use std::path::{Path, PathBuf};
+
+    /// The scenario table of P01.S03, in its order.
+    const CORE: [&str; 12] = [
+        "app_image_deploy",
+        "app_git_dockerfile",
+        "app_git_nixpacks",
+        "app_redeploy_zero_downtime",
+        "app_limits_applied",
+        "app_stop_start_delete",
+        "compose_raw_with_domain",
+        "db_postgres_persistence",
+        "backup_restore_postgres",
+        "notification_on_deploy",
+        "crash_recovery",
+        "rbac_denied",
+    ];
+
+    /// The step each scenario waits for. Every other one must pass today.
+    const WAITS_FOR: [(&str, &str); 4] = [
+        ("app_limits_applied", "P04.S01"),
+        ("app_git_nixpacks", "P05.S01"),
+        ("crash_recovery", "P02.S06"),
+        ("rbac_denied", "P14.S01"),
+    ];
+
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
+    }
+
+    fn plans() -> Vec<PathBuf> {
+        let dir = repo_root().join("docs/plans");
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+            .collect()
+    }
+
+    /// The text of a step's section: from its heading to the next heading.
+    fn step_section(step: &str) -> Option<String> {
+        let heading = format!("### {step} ");
+        plans().into_iter().find_map(|path| {
+            let text = std::fs::read_to_string(path).ok()?;
+            let start = text.lines().position(|line| line.starts_with(&heading))?;
+            let end = text
+                .lines()
+                .skip(start + 1)
+                .position(|line| line.starts_with('#'))
+                .map_or_else(|| text.lines().count(), |offset| start + 1 + offset);
+            Some(text.lines().skip(start).take(end - start).collect::<Vec<_>>().join("\n"))
+        })
+    }
+
+    #[test]
+    fn scenario_names_are_unique_and_good_as_command_arguments() {
+        let all = all();
+        let names: Vec<&str> = all.iter().map(|scenario| scenario.name).collect();
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(names.len(), unique.len(), "a name is used twice: {names:?}");
+        let mut expected = vec!["doctor", "smoke"];
+        expected.extend(CORE);
+        expected.push("two_node_smoke");
+        expected.push("db_lifecycle");
+        assert_eq!(names, expected);
+        for scenario in &all {
+            assert!(
+                scenario.name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{} is not a plain word",
+                scenario.name
+            );
+            assert!(!scenario.about.is_empty(), "{} has no description", scenario.name);
+        }
+    }
+
+    /// The acceptance line of P01.S03: "The rest exist and are marked ignored,
+    /// each naming the step that enables it."
+    #[test]
+    fn a_scenario_that_waits_names_the_step_whose_verify_runs_it() {
+        for scenario in all() {
+            let expected =
+                WAITS_FOR.iter().find(|(name, _)| *name == scenario.name).map(|(_, step)| *step);
+            assert_eq!(scenario.waits_for, expected, "{}", scenario.name);
+            let Some(step) = expected else { continue };
+            let section =
+                step_section(step).unwrap_or_else(|| panic!("docs/plans has no step {step}"));
+            assert!(
+                section.contains(scenario.name),
+                "{step} does not name the scenario `{}` that waits for it:\n{section}",
+                scenario.name
+            );
+        }
+    }
+
+    /// The scenario table of P01.S03 and the runner say the same thing: the
+    /// same scenarios, in the same order, each proving what the table says.
+    #[test]
+    fn the_runner_has_exactly_the_scenarios_of_the_step_table() {
+        let section = step_section("P01.S03").expect("docs/plans has the step P01.S03");
+        let rows: Vec<(&str, &str)> = section
+            .lines()
+            .filter_map(|line| {
+                let (name, proves) = line.strip_prefix("| `")?.split_once("` | ")?;
+                Some((name, proves.strip_suffix(" |")?))
+            })
+            .collect();
+        assert_eq!(rows.iter().map(|(name, _)| *name).collect::<Vec<_>>(), CORE);
+
+        let core: Vec<Scenario> = all()
+            .into_iter()
+            .filter(|scenario| {
+                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle")
+            })
+            .collect();
+        assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");
+        for (scenario, (name, proves)) in core.iter().zip(rows) {
+            assert_eq!(scenario.name, name);
+            assert_eq!(
+                scenario.about, proves,
+                "what `{name}` proves in the plan and in the runner"
+            );
+        }
+    }
+
+    /// P01.S04 names its scenario in its Verify line, and the runner has it:
+    /// one that must pass, on both nodes.
+    #[test]
+    fn the_two_node_scenario_is_the_verify_command_of_its_step() {
+        let section = step_section("P01.S04").expect("docs/plans has the step P01.S04");
+        assert!(section.contains("- **Verify:** `just e2e two_node_smoke`"), "{section}");
+        let scenario = all()
+            .into_iter()
+            .find(|scenario| scenario.name == "two_node_smoke")
+            .expect("the runner has no scenario two_node_smoke");
+        assert_eq!(scenario.waits_for, None, "it has to pass today");
+        assert_eq!(scenario.topology, Topology::TwoNodes);
+    }
+
+    /// The smoke script the runner replaced, and the test of its database helpers. P01.S07
+    /// deleted both. Each is spelled in two parts, so that this file does not carry the names
+    /// it forbids in every file that is not Markdown.
+    const GONE: [&str; 2] =
+        [concat!("scripts/smoke", ".sh"), concat!("scripts/test_smoke_db_", "helpers.sh")];
+
+    /// Every file under a root. Left out is what holds none of its content: its history and
+    /// every other dot-directory but `.github`, the reference projects, and what a build, an
+    /// install or a test run leaves behind, `is_repository_dir` naming each one. A directory is
+    /// left out by its name and for no other reason: one was once for the underscore its name
+    /// began with, and the tests of the admin, under `__tests__`, were never read.
+    fn files_under(root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if kind.is_dir() {
+                    if is_repository_dir(&name) {
+                        stack.push(path);
+                    }
+                } else if kind.is_file() {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn is_repository_dir(name: &str) -> bool {
+        match name {
+            ".github" => true,
+            "ref" | "target" | "node_modules" | "dist" | "playwright-report" | "test-results"
+            | "__pycache__" | "__visual_parity__" => false,
+            _ => !name.starts_with('.'),
+        }
+    }
+
+    /// The first of `GONE` a text names. No file that is not Markdown has prose: in code the name
+    /// would be a path a program uses, and in a comment it has no purpose. There the name itself
+    /// is the citation.
+    fn any_named(text: &str) -> Option<&'static str> {
+        GONE.iter().copied().find(|name| text.contains(name))
+    }
+
+    /// The first of `GONE` a text names on a byte the mask says Markdown does not show as text.
+    fn first_cited(text: &str, mask: &[bool]) -> Option<&'static str> {
+        GONE.iter()
+            .copied()
+            .flat_map(|name| text.match_indices(name).map(move |(at, _)| (at, name)))
+            .filter(|(at, name)| mask[*at..*at + name.len()].iter().any(|&not_text| not_text))
+            .min_by_key(|(at, _)| *at)
+            .map(|(_, name)| name)
+    }
+
+    /// HTML elements whose content is shown as code, and that Markdown allows inside prose.
+    const CODE_ELEMENTS: [&str; 5] = ["code", "pre", "kbd", "samp", "tt"];
+
+    /// The elements of a block of HTML that Markdown takes as it is, to their closing tag, and
+    /// that tag.
+    const RAW_BLOCKS: [(&str, &str); 4] = [
+        ("pre", "</pre>"),
+        ("script", "</script>"),
+        ("style", "</style>"),
+        ("textarea", "</textarea>"),
+    ];
+
+    /// Every line of a Markdown text that cites one of `GONE`: its number and the name.
+    ///
+    /// Markdown has prose, which may name what a file was: a dated row that says what ran keeps
+    /// its path there. What a file says in prose is its own affair, and no test of it is made.
+    /// Cited is the name wherever Markdown would not show it as text, where a reader or a tool
+    /// takes it for a file that exists or a command to run: in a code span or a code block,
+    /// fenced or indented; in the destination of a link, inline or defined; and in HTML, between
+    /// the angle brackets of a tag, an autolink or a comment, and inside an element that shows
+    /// code. A delimiter that nothing closes in its paragraph is text, as Markdown shows it.
+    ///
+    /// It is a reader of what a line shows, not a parser of Markdown. Two readings err toward
+    /// citing: a line indented by four is a code block unless the line above continues a
+    /// paragraph, where Markdown would still call it prose inside a list item after a blank
+    /// line; and the cells of a table row are read as one line, so a backtick string in one
+    /// cell can close in another.
+    fn citations(text: &str) -> Vec<(usize, &'static str)> {
+        /// The lines of one paragraph, cited into `out` by their numbers, the first one's given.
+        /// Reference definitions come first, each a line of its own; the rest is read together.
+        fn cite_paragraph(lines: &[&str], first: usize, out: &mut Vec<(usize, &'static str)>) {
+            let mut number = first;
+            let mut rest = lines;
+            while let Some(&line) = rest.first() {
+                let end = definition_end(line);
+                if end == 0 {
+                    break;
+                }
+                out.extend(any_named(&line[..end]).map(|name| (number, name)));
+                rest = &rest[1..];
+                number += 1;
+            }
+            let mask = inline_mask(&rest.join("\n"));
+            let mut offset = 0;
+            for (index, line) in rest.iter().enumerate() {
+                if let Some(name) = first_cited(line, &mask[offset..offset + line.len()]) {
+                    out.push((number + index, name));
+                }
+                offset += line.len() + 1;
+            }
+        }
+
+        let mut out = Vec::new();
+        let mut fence: Option<(char, usize)> = None;
+        let mut raw: Option<&'static str> = None;
+        let mut unit: Vec<&str> = Vec::new();
+        let mut unit_start = 0;
+        for (index, line) in text.lines().enumerate() {
+            let number = index + 1;
+            let (inner, quoted) = inside_quotes(line);
+            if let Some(closing) = raw {
+                out.extend(any_named(inner).map(|name| (number, name)));
+                if inner.to_ascii_lowercase().contains(closing) {
+                    raw = None;
+                }
+                continue;
+            }
+            if let Some((character, opened)) = fence {
+                if closes_fence(inner, character, opened) {
+                    fence = None;
+                } else {
+                    out.extend(any_named(inner).map(|name| (number, name)));
+                }
+                continue;
+            }
+            let opens_fence = fence_marker(inner)
+                .filter(|(character, _, after)| *character == '~' || !after.contains('`'));
+            let opens_raw = raw_html_block(inner);
+            if (indent_of(inner) >= 4 && unit.is_empty())
+                || opens_fence.is_some()
+                || opens_raw.is_some()
+            {
+                cite_paragraph(&std::mem::take(&mut unit), unit_start, &mut out);
+                out.extend(any_named(inner).map(|name| (number, name)));
+                fence = opens_fence.map(|(character, opened, _)| (character, opened));
+                raw = opens_raw.filter(|closing| !inner.to_ascii_lowercase().contains(closing));
+            } else if holds_no_prose(inner) {
+                cite_paragraph(&std::mem::take(&mut unit), unit_start, &mut out);
+            } else if stands_alone(inner) {
+                cite_paragraph(&std::mem::take(&mut unit), unit_start, &mut out);
+                cite_paragraph(&[inner], number, &mut out);
+            } else {
+                if quoted || begins_block(inner) || unit.is_empty() {
+                    cite_paragraph(&std::mem::take(&mut unit), unit_start, &mut out);
+                    unit_start = number;
+                }
+                unit.push(inner);
+            }
+        }
+        cite_paragraph(&unit, unit_start, &mut out);
+        out
+    }
+
+    /// For each byte of a paragraph, whether Markdown does not show it as text: a code span, the
+    /// destination of a link, or HTML.
+    fn inline_mask(text: &str) -> Vec<bool> {
+        let mut mask = vec![false; text.len()];
+        let mut at = 0;
+        while at < text.len() {
+            let rest = &text[at..];
+            let Some(character) = rest.chars().next() else {
+                break;
+            };
+            let step = match character {
+                '\\' => rest.chars().nth(1).map_or(1, |escaped| 1 + escaped.len_utf8()),
+                '`' => {
+                    let run = backtick_run(rest);
+                    let end = span_end(rest, run).unwrap_or(run);
+                    mask[at..at + end].fill(true);
+                    end
+                }
+                ']' if rest.starts_with("](") => {
+                    let end = link_end(rest);
+                    mask[at..at + end].fill(true);
+                    end
+                }
+                '<' => {
+                    let end = angle_end(rest);
+                    mask[at..at + end].fill(true);
+                    end.max(1)
+                }
+                _ => character.len_utf8(),
+            };
+            at += step;
+        }
+        mask
+    }
+
+    /// How far a line is indented, a tab to the next column of four.
+    fn indent_of(line: &str) -> usize {
+        let mut column = 0;
+        for character in line.chars() {
+            match character {
+                ' ' => column += 1,
+                '\t' => column += 4 - column % 4,
+                _ => break,
+            }
+        }
+        column
+    }
+
+    /// A line without the markers of the block quotes around it, and whether it had any.
+    fn inside_quotes(line: &str) -> (&str, bool) {
+        let mut rest = line;
+        let mut quoted = false;
+        loop {
+            let spaces = rest.len() - rest.trim_start_matches(' ').len();
+            if spaces > 3 || !rest[spaces..].starts_with('>') {
+                return (rest, quoted);
+            }
+            let after = &rest[spaces + 1..];
+            rest = after.strip_prefix(' ').unwrap_or(after);
+            quoted = true;
+        }
+    }
+
+    /// A line that holds no prose of its own: blank, or a rule.
+    fn holds_no_prose(inner: &str) -> bool {
+        inner.trim().chars().all(|character| matches!(character, '-' | '=' | '_' | '*'))
+    }
+
+    /// A line whose prose is its own and continues no paragraph: a heading, or the row of a table.
+    fn stands_alone(inner: &str) -> bool {
+        inner.trim_start().starts_with(['#', '|'])
+    }
+
+    /// A line that begins a block of its own inside the text: a list item. A block quote does the
+    /// same, and is known by its marker. A line of HTML does not: a tag on a line of its own may
+    /// open an element that closes lines below, in the same paragraph.
+    fn begins_block(inner: &str) -> bool {
+        begins_list_item(inner)
+    }
+
+    /// The first line of a list item. An ordered list ends the paragraph above it only where it
+    /// starts with one.
+    fn begins_list_item(line: &str) -> bool {
+        let body = line.trim_start();
+        let content = |after: &str| after.is_empty() || after.starts_with([' ', '\t']);
+        let bullet = body.strip_prefix(['-', '+', '*']).is_some_and(content);
+        let ordered =
+            body.strip_prefix("1.").or_else(|| body.strip_prefix("1)")).is_some_and(content);
+        bullet || ordered
+    }
+
+    /// A fence, if a line is one: the character of its run, how long the run is, and the rest of
+    /// the line after it. Three backticks or tildes open a block, and as many or more of the same
+    /// character close it; a shorter run inside is content, and so is a run of the other kind.
+    fn fence_marker(line: &str) -> Option<(char, usize, &str)> {
+        if indent_of(line) > 3 {
+            return None;
+        }
+        let body = line.trim_start();
+        let character = body.chars().next()?;
+        if character != '`' && character != '~' {
+            return None;
+        }
+        let run = body.chars().take_while(|seen| *seen == character).count();
+        if run < 3 {
+            return None;
+        }
+        Some((character, run, &body[run..]))
+    }
+
+    /// Whether a line closes a fence of `character` that a run of `opened` opened: as many or
+    /// more of the same character, and nothing else on the line.
+    fn closes_fence(line: &str, character: char, opened: usize) -> bool {
+        fence_marker(line).is_some_and(|(seen, run, after)| {
+            seen == character && run >= opened && after.trim().is_empty()
+        })
+    }
+
+    /// A line that begins a block of HTML that Markdown takes as it is, and what ends it: `pre`,
+    /// `script`, `style` and `textarea` run to their closing tag, and a comment to `-->`.
+    fn raw_html_block(line: &str) -> Option<&'static str> {
+        if indent_of(line) > 3 {
+            return None;
+        }
+        let line = line.trim_start();
+        if line.starts_with("<!--") {
+            return Some("-->");
+        }
+        let line = line.strip_prefix('<')?.to_ascii_lowercase();
+        RAW_BLOCKS
+            .iter()
+            .find(|(opens, _)| {
+                line.strip_prefix(opens)
+                    .is_some_and(|then| then.is_empty() || then.starts_with([' ', '\t', '>']))
+            })
+            .map(|(_, closing)| *closing)
+    }
+
+    /// How many backticks a text begins with.
+    fn backtick_run(text: &str) -> usize {
+        text.chars().take_while(|character| *character == '`').count()
+    }
+
+    /// Where a code span that opens with `opened` backticks at the start of `rest` ends, if a
+    /// backtick string as long closes it in the rest of the paragraph. A string of another length
+    /// is content.
+    fn span_end(rest: &str, opened: usize) -> Option<usize> {
+        let mut at = opened;
+        while let Some(found) = rest[at..].find('`') {
+            at += found;
+            let run = backtick_run(&rest[at..]);
+            if run == opened {
+                return Some(at + run);
+            }
+            at += run;
+        }
+        None
+    }
+
+    /// How long a link destination is from where it starts: `<...>`, or a run without whitespace
+    /// whose parentheses balance, so that the one that closes the link is not part of it.
+    fn destination_len(destination: &str) -> usize {
+        if destination.starts_with('<') {
+            return destination.find('>').map_or(destination.len(), |end| end + 1);
+        }
+        let mut depth = 0usize;
+        for (at, character) in destination.char_indices() {
+            match character {
+                '(' => depth += 1,
+                ')' if depth == 0 => return at,
+                ')' => depth -= 1,
+                _ if character.is_whitespace() || character.is_control() => return at,
+                _ => {}
+            }
+        }
+        destination.len()
+    }
+
+    /// Where the destination of a link ends, from the `](` that follows its words.
+    fn link_end(rest: &str) -> usize {
+        let after = &rest[2..];
+        let spaces = after.len() - after.trim_start().len();
+        2 + spaces + destination_len(&after[spaces..])
+    }
+
+    /// Where a reference definition ends, if a line is one: after at most three spaces, a label
+    /// in brackets, a colon and a destination. A line that is no definition ends at nothing.
+    fn definition_end(line: &str) -> usize {
+        let spaces = line.len() - line.trim_start_matches(' ').len();
+        let rest = &line[spaces..];
+        if spaces > 3 || !rest.starts_with('[') {
+            return 0;
+        }
+        let Some(label_end) = rest.find("]:") else {
+            return 0;
+        };
+        let after = &rest[label_end + 2..];
+        let before_destination = after.len() - after.trim_start().len();
+        spaces + label_end + 2 + before_destination + destination_len(&after[before_destination..])
+    }
+
+    /// What follows a `<` in a paragraph, to where it ends there: a comment to its `-->`, a tag
+    /// or an autolink to its `>`, and an element that shows code to its closing tag. A `<` that
+    /// begins none of these, or that nothing closes, ends at nothing: it is text.
+    fn angle_end(rest: &str) -> usize {
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            return comment.find("-->").map_or(0, |end| end + 7);
+        }
+        let after = &rest[1..];
+        let tag = after.starts_with(['/', '!', '?'])
+            || after.chars().next().is_some_and(|character| character.is_ascii_alphabetic());
+        if !tag {
+            return 0;
+        }
+        let Some(close) = rest.find('>') else {
+            return 0;
+        };
+        let end = close + 1;
+        let element = CODE_ELEMENTS.iter().copied().find(|element| {
+            after
+                .to_ascii_lowercase()
+                .strip_prefix(element)
+                .is_some_and(|then| then.starts_with([' ', '\t', '>']))
+        });
+        element.map_or(end, |element| {
+            closing_tag(&rest[end..], element).map_or(end, |closed| end + closed)
+        })
+    }
+
+    /// Where the closing tag of `element` ends in a text, if the text has one.
+    fn closing_tag(text: &str, element: &str) -> Option<usize> {
+        let lower = text.to_ascii_lowercase();
+        let mut from = 0;
+        while let Some(found) = lower[from..].find("</") {
+            let name = from + found + 2;
+            if lower[name..].starts_with(element)
+                && text[name + element.len()..].trim_start().starts_with('>')
+            {
+                let after_name = &text[name + element.len()..];
+                return Some(text.len() - after_name.trim_start().len() + 1);
+            }
+            from = name;
+        }
+        None
+    }
+
+    /// Every place under `root` that names one of `GONE` as a file or a command: its path,
+    /// relative to the root, its line, and how it is named.
+    fn offenders_under(root: &Path) -> Vec<String> {
+        let mut offenders: Vec<String> = GONE
+            .iter()
+            .filter(|name| root.join(name).exists())
+            .map(|name| format!("{name}: still in the tree"))
+            .collect();
+        for path in files_under(root) {
+            let shown = path.strip_prefix(root).unwrap_or(&path).display().to_string();
+            let Ok(bytes) = std::fs::read(&path) else {
+                offenders.push(format!("{shown} (unreadable)"));
+                continue;
+            };
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
+            let markdown = path.extension().is_some_and(|extension| extension == "md");
+            let found: Vec<(usize, &'static str)> = if markdown {
+                citations(text)
+            } else {
+                text.lines()
+                    .enumerate()
+                    .filter_map(|(index, line)| any_named(line).map(|name| (index + 1, name)))
+                    .collect()
+            };
+            for (number, name) in found {
+                let how =
+                    if markdown { ", which Markdown shows as code or as an address" } else { "" };
+                offenders.push(format!("{shown}:{number} {name}{how}"));
+            }
+        }
+        offenders
+    }
+
+    /// P01.S07, the last of its Do text: the script and the test of its helpers are deleted, and
+    /// no file of the repository cites either again.
+    #[test]
+    fn the_smoke_script_is_gone_and_nothing_cites_it_as_a_file_or_a_command() {
+        let offenders = offenders_under(&repo_root());
+        assert!(
+            offenders.is_empty(),
+            "P01.S07 deleted the smoke script and the test of its helpers. Prose in a Markdown \
+             file may name either, in a dated row or anywhere else. Markdown may not show either \
+             as code or as an address, and no file that is not Markdown may name either at all. \
+             For a file to open or a command to run, point at `just e2e smoke`:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    /// Audit 3 found the first of these and others like it passing the guard, which read
+    /// backticks one at a time and a fence by three of them. The rest are where else Markdown
+    /// shows a name as code or as an address and not as text. Each text is cited, by the name
+    /// written in it.
+    #[test]
+    fn markdown_cites_a_name_wherever_it_shows_it_as_code_or_as_an_address() {
+        let script = GONE[0];
+        let helpers = GONE[1];
+        let cases: [(&str, String, &str); 35] = [
+            ("a link destination in prose", format!("[the smoke test](../{script})"), script),
+            ("the destination of a picture", format!("![the smoke test]({script})"), script),
+            (
+                "a link destination in angle brackets",
+                format!("[the smoke test](<{script}>)"),
+                script,
+            ),
+            (
+                "the destination of a reference definition",
+                format!("[the smoke test]: {script}"),
+                script,
+            ),
+            (
+                "the destination of a definition in angle brackets",
+                format!("[the smoke test]: <{script}>"),
+                script,
+            ),
+            (
+                "the destination of a link to the helper test",
+                format!("[the test of its helpers]({helpers})"),
+                helpers,
+            ),
+            ("an autolink", format!("<https://example.invalid/{script}>"), script),
+            ("a span of one backtick", format!("`{script}`"), script),
+            ("a span of two backticks", format!("``{script}``"), script),
+            ("a span of two backticks around one", format!("``run ` it as {script}``"), script),
+            (
+                "a span that runs over two lines",
+                format!("`OXPLOY_BIN=core/target/debug/oxploy\n{script}`"),
+                script,
+            ),
+            ("a fence of three backticks", format!("```\n{script}\n```"), script),
+            (
+                "a fence of four backticks around a line of three",
+                format!("````\n```\n{script}\n```\n````"),
+                script,
+            ),
+            (
+                "a backtick fence a line of tildes does not close",
+                format!("```\n~~~\n{script}\n```"),
+                script,
+            ),
+            ("a fence of tildes", format!("~~~\n{script}\n~~~"), script),
+            (
+                "a fence of four tildes around a line of three",
+                format!("~~~~\n~~~\n{script}\n~~~\n~~~~"),
+                script,
+            ),
+            ("the helper test in a fence of tildes", format!("~~~\n{helpers}\n~~~"), helpers),
+            (
+                "a code block indented by four spaces after a blank line",
+                format!("Text before it.\n\n    {script}"),
+                script,
+            ),
+            (
+                "a code block indented by four spaces after a heading",
+                format!("# Heading\n    {script}"),
+                script,
+            ),
+            (
+                "a code block indented by a tab after a blank line",
+                format!("Text before it.\n\n\t{script}"),
+                script,
+            ),
+            (
+                "a code block indented under a table",
+                format!("| a | b |\n|---|---|\n| 1 | 2 |\n    {script}"),
+                script,
+            ),
+            (
+                "a code block indented inside a quote",
+                format!("> Text before it.\n>\n>     {script}"),
+                script,
+            ),
+            ("a fence inside a quote", format!("> ```\n> {script}\n> ```"), script),
+            ("HTML code on one line", format!("<code>{script}</code>"), script),
+            ("HTML code over two lines", format!("<code>\n{script}\n</code>"), script),
+            (
+                "HTML code around another element",
+                format!("<code>a <b>bold</b> {script}</code>"),
+                script,
+            ),
+            ("an HTML attribute", format!("<a href=\"{script}\">the smoke test</a>"), script),
+            (
+                "an HTML attribute on the line after the tag's",
+                format!("<a\nhref=\"{script}\">the smoke test</a>"),
+                script,
+            ),
+            ("an HTML pre block over three lines", format!("<pre>\n{script}\n</pre>"), script),
+            ("an HTML pre block on one line", format!("<pre>{script}</pre>"), script),
+            (
+                "a pre block's last line, after its closing tag",
+                format!("<pre>\nthe script\n</pre> then {script}"),
+                script,
+            ),
+            ("an HTML script block", format!("<script>\n{script}\n</script>"), script),
+            ("an HTML comment over two lines", format!("<!-- ran\n{script} -->"), script),
+            (
+                "a comment block's last line, after its close",
+                format!("<!--x\n--> then {script}"),
+                script,
+            ),
+            (
+                "an ordered list item that starts with two, which continues the paragraph",
+                format!(
+                    "A stray ` backtick.\n2. {script} in what is still the paragraph, and ` a closing one."
+                ),
+                script,
+            ),
+        ];
+        let missed: Vec<&str> = cases
+            .iter()
+            .filter(|(_, markdown, named)| {
+                !citations(markdown).iter().any(|(_, found)| found == named)
+            })
+            .map(|(what, _, _)| *what)
+            .collect();
+        assert!(
+            missed.is_empty(),
+            "Markdown shows the name as code or as an address here, and nothing cited it: {missed:?}"
+        );
+    }
+
+    /// Prose is prose wherever Markdown shows it as text: in a row that says what ran, and in a
+    /// paragraph that is no row. The guard's message once read as if only a dated row might
+    /// name either, and nothing checked that. The message says what is checked now, and this
+    /// holds it to the same. The name is matched whole, as any other file's is: one that a
+    /// backtick breaks in two is no name to the guard.
+    #[test]
+    fn markdown_prose_may_name_them_in_a_dated_row_and_anywhere_else() {
+        let script = GONE[0];
+        let helpers = GONE[1];
+        let (directory, file) = script.split_once('/').expect("the name has a directory");
+        let cases = [
+            (
+                "a row that says what ran",
+                format!(
+                    "| REP-010 | `oxploy setup` works on a fresh host | O | ✅ | Live on Linux in {script}: setup starts Swarm | — |"
+                ),
+            ),
+            (
+                "a paragraph that is no row, as the crate's README has",
+                format!(
+                    "It replaced the smoke script of P00.S09, {script}, which P01.S07 deleted."
+                ),
+            ),
+            (
+                "the Files line of a step",
+                format!("- **Files:** {script} and {helpers}, both deleted by P01.S07"),
+            ),
+            ("the words of a link", format!("[{script}](https://example.invalid)")),
+            (
+                "the title of a link",
+                format!("[the smoke test](https://example.invalid \"once {script}\")"),
+            ),
+            (
+                "a line indented by four that continues a paragraph",
+                format!("Text before it.\n    {script}"),
+            ),
+            (
+                "a line indented by four that continues a list item",
+                format!("- An item\n    {script}"),
+            ),
+            (
+                "prose between two code spans",
+                format!("`just e2e smoke` is the check; {script} is gone; `tb smoke` went with it"),
+            ),
+            (
+                "text inside an HTML paragraph element",
+                format!("<p>Ran {script} on 2026-11-05.</p>"),
+            ),
+            ("an angle bracket that begins no tag", format!("When a < b, {script} is prose.")),
+            ("a name a backtick breaks in two", format!("{directory}/`{file}`")),
+            (
+                "a backtick string that nothing in the paragraph closes, and prose after it",
+                format!("Use the ` character; {script} is prose."),
+            ),
+            (
+                "the same, with the prose on the next line of the paragraph",
+                format!("A stray ` backtick.\n{script} is prose, in the same paragraph."),
+            ),
+        ];
+        let cited_anyway: Vec<&str> = cases
+            .iter()
+            .filter(|(_, markdown)| !citations(markdown).is_empty())
+            .map(|(what, _)| *what)
+            .collect();
+        assert!(cited_anyway.is_empty(), "prose that was cited: {cited_anyway:?}");
+    }
+
+    /// A code span may run from one line of a paragraph to the next, and it ends where the
+    /// paragraph ends: at a blank line, and at a line that begins a block of its own. Each second
+    /// line here carries a backtick that would close the first line's, if the paragraph went on.
+    #[test]
+    fn a_span_ends_where_its_paragraph_ends() {
+        let script = GONE[0];
+        let cases = [
+            (
+                "a blank line",
+                format!("A stray ` backtick.\n\n{script} in a new paragraph, and ` a closing one."),
+            ),
+            (
+                "a bullet",
+                format!("A stray ` backtick.\n- {script} in a list item, and ` a closing one."),
+            ),
+            (
+                "an ordered list item that starts with one",
+                format!("A stray ` backtick.\n1. {script} in a list item, and ` a closing one."),
+            ),
+            ("a heading", format!("A stray ` backtick.\n# {script}, and ` a closing one")),
+            (
+                "a line that begins with a pipe, the row of a table",
+                format!("A stray ` backtick.\n| {script}, and ` a closing one |"),
+            ),
+            (
+                "a quote",
+                format!("A stray ` backtick.\n> {script} in a quote, and ` a closing one."),
+            ),
+        ];
+        let cited_anyway: Vec<&str> = cases
+            .iter()
+            .filter(|(_, markdown)| !citations(markdown).is_empty())
+            .map(|(what, _)| *what)
+            .collect();
+        assert!(cited_anyway.is_empty(), "prose that was cited: {cited_anyway:?}");
+    }
+
+    /// The guard over a tree of its own: a Markdown file is read for what it shows as text,
+    /// any other file for its names, and a directory is walked whatever its name begins with.
+    #[test]
+    fn the_guard_cites_what_a_tree_shows_as_code_and_names_in_any_other_file() {
+        let root = tempfile::tempdir().unwrap();
+        let script = GONE[0];
+        let files = [
+            (
+                "README.md",
+                format!(
+                    "It replaced {script}, which P01.S07 deleted.\n\n[the smoke test]({script})\n"
+                ),
+            ),
+            ("docs/plan.md", format!("| REP-010 | Live on Linux in {script} | — |\n")),
+            ("src/lib/__tests__/client.test.ts", format!("// {script}\n")),
+            ("notes.txt", format!("{script}\n")),
+        ];
+        for (path, text) in &files {
+            let file = root.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        assert_eq!(
+            offenders_under(root.path()),
+            [
+                format!("README.md:3 {script}, which Markdown shows as code or as an address"),
+                format!("notes.txt:1 {script}"),
+                format!("src/lib/__tests__/client.test.ts:1 {script}"),
+            ]
+        );
+    }
+
+    /// Every directory is walked but the ones `is_repository_dir` names. One was left out once
+    /// for the underscore its name begins with, which the comment of the walk did not say, and
+    /// the four `__tests__` directories of `admin/src` were never read.
+    #[test]
+    fn the_walk_reads_every_directory_but_the_ones_it_names() {
+        let root = tempfile::tempdir().unwrap();
+        let read = [
+            ".github/workflows/ci.yml",
+            "_build/out.js",
+            "docs/guide.md",
+            "src/lib/__tests__/client.test.ts",
+        ];
+        let left = [
+            ".git/config",
+            "__pycache__/check_plan.pyc",
+            "__visual_parity__/home.png",
+            "dist/app.js",
+            "node_modules/typescript/index.js",
+            "playwright-report/index.html",
+            "ref/dokploy/README.md",
+            "target/debug/app",
+            "test-results/a-failed.png",
+        ];
+        for path in read.iter().chain(left.iter()) {
+            let file = root.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        let walked: Vec<String> = files_under(root.path())
+            .into_iter()
+            .map(|path| path.strip_prefix(root.path()).unwrap().display().to_string())
+            .collect();
+        assert_eq!(
+            walked, read,
+            "the walk reads what is the repository's and leaves out what `is_repository_dir` names"
+        );
+    }
+
+    /// P01.S07 moved every reference that named the smoke script as the check to run to the
+    /// runner. These four documents are where it told people to run it.
+    #[test]
+    fn the_documents_that_sent_people_to_the_smoke_script_send_them_to_the_runner() {
+        let without: Vec<&str> =
+            ["CLAUDE.md", "README.md", "docs/engineering.md", "docs/README.md"]
+                .into_iter()
+                .filter(|document| {
+                    let text = std::fs::read_to_string(repo_root().join(document))
+                        .unwrap_or_else(|error| panic!("{document} cannot be read: {error}"));
+                    !text.contains("just e2e smoke")
+                })
+                .collect();
+        assert!(
+            without.is_empty(),
+            "these do not name `just e2e smoke`, the end-to-end check to run: {without:?}"
+        );
+    }
+}

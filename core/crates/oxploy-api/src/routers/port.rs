@@ -1,6 +1,6 @@
 //! Port publication configuration endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+#![allow(missing_docs)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for port resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PortResponse {
     pub id: String,
     pub published_port: i32,
@@ -41,7 +41,8 @@ impl From<oxploy_infra::db::entities::port::Model> for PortResponse {
 
 /// Scoping query for the ports list (J-17, run 6): `application_id` scopes
 /// the list to one application; without it the behavior is unchanged.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListPortsQuery {
     /// Scope to one application.
     pub application_id: Option<String>,
@@ -62,6 +63,15 @@ impl ListPortsQuery {
 
 /// List ports, optionally scoped by application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/ports",
+    operation_id = "port_list_ports",
+    tag = "port",
+    params(ListPortsQuery),
+    responses((status = OK, body = PaginatedResponse<PortResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_ports(
     auth: AuthUser,
     Query(query): Query<ListPortsQuery>,
@@ -91,6 +101,7 @@ pub async fn list_ports(
 /// Request body for creating a port.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreatePortRequest {
     #[garde(range(min = 1, max = 65535))]
     pub published_port: i32,
@@ -150,6 +161,15 @@ fn parse_publish_mode(
 
 /// Create a new port.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/ports",
+    operation_id = "port_create_port",
+    tag = "port",
+    request_body = CreatePortRequest,
+    responses((status = OK, body = PortResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_port(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -177,6 +197,15 @@ pub async fn create_port(
 
 /// Get a port by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/ports/{id}",
+    operation_id = "port_get_port",
+    tag = "port",
+    params(("id" = String, Path)),
+    responses((status = OK, body = PortResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_port(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -193,6 +222,7 @@ pub async fn get_port(
 /// delete/recreate; upstream routers/port.ts:87).
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdatePortRequest {
     #[garde(range(min = 1, max = 65535))]
     pub published_port: Option<i32>,
@@ -207,6 +237,16 @@ pub struct UpdatePortRequest {
 /// Update a port by ID. The Swarm service re-applies the published ports on
 /// the next deploy/redeploy.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/ports/{id}",
+    operation_id = "port_update_port",
+    tag = "port",
+    params(("id" = String, Path)),
+    request_body = UpdatePortRequest,
+    responses((status = OK, body = PortResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_port(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -241,6 +281,15 @@ pub async fn update_port(
 
 /// Delete a port by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/ports/{id}",
+    operation_id = "port_delete_port",
+    tag = "port",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_port(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -255,7 +304,6 @@ pub async fn delete_port(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

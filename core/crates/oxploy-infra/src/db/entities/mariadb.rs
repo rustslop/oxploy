@@ -1,6 +1,6 @@
 //! Maps to: dokploy/packages/server/src/db/schema/Mariadb.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq, clippy::doc_markdown)]
+#![allow(missing_docs)]
 
 use sea_orm::entity::prelude::*;
 
@@ -25,6 +25,17 @@ pub struct Model {
     pub command: Option<String>,
     pub args: Option<Json>,
     pub env: Option<String>,
+
+    /// The engine's own configuration file, mounted into the container by the deploy.
+    pub config: Option<String>,
+    /// `[{ "filename": ..., "content": ... }]`, run by the image on the first start alone.
+    #[sea_orm(column_name = "initScripts")]
+    pub init_scripts: Option<Json>,
+    /// Whether the server speaks TLS, with a certificate the internal CA of its server issued
+    /// (P07.S03).
+    pub enable_ssl: bool,
+    /// What a client is told to ask of the connection: `require`, `verify-ca` or `verify-full`.
+    pub ssl_mode: String,
     pub memory_reservation: Option<String>,
     pub external_port: Option<i32>,
     pub memory_limit: Option<String>,
@@ -48,12 +59,15 @@ pub struct Model {
     pub environment_id: String,
     #[sea_orm(column_name = "serverId")]
     pub server_id: Option<String>,
+    /// Target managed Docker network for this database (RUN-024).
+    #[sea_orm(column_name = "networkId")]
+    pub network_id: Option<String>,
     /// Managed networks to attach (upstream `networkIds`, stored as jsonb).
     #[sea_orm(column_name = "networkIds")]
     pub network_ids: Option<Json>,
     /// Skip the default `oxploy-network` attachment.
-    #[sea_orm(column_name = "detachDokployNetwork")]
-    pub detach_dokploy_network: bool,
+    #[sea_orm(column_name = "detachDefaultNetwork")]
+    pub detach_default_network: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -99,12 +99,19 @@
 
 	// plan task 7 — activation toggle + log-cleanup status
 	let requestsActive = $state(false);
+	// Why the switch is as it is: what `GET` says of a host that routes
+	// through another proxy, or what the last toggle did or was refused for.
+	let statusNote = $state<string | null>(null);
+	let toggleNote = $state<string | null>(null);
 	let cleanupActive = $state(false);
 	let cleanupCron = $state("0 3 * * *");
 
 	const requestsQuery = useQuery(() => serverSettingsApi.requestsActive());
 	$effect(() => {
-		if (requestsQuery.data) requestsActive = requestsQuery.data.enabled;
+		if (requestsQuery.data) {
+			requestsActive = requestsQuery.data.enabled;
+			statusNote = requestsQuery.data.message ?? null;
+		}
 	});
 	const cleanupQuery = useQuery(() => serverSettingsApi.getLogCleanup());
 	$effect(() => {
@@ -116,7 +123,15 @@
 
 	const toggleRequestsMut = useMutation(
 		(enabled: boolean) => serverSettingsApi.toggleRequests(enabled),
-		{ onSuccess: () => requestsQuery.refetch() },
+		{
+			onSuccess: (result) => {
+				toggleNote = result.warning ?? result.message ?? null;
+				requestsQuery.refetch();
+			},
+			onError: (error) => {
+				toggleNote = error;
+			},
+		},
 	);
 	const saveCleanupMut = useMutation(
 		() => serverSettingsApi.updateLogCleanup(cleanupCron.trim()),
@@ -228,6 +243,11 @@
 								</div>
 							</div>
 						</div>
+						{#if toggleNote ?? statusNote}
+							<p class="text-xs text-muted-foreground mt-0.5 max-w-xl">
+								{toggleNote ?? statusNote}
+							</p>
+						{/if}
 						<p class="text-sm text-muted-foreground mt-0.5">
 							Browse recent HTTP requests
 						</p>

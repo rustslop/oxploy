@@ -15,7 +15,6 @@
     // user-facing narrowing (ports, pages) is validated via
     // `routers::valid_port` / `routers::valid_page` instead of cast.
     clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
     // Readability rewrites (let-else, map_or_else ladders) that would churn
     // hundreds of handler lines without changing behavior:
     clippy::items_after_statements,
@@ -25,12 +24,17 @@
 )]
 
 pub mod crypto;
+pub mod docs;
 pub mod error;
 pub mod extractors;
 pub mod middleware;
+pub mod openapi_rust;
+pub mod openapi_typescript;
 pub mod pagination;
 pub mod routers;
 pub mod state;
+pub mod terminal;
+pub mod terminal_sessions;
 pub mod ws;
 
 /// Build a restrictive CORS layer that only allows the configured admin origin.
@@ -41,18 +45,7 @@ fn build_cors_layer(admin_url: &str) -> tower_http::cors::CorsLayer {
     use http::Method;
     use tower_http::cors::{AllowHeaders, AllowMethods};
 
-    let origin = match url::Url::parse(admin_url) {
-        Ok(u) => {
-            let mut o = format!("{}://{}", u.scheme(), u.host_str().unwrap_or("localhost"));
-            if let Some(port) = u.port() {
-                o = format!("{o}:{port}");
-            }
-            o
-        }
-        Err(_) => "http://localhost:3000".to_owned(),
-    };
-
-    let allowed_origin = origin
+    let allowed_origin = admin_origin(admin_url)
         .parse::<http::HeaderValue>()
         .unwrap_or_else(|_| http::HeaderValue::from_static("http://localhost:3000"));
 
@@ -74,21 +67,42 @@ fn build_cors_layer(admin_url: &str) -> tower_http::cors::CorsLayer {
         .allow_credentials(true)
 }
 
+/// The origin the admin UI is served from, `scheme://host[:port]`, or
+/// `http://localhost:3000` when `admin_url` does not parse: the one origin the
+/// panel answers to, and the only one that may call the MCP endpoint.
+fn admin_origin(admin_url: &str) -> String {
+    match url::Url::parse(admin_url) {
+        Ok(u) => {
+            let mut o = format!("{}://{}", u.scheme(), u.host_str().unwrap_or("localhost"));
+            if let Some(port) = u.port() {
+                o = format!("{o}:{port}");
+            }
+            o
+        }
+        Err(_) => "http://localhost:3000".to_owned(),
+    }
+}
+
 /// Build the complete Axum application router with middleware.
 ///
-/// When the `cloud` feature is enabled, the audit-log middleware is applied
-/// to the API v1 routes to record all mutating operations.
+/// The audit-log middleware records all mutating API operations. It used to
+/// sit behind the `cloud` feature; every build audits since IAM-025
+/// (P14.S02).
 pub fn app(state: state::AppState) -> axum::Router {
+    build_app(state, true)
+}
+
+/// [`app`], with or without the MCP endpoint. The endpoint itself calls the
+/// panel without it (PLT-017): a tool call is a request to this router, so it
+/// meets every layer a request from the network meets, and the endpoint does
+/// not call itself.
+pub(crate) fn build_app(state: state::AppState, with_mcp: bool) -> axum::Router {
     let api = routers::build_api_v1(&state);
 
     // J-32: extractor/router rejections (bad JSON, malformed query, 405/413,
     // governor 429) bypass handlers and answer plain-text — reshape them into
     // RFC 9457 problem+json so EVERY api error honors the wire contract.
     let api = api.layer(axum::middleware::from_fn(error::shape_problem_json));
-
-    // Conditionally apply the audit-log layer for enterprise (cloud) builds.
-    #[cfg(feature = "cloud")]
-    let api = api.layer(middleware::AuditLogLayer);
 
     let ws = routers::build_ws_router(state.clone());
     let admin_dir = state.config.admin_dir.clone();
@@ -97,10 +111,42 @@ pub fn app(state: state::AppState) -> axum::Router {
     let trace = tower_http::trace::TraceLayer::new_for_http();
     let compression = tower_http::compression::CompressionLayer::new();
 
-    axum::Router::new()
+    // Audit-log layer, on the OUTER router: `nest` strips the `/api/v1`
+    // prefix before an inner layer sees the request, and the middleware
+    // matches its skip-list and resource mapping on the full path — layered
+    // inside the nest it never recognized an API path and recorded nothing
+    // (found by the IAM-025 wire test; the layer had been dead since the
+    // cloud-gated days, when nothing exercised it).
+    let router = axum::Router::new()
         .nest("/api/v1", api)
+        // What the panel measures of itself, for a scraper that has a token
+        // (OBS-013).
+        .route("/metrics", axum::routing::get(routers::prometheus::metrics))
+        // The OpenAPI document of everything above, and Swagger UI over it (P16.S01).
+        .merge(docs::routes(state.clone()));
+    let router = if with_mcp {
+        // The MCP server (PLT-017).
+        router.merge(routers::mcp::routes(state.clone()))
+    } else {
+        router
+    };
+    router
         .merge(ws)
         .fallback(move |req| serve_admin_spa(req, admin_dir.clone()))
+        // Counts each request for `GET /metrics` (OBS-013). Of the layers
+        // that act, it is the outermost, so it times the whole of a request.
+        .layer(axum::middleware::from_fn_with_state(
+            state.metrics.clone(),
+            middleware::record_request_metrics,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::audit_middleware_with_state,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::trusted_origins_middleware_with_state,
+        ))
         .layer(cors)
         .layer(compression)
         .layer(trace)

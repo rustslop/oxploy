@@ -1,6 +1,6 @@
 //! Maps to: dokploy/packages/server/src/db/schema/Member.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use sea_orm::entity::prelude::*;
 
@@ -55,6 +55,8 @@ pub struct Model {
     pub accessed_git_providers: Option<Json>,
     /// Accessed servers (JSON array).
     pub accessed_servers: Option<Json>,
+    /// Per-environment access tiers (JSON object: `{ "<env_id>": "read" | "deploy" | "write" | "admin" }`).
+    pub environment_access_tiers: Option<Json>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

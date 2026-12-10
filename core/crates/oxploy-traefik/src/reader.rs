@@ -3,7 +3,7 @@
 //! Provides functions to read a single dynamic config YAML file and to list
 //! all config files within a directory.
 
-#![allow(clippy::missing_errors_doc, clippy::unnested_or_patterns)]
+#![allow(clippy::unnested_or_patterns)]
 
 use std::path::Path;
 
@@ -73,7 +73,7 @@ pub fn config_exists(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::writer::write_raw_config;

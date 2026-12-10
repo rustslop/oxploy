@@ -3,7 +3,6 @@
 //! Gitea-specific workflow handlers: repository listing, branch listing,
 //! OAuth token exchange, token refresh, and webhook receiver.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -13,16 +12,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::git_provider::{self, CodeExchange, GitProviderTestResponse};
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
-use tracing::instrument;
+use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
+use oxploy_jobs::git_token::{self, TokenHost};
+use oxploy_providers::token_refresh::TokenError;
+use tracing::{instrument, warn};
 
 // ---------------------------------------------------------------------------
 // Query / body types
 // ---------------------------------------------------------------------------
 
 /// Query parameters for listing Gitea repositories.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListGiteaReposParams {
     /// Page number (1-based).
     #[serde(default = "default_page")]
@@ -40,15 +44,18 @@ fn default_per_page() -> i64 {
 }
 
 /// Query parameters for listing Gitea branches.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListGiteaBranchesParams {
-    /// Gitea repository full name (owner/repo).
+    /// Gitea repository full name (owner/repo), each of letters, digits, `.`,
+    /// `-` and `_`.
     pub repo: String,
 }
 
 /// Request body for exchanging an OAuth authorization code for a Gitea access token.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GiteaTokenExchangeRequest {
     /// The authorization code received from Gitea OAuth callback.
     pub code: String,
@@ -59,6 +66,7 @@ pub struct GiteaTokenExchangeRequest {
 /// Request body for refreshing a Gitea access token.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct GiteaTokenRefreshRequest {
     /// The refresh token.
     pub refresh_token: String,
@@ -95,7 +103,7 @@ pub struct GiteaBranchItem {
 }
 
 /// Gitea token exchange / refresh response.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GiteaTokenResponse {
     /// Status of the operation.
     pub status: String,
@@ -113,6 +121,15 @@ pub struct GiteaTokenResponse {
 /// sub-table for credentials, then calls the Gitea API via
 /// [`oxploy_providers::GiteaClient::list_repositories`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/gitea/repositories",
+    operation_id = "gitea_list_repositories",
+    tag = "gitea",
+    params(ListGiteaReposParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(params): Query<ListGiteaReposParams>,
@@ -122,10 +139,15 @@ pub async fn list_repositories(
 
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
 
+    // Only the providers the caller may use are asked: those they made,
+    // those shared with their organization, and for an admin every one of
+    // the organization's (GIT-006).
+    let organization_id = git_provider::caller_organization(&state.db, &auth).await;
     let gitea_providers: Vec<_> = providers
         .into_iter()
         .filter(|p| {
             matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea)
+                && git_provider::may_use(&auth, p, &organization_id)
         })
         .collect();
 
@@ -151,9 +173,23 @@ pub async fn list_repositories(
             _ => continue,
         };
 
-        let token = match &gitea_config.access_token {
-            Some(t) => t.clone(),
-            None => continue,
+        // Refreshed first when it is expired or close to be (P10.S03). An
+        // account that was never authorized is skipped, as one without a
+        // token was.
+        let token = match git_token::access_token(
+            &state.db,
+            git_provider::data_key(&state),
+            TokenHost::Gitea,
+            &gitea_config.gitea_id,
+        )
+        .await
+        {
+            Ok(token) => token,
+            Err(TokenError::NotConfigured { .. }) => continue,
+            Err(e) => {
+                warn!(provider = %prov.name, error = %e, "Gitea token could not be refreshed");
+                continue;
+            }
         };
 
         let client = oxploy_providers::gitea::GiteaClient::new(&gitea_config.gitea_url, &token);
@@ -195,7 +231,20 @@ pub async fn list_repositories(
 /// Takes the provider ID from the path and the repository (owner/repo)
 /// from the query string. Attempts to use [`oxploy_providers::GiteaClient`]
 /// if credentials are available on the provider record.
+///
+/// `repo` is taken only as an owner and a repository name, each of letters,
+/// digits, `.`, `-` and `_`: anything else is `400` before the account's token
+/// is read, so Gitea is asked nothing (GIT-027).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/gitea/{id}/branches",
+    operation_id = "gitea_list_branches",
+    tag = "gitea",
+    params(("id" = String, Path), ListGiteaBranchesParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_branches(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -204,15 +253,14 @@ pub async fn list_branches(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
-    let provider =
-        oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &provider_id)
-            .await?
-            .ok_or_else(|| ApiError::NotFound(format!("Gitea provider {provider_id} not found")))?;
+    let provider = git_provider::provider_for_use(&state.db, &auth, &provider_id).await?;
 
     if !matches!(provider.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea)
     {
         return Err(ApiError::BadRequest("Provider is not a Gitea provider".to_owned()));
     }
+
+    let segments = super::repository_file::repository_of("Gitea", &params.repo)?;
 
     let gitea_config = oxploy_infra::db::entities::gitea::Entity::find()
         .filter(
@@ -223,16 +271,17 @@ pub async fn list_branches(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound("Gitea config not found for this provider".into()))?;
 
-    let token = gitea_config
-        .access_token
-        .ok_or_else(|| ApiError::BadRequest("Gitea provider has no access token".into()))?;
+    let token = git_provider::usable_token(
+        &state.db,
+        git_provider::data_key(&state),
+        TokenHost::Gitea,
+        &gitea_config.gitea_id,
+    )
+    .await?;
 
     let client = oxploy_providers::gitea::GiteaClient::new(&gitea_config.gitea_url, &token);
 
-    // params.repo is expected as "owner/repo"
-    let (owner, repo) = params.repo.split_once('/').unwrap_or((&params.repo, &params.repo));
-
-    match client.list_branches(owner, repo).await {
+    match client.list_branches(segments[0], segments[1]).await {
         Ok(branches) => {
             let items: Vec<serde_json::Value> = branches
                 .into_iter()
@@ -254,11 +303,61 @@ pub async fn list_branches(
     }
 }
 
-/// Exchange an OAuth authorization code for a Gitea access token.
+/// Read a file of a Gitea repository (GIT-020).
 ///
-/// Gitea uses OAuth 2.0 authorization code grant:
-/// `POST {base_url}/login/oauth/access_token`.
+/// `GET /gitea/{id}/file?repo=owner/repo&path=docker-compose.yml&branch=main`:
+/// the file is read through the provider's Gitea account, at `branch` or
+/// else at the default branch of the repository. A file that is not there is
+/// `404`; the caller may ask only for a provider they may use, as for
+/// [`list_branches`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/gitea/{id}/file",
+    operation_id = "gitea_read_file",
+    tag = "gitea",
+    params(("id" = String, Path), super::repository_file::ReadFileParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn read_file(
+    auth: AuthUser,
+    Path(provider_id): Path<String>,
+    Query(params): Query<super::repository_file::ReadFileParams>,
+    State(state): State<AppState>,
+) -> Result<Json<super::repository_file::RepositoryFileResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let provider = super::repository_file::provider_of(
+        &state,
+        &auth,
+        &provider_id,
+        oxploy_infra::db::entities::enums::GitProviderType::Gitea,
+        "Gitea",
+    )
+    .await?;
+    super::repository_file::read(&state, &provider, &params).await.map(Json)
+}
+
+/// Exchange an OAuth authorization code for Gitea access and refresh tokens.
+///
+/// The code is the one Gitea gave at `redirect_uri`. The request names no
+/// account, so every Gitea account with an OAuth application is asked in
+/// turn until one exchanges it: a code is bound to the application that
+/// issued it. Its tokens are stored with their expiry, and the broken mark
+/// comes off its provider. Where Gitea exchanged the code and the tokens
+/// were written to no row, because the account was changed meanwhile
+/// (GIT-045), the answer is `409` saying that they were not stored and why,
+/// and not that Gitea refused the code.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/gitea/access-token",
+    operation_id = "gitea_get_access_token",
+    tag = "gitea",
+    request_body = GiteaTokenExchangeRequest,
+    responses((status = OK, body = GiteaTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_access_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -266,99 +365,48 @@ pub async fn get_access_token(
 ) -> Result<Json<GiteaTokenResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
 
-    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-    let gitea_providers: Vec<_> = providers
-        .into_iter()
-        .filter(|p| {
-            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea)
-        })
-        .collect();
-
-    if gitea_providers.is_empty() {
-        return Err(ApiError::NotFound("No Gitea providers configured".to_owned()));
-    }
-
-    for prov in &gitea_providers {
-        if let Some(config) = oxploy_infra::db::entities::gitea::Entity::find()
-            .filter(
-                oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&prov.git_provider_id),
-            )
-            .one(&state.db)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?
-        {
-            let client_id = match &config.client_id {
-                Some(id) => id.clone(),
-                None => continue,
-            };
-            let client_secret = match &config.client_secret {
-                Some(s) => s.clone(),
-                None => continue,
-            };
-
-            let token_url =
-                format!("{}/login/oauth/access_token", config.gitea_url.trim_end_matches('/'));
-            let http = reqwest::Client::new();
-            let resp = http
-                .post(&token_url)
-                .header("Accept", "application/json")
-                .form(&[
-                    ("grant_type", "authorization_code"),
-                    ("code", &body.code),
-                    ("redirect_uri", &body.redirect_uri),
-                    ("client_id", &client_id),
-                    ("client_secret", &client_secret),
-                ])
-                .send()
-                .await;
-
-            match resp {
-                Ok(r) if r.status().is_success() => {
-                    if let Ok(data) = r.json::<serde_json::Value>().await {
-                        let mut active: oxploy_infra::db::entities::gitea::ActiveModel =
-                            config.into();
-                        if let Some(access) = data.get("access_token").and_then(|v| v.as_str()) {
-                            active.access_token = sea_orm::Set(Some(access.to_string()));
-                        }
-                        if let Some(refresh) = data.get("refresh_token").and_then(|v| v.as_str()) {
-                            active.refresh_token = sea_orm::Set(Some(refresh.to_string()));
-                        }
-                        if let Some(expires) = data.get("expires_in").and_then(|v| v.as_i64()) {
-                            active.expires_at = sea_orm::Set(Some(expires as i32));
-                        }
-                        use sea_orm::ActiveModelTrait;
-                        active.update(&state.db).await.map_err(|e| {
-                            ApiError::Internal(format!("Failed to save Gitea tokens: {e}"))
-                        })?;
-                        return Ok(Json(GiteaTokenResponse {
-                            status: "ok".to_owned(),
-                            message: "Gitea access token obtained and stored".to_owned(),
-                        }));
-                    }
-                }
-                Ok(r) => {
-                    let status = r.status();
-                    let body_text = r.text().await.unwrap_or_default();
-                    tracing::warn!(%status, %body_text, "Gitea token exchange failed");
-                }
-                Err(e) => {
-                    tracing::warn!(%e, "Gitea token exchange request failed");
-                }
-            }
+    let exchanged = git_provider::exchange_code(
+        &state.db,
+        git_provider::data_key(&state),
+        TokenHost::Gitea,
+        &body.code,
+        &body.redirect_uri,
+    )
+    .await?;
+    match exchanged {
+        CodeExchange::Exchanged => Ok(Json(GiteaTokenResponse {
+            status: "ok".to_owned(),
+            message: "Gitea access token obtained and stored".to_owned(),
+        })),
+        CodeExchange::NoApplication => Err(ApiError::NotFound(
+            "No Gitea provider has an OAuth application: store its client id and secret first"
+                .to_owned(),
+        )),
+        CodeExchange::NotStored(reason) => Err(ApiError::Conflict(format!(
+            "Gitea exchanged the code, but its tokens were not stored: {reason}"
+        ))),
+        CodeExchange::Refused(reason) => {
+            Err(ApiError::Upstream(format!("Gitea did not exchange the code: {reason}")))
         }
     }
-
-    Err(ApiError::Internal(
-        "Could not complete Gitea token exchange — no provider with OAuth credentials found"
-            .to_owned(),
-    ))
 }
 
-/// Refresh an expired Gitea access token.
+/// Refresh the Gitea tokens of the account whose stored refresh token is the
+/// one sent (P10.S03).
 ///
-/// Uses Gitea's refresh token grant:
-/// `POST {base_url}/login/oauth/access_token` with `grant_type=refresh_token`.
+/// The refresh waits for one already on its way, so a refresh token that is
+/// good for one use is not spent twice. When Gitea gives no new token the
+/// provider is marked broken and the members are told once.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/gitea/refresh-token",
+    operation_id = "gitea_refresh_token",
+    tag = "gitea",
+    request_body = GiteaTokenRefreshRequest,
+    responses((status = OK, body = GiteaTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -366,111 +414,128 @@ pub async fn refresh_token(
 ) -> Result<Json<GiteaTokenResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
 
-    let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
-    let gitea_providers: Vec<_> = providers
-        .into_iter()
-        .filter(|p| {
-            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Gitea)
-        })
-        .collect();
-
-    if gitea_providers.is_empty() {
-        return Err(ApiError::NotFound("No Gitea providers configured".to_owned()));
-    }
-
-    for prov in &gitea_providers {
-        if let Some(config) = oxploy_infra::db::entities::gitea::Entity::find()
-            .filter(
-                oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&prov.git_provider_id),
-            )
-            .one(&state.db)
+    let account_id =
+        git_token::account_of_refresh_token(&state.db, TokenHost::Gitea, &body.refresh_token)
             .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?
-        {
-            let client_id = match &config.client_id {
-                Some(id) => id.clone(),
-                None => continue,
-            };
-            let client_secret = match &config.client_secret {
-                Some(s) => s.clone(),
-                None => continue,
-            };
-
-            let token_url =
-                format!("{}/login/oauth/access_token", config.gitea_url.trim_end_matches('/'));
-            let http = reqwest::Client::new();
-            let resp = http
-                .post(&token_url)
-                .header("Accept", "application/json")
-                .form(&[
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", &body.refresh_token),
-                    ("client_id", &client_id),
-                    ("client_secret", &client_secret),
-                ])
-                .send()
-                .await;
-
-            match resp {
-                Ok(r) if r.status().is_success() => {
-                    if let Ok(data) = r.json::<serde_json::Value>().await {
-                        let mut active: oxploy_infra::db::entities::gitea::ActiveModel =
-                            config.into();
-                        if let Some(access) = data.get("access_token").and_then(|v| v.as_str()) {
-                            active.access_token = sea_orm::Set(Some(access.to_string()));
-                        }
-                        if let Some(refresh) = data.get("refresh_token").and_then(|v| v.as_str()) {
-                            active.refresh_token = sea_orm::Set(Some(refresh.to_string()));
-                        }
-                        use sea_orm::ActiveModelTrait;
-                        active.update(&state.db).await.map_err(|e| {
-                            ApiError::Internal(format!("Failed to save Gitea tokens: {e}"))
-                        })?;
-                        return Ok(Json(GiteaTokenResponse {
-                            status: "ok".to_owned(),
-                            message: "Gitea access token refreshed".to_owned(),
-                        }));
-                    }
-                }
-                Ok(r) => {
-                    let status = r.status();
-                    let body_text = r.text().await.unwrap_or_default();
-                    tracing::warn!(%status, %body_text, "Gitea token refresh failed");
-                }
-                Err(e) => {
-                    tracing::warn!(%e, "Gitea token refresh request failed");
-                }
-            }
-        }
+            .map_err(git_provider::token_error)?
+            .ok_or_else(|| {
+                ApiError::NotFound(
+                "No Gitea provider stores this refresh token: an earlier refresh replaced it, or \
+                 it belongs to none"
+                    .to_owned(),
+            )
+            })?;
+    match git_token::refresh_now(
+        &state.db,
+        git_provider::data_key(&state),
+        TokenHost::Gitea,
+        &account_id,
+    )
+    .await
+    {
+        Ok(()) => Ok(Json(GiteaTokenResponse {
+            status: "ok".to_owned(),
+            message: "Gitea access token refreshed".to_owned(),
+        })),
+        Err(error) => Err(git_provider::token_error(error)),
     }
+}
 
-    Err(ApiError::Internal(
-        "Could not refresh Gitea token — no provider with OAuth credentials found".to_owned(),
-    ))
+/// Test a Gitea provider (GIT-005).
+///
+/// The host is asked for the first page of the repositories the stored
+/// credentials may read, and what went wrong is said in the host's own words
+/// when it did not answer them.
+pub(crate) async fn test_connection(
+    state: &AppState,
+    provider: &GitProviderModel,
+) -> Result<GitProviderTestResponse, ApiError> {
+    let config = oxploy_infra::db::entities::gitea::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::gitea::Column::GitProviderId.eq(&provider.git_provider_id),
+        )
+        .one(&state.db)
+        .await?;
+    let Some(config) = config else {
+        return Ok(GitProviderTestResponse::not_configured(
+            provider,
+            "The provider has no Gitea account",
+        ));
+    };
+    // The token is refreshed first when it is expired or close to be, and a
+    // host that gives no new one is the result of the test (P10.S03).
+    let token = match git_token::access_token(
+        &state.db,
+        git_provider::data_key(state),
+        TokenHost::Gitea,
+        &config.gitea_id,
+    )
+    .await
+    {
+        Ok(token) => token,
+        Err(TokenError::NotConfigured { .. }) => {
+            return Ok(GitProviderTestResponse::not_configured(
+                provider,
+                "The provider's Gitea account has no access token: authorize it with Gitea first",
+            ));
+        }
+        Err(TokenError::Refresh { source, .. }) => {
+            return Ok(GitProviderTestResponse::broken(provider, "Gitea", &source.to_string()));
+        }
+        Err(error) => return Err(git_provider::token_error(error)),
+    };
+    let client = oxploy_providers::gitea::GiteaClient::new(&config.gitea_url, &token);
+    Ok(match client.check_connection().await {
+        Ok(count) => GitProviderTestResponse::success(provider, count),
+        Err(failure) => GitProviderTestResponse::refused(provider, &failure),
+    })
 }
 
 /// Handle incoming Gitea webhooks.
 ///
 /// Public endpoint (no session auth — git servers cannot authenticate;
-/// notifications-git task 2). Gitea signs payloads with an HMAC
-/// `X-Gitea-Signature`, but the oxploy `gitea` entity has no column to
-/// store that secret yet — so this endpoint FAILS CLOSED (decider round 6
-/// stopgap): it returns 503 unless `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true`
+/// notifications-git task 2). A push is authenticated by the manual secret
+/// of the applications it names, those that name no connected Gitea
+/// account: the `X-Gitea-Signature` header must be the HMAC of the body
+/// under the secret of an application (GIT-014, [`super::manual_webhook`]),
+/// and one that is none of theirs is `401` with no deploy. Where no
+/// application it names keeps one, the endpoint FAILS CLOSED (decider
+/// round 6 stopgap): it returns 503 unless `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true`
 /// explicitly opts back into warn-and-accept (a warning is logged whenever
-/// the opt-in is active). Full signature verification lands with a future
-/// per-provider secret-column migration (defer #13). Ping events,
-/// `[skip ci]` commit messages, and watch-path gating are honored.
+/// the opt-in is active). Ping events, `[skip ci]` commit messages, and
+/// watch-path gating are honored.
+///
+/// The delivery is recorded with what this answered
+/// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/gitea/webhook",
+    operation_id = "gitea_gitea_webhook",
+    tag = "gitea",
+    responses((status = OK, body = Object)),
+)]
 pub async fn gitea_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Fail-closed stopgap (decider round 6): no secret column exists yet.
-    if !super::git_provider::webhook_unsigned_allowed() {
-        return Err(super::git_provider::webhook_unsigned_rejected("Gitea"));
-    }
+    let incoming = super::webhook_delivery::Incoming::read(
+        super::manual_webhook::ManualWebhookHost::Gitea,
+        &headers,
+        &body,
+    );
+    let answer = gitea_webhook_received(&state, &headers, &body).await;
+    super::webhook_delivery::record(&state, incoming, &answer).await;
+    answer
+}
 
+/// Carry a Gitea webhook out, as [`gitea_webhook`] does without recording.
+async fn gitea_webhook_received(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Json<serde_json::Value>, ApiError> {
     let event_header = headers
         .get("x-gitea-event")
         .or_else(|| headers.get("x-gogs-event"))
@@ -486,8 +551,16 @@ pub async fn gitea_webhook(
         })));
     }
 
-    let event = oxploy_providers::gitea::GiteaClient::parse_webhook_payload(&headers, &body, None)
-        .map_err(|e| ApiError::BadRequest(format!("Invalid Gitea webhook: {e}")))?;
+    let event =
+        match oxploy_providers::gitea::GiteaClient::parse_webhook_payload(headers, body, None) {
+            Ok(event) => event,
+            Err(e) => {
+                return Err(super::git_provider::unsigned_or(
+                    "Gitea",
+                    ApiError::BadRequest(format!("Invalid Gitea webhook: {e}")),
+                ));
+            }
+        };
 
     tracing::info!(
         kind = ?event.kind,
@@ -540,12 +613,42 @@ pub async fn gitea_webhook(
         &event.raw_body,
     );
 
-    let triggered = super::git_provider::spawn_matching_deploys(
-        &state,
-        "Gitea",
-        payload_owner,
-        payload_repo,
+    // The host the push came from (GIT-052), which an application's clone has
+    // to go to. A push signed with the manual secret of an application that
+    // names no connected account deploys that application (GIT-014).
+    let instance = super::git_provider::push_host(
+        super::manual_webhook::ManualWebhookHost::Gitea,
+        &event.raw_body,
+    );
+    let push = super::manual_webhook::Push {
+        owner: Some(payload_owner),
+        repository: payload_repo,
         branch,
+        instance: instance.as_deref(),
+    };
+    let delivered = super::manual_webhook::deliver(
+        state,
+        super::manual_webhook::ManualWebhookHost::Gitea,
+        headers,
+        body,
+        push,
+        &commit_message,
+        &changed_files,
+    )
+    .await?;
+    if let super::manual_webhook::Delivered::Answer(answer) = delivered {
+        return answer;
+    }
+    // Fail-closed stopgap: no manual secret is set for this repository.
+    if !super::git_provider::webhook_unsigned_allowed() {
+        return Err(super::git_provider::webhook_unsigned_rejected("Gitea"));
+    }
+
+    let triggered = super::git_provider::spawn_matching_deploys(
+        state,
+        "Gitea",
+        super::manual_webhook::ManualWebhookHost::Gitea,
+        &push,
         &changed_files,
     )
     .await?;
@@ -565,7 +668,6 @@ pub async fn gitea_webhook(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

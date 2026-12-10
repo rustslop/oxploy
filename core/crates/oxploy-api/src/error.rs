@@ -26,6 +26,8 @@ pub enum ApiError {
     NotFound(String),
     /// 409 Conflict.
     Conflict(String),
+    /// 413 Payload Too Large.
+    PayloadTooLarge(String),
     /// 422 Validation Error.
     Validation {
         /// Field-level errors.
@@ -33,18 +35,23 @@ pub enum ApiError {
     },
     /// 429 Rate Limited.
     RateLimited,
+    /// 429 Too Many Requests with a specific reason (such as a full deployment queue).
+    TooManyRequests(String),
     /// 500 Internal Server Error.
     Internal(String),
     /// 502 Bad Gateway (upstream error).
     Upstream(String),
     /// 503 Service Unavailable.
     Unavailable(String),
+    /// 501 Not Implemented — the endpoint exists but the work behind it is
+    /// not built yet. Never answer a request like this with a success body.
+    NotImplemented(String),
 }
 
 /// RFC 9457 Problem JSON.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct ProblemJson {
+pub(crate) struct ProblemJson {
     r#type: String,
     title: String,
     status: u16,
@@ -53,6 +60,46 @@ struct ProblemJson {
     instance: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     errors: Option<HashMap<String, Vec<String>>>,
+}
+
+/// The statuses [`ApiError`] answers with, for the OpenAPI document of every handler that
+/// returns it: each is RFC 9457 problem+json.
+impl utoipa::IntoResponses for ApiError {
+    fn responses() -> std::collections::BTreeMap<
+        String,
+        utoipa::openapi::RefOr<utoipa::openapi::response::Response>,
+    > {
+        fn problem() -> utoipa::openapi::RefOr<utoipa::openapi::response::Response> {
+            let mut response = utoipa::openapi::response::Response::default();
+            response.description =
+                String::from("RFC 9457 problem details: `type`, `title`, `status` and `detail`.");
+            response.content.insert(
+                String::from("application/problem+json"),
+                utoipa::openapi::RefOr::T(utoipa::openapi::content::Content::new(Some(
+                    utoipa::openapi::schema::Ref::from_schema_name("ProblemJson"),
+                ))),
+            );
+            utoipa::openapi::RefOr::T(response)
+        }
+
+        [
+            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+            StatusCode::CONFLICT,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::NOT_IMPLEMENTED,
+        ]
+        .into_iter()
+        .map(|status| (status.as_str().to_owned(), problem()))
+        .collect()
+    }
 }
 
 impl IntoResponse for ApiError {
@@ -70,6 +117,12 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden(d) => (StatusCode::FORBIDDEN, "Forbidden", d.as_str(), "FORBIDDEN"),
             ApiError::NotFound(d) => (StatusCode::NOT_FOUND, "Not Found", d.as_str(), "NOT_FOUND"),
             ApiError::Conflict(d) => (StatusCode::CONFLICT, "Conflict", d.as_str(), "CONFLICT"),
+            ApiError::PayloadTooLarge(d) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Payload Too Large",
+                d.as_str(),
+                "PAYLOAD_TOO_LARGE",
+            ),
             ApiError::Validation { .. } => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Validation Error",
@@ -79,6 +132,12 @@ impl IntoResponse for ApiError {
             ApiError::RateLimited => {
                 (StatusCode::TOO_MANY_REQUESTS, "Rate Limited", "Too many requests", "RATE_LIMITED")
             }
+            ApiError::TooManyRequests(d) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too Many Requests",
+                d.as_str(),
+                "TOO_MANY_REQUESTS",
+            ),
             ApiError::Internal(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Internal Error",
@@ -94,6 +153,9 @@ impl IntoResponse for ApiError {
                 d.as_str(),
                 "SERVICE_UNAVAILABLE",
             ),
+            ApiError::NotImplemented(d) => {
+                (StatusCode::NOT_IMPLEMENTED, "Not Implemented", d.as_str(), "NOT_IMPLEMENTED")
+            }
         };
 
         let problem = ProblemJson {
@@ -157,8 +219,7 @@ pub(crate) async fn shape_problem_json(
     let (mut parts, body) = res.into_parts();
     let original = axum::body::to_bytes(body, REJECTION_DETAIL_LIMIT)
         .await
-        .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
-        .unwrap_or_default();
+        .map_or_default(|b| String::from_utf8_lossy(&b).trim().to_owned());
     let mut detail: String = original.chars().take(REJECTION_DETAIL_LIMIT).collect();
     if detail.is_empty() {
         parts.status.canonical_reason().unwrap_or("request rejected").clone_into(&mut detail);
@@ -213,7 +274,6 @@ impl From<sea_orm::DbErr> for ApiError {
 
 impl From<oxploy_auth::AuthError> for ApiError {
     // Complexity is inherent: exhaustive error-mapping ladder over AuthError variants.
-    #[allow(clippy::cognitive_complexity)]
     fn from(err: oxploy_auth::AuthError) -> Self {
         use oxploy_auth::AuthError;
         match &err {
@@ -269,6 +329,26 @@ impl From<oxploy_infra::error::InfraError> for ApiError {
     }
 }
 
+impl From<oxploy_jobs::queue::QueueError> for ApiError {
+    fn from(err: oxploy_jobs::queue::QueueError) -> Self {
+        use oxploy_jobs::queue::QueueError;
+        match &err {
+            QueueError::QueueFull { .. } => {
+                tracing::warn!(error = %err, "deployment queue limit reached");
+                ApiError::TooManyRequests(err.to_string())
+            }
+            QueueError::NotFound(_) => ApiError::NotFound(err.to_string()),
+            QueueError::Conflict { .. }
+            | QueueError::IllegalTransition { .. }
+            | QueueError::NotHolder { .. } => ApiError::Conflict(err.to_string()),
+            QueueError::Database(_) | QueueError::Json(_) => {
+                tracing::error!(error = %err, "job queue error");
+                ApiError::Internal(err.to_string())
+            }
+        }
+    }
+}
+
 /// Map a Docker error raised because the host's Swarm mode is inactive
 /// (daemon answers 503 "not a swarm manager") to a friendly 503 problem that
 /// tells the operator how to enable the feature, instead of a raw 502 with
@@ -277,14 +357,13 @@ pub(crate) fn swarm_required_error(err: oxploy_infra::error::InfraError) -> ApiE
     if let oxploy_infra::error::InfraError::Docker(
         bollard::errors::Error::DockerResponseServerError { status_code: 503, message },
     ) = &err
+        && message.to_lowercase().contains("not a swarm manager")
     {
-        if message.to_lowercase().contains("not a swarm manager") {
-            return ApiError::Unavailable(
-                "Docker Swarm mode is not active on this host — run `docker swarm init` (or join \
+        return ApiError::Unavailable(
+            "Docker Swarm mode is not active on this host — run `docker swarm init` (or join \
                  an existing swarm) to enable cluster features."
-                    .into(),
-            );
-        }
+                .into(),
+        );
     }
     err.into()
 }
@@ -297,20 +376,18 @@ pub(crate) fn traefik_required_error(err: oxploy_infra::error::InfraError) -> Ap
     if let oxploy_infra::error::InfraError::Docker(
         bollard::errors::Error::DockerResponseServerError { status_code: 404, message },
     ) = &err
+        && message.to_lowercase().contains("no such container")
     {
-        if message.to_lowercase().contains("no such container") {
-            return ApiError::Unavailable(
-                "Traefik is not installed on this host — run `oxploy setup --proxy traefik` (or \
+        return ApiError::Unavailable(
+            "Traefik is not installed on this host — run `oxploy setup --proxy traefik` (or \
                  install the Traefik container) to manage it here."
-                    .into(),
-            );
-        }
+                .into(),
+        );
     }
     err.into()
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

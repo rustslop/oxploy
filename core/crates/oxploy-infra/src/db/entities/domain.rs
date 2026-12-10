@@ -1,6 +1,6 @@
 //! Maps to: dokploy/packages/server/src/db/schema/domains.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use sea_orm::entity::prelude::*;
 
@@ -37,6 +37,13 @@ pub struct Model {
     /// Whether the forward-auth hook applies (upstream 0170).
     #[sea_orm(column_name = "forwardAuthEnabled")]
     pub forward_auth_enabled: bool,
+    /// Whether the domain is the primary one of its application, to which
+    /// every other domain of it sends its requests (DOM-018).
+    pub is_primary: bool,
+    /// The uploaded certificate the domain is served with, by the id of its
+    /// row, when `certificate_type` is `custom` and it names one (PRX-023).
+    /// Caddy serves an uploaded certificate only to a domain that names it.
+    pub certificate_id: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

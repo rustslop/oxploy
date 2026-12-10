@@ -3,7 +3,6 @@
 //! Bitbucket-specific workflow handlers: repository listing, branch listing,
 //! OAuth token exchange, token refresh, and webhook receiver.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -13,8 +12,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::git_provider::{self, GitProviderTestResponse};
 use crate::state::AppState;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
 use tracing::instrument;
 
 // ---------------------------------------------------------------------------
@@ -22,7 +23,8 @@ use tracing::instrument;
 // ---------------------------------------------------------------------------
 
 /// Query parameters for listing Bitbucket repositories.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListBitbucketReposParams {
     /// Page number (1-based).
     #[serde(default = "default_page")]
@@ -40,15 +42,18 @@ fn default_per_page() -> i64 {
 }
 
 /// Query parameters for listing Bitbucket branches.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListBitbucketBranchesParams {
-    /// Bitbucket repository slug (workspace/repo-slug).
+    /// Bitbucket repository slug (workspace/repo-slug), each of letters,
+    /// digits, `.`, `-` and `_`.
     pub repo: String,
 }
 
 /// Request body for exchanging an OAuth authorization code for a Bitbucket access token.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BitbucketTokenExchangeRequest {
     /// The authorization code received from Bitbucket OAuth callback.
     pub code: String,
@@ -59,6 +64,7 @@ pub struct BitbucketTokenExchangeRequest {
 /// Request body for refreshing a Bitbucket access token.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BitbucketTokenRefreshRequest {
     /// The refresh token.
     pub refresh_token: String,
@@ -93,7 +99,7 @@ pub struct BitbucketBranchItem {
 }
 
 /// Bitbucket token exchange / refresh response.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BitbucketTokenResponse {
     /// Status of the operation.
     pub status: String,
@@ -111,6 +117,15 @@ pub struct BitbucketTokenResponse {
 /// `bitbucket` sub-table for credentials, then calls the Bitbucket API via
 /// [`oxploy_providers::BitbucketClient::list_repositories`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/bitbucket/repositories",
+    operation_id = "bitbucket_list_repositories",
+    tag = "bitbucket",
+    params(ListBitbucketReposParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(params): Query<ListBitbucketReposParams>,
@@ -120,10 +135,15 @@ pub async fn list_repositories(
 
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
 
+    // Only the providers the caller may use are asked: those they made,
+    // those shared with their organization, and for an admin every one of
+    // the organization's (GIT-006).
+    let organization_id = git_provider::caller_organization(&state.db, &auth).await;
     let bitbucket_providers: Vec<_> = providers
         .into_iter()
         .filter(|p| {
             matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Bitbucket)
+                && git_provider::may_use(&auth, p, &organization_id)
         })
         .collect();
 
@@ -150,20 +170,25 @@ pub async fn list_repositories(
             _ => continue,
         };
 
-        // API-token auth is preferred; the app-password flow is deprecated
-        // upstream (notifications-git task 9).
-        let client = if let Some(token) = bb_config.api_token.as_deref().filter(|t| !t.is_empty()) {
-            oxploy_providers::bitbucket::BitbucketClient::with_api_token(token)
-        } else {
-            let username = match &bb_config.bitbucket_username {
-                Some(u) => u.clone(),
+        // The API token and the app password are read back under the data key
+        // (P10.S06); the API token is preferred over the app password
+        // (notifications-git task 9).
+        let client = match super::git_provider_account::bitbucket_credentials(
+            state.encryption_key.as_deref(),
+            &bb_config,
+        ) {
+            Ok(credentials) => match credentials.client() {
+                Some(client) => client,
                 None => continue,
-            };
-            let app_password = match &bb_config.app_password {
-                Some(p) => p.clone(),
-                None => continue,
-            };
-            oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password)
+            },
+            Err(e) => {
+                tracing::warn!(
+                    provider = %prov.name,
+                    error = %git_provider::detail_of(&e),
+                    "the Bitbucket credentials of an account cannot be read"
+                );
+                continue;
+            }
         };
         let workspace = bb_config.bitbucket_workspace_name.as_deref();
 
@@ -204,7 +229,20 @@ pub async fn list_repositories(
 /// Takes the provider ID from the path and the repository (workspace/repo-slug)
 /// from the query string. Attempts to use [`oxploy_providers::BitbucketClient`]
 /// if credentials are available on the provider record.
+///
+/// `repo` is taken only as a workspace and a repository slug, each of letters,
+/// digits, `.`, `-` and `_`: anything else is `400` before the account's
+/// credentials are read, so Bitbucket is asked nothing (GIT-027).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/bitbucket/{id}/branches",
+    operation_id = "bitbucket_list_branches",
+    tag = "bitbucket",
+    params(("id" = String, Path), ListBitbucketBranchesParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_branches(
     auth: AuthUser,
     Path(provider_id): Path<String>,
@@ -213,12 +251,7 @@ pub async fn list_branches(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
-    let provider =
-        oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &provider_id)
-            .await?
-            .ok_or_else(|| {
-                ApiError::NotFound(format!("Bitbucket provider {provider_id} not found"))
-            })?;
+    let provider = git_provider::provider_for_use(&state.db, &auth, &provider_id).await?;
 
     if !matches!(
         provider.provider_type,
@@ -226,6 +259,8 @@ pub async fn list_branches(
     ) {
         return Err(ApiError::BadRequest("Provider is not a Bitbucket provider".to_owned()));
     }
+
+    super::repository_file::repository_of("Bitbucket", &params.repo)?;
 
     let bb_config = oxploy_infra::db::entities::bitbucket::Entity::find()
         .filter(
@@ -237,17 +272,20 @@ pub async fn list_branches(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound("Bitbucket config not found for this provider".into()))?;
 
-    let client = if let Some(token) = bb_config.api_token.as_deref().filter(|t| !t.is_empty()) {
-        oxploy_providers::bitbucket::BitbucketClient::with_api_token(token)
-    } else {
-        let username = bb_config
-            .bitbucket_username
-            .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no username".into()))?;
-        let app_password = bb_config
-            .app_password
-            .ok_or_else(|| ApiError::BadRequest("Bitbucket provider has no app password".into()))?;
-        oxploy_providers::bitbucket::BitbucketClient::new(&username, &app_password)
-    };
+    // The API token and the app password are read back under the data key
+    // (P10.S06).
+    let client = super::git_provider_account::bitbucket_credentials(
+        state.encryption_key.as_deref(),
+        &bb_config,
+    )?
+    .client()
+    .ok_or_else(|| {
+        ApiError::BadRequest(
+            "the provider's Bitbucket account has neither an API token nor a username with an \
+             app password"
+                .to_owned(),
+        )
+    })?;
 
     match client.list_branches(&params.repo).await {
         Ok(branches) => {
@@ -271,11 +309,53 @@ pub async fn list_branches(
     }
 }
 
-/// Exchange an OAuth authorization code for a Bitbucket access token.
+/// Read a file of a Bitbucket repository (GIT-020).
 ///
-/// Bitbucket Cloud uses OAuth 2.0 authorization code grant:
-/// `POST https://bitbucket.org/site/oauth2/access_token`.
+/// `GET /bitbucket/{id}/file?repo=workspace/repo&path=docker-compose.yml&branch=main`:
+/// the file is read through the provider's Bitbucket account, at `branch` or
+/// else at the main branch of the repository. A file that is not there is
+/// `404`; the caller may ask only for a provider they may use, as for
+/// [`list_branches`].
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/bitbucket/{id}/file",
+    operation_id = "bitbucket_read_file",
+    tag = "bitbucket",
+    params(("id" = String, Path), super::repository_file::ReadFileParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn read_file(
+    auth: AuthUser,
+    Path(provider_id): Path<String>,
+    Query(params): Query<super::repository_file::ReadFileParams>,
+    State(state): State<AppState>,
+) -> Result<Json<super::repository_file::RepositoryFileResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    let provider = super::repository_file::provider_of(
+        &state,
+        &auth,
+        &provider_id,
+        oxploy_infra::db::entities::enums::GitProviderType::Bitbucket,
+        "Bitbucket",
+    )
+    .await?;
+    super::repository_file::read(&state, &provider, &params).await.map(Json)
+}
+
+/// Not built: Bitbucket Cloud accounts here authenticate with an API token or
+/// an app password, and no OAuth code is exchanged (P10.S03, GIT-012).
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/bitbucket/access-token",
+    operation_id = "bitbucket_get_access_token",
+    tag = "bitbucket",
+    request_body = BitbucketTokenExchangeRequest,
+    responses((status = OK, body = BitbucketTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_access_token(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -283,19 +363,25 @@ pub async fn get_access_token(
 ) -> Result<Json<BitbucketTokenResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
 
-    // Bitbucket integration uses app password authentication, not OAuth.
-    // The bitbucket entity stores username + app_password/api_token, not OAuth credentials.
-    Ok(Json(BitbucketTokenResponse {
-        status: "not_applicable".to_owned(),
-        message: "Bitbucket integration uses app password authentication, not OAuth. Configure your Bitbucket provider with a username and app password instead.".to_owned(),
-    }))
+    Err(ApiError::NotImplemented(
+        "Bitbucket providers are not authorized with an OAuth code: store an API token, or a \
+         username with an app password, on the provider instead"
+            .to_owned(),
+    ))
 }
 
-/// Refresh an expired Bitbucket access token.
-///
-/// Uses Bitbucket's refresh token grant:
-/// `POST https://bitbucket.org/site/oauth2/access_token` with `grant_type=refresh_token`.
+/// Not built: Bitbucket Cloud API tokens and app passwords do not expire, so
+/// there is no refresh (P10.S03, GIT-012).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/bitbucket/refresh-token",
+    operation_id = "bitbucket_refresh_token",
+    tag = "bitbucket",
+    request_body = BitbucketTokenRefreshRequest,
+    responses((status = OK, body = BitbucketTokenResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn refresh_token(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -303,38 +389,127 @@ pub async fn refresh_token(
 ) -> Result<Json<BitbucketTokenResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
 
-    // Bitbucket uses app password auth — no OAuth tokens to refresh.
-    Ok(Json(BitbucketTokenResponse {
-        status: "not_applicable".to_owned(),
-        message: "Bitbucket integration uses app password authentication. App passwords do not expire — reconfigure with a new app password if needed.".to_owned(),
-    }))
+    Err(ApiError::NotImplemented(
+        "Bitbucket API tokens and app passwords do not expire and are not refreshed: store a new \
+         one on the provider when the old one stops working"
+            .to_owned(),
+    ))
+}
+
+/// Test a Bitbucket provider (GIT-005).
+///
+/// The host is asked for the first page of the repositories the stored
+/// credentials may read, and what went wrong is said in the host's own words
+/// when it did not answer them.
+pub(crate) async fn test_connection(
+    state: &AppState,
+    provider: &GitProviderModel,
+) -> Result<GitProviderTestResponse, ApiError> {
+    let config = oxploy_infra::db::entities::bitbucket::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::bitbucket::Column::GitProviderId
+                .eq(&provider.git_provider_id),
+        )
+        .one(&state.db)
+        .await?;
+    let Some(config) = config else {
+        return Ok(GitProviderTestResponse::not_configured(
+            provider,
+            "The provider has no Bitbucket account",
+        ));
+    };
+    // The API token and the app password are read back under the data key
+    // (P10.S06).
+    let client = match super::git_provider_account::bitbucket_credentials(
+        state.encryption_key.as_deref(),
+        &config,
+    ) {
+        Ok(credentials) => credentials.client(),
+        // What the test proves is the account: a credential that cannot be
+        // read back is why it fails, and the test is still answered.
+        Err(error) => {
+            return Ok(GitProviderTestResponse::not_configured(
+                provider,
+                &git_provider::detail_of(&error),
+            ));
+        }
+    };
+    let Some(client) = client else {
+        return Ok(GitProviderTestResponse::not_configured(
+            provider,
+            "The provider's Bitbucket account has neither an API token nor a username with an app password",
+        ));
+    };
+    let app_password = client.uses_app_password();
+    let mut response = match client.check_connection().await {
+        Ok(count) => GitProviderTestResponse::success(provider, count),
+        Err(failure) => GitProviderTestResponse::refused(provider, &failure),
+    };
+    // An app password still works; Bitbucket Cloud is replacing them with
+    // API tokens (P10.S03, GIT-012).
+    if app_password {
+        response.warning = Some(oxploy_providers::APP_PASSWORD_DEPRECATION.to_owned());
+    }
+    Ok(response)
 }
 
 /// Handle incoming Bitbucket webhooks.
 ///
 /// Public endpoint (no session auth — git servers cannot authenticate;
-/// notifications-git task 2). Bitbucket signs payloads with a request-
-/// body HMAC, but the oxploy `bitbucket` entity has no column to store
-/// that secret yet — so this endpoint FAILS CLOSED (decider round 6
-/// stopgap): it returns 503 unless `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true`
-/// explicitly opts back into warn-and-accept (a warning is logged whenever
-/// the opt-in is active). Full signature verification lands with a future
-/// per-provider secret-column migration (defer #13). `[skip ci]` commit
-/// messages and watch-path gating are honored.
+/// notifications-git task 2). A push is authenticated by the manual secret
+/// of the applications it names, those that name no connected Bitbucket
+/// account: the `X-Hub-Signature` header must be the HMAC of the body under
+/// the secret of an application, with SHA-1 or SHA-256 as its prefix says
+/// (GIT-014, [`super::manual_webhook`]), and one that is none of theirs is
+/// `401` with no deploy. Where no application it names keeps one, the
+/// endpoint FAILS CLOSED (decider round 6 stopgap): it returns 503 unless
+/// `OXPLOY_WEBHOOK_ALLOW_UNSIGNED=true` explicitly opts back into
+/// warn-and-accept (a warning is logged whenever the opt-in is active).
+/// `[skip ci]` commit messages and watch-path gating are honored.
+///
+/// The delivery is recorded with what this answered
+/// ([`super::webhook_delivery`], GIT-019), a refused one as well.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/bitbucket/webhook",
+    operation_id = "bitbucket_bitbucket_webhook",
+    tag = "bitbucket",
+    responses((status = OK, body = Object)),
+)]
 pub async fn bitbucket_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Fail-closed stopgap (decider round 6): no secret column exists yet.
-    if !super::git_provider::webhook_unsigned_allowed() {
-        return Err(super::git_provider::webhook_unsigned_rejected("Bitbucket"));
-    }
+    let incoming = super::webhook_delivery::Incoming::read(
+        super::manual_webhook::ManualWebhookHost::Bitbucket,
+        &headers,
+        &body,
+    );
+    let answer = bitbucket_webhook_received(&state, &headers, &body).await;
+    super::webhook_delivery::record(&state, incoming, &answer).await;
+    answer
+}
 
-    let event =
-        oxploy_providers::bitbucket::BitbucketClient::parse_webhook_payload(&headers, &body, None)
-            .map_err(|e| ApiError::BadRequest(format!("Invalid Bitbucket webhook: {e}")))?;
+/// Carry a Bitbucket webhook out, as [`bitbucket_webhook`] does without
+/// recording.
+async fn bitbucket_webhook_received(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let event = match oxploy_providers::bitbucket::BitbucketClient::parse_webhook_payload(
+        headers, body, None,
+    ) {
+        Ok(event) => event,
+        Err(e) => {
+            return Err(super::git_provider::unsigned_or(
+                "Bitbucket",
+                ApiError::BadRequest(format!("Invalid Bitbucket webhook: {e}")),
+            ));
+        }
+    };
 
     tracing::info!(
         kind = ?event.kind,
@@ -386,12 +561,42 @@ pub async fn bitbucket_webhook(
         &event.raw_body,
     );
 
-    let triggered = super::git_provider::spawn_matching_deploys(
-        &state,
-        "Bitbucket",
-        payload_owner,
-        payload_repo,
+    // The host the push came from (GIT-052), which an application's clone has
+    // to go to. A push signed with the manual secret of an application that
+    // names no connected account deploys that application (GIT-014).
+    let instance = super::git_provider::push_host(
+        super::manual_webhook::ManualWebhookHost::Bitbucket,
+        &event.raw_body,
+    );
+    let push = super::manual_webhook::Push {
+        owner: Some(payload_owner),
+        repository: payload_repo,
         branch,
+        instance: instance.as_deref(),
+    };
+    let delivered = super::manual_webhook::deliver(
+        state,
+        super::manual_webhook::ManualWebhookHost::Bitbucket,
+        headers,
+        body,
+        push,
+        &commit_message,
+        &changed_files,
+    )
+    .await?;
+    if let super::manual_webhook::Delivered::Answer(answer) = delivered {
+        return answer;
+    }
+    // Fail-closed stopgap: no manual secret is set for this repository.
+    if !super::git_provider::webhook_unsigned_allowed() {
+        return Err(super::git_provider::webhook_unsigned_rejected("Bitbucket"));
+    }
+
+    let triggered = super::git_provider::spawn_matching_deploys(
+        state,
+        "Bitbucket",
+        super::manual_webhook::ManualWebhookHost::Bitbucket,
+        &push,
         &changed_files,
     )
     .await?;
@@ -411,7 +616,6 @@ pub async fn bitbucket_webhook(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

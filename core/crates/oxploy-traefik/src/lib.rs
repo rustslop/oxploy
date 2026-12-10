@@ -5,14 +5,17 @@
 //! generating Docker / Compose labels and performing initial Traefik setup.
 
 #![deny(unsafe_code)]
-#![allow(clippy::doc_markdown)]
 #![warn(missing_docs)]
 
+pub mod acme;
 pub mod error;
 pub mod labels;
 pub mod middleware;
 pub mod reader;
+pub mod routes;
+pub mod rules;
 pub mod setup;
+pub mod version;
 pub mod writer;
 
 // Re-export core domain types for convenience
@@ -32,7 +35,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use oxploy_proxy::{
-    ProxyAppConfig, ProxyContainerSpec, ProxyError, ProxyLabelInput, ProxyType, ReverseProxy,
+    ProxyAppConfig, ProxyAppRoutes, ProxyContainerSpec, ProxyError, ProxyLabelInput, ProxyType,
+    ReverseProxy,
 };
 
 /// Traefik reverse proxy implementation.
@@ -86,11 +90,14 @@ impl TraefikProxy {
             ],
         }
     }
-    /// Build the container spec with explicit HOST-side entry ports (DIV-22).
+    /// Build the container spec with host-side entry ports (DIV-22) in front
+    /// of the entrypoints `entry` names (PRX-028).
     ///
-    /// The container-internal entryPoints stay `:80`/`:443` (the static
-    /// config is untouched); only the host bindings move, so custom host
-    /// ports keep working after container recreation.
+    /// `oxploy setup` binds the container on the ports of its entrypoints,
+    /// which it moves to `TRAEFIK_PORT`, `TRAEFIK_SSL_PORT` and
+    /// `TRAEFIK_HTTP3_PORT`. The first host port is bound in front of `web`,
+    /// the second in front of `websecure` and of its HTTP/3 port, so a
+    /// container made again is reached where Traefik listens inside it.
     #[allow(clippy::similar_names)] // http/https entry ports — the names ARE the semantics
     pub fn container_spec_with_ports(
         &self,
@@ -99,12 +106,13 @@ impl TraefikProxy {
         extra_env: HashMap<String, String>,
         http_port: u16,
         https_port: u16,
+        entry: setup::EntryPointPorts,
     ) -> ProxyContainerSpec {
         let mut spec = self.container_spec_with_env(base_path, network_name, extra_env);
         spec.port_bindings = vec![
-            (http_port, 80, "tcp".to_owned()),
-            (https_port, 443, "tcp".to_owned()),
-            (https_port, 443, "udp".to_owned()),
+            (http_port, entry.web, "tcp".to_owned()),
+            (https_port, entry.websecure, "tcp".to_owned()),
+            (https_port, entry.http3, "udp".to_owned()),
             (8080, 8080, "tcp".to_owned()),
         ];
         spec
@@ -148,6 +156,10 @@ impl ReverseProxy for TraefikProxy {
         setup::setup_traefik_sync(base_path)
             .map_err(|e| ProxyError::InvalidConfig(e.to_string()))?;
         Ok(())
+    }
+
+    fn initial_config(&self) -> oxploy_proxy::ProxyInitialConfig {
+        setup::initial_config()
     }
 
     fn container_spec(&self, base_path: &Path, network_name: &str) -> ProxyContainerSpec {
@@ -196,5 +208,24 @@ impl ReverseProxy for TraefikProxy {
         let writer = ConfigWriter::new(base_path);
         writer.remove_app_config(app_name).map_err(|e| ProxyError::InvalidConfig(e.to_string()))?;
         Ok(())
+    }
+
+    fn capabilities(&self) -> &'static oxploy_proxy::ProxyCapabilities {
+        &oxploy_proxy::ProxyCapabilities::TRAEFIK
+    }
+
+    fn render_app_routes(
+        &self,
+        routes: &ProxyAppRoutes,
+    ) -> Result<Vec<oxploy_proxy::ProxyConfigFile>, ProxyError> {
+        routes::render_app_routes(routes)
+    }
+
+    fn app_route_files(&self, app_name: &str) -> Vec<std::path::PathBuf> {
+        vec![routes::app_route_file(app_name)]
+    }
+
+    fn probe_command(&self) -> Option<String> {
+        Some(routes::PROBE_COMMAND.to_owned())
     }
 }

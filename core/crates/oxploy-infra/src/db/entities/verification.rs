@@ -1,7 +1,5 @@
 //! Maps to: dokploy/packages/server/src/db/schema/account.ts (verification table)
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
-
 use sea_orm::entity::prelude::*;
 
 /// Verification token model.
@@ -26,7 +24,7 @@ pub struct Model {
     pub updated_at: Option<DateTime>,
 }
 
-#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+/// This table relates to no other entity.
+pub type Relation = super::no_relation::NoRelation;
 
 impl ActiveModelBehavior for ActiveModel {}

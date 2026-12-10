@@ -7,6 +7,7 @@
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
 	import { Separator } from "$lib/components/ui/separator";
+	import Passkeys from "$lib/components/shared/Passkeys.svelte";
 	import { usersApi, authApi } from "$lib/api/client";
 
 	// ---------------------------------------------------------------------------
@@ -91,7 +92,7 @@
 
 	function validateProfileField(field: keyof ProfileValues): string | undefined {
 		const result = profileSchema.shape[field].safeParse(profileFormValues[field]);
-		if (!result.success) return result.error.errors[0].message;
+		if (!result.success) return result.error.issues[0].message;
 		return undefined;
 	}
 
@@ -105,7 +106,7 @@
 			return undefined;
 		}
 		const result = passwordBaseSchema.shape[field].safeParse(passwordFormValues[field]);
-		if (!result.success) return result.error.errors[0].message;
+		if (!result.success) return result.error.issues[0].message;
 		return undefined;
 	}
 
@@ -330,6 +331,12 @@
 								{passwordMut.isPending ? "Updating..." : "Update password"}
 							</Button>
 						</div>
+					</div>
+
+					<!-- Passkeys (IAM-021) -->
+					<Separator />
+					<div class="flex flex-col gap-3">
+						<Passkeys />
 					</div>
 
 					{#if user.data?.two_factor_enabled}

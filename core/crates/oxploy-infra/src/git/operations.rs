@@ -1,20 +1,147 @@
 //! Git operations backed by git2 0.20.
 
-#![allow(
-    clippy::missing_errors_doc,
-    clippy::redundant_closure,
-    clippy::doc_markdown,
-    clippy::result_large_err,
-    clippy::unnecessary_wraps,
-    clippy::uninlined_format_args,
-    clippy::iter_on_single_items
-)]
+#![allow(clippy::unnecessary_wraps, clippy::uninlined_format_args, clippy::iter_on_single_items)]
 
 use std::path::Path;
 
-use git2::{BranchType, Cred, FetchOptions, PushOptions, RemoteCallbacks, Repository, Signature};
+use git2::{
+    BranchType, Cred, FetchOptions, PushOptions, RemoteCallbacks, Repository, Signature,
+    SubmoduleIgnore, SubmoduleStatus,
+};
 
+use super::cli;
 use crate::error::InfraError;
+
+/// Where a git URL sends a connection: its scheme and its host.
+///
+/// The host is the one the URL writes, in its case and with a port when it
+/// has one, which is how `git credential` describes a connection to the
+/// clone's own URL. A local path has no endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Endpoint {
+    /// The scheme in lowercase; `ssh` for `git@host:path`.
+    pub(super) scheme: String,
+    /// The host as the URL writes it.
+    pub(super) host: String,
+}
+
+impl Endpoint {
+    /// The endpoint of a git URL: `scheme://[user[:password]@]host[:port]`,
+    /// or `git@host:path`. `None` for anything else, a local path included.
+    pub(super) fn parse(url: &str) -> Option<Self> {
+        let (scheme, authority) = if let Some((scheme, rest)) = url.split_once("://") {
+            if scheme.is_empty()
+                || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            {
+                return None;
+            }
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            (scheme.to_ascii_lowercase(), authority)
+        } else {
+            // `git@host:path` has a colon before any slash. `C:/dir` is a path.
+            let (authority, _) = url.split_once(':')?;
+            if authority.contains('/') || authority.len() == 1 {
+                return None;
+            }
+            ("ssh".to_owned(), authority)
+        };
+        let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+        if host.is_empty() {
+            return None;
+        }
+        Some(Self { scheme, host: host.to_owned() })
+    }
+
+    /// Whether the URL is over HTTP or HTTPS, the schemes a credential
+    /// helper is asked for.
+    pub(super) fn is_http(&self) -> bool {
+        self.scheme == "http" || self.scheme == "https"
+    }
+
+    /// Whether the URL is over HTTPS.
+    pub(super) fn is_https(&self) -> bool {
+        self.scheme == "https"
+    }
+
+    /// The host in lowercase, without a port that is the scheme's own.
+    fn host_key(&self) -> String {
+        let host = self.host.to_ascii_lowercase();
+        let default_port = match self.scheme.as_str() {
+            "http" => ":80",
+            "https" => ":443",
+            "ssh" => ":22",
+            "git" => ":9418",
+            _ => return host,
+        };
+        host.strip_suffix(default_port).map_or_else(|| host.clone(), str::to_owned)
+    }
+
+    /// Whether a clone asked for this endpoint gives its credentials to a
+    /// connection to `other`: the same host, and over HTTPS when the clone
+    /// is over HTTPS.
+    fn gives_credentials_to(&self, other: &Self) -> bool {
+        self.host_key() == other.host_key() && (!self.is_https() || other.is_https())
+    }
+}
+
+/// The host a git URL names, as an error names it: in lowercase, without a
+/// port that is the scheme's own, or `no host`.
+fn named_host(url: &str) -> String {
+    Endpoint::parse(url).map_or_else(|| "no host".to_owned(), |endpoint| endpoint.host_key())
+}
+
+/// Whether `url` is an HTTP or HTTPS URL on the host `instance` names, the
+/// host read as the credentials of a clone read it ([`Endpoint::host_key`]):
+/// in lowercase and with no port that is the scheme's own.
+///
+/// This is how a caller that holds the credential of a Git host decides
+/// whether a clone's URL is on that host, and so may be given the credential.
+/// An SSH URL, or a local path, is on no host.
+#[must_use]
+pub fn same_http_host(url: &str, instance: &str) -> bool {
+    match (Endpoint::parse(url), Endpoint::parse(instance)) {
+        (Some(url), Some(instance)) => url.is_http() && url.host_key() == instance.host_key(),
+        _ => false,
+    }
+}
+
+/// Whether a submodule at `sub_url`, in a clone asked for `clone_url`, is
+/// on the clone's host.
+///
+/// A relative URL, one that starts with `./` or `../`, is on it by
+/// construction: git joins it onto the clone's URL. A clone URL that names
+/// no host, a local path, is on another host than every absolute URL.
+fn submodule_on_clone_host(clone_url: &str, sub_url: &str) -> bool {
+    if sub_url.starts_with("./") || sub_url.starts_with("../") {
+        return true;
+    }
+    let (Some(clone), Some(submodule)) = (Endpoint::parse(clone_url), Endpoint::parse(sub_url))
+    else {
+        return false;
+    };
+    clone.host_key() == submodule.host_key()
+}
+
+/// Refuse a submodule that is on another host than the clone: the clone
+/// gives its credentials to its own host alone (SRC-013). The URLs are left
+/// out of the error: one may carry a token.
+pub(super) fn check_submodule_host(
+    name: &str,
+    clone_url: &str,
+    sub_url: &str,
+) -> Result<(), InfraError> {
+    // git and libgit2 read a backslash in a `.gitmodules` URL as a slash.
+    let sub_url = sub_url.replace('\\', "/");
+    if submodule_on_clone_host(clone_url, &sub_url) {
+        return Ok(());
+    }
+    Err(InfraError::OperationFailed(format!(
+        "submodule `{name}` is on another host ({}) than the clone ({}): a clone gives its \
+         credentials to its own host alone",
+        named_host(&sub_url),
+        named_host(clone_url)
+    )))
+}
 
 /// Configuration for Git authentication.
 #[derive(Debug, Clone)]
@@ -36,6 +163,34 @@ pub struct CloneResult {
     pub path: String,
     /// The default branch name (e.g. "main", "master").
     pub default_branch: String,
+    /// Full hexadecimal SHA of the checked-out HEAD commit, if resolvable.
+    pub commit_sha: Option<String>,
+}
+
+/// How a repository is cloned.
+#[derive(Debug, Clone, Default)]
+pub struct CloneOptions {
+    /// The branch to check out. `None` takes the remote's default branch.
+    pub branch: Option<String>,
+    /// Initialize and update submodules, with the credentials of the clone
+    /// when they are on the clone's host. One on another host is refused.
+    pub enable_submodules: bool,
+    /// Fetch only the newest commit of the branch (a depth of one).
+    pub shallow: bool,
+    /// Replace Git LFS pointers with the files they stand for. git2 has no
+    /// LFS support, so such a clone goes through the `git` CLI.
+    pub git_lfs_enabled: bool,
+    /// Check out this commit instead of the branch tip. An abbreviated or a
+    /// full SHA of 4 to 64 hex digits.
+    pub commit_sha: Option<String>,
+    /// A ref of the remote that holds `commit_sha` when the commit is on none
+    /// of its branches (PRV-014).
+    ///
+    /// `refs/pull/42/head` is where GitHub keeps the head of a pull request
+    /// from a fork. A clone that names it takes no branch, as the pull
+    /// request's is in the fork alone, and fetches the ref before it gives the
+    /// pinned commit up on.
+    pub commit_ref: Option<String>,
 }
 
 /// Clone a Git repository.
@@ -44,7 +199,7 @@ pub fn clone_repo(
     target_path: &Path,
     auth: &GitAuth,
 ) -> Result<CloneResult, InfraError> {
-    clone_repo_with_branch(url, target_path, auth, None)
+    clone_repository(url, target_path, auth, &CloneOptions::default())
 }
 
 /// Clone a Git repository, optionally checking out a specific branch.
@@ -54,11 +209,11 @@ pub fn clone_repo_with_branch(
     auth: &GitAuth,
     branch: Option<&str>,
 ) -> Result<CloneResult, InfraError> {
-    clone_repo_with_options(url, target_path, auth, branch, false)
+    let options = CloneOptions { branch: branch.map(str::to_owned), ..CloneOptions::default() };
+    clone_repository(url, target_path, auth, &options)
 }
 
-/// Clone a Git repository with full control over clone options
-/// (apps-builds task 9: `enableSubmodules` honored in clone).
+/// Clone a Git repository with full control over the branch and submodules.
 ///
 /// When `enable_submodules` is set, git submodules are initialized and
 /// updated with the same credentials after the initial clone, matching
@@ -70,51 +225,262 @@ pub fn clone_repo_with_options(
     branch: Option<&str>,
     enable_submodules: bool,
 ) -> Result<CloneResult, InfraError> {
+    let options = CloneOptions {
+        branch: branch.map(str::to_owned),
+        enable_submodules,
+        ..CloneOptions::default()
+    };
+    clone_repository(url, target_path, auth, &options)
+}
+
+/// Clone a Git repository as `options` says (P05.S05).
+///
+/// A clone with Git LFS goes through the `git` CLI (the `cli` module), since
+/// git2 cannot run the LFS filter. Every other clone goes through git2 with
+/// a depth of one when `shallow` is set. A pinned commit is checked out
+/// detached; when it is older than what a shallow clone holds, the whole
+/// history is fetched before it is given up on. A clone that names
+/// [`CloneOptions::commit_ref`] takes no branch and fetches that ref first
+/// (PRV-014).
+pub fn clone_repository(
+    url: &str,
+    target_path: &Path,
+    auth: &GitAuth,
+    options: &CloneOptions,
+) -> Result<CloneResult, InfraError> {
+    let commit_sha =
+        match options.commit_sha.as_deref().map(oxploy_domain::git_branch::validate_commit_sha) {
+            Some(Ok(sha)) => Some(sha),
+            Some(Err(message)) => {
+                return Err(InfraError::OperationFailed(format!("invalid commit SHA: {message}")));
+            }
+            None => None,
+        };
+    if options.commit_ref.as_deref().is_some_and(|r| !is_plain_ref(r)) {
+        return Err(InfraError::OperationFailed(
+            "invalid commit ref: it must start with refs/ and name a path of letters, digits, /, -, _ and ."
+                .to_owned(),
+        ));
+    }
+    let options = CloneOptions { commit_sha, ..options.clone() };
+
+    if options.git_lfs_enabled {
+        return cli::clone_with_lfs(url, target_path, auth, &options);
+    }
+    clone_with_git2(url, target_path, auth, &options)
+}
+
+/// Clone through git2: everything a clone needs but Git LFS.
+fn clone_with_git2(
+    url: &str,
+    target_path: &Path,
+    auth: &GitAuth,
+    options: &CloneOptions,
+) -> Result<CloneResult, InfraError> {
+    let pinned = options.commit_sha.as_deref();
+    // The head of a pull request from a fork is on no branch of the repository,
+    // and its branch is in the fork alone: the clone takes none of them.
+    let head_ref = pinned.and(options.commit_ref.as_deref());
+    // With a pinned commit the submodules follow the commit, not the tip
+    // the clone starts on, so they are updated once, after the checkout.
+    let unpinned = CloneOptions {
+        branch: if head_ref.is_some() { None } else { options.branch.clone() },
+        enable_submodules: options.enable_submodules && pinned.is_none(),
+        ..options.clone()
+    };
+    let mut repo = clone_git2_once(url, target_path, auth, &unpinned)?;
+    let branch = checked_out_branch(&repo);
+
+    if let Some(sha) = pinned {
+        if let Some(commit_ref) = head_ref
+            && let Err(e) = fetch_ref(&repo, auth, url, commit_ref, options.shallow)
+        {
+            tracing::debug!(error = %e, "failed to fetch the ref that holds the pinned commit");
+        }
+        match checkout_commit(&repo, sha) {
+            Checkout::Done => {}
+            Checkout::NotFound if !options.shallow => return Err(commit_not_found(sha)),
+            Checkout::NotFound => {
+                // The pinned commit is older than the one commit a shallow
+                // clone holds: take the whole history instead.
+                drop(repo);
+                std::fs::remove_dir_all(target_path)?;
+                let full = CloneOptions { shallow: false, ..unpinned };
+                repo = clone_git2_once(url, target_path, auth, &full)?;
+                match checkout_commit(&repo, sha) {
+                    Checkout::Done => {}
+                    Checkout::NotFound => return Err(commit_not_found(sha)),
+                    Checkout::Failed(error) => return Err(*error),
+                }
+            }
+            Checkout::Failed(error) => return Err(*error),
+        }
+        if options.enable_submodules {
+            update_submodules_to_depth(&repo, auth, url, None)?;
+        }
+    }
+
+    let commit_sha = repo.head()?.peel_to_commit().ok().map(|commit| commit.id().to_string());
+    Ok(CloneResult {
+        path: target_path.to_string_lossy().to_string(),
+        default_branch: branch,
+        commit_sha,
+    })
+}
+
+/// One git2 clone of `url`, with its submodules when `options` asks for them.
+fn clone_git2_once(
+    url: &str,
+    target_path: &Path,
+    auth: &GitAuth,
+    options: &CloneOptions,
+) -> Result<Repository, InfraError> {
     let mut builder = git2::build::RepoBuilder::new();
 
-    if let Some(b) = branch {
+    if let Some(b) = &options.branch {
         builder.branch(b);
     }
 
-    let callbacks = make_callbacks(auth)?;
+    let callbacks = make_callbacks(auth, url)?;
     let mut fetch_opts = FetchOptions::new();
     fetch_opts.remote_callbacks(callbacks);
+    if options.shallow {
+        fetch_opts.depth(1);
+    }
     builder.fetch_options(fetch_opts);
 
     let repo = builder.clone(url, target_path)?;
 
-    if enable_submodules {
-        update_submodules(&repo, auth)?;
+    if options.enable_submodules {
+        update_submodules_to_depth(&repo, auth, url, options.shallow.then_some(1))?;
     }
 
-    let head = repo.head()?;
-    let default_branch = head.shorthand().unwrap_or("unknown").to_owned();
+    Ok(repo)
+}
 
-    Ok(CloneResult { path: target_path.to_string_lossy().to_string(), default_branch })
+/// The branch a fresh clone has checked out.
+fn checked_out_branch(repo: &Repository) -> String {
+    repo.head()
+        .ok()
+        .and_then(|head| head.shorthand().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// What checking out a pinned commit came to.
+enum Checkout {
+    Done,
+    /// The repository does not hold the commit.
+    NotFound,
+    Failed(Box<InfraError>),
+}
+
+/// Check out `sha` in `repo`, detached from any branch.
+fn checkout_commit(repo: &Repository, sha: &str) -> Checkout {
+    let Ok(object) = repo.revparse_single(sha) else {
+        return Checkout::NotFound;
+    };
+    let commit = match object.peel_to_commit() {
+        Ok(commit) => commit,
+        Err(error) => return Checkout::Failed(Box::new(error.into())),
+    };
+    if let Err(error) = repo.set_head_detached(commit.id()) {
+        return Checkout::Failed(Box::new(error.into()));
+    }
+    match repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force())) {
+        Ok(()) => Checkout::Done,
+        Err(error) => Checkout::Failed(Box::new(error.into())),
+    }
+}
+
+/// The clone does not hold the pinned commit. The repository URL is left
+/// out: it may carry a token.
+fn commit_not_found(sha: &str) -> InfraError {
+    InfraError::OperationFailed(format!("commit {sha} is not in the repository"))
+}
+
+/// Whether a ref can go into a fetch.
+///
+/// It is under `refs/`, and a path of letters, digits, `/`, `-`, `_` and `.`
+/// alone, so nothing can turn it into a second refspec or an option.
+pub(super) fn is_plain_ref(commit_ref: &str) -> bool {
+    commit_ref.strip_prefix("refs/").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+    })
+}
+
+/// Fetch `commit_ref` of the clone at `url` into `FETCH_HEAD`, with the
+/// credentials of the clone and no others. One commit of it when `shallow`
+/// is set, as the clone took of its branch.
+fn fetch_ref(
+    repo: &Repository,
+    auth: &GitAuth,
+    url: &str,
+    commit_ref: &str,
+    shallow: bool,
+) -> Result<(), InfraError> {
+    let mut remote = repo.find_remote("origin")?;
+    let mut fetch_opts = FetchOptions::new();
+    fetch_opts.remote_callbacks(make_callbacks(auth, url)?);
+    if shallow {
+        fetch_opts.depth(1);
+    }
+    remote.fetch(&[commit_ref], Some(&mut fetch_opts), None)?;
+    Ok(())
 }
 
 /// Initialize and update all git submodules using the repository's
 /// authentication.
 ///
-/// Mirrors `git submodule update --init --recursive`. Submodules without a
-/// recorded update URL are skipped (git2 requires a URL to resolve
-/// credentials against). The caller's [`GitAuth`] is threaded into the
-/// fetch callbacks (defer #8) — private submodule repositories need the
-/// same credentials as the superproject.
+/// Mirrors `git submodule update --init`. Submodules without a recorded
+/// update URL are skipped (git2 requires a URL to resolve credentials
+/// against). A submodule on another host than the clone is refused, and
+/// the credentials go to the host of the clone alone (SRC-013).
 pub fn update_submodules(repo: &Repository, auth: &GitAuth) -> Result<(), InfraError> {
+    let url = repo
+        .find_remote("origin")
+        .ok()
+        .and_then(|remote| remote.url().map(str::to_owned))
+        .unwrap_or_default();
+    update_submodules_to_depth(repo, auth, &url, None)
+}
+
+/// [`update_submodules`], fetching `depth` commits of each submodule when
+/// given. `url` is the URL the clone of `repo` was asked for.
+fn update_submodules_to_depth(
+    repo: &Repository,
+    auth: &GitAuth,
+    url: &str,
+    depth: Option<i32>,
+) -> Result<(), InfraError> {
     let mut update_opts = git2::SubmoduleUpdateOptions::new();
     let mut fetch_opts = git2::FetchOptions::new();
-    fetch_opts.remote_callbacks(make_callbacks(auth)?);
+    fetch_opts.remote_callbacks(make_callbacks(auth, url)?);
+    if let Some(depth) = depth {
+        fetch_opts.depth(depth);
+    }
     update_opts.fetch(fetch_opts);
 
     for mut submodule in repo.submodules().map_err(InfraError::Git)? {
-        if submodule.url().is_none() {
+        let Some(sub_url) = submodule.url() else {
             tracing::warn!(
                 name = submodule.name().unwrap_or("<unnamed>"),
                 "submodule has no URL recorded, skipping"
             );
             continue;
+        };
+        let name = submodule.name().unwrap_or("<unnamed>");
+        // libgit2 leaves alone a submodule that only `.gitmodules` names and
+        // the tree does not hold, so it is not refused either.
+        let recorded_in_config_alone = submodule
+            .name()
+            .map(|name| repo.submodule_status(name, SubmoduleIgnore::Unspecified))
+            .transpose()?
+            == Some(SubmoduleStatus::IN_CONFIG);
+        if recorded_in_config_alone {
+            continue;
         }
+        check_submodule_host(name, url, sub_url)?;
         submodule.update(true, Some(&mut update_opts)).map_err(InfraError::Git)?;
     }
     Ok(())
@@ -132,7 +498,7 @@ pub fn pull(repo: &Repository, auth: &GitAuth) -> Result<(), InfraError> {
         repo.remote_anonymous(repo.find_remote("origin")?.url().unwrap_or_default())
     })?;
 
-    let callbacks = make_callbacks(auth)?;
+    let callbacks = make_callbacks(auth, remote.url().unwrap_or_default())?;
     let mut fetch_opts = FetchOptions::new();
     fetch_opts.remote_callbacks(callbacks);
 
@@ -175,11 +541,11 @@ pub fn pull(repo: &Repository, auth: &GitAuth) -> Result<(), InfraError> {
 pub fn push(repo: &Repository, auth: &GitAuth) -> Result<(), InfraError> {
     let branch_name = current_branch_name(repo)?;
 
-    let callbacks = make_callbacks(auth)?;
+    let mut remote = repo.find_remote("origin")?;
+    let callbacks = make_callbacks(auth, remote.url().unwrap_or_default())?;
     let mut push_opts = PushOptions::new();
     push_opts.remote_callbacks(callbacks);
 
-    let mut remote = repo.find_remote("origin")?;
     let refspec = format!("refs/heads/{}:refs/heads/{}", branch_name, branch_name);
     remote.push(&[&refspec], Some(&mut push_opts))?;
 
@@ -224,16 +590,34 @@ pub fn commit(repo: &Repository, message: &str) -> Result<String, InfraError> {
     Ok(commit_id.to_string())
 }
 
-/// Create git2 RemoteCallbacks from GitAuth.
-fn make_callbacks(auth: &GitAuth) -> Result<RemoteCallbacks<'static>, InfraError> {
+/// Create git2 RemoteCallbacks from `GitAuth`, for a clone asked for `url`.
+///
+/// The credentials go to the host of `url` alone: the callback reads the
+/// URL each connection is asked for and answers with nothing when it names
+/// another host, as a submodule on another host or a redirect does.
+fn make_callbacks(auth: &GitAuth, url: &str) -> Result<RemoteCallbacks<'static>, InfraError> {
     let key_path = auth.ssh_key_path.clone();
     let key_content = auth.ssh_key_content.clone();
     let username = auth.username.clone().unwrap_or_else(|| "git".to_owned());
     let password = auth.password.clone();
+    let clone = Endpoint::parse(url);
+    let clone_host = named_host(url);
 
     let mut callbacks = RemoteCallbacks::new();
 
-    callbacks.credentials(move |_url, username_from_url, _allowed_types| {
+    callbacks.credentials(move |asked_url, username_from_url, _allowed_types| {
+        let asked = Endpoint::parse(asked_url);
+        if !clone
+            .as_ref()
+            .zip(asked.as_ref())
+            .is_some_and(|(clone, asked)| clone.gives_credentials_to(asked))
+        {
+            let asked_host = asked.map_or_else(|| "no host".to_owned(), |asked| asked.host_key());
+            return Err(git2::Error::from_str(&format!(
+                "a clone of {clone_host} gives its credentials to that host alone, not to {asked_host}"
+            )));
+        }
+
         let user = username_from_url.unwrap_or(&username);
 
         if let Some(ref key_path) = key_path {
@@ -259,7 +643,6 @@ fn make_callbacks(auth: &GitAuth) -> Result<RemoteCallbacks<'static>, InfraError
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -272,6 +655,7 @@ mod tests {
         let result = CloneResult {
             path: "/tmp/oxploy-build-test".to_owned(),
             default_branch: "main".to_owned(),
+            commit_sha: None,
         };
         assert_eq!(result.path, "/tmp/oxploy-build-test");
         assert_eq!(result.default_branch, "main");
@@ -279,8 +663,11 @@ mod tests {
 
     #[test]
     fn test_clone_result_debug() {
-        let result =
-            CloneResult { path: "/tmp/repo".to_owned(), default_branch: "master".to_owned() };
+        let result = CloneResult {
+            path: "/tmp/repo".to_owned(),
+            default_branch: "master".to_owned(),
+            commit_sha: None,
+        };
         let debug = format!("{result:?}");
         assert!(debug.contains("/tmp/repo"));
         assert!(debug.contains("master"));
@@ -338,7 +725,8 @@ mod tests {
             username: Some("git".to_owned()),
             password: Some("passphrase".to_owned()),
         };
-        let callbacks = make_callbacks(&auth).expect("make_callbacks should succeed");
+        let callbacks = make_callbacks(&auth, "https://github.com/org/repo.git")
+            .expect("make_callbacks should succeed");
         // The callbacks were constructed; we can't easily invoke the credential
         // callback without a real git URL, but we verified construction succeeds.
         drop(callbacks);
@@ -352,8 +740,8 @@ mod tests {
             username: Some("git".to_owned()),
             password: None,
         };
-        let callbacks =
-            make_callbacks(&auth).expect("make_callbacks with key content should succeed");
+        let callbacks = make_callbacks(&auth, "https://github.com/org/repo.git")
+            .expect("make_callbacks with key content should succeed");
         drop(callbacks);
     }
 
@@ -365,8 +753,8 @@ mod tests {
             username: Some("user".to_owned()),
             password: Some("token".to_owned()),
         };
-        let callbacks =
-            make_callbacks(&auth).expect("make_callbacks with HTTPS auth should succeed");
+        let callbacks = make_callbacks(&auth, "https://github.com/org/repo.git")
+            .expect("make_callbacks with HTTPS auth should succeed");
         drop(callbacks);
     }
 
@@ -376,8 +764,8 @@ mod tests {
             GitAuth { ssh_key_path: None, ssh_key_content: None, username: None, password: None };
         // make_callbacks always succeeds (the callback closure just fails at
         // credential resolution time when invoked, not at construction time).
-        let callbacks =
-            make_callbacks(&auth).expect("make_callbacks should construct even with no auth");
+        let callbacks = make_callbacks(&auth, "https://github.com/org/repo.git")
+            .expect("make_callbacks should construct even with no auth");
         drop(callbacks);
     }
 
@@ -394,7 +782,8 @@ mod tests {
             username: Some("git".to_owned()),
             password: Some("passphrase".to_owned()),
         };
-        let callbacks = make_callbacks(&auth).expect("make_callbacks should succeed");
+        let callbacks = make_callbacks(&auth, "https://github.com/org/repo.git")
+            .expect("make_callbacks should succeed");
         drop(callbacks);
     }
 

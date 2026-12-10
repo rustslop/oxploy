@@ -23,6 +23,7 @@
 		Settings,
 		Lock,
 		Terminal,
+		GitCommitHorizontal,
 	} from "lucide-svelte";
 	import {
 		Card,
@@ -52,7 +53,6 @@
 	} from "$lib/components/ui/dropdown-menu";
 	import {
 		composeApi,
-		parseEnvLines,
 		deploymentsApi,
 		destinationsApi,
 		dockerApi,
@@ -69,34 +69,34 @@
 		type VolumeBackup,
 	} from "$lib/api/client";
 	import TerminalComponent from "$lib/components/Terminal.svelte";
+	import ComposeServices from "./ComposeServices.svelte";
+	import ComposeOptions from "./ComposeOptions.svelte";
+	import DomainDnsNote from "$lib/components/shared/DomainDnsNote.svelte";
+	import EnvVars from "$lib/components/shared/EnvVars.svelte";
 
 	let { params }: { params: { projectId: string; envId: string; serviceId: string } } = $props();
 	const projectId = $derived(params.projectId);
 	const envId = $derived(params.envId);
 	const serviceId = $derived(params.serviceId);
 
-	let activeTab = $state("general");
-	let showDelete = $state(false);
+let activeTab = $state("general");
+// The file behind the Services tab may be read from a clone of the compose's repository, so it is
+// read when the tab is first opened and not on every visit to the page.
+let servicesOpened = $state(false);
+let showDelete = $state(false);
 	let editContent = $state("");
 	let savedContent = $state("");
 	let editorEl: HTMLTextAreaElement | undefined = $state();
 
 	// Domains tab state
 	let showAddDomain = $state(false);
+	// The last domain the form stored, with what the API answered about its DNS.
+	let addedDomain = $state<Domain | null>(null);
 	let domainHost = $state("");
 	let domainPort = $state(80);
 	let domainPath = $state("");
 	let domainHttps = $state(true);
 	let domainCertType = $state("none");
-
-	// Environment tab state
-	let envVars = $state<Array<{ key: string; value: string }>>([]);
-	let envEditingIndex = $state<number | null>(null);
-	let envEditKey = $state("");
-	let envEditValue = $state("");
-	let showAddEnv = $state(false);
-	let newEnvKey = $state("");
-	let newEnvValue = $state("");
 
 	// Logs tab state
 	let selectedLogDeploymentId = $state<string | null>(null);
@@ -292,6 +292,20 @@ volumes:
 		{ onSuccess: () => composeQuery.refetch() },
 	);
 
+	// An edit of a Git-backed compose goes back to its repository as a commit (CMP-020).
+	let commitMessage = $state("");
+	let committed = $state<{ commit: string; branch: string } | null>(null);
+	const commitMut = useMutation(
+		(_v: void) =>
+			composeApi.commit(serviceId, { content: editContent, message: commitMessage.trim() || undefined }),
+		{
+			onSuccess: (result) => {
+				committed = result;
+				composeQuery.refetch();
+			},
+		},
+	);
+
 	const containersQuery = useQuery(() => dockerApi.containers(), 10_000);
 
 	const composeContainers = $derived(
@@ -331,14 +345,11 @@ volumes:
 				compose_id: serviceId,
 			}),
 		{
-			onSuccess: () => {
+			// The form stays open: its answer says how the DNS of the host stands.
+			onSuccess: (domain) => {
+				addedDomain = domain;
 				domainsQuery.refetch();
-				showAddDomain = false;
-				domainHost = "";
-				domainPort = 80;
-				domainPath = "";
-				domainHttps = true;
-				domainCertType = "none";
+				resetDomainForm();
 			},
 		},
 	);
@@ -423,38 +434,9 @@ volumes:
 		{ onSuccess: () => volumeBackupsQuery.refetch() },
 	);
 
-	// Environment
-	// Saved variables load once per service. Without this, the tab opens empty,
-	// and saving replaces everything with only what was typed.
-	$effect(() => {
-		const id = serviceId;
-		composeApi
-			.getEnvironment(id)
-			.then(({ env }) => {
-				if (id !== serviceId) return;
-				envVars = Object.entries(parseEnvLines(env)).map(([key, value]) => ({ key, value }));
-			})
-			.catch((e) => console.error("Failed to load environment variables", e));
-	});
-
-	const saveEnvMut = useMutation(
-		(_v: void) => {
-			const obj: Record<string, string> = {};
-			for (const pair of envVars) {
-				if (pair.key.trim()) {
-					obj[pair.key] = pair.value;
-				}
-			}
-			// J-26 companion: BE UpdateComposeRequest has NO env_vars — compose
-			// env saves go through POST /compose/{id}/save-environment
-			// (routers/compose.rs save_environment), otherwise serde silently
-			// drops the field and the save is a no-op.
-			return composeApi.saveEnvironment(serviceId, obj);
-		},
-		{
-			onSuccess: () => composeQuery.refetch(),
-		},
-	);
+	// Environment: the variables are one table of their own (`EnvVars.svelte`), which reads them
+	// from the API and changes one at a time.
+	const onEnvWritten = () => composeQuery.refetch();
 
 	// Logs
 	function fetchLogs(deploymentId: string) {
@@ -620,48 +602,18 @@ volumes:
 		}
 	}
 
-	// Environment helpers
-	function addEnvVar() {
-		if (!newEnvKey.trim()) return;
-		envVars = [...envVars, { key: newEnvKey.trim(), value: newEnvValue }];
-		newEnvKey = "";
-		newEnvValue = "";
-		showAddEnv = false;
-	}
-
-	function removeEnvVar(index: number) {
-		envVars = envVars.filter((_, i) => i !== index);
-		if (envEditingIndex === index) {
-			envEditingIndex = null;
-		} else if (envEditingIndex !== null && envEditingIndex > index) {
-			envEditingIndex = envEditingIndex - 1;
-		}
-	}
-
-	function startEditEnv(index: number) {
-		envEditingIndex = index;
-		envEditKey = envVars[index].key;
-		envEditValue = envVars[index].value;
-	}
-
-	function saveEditEnv() {
-		if (envEditingIndex === null) return;
-		const updated = [...envVars];
-		updated[envEditingIndex] = { key: envEditKey.trim(), value: envEditValue };
-		envVars = updated;
-		envEditingIndex = null;
-	}
-
-	function cancelEditEnv() {
-		envEditingIndex = null;
-	}
-
 	function resetDomainForm() {
 		domainHost = "";
 		domainPort = 80;
 		domainPath = "";
 		domainHttps = true;
 		domainCertType = "none";
+	}
+
+	function openAddDomain() {
+		resetDomainForm();
+		addedDomain = null;
+		showAddDomain = true;
 	}
 </script>
 
@@ -723,10 +675,11 @@ volumes:
 	</div>
 
 	<!-- Tabs -->
-	<TabsPrimitive.Root value={activeTab} onValueChange={(v: string) => activeTab = v}>
+	<TabsPrimitive.Root value={activeTab} onValueChange={(v: string) => { activeTab = v; if (v === "services") servicesOpened = true; }}>
 		<TabsPrimitive.List class="inline-flex h-9 items-center justify-center rounded-lg bg-muted p-1 text-muted-foreground">
 			<TabsPrimitive.Trigger value="general" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">General</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="compose" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Compose File</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="services" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Services</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="containers" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Containers</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="deployments" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Deployments</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="domains" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Domains</TabsPrimitive.Trigger>
@@ -763,6 +716,9 @@ volumes:
 				</CardContent>
 			</Card>
 		</TabsPrimitive.Content>
+		{#if compose}
+			<ComposeOptions {compose} onSaved={() => composeQuery.refetch()} />
+		{/if}
 
 		<TabsPrimitive.Content value="compose" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
 			<Card>
@@ -787,7 +743,31 @@ volumes:
 							<Badge variant="outline" class="text-xs text-amber-500 border-amber-500/40">Unsaved</Badge>
 						{/if}
 					</div>
-					<div class="flex items-center gap-2">
+					<div class="flex flex-wrap items-center gap-2">
+					{#if compose && compose.compose_source_type !== "raw"}
+						<div class="flex items-center gap-2">
+							<Input
+								aria-label="Commit message"
+								placeholder="Commit message"
+								class="h-8 w-56"
+								bind:value={commitMessage}
+								disabled={commitMut.isPending}
+							/>
+							<Button
+								size="sm"
+								variant="outline"
+								disabled={commitMut.isPending}
+								title="Commit this file to the repository, on the compose's branch"
+								onclick={() => {
+									committed = null;
+									commitMut.mutate();
+								}}
+							>
+								<GitCommitHorizontal class="mr-1 size-3" />
+								{commitMut.isPending ? "Committing..." : "Commit to repository"}
+							</Button>
+						</div>
+					{/if}
 						<DropdownMenu>
 							<DropdownMenuTrigger>
 								<Button size="sm" variant="outline" class="gap-1">
@@ -823,6 +803,15 @@ volumes:
 						</Button>
 					</div>
 				</CardHeader>
+				{#if commitMut.error}
+					<p role="alert" class="px-6 pt-3 text-sm text-destructive">
+						{Object.values(commitMut.fields).flat().join(" ") || commitMut.error}
+					</p>
+				{:else if commitMut.isSuccess}
+					<p role="status" class="px-6 pt-3 text-sm text-emerald-600">
+						Committed and pushed to {committed?.branch} as {committed?.commit.slice(0, 7)}. The next deploy clones it.
+					</p>
+				{/if}
 				<CardContent class="p-0">
 					<div class="relative flex rounded-b-lg overflow-hidden border">
 						<!-- Line numbers -->
@@ -843,6 +832,21 @@ volumes:
 							placeholder={'services:\n  app:\n    image: nginx:latest\n    ports:\n      - "80:80"'}
 						></textarea>
 					</div>
+				</CardContent>
+			</Card>
+		</TabsPrimitive.Content>
+
+		<TabsPrimitive.Content value="services" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Services</CardTitle>
+				</CardHeader>
+				<CardContent>
+					{#if servicesOpened}
+						<ComposeServices composeId={serviceId} />
+					{:else}
+						<p role="status" class="text-sm text-muted-foreground">Loading…</p>
+					{/if}
 				</CardContent>
 			</Card>
 		</TabsPrimitive.Content>
@@ -979,7 +983,7 @@ volumes:
 						<Globe class="size-4 text-muted-foreground" />
 						Domains
 					</CardTitle>
-					<Button size="sm" onclick={() => (showAddDomain = true)}>
+					<Button size="sm" onclick={openAddDomain}>
 						<Plus class="mr-1 size-3" />
 						Add Domain
 					</Button>
@@ -995,7 +999,7 @@ volumes:
 						<div class="flex flex-col items-center justify-center gap-3 py-16 text-center text-sm text-muted-foreground">
 							<Globe class="size-8 opacity-40" />
 							<span>No domains configured for this compose service.</span>
-							<Button size="sm" variant="outline" onclick={() => (showAddDomain = true)}>
+							<Button size="sm" variant="outline" onclick={openAddDomain}>
 								<Plus class="mr-1 size-3" />
 								Add your first domain
 							</Button>
@@ -1040,90 +1044,14 @@ volumes:
 
 		<TabsPrimitive.Content value="environment" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
 			<Card>
-				<CardHeader class="flex flex-row items-center justify-between">
+				<CardHeader>
 					<CardTitle class="text-base flex items-center gap-2">
 						<Variable class="size-4 text-muted-foreground" />
 						Environment Variables
 					</CardTitle>
-					<div class="flex items-center gap-2">
-						<Button size="sm" variant="outline" onclick={() => (showAddEnv = true)}>
-							<Plus class="mr-1 size-3" />
-							Add
-						</Button>
-						<Button size="sm" onclick={() => saveEnvMut.mutate()} disabled={saveEnvMut.isPending}>
-							<Save class="mr-1 size-3" />
-							{saveEnvMut.isPending ? "Saving..." : "Save"}
-						</Button>
-					</div>
 				</CardHeader>
 				<CardContent>
-					{#if envVars.length === 0}
-						<div class="flex flex-col items-center justify-center gap-3 py-16 text-center text-sm text-muted-foreground">
-							<Variable class="size-8 opacity-40" />
-							<span>No environment variables set.</span>
-							<Button size="sm" variant="outline" onclick={() => (showAddEnv = true)}>
-								<Plus class="mr-1 size-3" />
-								Add environment variable
-							</Button>
-						</div>
-					{:else}
-						<div class="rounded-xl border">
-							<table class="w-full text-sm">
-								<thead>
-									<tr class="border-b bg-muted/30">
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Key</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground">Value</th>
-										<th class="text-left font-medium px-4 py-3 text-muted-foreground w-24">Actions</th>
-									</tr>
-								</thead>
-								<tbody class="divide-y">
-									{#each envVars as env, i (i)}
-										<tr class="hover:bg-muted/40 transition-colors">
-											{#if envEditingIndex === i}
-												<td class="px-4 py-2">
-													<Input
-															value={envEditKey}
-															oninput={(e) => (envEditKey = e.currentTarget.value)}
-															class="h-8 text-sm font-mono"
-														/>
-													</td>
-													<td class="px-4 py-2">
-														<Input
-																value={envEditValue}
-																oninput={(e) => (envEditValue = e.currentTarget.value)}
-																class="h-8 text-sm font-mono"
-															/>
-													</td>
-													<td class="px-4 py-2">
-														<div class="flex gap-1">
-															<Button size="sm" variant="ghost" onclick={saveEditEnv}>
-																	<Save class="size-4" />
-																</Button>
-															<Button size="sm" variant="ghost" onclick={cancelEditEnv}>
-																	<Square class="size-3" />
-																</Button>
-														</div>
-													</td>
-											{:else}
-												<td class="px-4 py-2 font-mono text-sm">{env.key}</td>
-												<td class="px-4 py-2 font-mono text-sm text-muted-foreground">{env.value}</td>
-												<td class="px-4 py-2">
-													<div class="flex gap-1">
-														<Button size="sm" variant="ghost" onclick={() => startEditEnv(i)}>
-															<Save class="size-4" />
-														</Button>
-														<Button size="sm" variant="ghost" class="text-destructive hover:text-destructive" onclick={() => removeEnvVar(i)}>
-															<Trash2 class="size-4" />
-														</Button>
-													</div>
-												</td>
-											{/if}
-										</tr>
-									{/each}
-								</tbody>
-							</table>
-						</div>
-					{/if}
+					<EnvVars scope="compose" id={serviceId} onwritten={onEnvWritten} />
 				</CardContent>
 			</Card>
 		</TabsPrimitive.Content>
@@ -1516,46 +1444,11 @@ volumes:
 				</div>
 			</div>
 		</div>
+		<DomainDnsNote domain={addedDomain} />
 		<DialogFooter>
-			<Button variant="outline" onclick={() => { showAddDomain = false; resetDomainForm(); }}>Cancel</Button>
+			<Button variant="outline" onclick={() => { showAddDomain = false; resetDomainForm(); addedDomain = null; }}>Cancel</Button>
 			<Button onclick={() => createDomainMut.mutate()} disabled={createDomainMut.isPending || !domainHost.trim()}>
 				{createDomainMut.isPending ? "Adding..." : "Add Domain"}
-			</Button>
-		</DialogFooter>
-	</DialogContent>
-</Dialog>
-
-<!-- Add Environment Variable -->
-<Dialog open={showAddEnv} onOpenChange={(v) => showAddEnv = v}>
-	<DialogContent class="sm:max-w-md">
-		<DialogHeader>
-			<DialogTitle>Add Environment Variable</DialogTitle>
-			<DialogDescription>
-				Add a new key-value pair to the compose environment.
-			</DialogDescription>
-		</DialogHeader>
-		<div class="space-y-4 py-2">
-			<div class="space-y-2">
-				<Label class="text-sm font-medium">Key</Label>
-				<Input
-					placeholder="DATABASE_URL"
-					value={newEnvKey}
-					oninput={(e) => (newEnvKey = e.currentTarget.value)}
-				/>
-			</div>
-			<div class="space-y-2">
-				<Label class="text-sm font-medium">Value</Label>
-				<Input
-					placeholder="postgres://user:pass@host:5432/db"
-					value={newEnvValue}
-					oninput={(e) => (newEnvValue = e.currentTarget.value)}
-				/>
-			</div>
-		</div>
-		<DialogFooter>
-			<Button variant="outline" onclick={() => { showAddEnv = false; newEnvKey = ""; newEnvValue = ""; }}>Cancel</Button>
-			<Button onclick={addEnvVar} disabled={!newEnvKey.trim()}>
-				Add Variable
 			</Button>
 		</DialogFooter>
 	</DialogContent>

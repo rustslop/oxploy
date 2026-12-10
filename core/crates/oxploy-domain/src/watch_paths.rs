@@ -332,11 +332,20 @@ mod tests {
 
     #[test]
     fn parse_watch_paths_non_array_shapes_are_empty() {
-        assert!(parse_watch_paths(&None).is_empty());
-        assert!(parse_watch_paths(&Some(serde_json::json!(null))).is_empty());
-        assert!(parse_watch_paths(&Some(serde_json::json!({"include": ["src/"]}))).is_empty());
+        assert_eq!(parse_watch_paths(&None), [] as [std::string::String; 0]);
+        assert_eq!(
+            parse_watch_paths(&Some(serde_json::json!(null))),
+            [] as [std::string::String; 0]
+        );
+        assert_eq!(
+            parse_watch_paths(&Some(serde_json::json!({"include": ["src/"]}))),
+            [] as [std::string::String; 0]
+        );
         // Non-string items are filtered out.
-        assert!(parse_watch_paths(&Some(serde_json::json!([1, 2]))).is_empty());
+        assert_eq!(
+            parse_watch_paths(&Some(serde_json::json!([1, 2]))),
+            [] as [std::string::String; 0]
+        );
     }
 
     #[test]

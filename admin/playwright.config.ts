@@ -1,26 +1,49 @@
 import { defineConfig } from "@playwright/test";
+import { SESSION } from "./e2e/session";
+
+// The E2E stack (P01.S05) prints this line once its clean environment is up.
+// Playwright keeps what the named groups match in the environment, upper-cased:
+// `url` is OXPLOY_E2E_URL from then on, which e2e/stack.ts hands to the specs.
+const STACK_READY =
+	/OXPLOY_E2E: stack ready url=(?<oxploy_e2e_url>\S+) email=(?<oxploy_e2e_email>\S+) password=(?<oxploy_e2e_password>\S+) project=(?<oxploy_e2e_project>\S+) application=(?<oxploy_e2e_application>\S+) compose=(?<oxploy_e2e_compose>\S+) database=(?<oxploy_e2e_database>\S+)/;
 
 export default defineConfig({
 	testDir: "./e2e",
-	timeout: 30000,
-	expect: { timeout: 10000 },
+	// P01.S05: the specs run in under five minutes. CI caps its step at the same.
+	globalTimeout: 5 * 60_000,
+	timeout: 30_000,
+	expect: { timeout: 10_000 },
 	fullyParallel: true,
 	forbidOnly: !!process.env.CI,
-	retries: process.env.CI ? 2 : 0,
+	// A flaky test is a bug (docs/engineering.md): it fails here instead of passing on a re-run.
+	retries: 0,
 	workers: process.env.CI ? 1 : undefined,
-	reporter: "html",
+	reporter: [
+		["list"],
+		["html", { open: "never" }],
+	],
 	use: {
-		baseURL: "http://localhost:5178",
-		trace: "on-first-retry",
+		trace: "retain-on-failure",
 		screenshot: "only-on-failure",
 	},
-	webServer: {
-		command: "bun run dev",
-		port: 5178,
-		reuseExistingServer: !process.env.CI,
-		timeout: 15000,
-	},
 	projects: [
-		{ name: "chromium", use: { browserName: "chromium" } },
+		{ name: "setup", testMatch: /setup\.ts/ },
+		{
+			name: "chromium",
+			use: { browserName: "chromium", storageState: SESSION },
+			dependencies: ["setup"],
+			testIgnore: /setup\.ts/,
+		},
 	],
+	webServer: {
+		// Builds what is missing, then holds the stack until this run lets go
+		// of it, which removes it.
+		command: "just e2e --stack",
+		cwd: "..",
+		name: "e2e stack",
+		timeout: 4 * 60_000,
+		stdout: "pipe",
+		wait: { stdout: STACK_READY },
+		gracefulShutdown: { signal: "SIGTERM", timeout: 2 * 60_000 },
+	},
 });

@@ -54,7 +54,8 @@ impl From<GitProviderModel> for GitProviderResponse {
 /// The data key of the state, as the token functions of
 /// [`oxploy_jobs::git_token`] take it: the secret of an account's OAuth
 /// application, which the account routes store encrypted (P10.S06), is read
-/// back with it.
+/// back with it, and the account's access and refresh tokens are sealed and
+/// opened with it (P15.S03).
 pub(crate) fn data_key(state: &AppState) -> SecretKey<'_> {
     state.encryption_key.as_deref().map(Vec::as_slice)
 }

@@ -175,7 +175,14 @@ pub async fn adopt_container(
     active.application_status = Set(ApplicationStatus::Idle);
     active.server_id = Set(body.server_id.clone());
     active.registry_id = Set(body.registry_id.clone());
-    active.env = Set(config.env.as_ref().map(|env| env.join("\n")));
+    // The adopted container's environment is stored sealed (P15.S03), as
+    // every other write of the blob seals it.
+    let env_key = state.encryption_key.as_deref().map(Vec::as_slice);
+    active.env = Set(config
+        .env
+        .as_ref()
+        .map(|env| oxploy_infra::db::services::env_var::seal_env_text(env_key, &env.join("\n")))
+        .transpose()?);
     // The entrypoint is stored as one shell line, so only one that parses
     // back into the same words is taken.
     active.command = Set(config.entrypoint.as_ref().and_then(|entrypoint| {

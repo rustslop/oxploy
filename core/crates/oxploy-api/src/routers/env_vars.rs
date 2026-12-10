@@ -400,7 +400,7 @@ async fn store(
                 .one(&tx)
                 .await?
                 .ok_or_else(|| missing(resource, id))?;
-            let text = env_var::export_text(&records);
+            let text = env_var::sealed_export_text(key, &records)?;
             let mut active: application::ActiveModel = existing.into();
             if preview {
                 active.preview_env = Set(Some(text));

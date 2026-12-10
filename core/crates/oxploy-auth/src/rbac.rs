@@ -99,6 +99,12 @@ pub struct AuthContext {
     /// Read on each request; owners and admins have every capability
     /// whatever it holds.
     pub capabilities: CapabilitySet,
+    /// Whether the user is a platform admin (`user.role == "admin"`),
+    /// instance-wide. Distinct from [`Self::member_role`]: an organization
+    /// owner also resolves to `MemberRole::Owner` in their organization, so
+    /// [`Self::is_admin`] alone cannot tell a platform admin from someone
+    /// who merely owns an organization.
+    pub is_platform_admin: bool,
 }
 
 impl AuthContext {
@@ -115,6 +121,7 @@ impl AuthContext {
             token_scopes: None,
             owner_permissions: None,
             capabilities: CapabilitySet::new(),
+            is_platform_admin: false,
         }
     }
 
@@ -136,6 +143,7 @@ impl AuthContext {
             token_scopes: None,
             owner_permissions: None,
             capabilities: CapabilitySet::new(),
+            is_platform_admin: false,
         }
     }
 
@@ -152,6 +160,7 @@ impl AuthContext {
             token_scopes: None,
             owner_permissions: None,
             capabilities: CapabilitySet::new(),
+            is_platform_admin: false,
         }
     }
 
@@ -169,6 +178,7 @@ impl AuthContext {
             token_scopes: None,
             owner_permissions: None,
             capabilities: CapabilitySet::new(),
+            is_platform_admin: false,
         }
     }
 
@@ -232,6 +242,17 @@ impl AuthContext {
     #[must_use]
     pub const fn is_admin(&self) -> bool {
         self.member_role.has_min_role(MemberRole::Admin)
+    }
+
+    /// Whether the user is a platform admin, instance-wide.
+    ///
+    /// Unlike [`Self::is_admin`], an organization owner does not qualify:
+    /// owning an organization gives `MemberRole::Owner` in that
+    /// organization, which is admin-level there but confers nothing in
+    /// other organizations.
+    #[must_use]
+    pub const fn is_platform_admin(&self) -> bool {
+        self.is_platform_admin
     }
 
     /// Check if the user is the owner.

@@ -80,6 +80,7 @@ redis.password	encrypted	sealed with the data key before it is stored: routers/d
 registry.password	encrypted	opened with decrypt_stored when a deploy logs in: oxploy-jobs/src/deploy.rs:2761
 saml_replay_entry.cache_key	public	the response_id:/assertion_id: key of a consumed SAML message, inserted at routers/sso.rs:716; an identifier, not a secret
 scim_provider.scim_token	hashed	a hash of the token is stored: routers/scim.rs:117
+security.password	encrypted	sealed with the data key before it is stored: routers/security.rs:141 and :205 (crypto::encrypt_value); opened with decrypt_value at routers/security.rs:311 and with decrypt_stored at oxploy-jobs/src/proxy_routes.rs:466, because Traefik (htpasswd SHA-1) and Caddy (bcrypt) each hash the plaintext per proxy, so a one-way hash at rest could not serve both
 server.agentTokenHash	hashed	a SHA-256 hash of the agent token is stored: oxploy-infra/src/server/agent.rs:166 and :234
 server.agentTokenIssuedAt	public	when a token was issued, not the token
 server.cloud_provider_token_id	reference	the id of a token row
@@ -92,8 +93,10 @@ ssh_key.private_key	encrypted	sealed with the data key before it is stored: rout
 ssh_key.public_key	public	the half of a key pair that is meant to be shared
 step_up_grant.token_hash	hashed	a SHA-256 hash of the grant is stored: routers/step_up.rs:86
 traffic_rollup.value	public	a counted number
+two_factor.secret	encrypted	sealed with the data key before it is stored: routers/auth.rs:536 (crypto::encrypt_value); opened with decrypt_value at routers/auth.rs:576 and :638 and routers/step_up.rs:66; legacy plaintext rows pass through
 user.force_password_reset	public	a flag
 verification.value	hashed	a SHA-256 hash of the code is stored: routers/user.rs:892 and :907
+web_server_settings.ssh_private_key	encrypted	sealed with the data key before it is stored: routers/settings.rs:3072 (crypto::encrypt_value); no code reads the column back today (only the save/clean endpoints name it), so a future reader opens it with crypto::decrypt_value, which passes legacy plaintext through
 
 # Read, but a real secret is stored in the clear: left unconfirmed as a security
 # finding for the orchestrator (no written exception was found in code or docs).
@@ -119,7 +122,4 @@ pushover.api_token	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/s
 pushover.user_key	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:3066 and :3090 write the request value unsealed
 redis.env	unconfirmed	SECURITY FINDING: extra environment lines are stored as they are: routers/database.rs:1002 (set_env at oxploy-infra/src/databases/store.rs:220); lines naming the engine's own variables are refused (routers/database.rs:941) but no line is sealed
 resend.api_key	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:2823 and :2843 write the request value unsealed
-security.password	unconfirmed	SECURITY FINDING: a basic-auth password is stored unsealed: routers/security.rs:196 and oxploy-infra/src/db/services/infra.rs:886 write it as it is
 telegram.bot_token	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:2701 and :2723 write the request value unsealed
-two_factor.secret	unconfirmed	SECURITY FINDING: the TOTP secret is stored unsealed: routers/auth.rs:515 generates it and :531 stores it as it is (oxploy-infra/src/db/services/auth.rs:392)
-web_server_settings.ssh_private_key	unconfirmed	SECURITY FINDING: a global SSH private key is stored unsealed: routers/settings.rs:3069 writes body.private_key as it is

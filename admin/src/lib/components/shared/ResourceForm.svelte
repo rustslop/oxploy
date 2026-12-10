@@ -38,6 +38,7 @@
 		| (Base & { kind: "toggle"; name: Names<Values, boolean> })
 		| (Base & { kind: "select"; name: Names<Values, string>; options: readonly Option[]; placeholder?: string })
 		| (Base & { kind: "code"; name: Names<Values, string>; placeholder?: string })
+		| (Base & { kind: "color"; name: Names<Values, string> })
 		| (Base & { kind: "list"; name: Names<Values, string[]>; placeholder?: string });
 </script>
 
@@ -209,6 +210,19 @@
 								aria-invalid={invalid}
 								aria-describedby={messages.length > 0 ? `${id}-error` : undefined}
 							/>
+						{:else if field.kind === "color"}
+							<div class="flex items-center gap-2">
+								<Input
+									id={id}
+									type="color"
+									class="w-10 px-1"
+									value={text(field.name).toLowerCase()}
+									oninput={(event) => (model()[field.name] = event.currentTarget.value)}
+									aria-invalid={invalid}
+									aria-describedby={messages.length > 0 ? `${id}-error` : undefined}
+								/>
+								<span class="font-mono text-xs text-muted-foreground">{text(field.name)}</span>
+							</div>
 						{:else if field.kind === "code"}
 							<Textarea
 								id={id}

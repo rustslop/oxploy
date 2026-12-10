@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { push } from "svelte-spa-router";
 	import OnboardingLayout from "$lib/layouts/OnboardingLayout.svelte";
+	import { branding } from "$lib/stores/branding.svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
 	import { Button } from "$lib/components/ui/button/index.js";
 	import { CardContent } from "$lib/components/ui/card/index.js";
@@ -106,7 +107,7 @@
 </script>
 
 <svelte:head>
-	<title>Accept Invitation — Oxploy</title>
+	<title>Accept Invitation — {branding.name}</title>
 </svelte:head>
 
 <OnboardingLayout>

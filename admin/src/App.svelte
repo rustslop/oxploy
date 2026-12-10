@@ -4,11 +4,13 @@
 	import { wrap } from "svelte-spa-router/wrap";
 	import type { AsyncSvelteComponent } from "svelte-spa-router/wrap";
 	import { QueryClient, QueryClientProvider } from "@tanstack/svelte-query";
+	import { onMount } from "svelte";
 
 	import DashboardLayout from "./lib/layouts/DashboardLayout.svelte";
 	import RouteLoading from "./lib/components/shared/RouteLoading.svelte";
 	import RouteError from "./lib/components/shared/RouteError.svelte";
 	import StepUpPrompt from "./lib/components/shared/StepUpPrompt.svelte";
+	import { branding } from "./lib/stores/branding.svelte";
 
 	// Pages are lazy-loaded via dynamic import() so each route gets its own chunk
 	// (route-level code splitting); `wrap` is svelte-spa-router's typed helper
@@ -111,6 +113,11 @@
 		),
 		"/dashboard/settings/networks": lazy(() => import("./lib/pages/settings/Networks.svelte")),
 		"/dashboard/settings/redirects": lazy(() => import("./lib/pages/settings/Redirects.svelte")),
+		"/dashboard/settings/instance": lazy(() => import("./lib/pages/settings/Instance.svelte")),
+		"/dashboard/settings/updates": lazy(() => import("./lib/pages/settings/Updates.svelte")),
+		"/dashboard/settings/branding": lazy(() =>
+			import("./lib/pages/settings/Branding.svelte"),
+		),
 		"/accept-invitation": lazy(() => import("./lib/pages/AcceptInvitation.svelte")),
 		// Where `oxploy login` sends the person to approve or deny a sign-in of the CLI (IAM-036).
 		"/cli-login": lazy(() => import("./lib/pages/CliLogin.svelte")),
@@ -118,6 +125,8 @@
 		// dashboard chrome when signed in).
 		"*": lazy(() => import("./lib/pages/NotFound.svelte")),
 	};
+
+	onMount(() => void branding.load());
 
 	const isDashboard = $derived(router.location.startsWith("/dashboard"));
 </script>

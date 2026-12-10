@@ -2,6 +2,7 @@
 	import { z } from "zod";
 	import { push } from "svelte-spa-router";
 	import OnboardingLayout from "$lib/layouts/OnboardingLayout.svelte";
+	import { branding } from "$lib/stores/branding.svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
 	import { Button } from "$lib/components/ui/button/index.js";
 	import { CardContent, CardDescription } from "$lib/components/ui/card/index.js";
@@ -111,7 +112,7 @@
 </script>
 
 <svelte:head>
-	<title>Reset your password — Oxploy</title>
+	<title>Reset your password — {branding.name}</title>
 </svelte:head>
 
 <OnboardingLayout>

@@ -3718,9 +3718,37 @@ export interface ServerSettings {
 	lets_encrypt_email: string | null;
 	enable_docker_cleanup: boolean;
 	traefik_dashboard: boolean | null;
+	/** An IANA name, read by cron and by the display; `UTC` until one is saved (PLT-019). */
+	instance_timezone: string;
+	/** Lets a custom run option be privileged, as `--privileged` or `--device` is (RUN-026). */
+	allow_privileged_container_options: boolean;
+	/** Restarts a resource may make on its own before the poller stops it; `0` never stops it (RUN-033). */
+	max_restart_count: number;
+	/** The largest archive an application upload accepts, in MiB (SRC-006). */
+	max_upload_size_mb: number;
+	/** How many rollback snapshots each application keeps (APP-008). */
+	rollback_retention_count: number;
+	/** Nothing deploys to the host the panel itself runs on (SRV-024). */
+	remote_servers_only: boolean;
+	/** Whether anyone may make an account; invitations still work when not (IAM-026). */
+	is_registration_enabled: boolean;
+	is_passkey_enabled: boolean;
+	/** The addresses API tokens may be used from; empty is every address (IAM-029). */
+	api_allowed_ips: string[];
 	/** Answered by PATCH /settings alone: why the proxy could not be made to route the panel as stored. */
 	error?: string;
 }
+
+/** The fields of `PATCH /settings` the Instance page writes (PLT-019, RUN-026, RUN-033, SRV-024, APP-008, SRC-006). */
+export type InstanceSettings = Pick<
+	ServerSettings,
+	| "instance_timezone"
+	| "allow_privileged_container_options"
+	| "max_restart_count"
+	| "max_upload_size_mb"
+	| "rollback_retention_count"
+	| "remote_servers_only"
+>;
 
 export const serverSettingsApi = {
 	get: () => apiFetch<ServerSettings>("/settings"),
@@ -3893,6 +3921,116 @@ export const serverSettingsApi = {
 			method: "POST",
 			body: JSON.stringify({ builds_concurrency: buildsConcurrency }),
 		}),
+};
+
+// ── Instance settings (IAM-026, IAM-029, PLT-017) ─────────────────────
+
+export const instanceSettingsApi = {
+	/** The version the panel runs (`GET /settings/version`). */
+	version: () => apiFetch<{ version: string }>("/settings/version"),
+
+	settings: () => serverSettingsApi.get(),
+
+	/** Saves the fields it is given; the others keep their values. */
+	saveSettings: (body: InstanceSettings) =>
+		apiFetch<ServerSettings>("/settings", {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	registration: () => apiFetch<{ enabled: boolean }>("/settings/registration"),
+
+	setRegistration: (enabled: boolean) =>
+		apiFetch<{ enabled: boolean }>("/settings/registration", {
+			method: "PUT",
+			body: JSON.stringify({ enabled }),
+		}),
+
+	/** Whether MCP clients may call a tool that writes (`GET` and `PUT /settings/mcp`). */
+	mcpWrites: () => apiFetch<{ is_mcp_write_enabled: boolean }>("/settings/mcp"),
+
+	setMcpWrites: (enabled: boolean) =>
+		apiFetch<{ is_mcp_write_enabled: boolean }>("/settings/mcp", {
+			method: "PUT",
+			body: JSON.stringify({ enabled }),
+		}),
+
+	apiIpAllowlist: () => apiFetch<{ allowed_ips: string[] }>("/settings/api-ip-allowlist"),
+
+	setApiIpAllowlist: (allowedIps: string[]) =>
+		apiFetch<{ allowed_ips: string[] }>("/settings/api-ip-allowlist", {
+			method: "PUT",
+			body: JSON.stringify({ allowed_ips: allowedIps }),
+		}),
+
+	/** How many build jobs may wait per server, as the default of every server (JOB-005). */
+	deploymentQueueLimit: () =>
+		apiFetch<{ deployment_queue_limit: number }>("/settings/deployment-queue-limit"),
+
+	setDeploymentQueueLimit: (limit: number) =>
+		apiFetch<{ deployment_queue_limit: number }>("/settings/deployment-queue-limit", {
+			method: "POST",
+			body: JSON.stringify({ deployment_queue_limit: limit }),
+		}),
+};
+
+// ── The update of the panel (PLT-003, PLT-004, PLT-020) ───────────────
+
+/** What a check for a newer release found (`POST /settings/update-data`). */
+export type UpdateData = Schema<"UpdateData">;
+
+/** What starting an update answered: it goes on in a container of its own (`POST /settings/update-server`). */
+export type UpdateStarted = Schema<"UpdateStarted">;
+
+/** What became of the update the data dir keeps, and whether its container is up (`GET /settings/update-status`). */
+export type UpdateStatus = Schema<"UpdateStatusResponse">;
+
+export const updateApi = {
+	check: () => apiFetch<UpdateData>("/settings/update-data", { method: "POST" }),
+
+	/** Starts the update. Without an image it is the latest release, which must be newer than the one running. */
+	start: (image?: string) =>
+		apiFetch<UpdateStarted>("/settings/update-server", {
+			method: "POST",
+			body: JSON.stringify(image ? { image } : {}),
+		}),
+
+	status: () => apiFetch<UpdateStatus>("/settings/update-status"),
+
+	/** The releases of the project, the newest first, with their notes (`GET /settings/changelog`). */
+	changelog: (limit = 20) => apiFetch<Schema<"Changelog">>(`/settings/changelog?limit=${limit}`),
+
+	schedule: () => apiFetch<Schema<"AutoUpdateSettings">>("/settings/auto-update"),
+
+	saveSchedule: (body: Schema<"AutoUpdateRequest">) =>
+		apiFetch<Schema<"AutoUpdateSettings">>("/settings/auto-update", {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+};
+
+// ── Branding (IAM-028) ────────────────────────────────────────────────
+
+export type Whitelabel = Schema<"WhitelabelSettings">;
+
+export const whitelabelApi = {
+	get: () => apiFetch<Whitelabel>("/whitelabel"),
+
+	/** The same settings, read without a session: the sign-in pages show them. */
+	public: () => apiFetch<Whitelabel>("/whitelabel/public"),
+
+	update: (body: Schema<"UpdateWhitelabelRequest">) =>
+		apiFetch<Whitelabel>("/whitelabel", {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+
+	/** Replaces the logo or the favicon with an uploaded PNG, SVG or ICO. The body names its own content type. */
+	upload: (slot: "logo" | "favicon", file: File) => {
+		const form = new FormData();
+		form.append(slot, file);
+		return apiFetch<Whitelabel>(`/whitelabel/${slot}`, { method: "POST", body: form, headers: {} });
+	},
 };
 
 export type PreviewDeployment = Schema<"PreviewDeploymentResponse">;

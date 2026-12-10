@@ -1,13 +1,11 @@
 <script lang="ts">
 	import { push } from "svelte-spa-router";
 	import { ArrowRight, Rocket, Server } from "lucide-svelte";
+	import OnboardingChecklist from "$lib/components/OnboardingChecklist.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
-	import { Input } from "$lib/components/ui/input";
-	import { deploymentsApi, projectsApi, monitoringApi, dockerApi, onboardingApi, environmentsApi, applicationsApi } from "$lib/api/client";
-	import { useMutation as useM } from "$lib/api/use-mutation.svelte";
-	import { CheckCircle2 } from "lucide-svelte";
+	import { deploymentsApi, projectsApi, monitoringApi, dockerApi, onboardingApi } from "$lib/api/client";
 	import { useQuery } from "$lib/api/use-query.svelte";
 
 	const projects = useQuery(() => projectsApi.list());
@@ -15,36 +13,13 @@
 	const deployments = useQuery(() => deploymentsApi.list(), 15_000);
 	const hostStats = useQuery(() => monitoringApi.hostStats(), 15_000);
 
-	// plan task 6 — onboarding (status/complete + first project + nginx quickstart)
+	// What a new instance still needs is a short list, shown until it is hidden (UI-020).
 	const onboarding = useQuery(() => onboardingApi.status());
-	const onboardProjects = useQuery(() => projectsApi.list());
-	let firstEnvId = $state<string | null>(null);
-	$effect(() => {
-		const first = onboardProjects.data?.[0];
-		if (first && !firstEnvId) {
-			void environmentsApi.list(first.id).then((envs) => {
-				firstEnvId = envs[0]?.id ?? null;
-			}).catch(() => (firstEnvId = null));
-		}
-	});
-	let newProjectName = $state("");
-	const createProjectMut = useM(
-		() => projectsApi.create({ name: newProjectName.trim() }),
-		{
-			onSuccess: () => {
-				newProjectName = "";
-				onboardProjects.refetch();
-			},
-		},
-	);
-	const quickstartMut = useM(
-		() => applicationsApi.nginxQuickstart(firstEnvId ?? ""),
-		{ onSuccess: () => deployments.refetch() },
-	);
-	const completeMut = useM(
-		() => onboardingApi.complete(),
-		{ onSuccess: () => onboarding.refetch() },
-	);
+	function refreshAfterOnboarding() {
+		void onboarding.refetch();
+		void projects.refetch();
+		void deployments.refetch();
+	}
 
 	let stats = $derived.by(() => {
 		const p = projects.data;
@@ -108,39 +83,7 @@
 			</div>
 
 			{#if onboarding.data && !onboarding.data.completed}
-				<div class="rounded-xl border bg-muted/30 p-5 flex flex-col gap-4">
-					<div class="flex items-center justify-between">
-						<h2 class="text-sm font-semibold flex items-center gap-2">
-							<Rocket class="size-4 text-muted-foreground" />
-							Get started with Oxploy
-						</h2>
-						<Button variant="ghost" size="sm" onclick={() => completeMut.mutate(undefined)} disabled={completeMut.isPending}>
-							<CheckCircle2 class="size-4" />
-							{completeMut.isPending ? "Completing..." : "Skip onboarding"}
-						</Button>
-					</div>
-					<div class="flex flex-col sm:flex-row gap-3 sm:items-end">
-						<div class="flex flex-col gap-1.5 flex-1 max-w-xs">
-							<span class="text-xs text-muted-foreground">1. Create your first project</span>
-							<Input placeholder="my-project" bind:value={newProjectName} aria-label="New project name" />
-						</div>
-						<Button size="sm" onclick={() => createProjectMut.mutate(undefined)} disabled={!newProjectName.trim() || createProjectMut.isPending}>
-							{createProjectMut.isPending ? "Creating..." : "Create project"}
-						</Button>
-						<div class="flex flex-col gap-1.5">
-							<span class="text-xs text-muted-foreground">2. Deploy a welcome nginx app</span>
-							<Button variant="outline" size="sm" onclick={() => quickstartMut.mutate(undefined)} disabled={!firstEnvId || quickstartMut.isPending}>
-								{quickstartMut.isPending ? "Deploying..." : firstEnvId ? "Deploy nginx quickstart" : "Needs a project with an environment"}
-							</Button>
-						</div>
-					</div>
-					{#if createProjectMut.error}
-						<p class="text-xs text-destructive">{createProjectMut.error}</p>
-					{/if}
-					{#if quickstartMut.error}
-						<p class="text-xs text-destructive">{quickstartMut.error}</p>
-					{/if}
-				</div>
+				<OnboardingChecklist onchange={refreshAfterOnboarding} />
 			{/if}
 
 			<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

@@ -1055,6 +1055,7 @@ async fn start_container(
 }
 
 #[cfg(test)]
+#[allow(clippy::print_stderr, clippy::unwrap_used)]
 mod extra_env_tests {
     use super::*;
 

@@ -61,10 +61,9 @@ use oxploy_infra::server::ServerContext;
 use oxploy_notifications::fanout::StatusChange;
 use oxploy_notifications::{NotificationEvent, Severity};
 use sea_orm::entity::prelude::TimeDateTimeWithTimeZone;
-use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, EntityTrait, FromQueryResult,
-    JoinType, QueryFilter, QuerySelect, RelationTrait, TransactionTrait,
+    JoinType, QueryFilter, QuerySelect, RelationTrait, Set, TransactionTrait,
 };
 use tokio::sync::Mutex;
 use tracing::{debug, info, instrument, warn};
@@ -840,10 +839,14 @@ async fn write_status(
     id: &str,
     status: ApplicationStatus,
 ) -> JobResult<()> {
+    // `.set` binds the enum as its Postgres type; a bare `Expr::value` binds
+    // text and Postgres refuses it in an enum column (the E2E log showed
+    // `column "application_status" is of type application_status but
+    // expression is of type text`).
     macro_rules! set {
-        ($entity:ident, $pk:ident, $col:ident) => {
+        ($entity:ident, $pk:ident, $field:ident) => {
             $entity::Entity::update_many()
-                .col_expr($entity::Column::$col, Expr::value(status))
+                .set($entity::ActiveModel { $field: Set(status), ..Default::default() })
                 .filter($entity::Column::$pk.eq(id))
                 .exec(tx)
                 .await?
@@ -851,34 +854,34 @@ async fn write_status(
     }
     match kind {
         ResourceKind::Application => {
-            set!(application, ApplicationId, ApplicationStatus);
+            set!(application, ApplicationId, application_status);
         }
         ResourceKind::Compose => {
-            set!(compose, ComposeId, ComposeStatus);
+            set!(compose, ComposeId, compose_status);
         }
         ResourceKind::Postgres => {
-            set!(postgres, PostgresId, ApplicationStatus);
+            set!(postgres, PostgresId, application_status);
         }
         ResourceKind::Mysql => {
-            set!(mysql, MysqlId, ApplicationStatus);
+            set!(mysql, MysqlId, application_status);
         }
         ResourceKind::Mariadb => {
-            set!(mariadb, MariadbId, ApplicationStatus);
+            set!(mariadb, MariadbId, application_status);
         }
         ResourceKind::Mongo => {
-            set!(mongo, MongoId, ApplicationStatus);
+            set!(mongo, MongoId, application_status);
         }
         ResourceKind::Redis => {
-            set!(redis, RedisId, ApplicationStatus);
+            set!(redis, RedisId, application_status);
         }
         ResourceKind::Libsql => {
-            set!(libsql, LibsqlId, ApplicationStatus);
+            set!(libsql, LibsqlId, application_status);
         }
         ResourceKind::EngineDatabase(_) => {
-            set!(engine_database, EngineDatabaseId, ApplicationStatus);
+            set!(engine_database, EngineDatabaseId, application_status);
         }
         ResourceKind::PreviewDeployment => {
-            set!(preview_deployment, PreviewDeploymentId, PreviewStatus);
+            set!(preview_deployment, PreviewDeploymentId, preview_status);
         }
     }
     Ok(())

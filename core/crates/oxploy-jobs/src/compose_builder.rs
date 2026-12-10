@@ -1417,7 +1417,7 @@ fn remove_domain_labels_yaml(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic, clippy::needless_collect)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::needless_collect, clippy::print_stderr)]
 mod tests {
     use super::*;
 

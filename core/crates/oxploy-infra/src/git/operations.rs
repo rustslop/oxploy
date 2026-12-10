@@ -288,7 +288,18 @@ fn clone_with_git2(
         enable_submodules: options.enable_submodules && pinned.is_none(),
         ..options.clone()
     };
-    let mut repo = clone_git2_once(url, target_path, auth, &unpinned)?;
+    let mut repo = match clone_git2_once(url, target_path, auth, &unpinned) {
+        Ok(repo) => repo,
+        // A server whose `upload-pack` has no `shallow` capability refuses a
+        // depth-1 clone (the E2E sample repository is one). Take the whole
+        // history instead of failing the deploy.
+        Err(error) if unpinned.shallow && shallow_unsupported(&error) => {
+            let _ = std::fs::remove_dir_all(target_path);
+            let full = CloneOptions { shallow: false, ..unpinned.clone() };
+            clone_git2_once(url, target_path, auth, &full)?
+        }
+        Err(error) => return Err(error),
+    };
     let branch = checked_out_branch(&repo);
 
     if let Some(sha) = pinned {
@@ -326,6 +337,11 @@ fn clone_with_git2(
         default_branch: branch,
         commit_sha,
     })
+}
+
+/// Whether a clone failed because the server has no `shallow` capability.
+fn shallow_unsupported(error: &InfraError) -> bool {
+    matches!(error, InfraError::Git(err) if err.message().contains("doesn't support shallow"))
 }
 
 /// One git2 clone of `url`, with its submodules when `options` asks for them.

@@ -2237,6 +2237,8 @@ export interface AccessLogSummary {
 
 export interface AccessLogParams {
 	status?: string;
+	/** The endpoint has no method parameter, so `list` keeps only rows of this method. */
+	method?: string;
 	search?: string;
 	startDate?: string;
 	endDate?: string;
@@ -2334,17 +2336,20 @@ export const accessLogsApi = {
 		);
 		const perPage = params?.perPage ?? 50;
 		const total = wire.total_count ?? 0;
+		const rows = (wire.data ?? []).map((e) => ({
+			id: `${e.timestamp}-${e.status_code}-${e.request_path}`,
+			time: e.timestamp,
+			service: e.service_name ?? e.router_name ?? "-",
+			method: e.request_method,
+			path: e.request_path,
+			status: e.status_code,
+			latency: e.duration_ms,
+			ip: e.client_ip,
+		}));
 		return {
-			data: (wire.data ?? []).map((e) => ({
-				id: `${e.timestamp}-${e.status_code}-${e.request_path}`,
-				time: e.timestamp,
-				service: e.service_name ?? e.router_name ?? "-",
-				method: e.request_method,
-				path: e.request_path,
-				status: e.status_code,
-				latency: e.duration_ms,
-				ip: e.client_ip,
-			})),
+			data: params?.method
+				? rows.filter((row) => row.method.toUpperCase() === params.method?.toUpperCase())
+				: rows,
 			page: params?.page ?? 1,
 			per_page: perPage,
 			total,

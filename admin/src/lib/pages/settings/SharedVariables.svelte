@@ -2,6 +2,7 @@
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { Card } from "$lib/components/ui/card";
 	import EnvVars from "$lib/components/shared/EnvVars.svelte";
+	import InstanceVariables from "$lib/components/shared/InstanceVariables.svelte";
 	import { organizationsApi, serversApi, type Organization } from "$lib/api/client";
 
 	// The variables a team or a server shares (ENV-004): a deploy of an application merges them
@@ -31,8 +32,7 @@
 				<div class="flex flex-col gap-1">
 					<h1 class="text-2xl font-semibold tracking-tight">Shared Variables</h1>
 					<p class="text-sm text-muted-foreground">
-						What a team or a server gives to every application that takes it. A bare name takes the first of the
-						application, its environment, its project, its server and its team.
+						What a team or a server gives to every application that takes it, and what the whole instance gives to every deploy.
 					</p>
 				</div>
 				<select
@@ -63,6 +63,8 @@
 			{:else if !organizations.isLoading && !servers.isLoading}
 				<p class="py-12 text-center text-sm text-muted-foreground">Pick a team or a server above.</p>
 			{/if}
+
+			<InstanceVariables />
 		</div>
 	</Card>
 </div>

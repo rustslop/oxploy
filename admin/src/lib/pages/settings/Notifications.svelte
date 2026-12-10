@@ -4,6 +4,7 @@
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
+	import AlertHistory from "$lib/components/shared/AlertHistory.svelte";
 	import {
 		Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, DialogClose,
 	} from "$lib/components/ui/dialog";
@@ -620,6 +621,8 @@
 				</div>
 			{/if}
 		</div>
+
+		<AlertHistory />
 	</Card>
 </div>
 

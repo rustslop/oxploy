@@ -631,8 +631,8 @@ export const organizationsApi = {
 	revokeInvitation: (orgId: string, invitationId: string) =>
 		apiFetchRaw(`/organizations/${orgId}/invitations/${invitationId}`, { method: "DELETE" }),
 
-	listMembers: (orgId: string) =>
-		apiFetchList<Record<string, unknown>>(`/organizations/${orgId}/members`),
+	/** The members of the organization. Only an admin of it reads them. */
+	listMembers: (orgId: string) => apiFetchList<OrgMember>(`/organizations/${orgId}/members`),
 
 	updateMemberRole: (orgId: string, memberId: string, role: string) =>
 		apiFetch<{ ok: boolean }>(`/organizations/${orgId}/members/${memberId}/role`, {
@@ -879,16 +879,191 @@ export const applicationsApi = {
 
 // ── Builds ────────────────────────────────────────────────────────────
 
-/** A build as `GET /builds` lists it. The document types the answer only as an object, so the two fields the application page reads are declared here. */
-export interface BuildSummary {
+/** The builders a build resource may name (`BuildType` of `oxploy-domain`), as the API spells them. */
+export const BUILD_TYPES = [
+	{ value: "dockerfile", label: "Dockerfile", multiPlatform: true },
+	{ value: "nixpacks", label: "Nixpacks", multiPlatform: false },
+	{ value: "static", label: "Static", multiPlatform: true },
+	{ value: "railpack", label: "Railpack", multiPlatform: true },
+	{ value: "heroku_buildpacks", label: "Heroku buildpacks", multiPlatform: false },
+	{ value: "paketo_buildpacks", label: "Paketo buildpacks", multiPlatform: false },
+] as const;
+
+export type BuildType = (typeof BUILD_TYPES)[number]["value"];
+
+/** Where the files of a build come from (`BuildSourceType` of `oxploy-domain`). */
+export type BuildSourceType = "git" | "dockerfile";
+
+/** What a run builds and with which builder (`BuildSpec` of `oxploy-domain`), as `GET /builds` sends it. */
+export interface BuildSpec {
+	buildType: BuildType;
+	sourceType: BuildSourceType;
+	repository: string | null;
+	branch: string | null;
+	buildPath: string | null;
+	sshKeyId: string | null;
+	dockerfileContent: string | null;
+	dockerfile: string | null;
+	dockerBuildStage: string | null;
+	dockerContextPath: string | null;
+	/** A JSON list of `[name, value]` pairs, as an application's column keeps them. */
+	buildArgs: string | null;
+	buildSecrets: string | null;
+	env: string | null;
+	cleanCache: boolean;
+	isDebugEnabled: boolean;
+	createEnvFile: boolean;
+	includeSourceCommitInBuild: boolean;
+	injectBuildArgsToDockerfile: boolean;
+	railpackVersion: string | null;
+	herokuVersion: string | null;
+	installCommand: string | null;
+	buildCommand: string | null;
+	startCommand: string | null;
+	staticImage: string | null;
+	customNginxConfiguration: string | null;
+	publishDirectory: string | null;
+	isStaticSpa: boolean;
+	shallowClone: boolean;
+	lfs: boolean;
+	submodules: boolean;
+}
+
+/** How the image of a version is tagged (`TagRules` of `oxploy-domain`). */
+export interface TagRules {
+	versionMajor: number;
+	versionMinor: number;
+	versionPatch: number;
+	autoIncrement: boolean;
+	includeVersionTags: boolean;
+	includeLatestTag: boolean;
+	includeCommitTag: boolean;
+	imageTag: string | null;
+}
+
+/** A build resource (BLD-019) as `GET /builds` answers it (`BuildResponse`). */
+export interface Build {
 	id: string;
 	name: string;
+	description: string | null;
+	environmentId: string;
+	buildServerId: string | null;
+	builderId: string | null;
+	registryId: string | null;
+	imageName: string | null;
+	config: BuildSpec;
+	/** Empty for the platform of the daemon that builds. */
+	platforms: string[];
+	tagRules: TagRules;
+	latestVersion: string | null;
+	latestImage: string | null;
+	latestCommit: string | null;
+	created_at: string;
+	updated_at: string;
 }
+
+/** A version a run of a build produced (`BuildVersion` of `oxploy-jobs`), as `GET /builds/{id}/versions` answers it. */
+export interface BuildVersion {
+	job_id: string;
+	version: string;
+	image: string;
+	tags: string[];
+	commit: string | null;
+	finished_at: string | null;
+	duration_ms: number;
+}
+
+/** The runs of one month of a build (BLD-023), as `GET /builds/{id}/stats` answers them. */
+export interface BuildMonthlyStats {
+	month: string;
+	builds: number;
+	build_errors: number;
+	build_ms: number;
+	last_run_at: string | null;
+	last_run_ms: number | null;
+}
+
+/** A builder a build may run on (BLD-022), as `GET /builders` answers it (`BuilderResponse`). */
+export interface Builder {
+	id: string;
+	name: string;
+	description: string | null;
+	/** `server`, or `aws`. */
+	builder_type: string;
+	server_id: string | null;
+	has_credentials: boolean;
+}
+
+export const buildersApi = {
+	list: () => apiFetchList<Builder>("/builders"),
+};
 
 export const buildsApi = {
 	/** The builds of one environment. */
 	listByEnv: (environmentId: string) =>
-		apiFetchList<BuildSummary>(`/builds?environment_id=${environmentId}`),
+		apiFetchList<Build>(`/builds?environment_id=${environmentId}`),
+
+	get: (id: string) => apiFetch<Build>(`/builds/${id}`),
+
+	/** Makes a build. The name is its image name where `imageName` is left out. */
+	create: (body: {
+		name: string;
+		description?: string;
+		environmentId: string;
+		buildServerId?: string | null;
+		builderId?: string | null;
+		registryId?: string | null;
+		imageName?: string | null;
+		config: Partial<BuildSpec>;
+		platforms?: string[];
+		tagRules?: Partial<TagRules>;
+	}) =>
+		apiFetch<Build>("/builds", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/**
+	 * Changes a build. `config` and `tagRules` each replace what was stored as a whole; a field
+	 * left out of the others is unchanged, and `null` clears one that can be empty.
+	 */
+	update: (
+		id: string,
+		body: {
+			description?: string;
+			buildServerId?: string | null;
+			builderId?: string | null;
+			registryId?: string | null;
+			imageName?: string | null;
+			config?: BuildSpec;
+			platforms?: string[];
+			tagRules?: TagRules;
+		},
+	) =>
+		apiFetch<Build>(`/builds/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	/** Forgets a build. The API answers `409` while a run of it waits or while an application follows it. */
+	delete: (id: string) => apiFetch<void>(`/builds/${id}`, { method: "DELETE" }),
+
+	/** Runs the build: answers with the job that was queued. One run of a build is queued at a time. */
+	run: (id: string) =>
+		apiFetch<{ job_id: string; status: string }>(`/builds/${id}/deploy`, { method: "POST" }),
+
+	/** The versions the runs produced, the newest first. */
+	versions: (id: string) => apiFetchList<BuildVersion>(`/builds/${id}/versions`),
+
+	/** The runs of one month, as `YYYY-MM`; the current month when left out. */
+	stats: (id: string, month?: string) =>
+		month
+			? apiFetch<BuildMonthlyStats>(`/builds/${id}/stats?month=${encodeURIComponent(month)}`)
+			: apiFetch<BuildMonthlyStats>(`/builds/${id}/stats`),
+
+	/** The log of one run of the build. */
+	runLogs: (id: string, jobId: string) =>
+		apiFetch<{ logs: string; logPath: string }>(`/builds/${id}/runs/${jobId}/logs`),
 };
 
 // ── Compose ────────────────────────────────────────────────────────────
@@ -907,6 +1082,31 @@ export interface Compose {
 	branch: string | null;
 	created_at: string;
 	updated_at: string;
+	/** The compose files applied after the compose file, in order (CMP-017). */
+	compose_files: string[];
+	/** A deploy starts nothing where no service changed since the last one (CMP-018). */
+	only_if_changed: boolean;
+	/** The compose file deploys exactly as given, with no labels or networks (CMP-013). */
+	raw_mode: boolean;
+	/** The compose command that builds the images before the stack starts (CMP-012); empty when the start command builds. */
+	build_command: string;
+}
+
+/** The fields of `PATCH /compose/{id}` that shape a deploy (CMP-012, CMP-013, CMP-017, CMP-018). */
+export interface ComposeOptions {
+	compose_files?: string[];
+	only_if_changed?: boolean;
+	raw_mode?: boolean;
+	build_command?: string;
+}
+
+/** What a one-off run of a service printed (`POST /compose/{id}/services/{service}/run`). */
+export interface ServiceRun {
+	ok: boolean;
+	service: string;
+	exit_code: number;
+	stdout: string;
+	stderr: string;
 }
 
 export const composeApi = {
@@ -923,9 +1123,32 @@ export const composeApi = {
 			body: JSON.stringify(body),
 		}),
 
-	update: (id: string, body: { name?: string; description?: string; compose_content?: string }) =>
+	update: (id: string, body: { name?: string; description?: string; compose_content?: string } & ComposeOptions) =>
 		apiFetch<Compose>(`/compose/${id}`, {
 			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	/**
+	 * Runs a command once in a service, as `docker compose run --rm` does: a new container with
+	 * the service's image, environment, volumes and networks (CMP-019). The words of `command`
+	 * reach the service's entrypoint as arguments. A command that exits non-zero is refused, and
+	 * the answer repeats what it printed.
+	 */
+	runService: (id: string, service: string, command: string[]) =>
+		apiFetch<ServiceRun>(`/compose/${id}/services/${encodeURIComponent(service)}/run`, {
+			method: "POST",
+			body: JSON.stringify({ command }),
+		}),
+
+	/**
+	 * Saves an edit of a file of a Git-backed compose as a commit, pushed to the compose's branch
+	 * with its credentials (CMP-020). `path` is the compose file when left out. Answers the commit
+	 * and the branch; a compose that holds its file in Oxploy is refused.
+	 */
+	commit: (id: string, body: Schema<"CommitComposeRequest">) =>
+		apiFetch<{ commit: string; branch: string }>(`/compose/${id}/commit`, {
+			method: "POST",
 			body: JSON.stringify(body),
 		}),
 
@@ -4220,5 +4443,222 @@ export const secretManagerApi = {
 	import: (scope: "applications" | "compose", id: string) =>
 		apiFetch<{ imported: string[]; kept: string[]; skipped: string[] }>(`/${scope}/${id}/secret-manager/import`, {
 			method: "POST",
+		}),
+};
+
+// ── Dependencies between the services of a project (APP-022) ──────────
+
+/**
+ * A service an edge may name: an application, a compose, or a database of the engine `engine`,
+ * by the slug `GET /database-engines` gives it, which is the `service_type` the API takes.
+ */
+export type ProjectService =
+	| { type: "application" | "compose"; id: string; name: string }
+	| { type: "database"; engine: string; id: string; name: string };
+
+export const dependenciesApi = {
+	/** Every edge of the project, with the name of each service. */
+	list: (projectId: string) =>
+		apiFetchList<Schema<"DependencyResponse">>(`/projects/${projectId}/dependencies`),
+
+	/**
+	 * Says `service` depends on `dependsOn`. Both must be in the project: a cycle, a service
+	 * depending on itself or a service of another project is a `422`, and an edge that stands is a `409`.
+	 */
+	add: (projectId: string, service: ProjectService, dependsOn: ProjectService) =>
+		apiFetch<Schema<"DependencyResponse">>(`/projects/${projectId}/dependencies`, {
+			method: "POST",
+			body: JSON.stringify({
+				service_type: service.type === "database" ? service.engine : service.type,
+				service_id: service.id,
+				depends_on_type: dependsOn.type === "database" ? dependsOn.engine : dependsOn.type,
+				depends_on_id: dependsOn.id,
+			}),
+		}),
+
+	/** Removes the edge. */
+	remove: (projectId: string, dependencyId: string) =>
+		apiFetch<void>(`/projects/${projectId}/dependencies/${dependencyId}`, { method: "DELETE" }),
+};
+
+// ── Alert history (NTF-029) ───────────────────────────────────────────
+
+/** An alert the panel stored, with its state and how it was resolved. */
+export type Alert = Schema<"AlertHistoryResponse">;
+
+/** One page of the alert history (`PaginatedResponse_AlertHistoryResponse`). */
+export interface AlertPage {
+	data: Alert[];
+	page: number;
+	per_page: number;
+	total: number;
+	total_pages: number;
+}
+
+export const alertsApi = {
+	/** The alerts, the newest first, by state (`open`, `resolved` or `closed`) and by severity (`info`, `warn` or `error`). */
+	list: (filter: { state?: string; severity?: string; page?: number }) => {
+		const query = new URLSearchParams();
+		if (filter.state) query.set("state", filter.state);
+		if (filter.severity) query.set("severity", filter.severity);
+		if (filter.page) query.set("page", String(filter.page));
+		return apiFetch<AlertPage>(`/notifications/alerts?${query.toString()}`);
+	},
+
+	/** Closes the alert. The note is kept with it. */
+	close: (id: string, note?: string) =>
+		apiFetch<Alert>(`/notifications/alerts/${id}/close`, {
+			method: "POST",
+			body: JSON.stringify(note ? { note } : {}),
+		}),
+};
+
+// ── Groups (IAM-032, IAM-033) ─────────────────────────────────────────
+
+/** A group of an organization: the permissions and the capabilities it grants, and who is listed in it. */
+export type Group = Schema<"GroupResponse">;
+
+/** Which capability means something on which kind of resource (`GET /capabilities`). */
+export interface CapabilityMatrix {
+	resources: { resource: string; capabilities: string[] }[];
+}
+
+/** A member of an organization (`MemberResponse`), as `GET /organizations/{id}/members` answers it. */
+export interface OrgMember {
+	id: string;
+	organization_id: string;
+	user_id: string;
+	role: string;
+	email: string | null;
+	is_default: boolean;
+	created_at: string;
+}
+
+export const groupsApi = {
+	list: (orgId: string) => apiFetchList<Group>(`/organizations/${orgId}/groups`),
+
+	/** Makes a group. Grants are `resource:action` and `resource.capability`; one that is neither is a `422`. */
+	create: (orgId: string, body: Schema<"CreateGroupRequest">) =>
+		apiFetch<Group>(`/organizations/${orgId}/groups`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Changes what the body names: `permissions` and `capabilities` each replace the grants of the group. */
+	update: (orgId: string, groupId: string, body: Schema<"UpdateGroupRequest">) =>
+		apiFetch<Group>(`/organizations/${orgId}/groups/${groupId}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	/** Forgets the group. The `everyone` group of an organization cannot be deleted. */
+	delete: (orgId: string, groupId: string) =>
+		apiFetch<void>(`/organizations/${orgId}/groups/${groupId}`, { method: "DELETE" }),
+
+	/** Lists users of the organization in the group. It holds from their next request on. */
+	addMembers: (orgId: string, groupId: string, userIds: string[]) =>
+		apiFetch<Group>(`/organizations/${orgId}/groups/${groupId}/members`, {
+			method: "POST",
+			body: JSON.stringify({ user_ids: userIds }),
+		}),
+
+	removeMember: (orgId: string, groupId: string, userId: string) =>
+		apiFetch<void>(`/organizations/${orgId}/groups/${groupId}/members/${userId}`, {
+			method: "DELETE",
+		}),
+
+	capabilities: () => apiFetch<CapabilityMatrix>("/capabilities"),
+};
+
+// ── The variables of the whole instance (ENV-011) ─────────────────────
+
+/** An instance variable. The value of a secret is `********`: it is never answered. */
+export type InstanceVariable = Schema<"InstanceVariableResponse">;
+
+export const instanceVariablesApi = {
+	list: async (): Promise<InstanceVariable[]> =>
+		(await apiFetch<{ variables: InstanceVariable[] }>("/settings/instance-variables")).variables,
+
+	/** Adds one. The name must be new, and a secret needs `OXPLOY_DATA_KEY` on the panel. */
+	create: (body: Schema<"CreateInstanceVariableRequest">) =>
+		apiFetch<InstanceVariable>("/settings/instance-variables", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Changes what the body sets. A change that names no value keeps the stored one. */
+	update: (id: string, body: Schema<"UpdateInstanceVariableRequest">) =>
+		apiFetch<InstanceVariable>(`/settings/instance-variables/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	/** Forgets the variable. A deploy of a resource that still refers to it fails afterwards. */
+	remove: (id: string) =>
+		apiFetch<void>(`/settings/instance-variables/${id}?confirm=true`, { method: "DELETE" }),
+};
+
+// ── Named terminal sessions (SRV-028, DCK-017) ────────────────────────
+
+/** How a session reaches what it opens: a shell on a server, a shell started in a container, or the main process of a container. */
+export type TerminalMode = "shell" | "exec" | "attach";
+
+/** A session as `GET /terminals` answers it (`TerminalView`). It goes on when the browser that asked for it leaves. */
+export interface TerminalSession {
+	id: string;
+	name: string;
+	target:
+		| { kind: "server"; server_id: string }
+		| { kind: "container"; container_id: string; server_id: string | null };
+	mode: TerminalMode;
+	state: { state: "running" } | { state: "exited"; exit_code: number | null };
+	server_id: string | null;
+	created_by: string;
+	created_at: string;
+	/** Browsers attached to it now. */
+	attached: number;
+	scrollback_bytes: number;
+	cols: number;
+	rows: number;
+}
+
+/** What starts a session (`CreateTerminalRequest`). The local host is no target: it has no shell to open. */
+export interface NewTerminal {
+	name: string;
+	server_id?: string;
+	container_id?: string;
+	mode?: TerminalMode;
+	/** The command `exec` starts in the container. */
+	command?: string;
+	cols?: number;
+	rows?: number;
+}
+
+/** What a command run through the API wrote and how it ended (`ExecuteResponse`). */
+export type ExecuteResponse = Schema<"ExecuteResponse">;
+
+export const terminalsApi = {
+	/** The sessions the panel holds, the oldest first, among those the caller may open. */
+	list: () => apiFetchList<TerminalSession>("/terminals"),
+
+	/** Starts a session. Its name is unique on its target, and at most 64 letters, digits, dots, underscores or hyphens. */
+	start: (body: NewTerminal) =>
+		apiFetch<TerminalSession>("/terminals", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Ends the session: what runs in it ends, and what it kept of the past is gone. */
+	end: (id: string) =>
+		apiFetch<void>(`/terminals/${id}`, {
+			method: "DELETE",
+			body: JSON.stringify({ confirm: true }),
+		}),
+
+	/** Runs one command on a server or in a container, and answers what it wrote and how it ended. Every run is in the audit log. */
+	execute: (body: Schema<"ExecuteRequest">) =>
+		apiFetch<Schema<"ExecuteResponse">>("/terminals/execute", {
+			method: "POST",
+			body: JSON.stringify(body),
 		}),
 };

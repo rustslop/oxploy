@@ -23,6 +23,7 @@
 		Settings,
 		Lock,
 		Terminal,
+		GitCommitHorizontal,
 	} from "lucide-svelte";
 	import {
 		Card,
@@ -69,6 +70,7 @@
 	} from "$lib/api/client";
 	import TerminalComponent from "$lib/components/Terminal.svelte";
 	import ComposeServices from "./ComposeServices.svelte";
+	import ComposeOptions from "./ComposeOptions.svelte";
 	import DomainDnsNote from "$lib/components/shared/DomainDnsNote.svelte";
 	import EnvVars from "$lib/components/shared/EnvVars.svelte";
 
@@ -288,6 +290,20 @@ volumes:
 	const updateMut = useMutation(
 		(_v: void) => composeApi.update(serviceId, { compose_content: editContent }),
 		{ onSuccess: () => composeQuery.refetch() },
+	);
+
+	// An edit of a Git-backed compose goes back to its repository as a commit (CMP-020).
+	let commitMessage = $state("");
+	let committed = $state<{ commit: string; branch: string } | null>(null);
+	const commitMut = useMutation(
+		(_v: void) =>
+			composeApi.commit(serviceId, { content: editContent, message: commitMessage.trim() || undefined }),
+		{
+			onSuccess: (result) => {
+				committed = result;
+				composeQuery.refetch();
+			},
+		},
 	);
 
 	const containersQuery = useQuery(() => dockerApi.containers(), 10_000);
@@ -700,6 +716,9 @@ volumes:
 				</CardContent>
 			</Card>
 		</TabsPrimitive.Content>
+		{#if compose}
+			<ComposeOptions {compose} onSaved={() => composeQuery.refetch()} />
+		{/if}
 
 		<TabsPrimitive.Content value="compose" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
 			<Card>
@@ -724,7 +743,31 @@ volumes:
 							<Badge variant="outline" class="text-xs text-amber-500 border-amber-500/40">Unsaved</Badge>
 						{/if}
 					</div>
-					<div class="flex items-center gap-2">
+					<div class="flex flex-wrap items-center gap-2">
+					{#if compose && compose.compose_source_type !== "raw"}
+						<div class="flex items-center gap-2">
+							<Input
+								aria-label="Commit message"
+								placeholder="Commit message"
+								class="h-8 w-56"
+								bind:value={commitMessage}
+								disabled={commitMut.isPending}
+							/>
+							<Button
+								size="sm"
+								variant="outline"
+								disabled={commitMut.isPending}
+								title="Commit this file to the repository, on the compose's branch"
+								onclick={() => {
+									committed = null;
+									commitMut.mutate();
+								}}
+							>
+								<GitCommitHorizontal class="mr-1 size-3" />
+								{commitMut.isPending ? "Committing..." : "Commit to repository"}
+							</Button>
+						</div>
+					{/if}
 						<DropdownMenu>
 							<DropdownMenuTrigger>
 								<Button size="sm" variant="outline" class="gap-1">
@@ -760,6 +803,15 @@ volumes:
 						</Button>
 					</div>
 				</CardHeader>
+				{#if commitMut.error}
+					<p role="alert" class="px-6 pt-3 text-sm text-destructive">
+						{Object.values(commitMut.fields).flat().join(" ") || commitMut.error}
+					</p>
+				{:else if commitMut.isSuccess}
+					<p role="status" class="px-6 pt-3 text-sm text-emerald-600">
+						Committed and pushed to {committed?.branch} as {committed?.commit.slice(0, 7)}. The next deploy clones it.
+					</p>
+				{/if}
 				<CardContent class="p-0">
 					<div class="relative flex rounded-b-lg overflow-hidden border">
 						<!-- Line numbers -->

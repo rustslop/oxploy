@@ -240,7 +240,10 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Logs go to stderr: a command's stdout is its answer (the setup token,
+    // a version, a document), and a consumer reads it as such.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "oxploy=debug,tower_http=debug".into()),

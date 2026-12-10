@@ -1569,7 +1569,16 @@ impl Env {
                 self.redacted(&stderr_tail(&output.stderr))
             )));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        // The token is the answer; any other line a command writes is not
+        // part of it. Take the last non-empty line, as `setup-token` prints
+        // the token alone on stdout.
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .next_back()
+            .unwrap_or_default()
+            .to_owned())
     }
 
     async fn create_admin(&mut self) -> Result<(), Failure> {

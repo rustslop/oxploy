@@ -76,6 +76,18 @@ async function request(path: string, options?: RequestInit): Promise<Response> {
 	return send(await askStepUp());
 }
 
+/** The `ApiError` of a refused answer: its problem `detail`, or its status line, and the fields it refused. */
+async function problemError(res: Response): Promise<ApiError> {
+	const body: unknown = await res.json().catch(() => ({}));
+	const problem = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+	const detail = typeof problem.detail === "string" ? problem.detail : "";
+	return new ApiError(
+		detail || `${res.status} ${res.statusText}`.trim(),
+		res.status,
+		problemFields(problem.errors),
+	);
+}
+
 export async function apiFetch<T>(
 	path: string,
 	options?: RequestInit,
@@ -89,16 +101,7 @@ export async function apiFetch<T>(
 	}
 	// A 204 answers no body; a caller reading `void` gets it.
 	if (res.status === 204) return undefined as T;
-	if (!res.ok) {
-		const body: unknown = await res.json().catch(() => ({}));
-		const problem = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-		const detail = typeof problem.detail === "string" ? problem.detail : "";
-		throw new ApiError(
-			detail || `${res.status} ${res.statusText}`.trim(),
-			res.status,
-			problemFields(problem.errors),
-		);
-	}
+	if (!res.ok) throw await problemError(res);
 	return res.json();
 }
 
@@ -117,14 +120,21 @@ async function apiFetchList<T>(path: string): Promise<T[]> {
 }
 
 /**
- * A request whose body the caller reads itself. It still throws where the confirmation dialog was
- * dismissed; any other refusal is the caller's to see in the answer.
+ * A request whose body the caller reads itself, as the upload does (by its status) and the
+ * deployment logs do (as text): on a 2xx answer the raw `Response` is returned unread. A
+ * refused answer is thrown as an `ApiError`, as `apiFetch` throws it, so a change the API
+ * refuses is never taken for a success by `useMutation` or a caller's `try` block.
  */
 export async function apiFetchRaw(
 	path: string,
 	options?: RequestInit,
 ): Promise<Response> {
-	return request(path, options);
+	const res = await request(path, options);
+	if (res.ok && (res.headers.get("content-type") || "").includes("text/html")) {
+		throw new Error(`API route not found — html fallback (${path})`);
+	}
+	if (!res.ok) throw await problemError(res);
+	return res;
 }
 
 // ── Auth ──────────────────────────────────────────────────────────────

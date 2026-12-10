@@ -23,13 +23,13 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 603 | 170 | 342 | 91 | 28% |
+| **All reference features** | 603 | 170 | 343 | 90 | 28% |
 | Dokploy | 308 | 168 | 136 | 4 | 55% |
 | Coolify | 342 | 118 | 216 | 8 | 35% |
-| Komodo | 79 | 27 | 38 | 14 | 34% |
-| Pier | 108 | 56 | 32 | 20 | 52% |
-| Temps | 129 | 34 | 34 | 61 | 26% |
-| Ployer | 38 | 20 | 17 | 1 | 53% |
+| Komodo | 79 | 27 | 39 | 13 | 34% |
+| Pier | 108 | 56 | 33 | 19 | 52% |
+| Temps | 129 | 34 | 35 | 60 | 26% |
+| Ployer | 38 | 20 | 18 | 0 | 53% |
 | Oxploy engineering (O) | 305 | 71 | 201 | 33 | 23% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
@@ -55,7 +55,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P14 | [Identity and access](plans/14-identity-access.md) | 12 | 40 | 18 | 22 | 0 | 45% | 43 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 7 | 17 | 0 | 29% | 31 | P00, P01, P02, P03 |
 | P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 34 | 14 | 20 | 0 | 41% | 55 | P00, P01, P02, P03, P08, P14 |
-| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 28 | 46 | 3 | 21 | 22 | 7% | 61 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
+| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 28 | 46 | 3 | 22 | 21 | 7% | 61 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
 | P18 | [Release 1.0](plans/18-release.md) | 9 | 10 | 0 | 3 | 7 | 0% | 33 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
 | P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 0 | 0 | 11 | 0% | 45 | P18 |

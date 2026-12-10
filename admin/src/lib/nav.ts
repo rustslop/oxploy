@@ -35,6 +35,7 @@ import {
 	Shield,
 	ShieldCheck,
 	SlidersHorizontal,
+	SquareTerminal,
 	Tag,
 	User,
 	Users,
@@ -79,6 +80,7 @@ export const navGroups: NavGroup[] = [
 			{ title: "Monitoring", url: "/dashboard/monitoring", icon: BarChart3, feature: "monitoring" },
 		{ title: "Log Drains", url: "/dashboard/settings/log-drains", icon: ScrollText, feature: "monitoring" },
 		{ title: "Telemetry", url: "/dashboard/settings/telemetry", icon: RadioTower },
+		{ title: "Terminals", url: "/dashboard/settings/terminals", icon: SquareTerminal },
 			{ title: "Swarm", url: "/dashboard/swarm", icon: PieChart },
 			{ title: "Traefik", url: "/dashboard/traefik", icon: FileCode2, feature: "proxy-and-domains" },
 			{ title: "Requests", url: "/dashboard/requests", icon: Globe },
@@ -96,6 +98,7 @@ export const navGroups: NavGroup[] = [
 		items: [
 			{ title: "Profile", url: "/dashboard/settings/profile", icon: User },
 			{ title: "Users", url: "/dashboard/settings/users", icon: Users, feature: "roles-and-permissions" },
+			{ title: "Groups", url: "/dashboard/settings/groups", icon: Users, feature: "roles-and-permissions" },
 			{ title: "API Keys", url: "/dashboard/settings/api-keys", icon: KeySquare, feature: "roles-and-permissions" },
 			{ title: "Authentication", url: "/dashboard/settings/authentication", icon: Fingerprint, feature: "roles-and-permissions" },
 			{ title: "Two-Factor Auth", url: "/dashboard/settings/2fa", icon: Shield },

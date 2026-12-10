@@ -57,6 +57,12 @@
 		"/dashboard/project/:projectId/environment/:envId/templates": lazy(() =>
 		import("./lib/pages/project/Templates.svelte"),
 		),
+		"/dashboard/project/:projectId/environment/:envId/builds": lazy(() =>
+			import("./lib/pages/project/Builds.svelte"),
+		),
+		"/dashboard/project/:projectId/dependencies": lazy(() =>
+			import("./lib/pages/project/Dependencies.svelte"),
+		),
 		"/dashboard/project/:projectId/environment/:envId": lazy(() =>
 			import("./lib/pages/project/Environment.svelte"),
 		),
@@ -115,6 +121,8 @@
 		"/dashboard/settings/redirects": lazy(() => import("./lib/pages/settings/Redirects.svelte")),
 		"/dashboard/settings/instance": lazy(() => import("./lib/pages/settings/Instance.svelte")),
 		"/dashboard/settings/updates": lazy(() => import("./lib/pages/settings/Updates.svelte")),
+		"/dashboard/settings/groups": lazy(() => import("./lib/pages/settings/Groups.svelte")),
+		"/dashboard/settings/terminals": lazy(() => import("./lib/pages/settings/Terminals.svelte")),
 		"/dashboard/settings/branding": lazy(() =>
 			import("./lib/pages/settings/Branding.svelte"),
 		),

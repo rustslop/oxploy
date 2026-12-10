@@ -21,6 +21,8 @@
 		Server,
 		Pencil,
 		Package,
+		Hammer,
+		GitFork,
 	} from "lucide-svelte";
 	import {
 		Card,
@@ -549,53 +551,63 @@
 			</div>
 		</div>
 
-		<DropdownMenu>
-			<DropdownMenuTrigger>
-				<Button>
-					<Plus class="mr-2 size-4" />
-					Create Service
-					<ChevronDown class="ml-2 size-4" />
-				</Button>
-			</DropdownMenuTrigger>
-			<DropdownMenuContent align="end" class="w-[220px]">
-				<DropdownMenuItem onclick={() => { newAppName = ""; newAppDesc = ""; newAppNameError = ""; activeDialog = "create-app"; }}>
-					<Globe class="mr-2 size-4" />
-					Application
-				</DropdownMenuItem>
-				<DropdownMenuItem onclick={() => { newComposeName = ""; newComposeDesc = ""; newComposeContent = ""; activeDialog = "create-compose"; }}>
-					<CircuitBoard class="mr-2 size-4" />
-					Compose
-				</DropdownMenuItem>
-				<DropdownMenuItem onclick={() => push(`/dashboard/project/${projectId}/environment/${envId}/templates`)}>
-					<Package class="mr-2 size-4" />
-					From a template
-				</DropdownMenuItem>
-				<DropdownMenuSeparator />
-				<DropdownMenuSub>
-					<DropdownMenuSubTrigger>
-						<Database class="mr-2 size-4" />
-						Database
-					</DropdownMenuSubTrigger>
-					<DropdownMenuSubContent>
-						{#each DB_TYPES as db}
-							<DropdownMenuItem onclick={() => {
-								newDbType = db.type;
-								newDbName = "";
-								newDbDesc = "";
-								newDbDbName = "";
-								newDbUser = "";
-								newDbPassword = "";
-								newDbRootPassword = "";
-								activeDialog = "create-db";
-							}}>
-								<span class="mr-2">{db.icon}</span>
-								{db.label}
-							</DropdownMenuItem>
-						{/each}
-					</DropdownMenuSubContent>
-				</DropdownMenuSub>
-			</DropdownMenuContent>
-		</DropdownMenu>
+		<div class="flex flex-wrap items-center gap-2">
+			<Button variant="outline" onclick={() => push(`/dashboard/project/${projectId}/environment/${envId}/builds`)}>
+				<Hammer class="mr-2 size-4" />
+				Builds
+			</Button>
+			<Button variant="outline" onclick={() => push(`/dashboard/project/${projectId}/dependencies`)}>
+				<GitFork class="mr-2 size-4" />
+				Dependencies
+			</Button>
+			<DropdownMenu>
+				<DropdownMenuTrigger>
+					<Button>
+						<Plus class="mr-2 size-4" />
+						Create Service
+						<ChevronDown class="ml-2 size-4" />
+					</Button>
+				</DropdownMenuTrigger>
+				<DropdownMenuContent align="end" class="w-[220px]">
+					<DropdownMenuItem onclick={() => { newAppName = ""; newAppDesc = ""; newAppNameError = ""; activeDialog = "create-app"; }}>
+						<Globe class="mr-2 size-4" />
+						Application
+					</DropdownMenuItem>
+					<DropdownMenuItem onclick={() => { newComposeName = ""; newComposeDesc = ""; newComposeContent = ""; activeDialog = "create-compose"; }}>
+						<CircuitBoard class="mr-2 size-4" />
+						Compose
+					</DropdownMenuItem>
+					<DropdownMenuItem onclick={() => push(`/dashboard/project/${projectId}/environment/${envId}/templates`)}>
+						<Package class="mr-2 size-4" />
+						From a template
+					</DropdownMenuItem>
+					<DropdownMenuSeparator />
+					<DropdownMenuSub>
+						<DropdownMenuSubTrigger>
+							<Database class="mr-2 size-4" />
+							Database
+						</DropdownMenuSubTrigger>
+						<DropdownMenuSubContent>
+							{#each DB_TYPES as db}
+								<DropdownMenuItem onclick={() => {
+									newDbType = db.type;
+									newDbName = "";
+									newDbDesc = "";
+									newDbDbName = "";
+									newDbUser = "";
+									newDbPassword = "";
+									newDbRootPassword = "";
+									activeDialog = "create-db";
+								}}>
+									<span class="mr-2">{db.icon}</span>
+									{db.label}
+								</DropdownMenuItem>
+							{/each}
+						</DropdownMenuSubContent>
+					</DropdownMenuSub>
+				</DropdownMenuContent>
+			</DropdownMenu>
+		</div>
 	</div>
 
 	<!-- Toolbar: Selection + Bulk Actions -->

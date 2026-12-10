@@ -153,7 +153,7 @@
 			{#if clusterStatus.data}
 				<div class="grid grid-cols-3 gap-4">
 					<div class="rounded-lg border p-4 text-center">
-						<div class="text-2xl font-semibold">{clusterStatus.data.nodes}</div>
+						<div class="text-2xl font-semibold">{clusterStatus.data.managers + clusterStatus.data.workers}</div>
 						<div class="text-xs text-muted-foreground">Total Nodes</div>
 					</div>
 					<div class="rounded-lg border p-4 text-center">

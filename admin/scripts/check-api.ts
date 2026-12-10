@@ -36,27 +36,11 @@ const DYNAMIC_FIRST: { first: string; why: string }[] = [
 ];
 
 /**
- * The fields a type of the client declares and the API does not send, as they were when this
- * check began (2026-12-09). Each is a bug: the page reads `undefined` where the field was
- * (UI-028). An entry whose type declares none of its fields any more, or a field it does not
- * list, fails the check: fix the type, then delete the field or the entry.
+ * The fields a type of the client declares and the API does not send. Every entry of the
+ * list as it was when this check began (2026-12-09) was fixed by P17.S14: the client now
+ * declares only fields the API sends, so the list is empty and stays that way.
  */
-const KNOWN_FIELDS: { type: string; fields: string[]; why: string }[] = [
-	{ type: "Invitation", fields: ["created_at"], why: "GET /organizations/{id}/invitations sends no created_at." },
-	{ type: "Application", fields: ["build_secrets"], why: "ApplicationResponse sends build_args and no build_secrets." },
-	{ type: "Compose", fields: ["project_id"], why: "ComposeResponse names the environment and not its project." },
-	{ type: "Deployment", fields: ["is_preview_deployment"], why: "the API names the field is_preview." },
-	{
-		type: "Server",
-		fields: ["description", "app_name", "server_status", "ssh_key_id", "docker_path", "docker_version", "containers_count", "images_count", "swarm_active", "last_connected_at"],
-		why: "ServerResponse sends a third of what the Servers page reads.",
-	},
-	{ type: "Schedule", fields: ["description"], why: "ScheduleResponse sends no description." },
-	{ type: "Backup", fields: ["service_id", "created_at", "updated_at"], why: "BackupResponse names its service by app_name and service_type alone." },
-	{ type: "Registry", fields: ["created_at"], why: "the registry answer sends no created_at." },
-	{ type: "{ deploymentId?: string }", fields: ["deploymentId"], why: "the API names the field deployment_id." },
-	{ type: "{ nodes: number; managers: number; workers: number }", fields: ["nodes"], why: "GET /cluster/status counts managers and workers." },
-];
+const KNOWN_FIELDS: { type: string; fields: string[]; why: string }[] = [];
 
 type Lookup = (name: string) => ts.TypeNode | null | undefined;
 

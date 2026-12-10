@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { open } from "./stack";
 
-// What each page of the Home group is called in the sidebar, and the heading
+// What each page of the Projects group is called in the sidebar, and the heading
 // it opens with. The Traefik page has a card title where the others have a
 // heading, so a sentence of its own stands in.
 const HOME: readonly (readonly [string, string])[] = [
@@ -17,7 +17,7 @@ test("the home pages open from the sidebar", async ({ page }) => {
 	await open(page, "dashboard");
 	await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
 	for (const [item, shows] of HOME) {
-		// "Deployments" is in both groups of the sidebar: the one of Home comes first.
+		// "Deployments" is in two groups of the sidebar: the one of Projects comes first.
 		await page.getByRole("button", { name: item, exact: true }).first().click();
 		const main = page.getByRole("main");
 		const heading =

@@ -1,3 +1,8 @@
+import type { Schema } from "./generated";
+
+// A type the OpenAPI document has a schema for is that schema, read from `generated.ts`. One whose answer the
+// document types only as an object, or that reads a field the API does not send (UI-028), is declared here by hand.
+
 const API_BASE = "/api/v1";
 
 interface PaginatedData<T> {
@@ -92,18 +97,11 @@ export async function apiFetchRaw(
 
 // ── Auth ──────────────────────────────────────────────────────────────
 
-export interface LoginRequest {
-	email: string;
-	password: string;
-}
+export type LoginRequest = Schema<"LoginRequest">;
 
-export interface LoginResponse {
-	mfa_required: boolean;
-}
+export type LoginResponse = Schema<"LoginResponse">;
 
-export interface Challenge2FARequest {
-	code: string;
-}
+export type Challenge2FARequest = Schema<"Challenge2faRequest">;
 
 export const authApi = {
 	login: (body: LoginRequest) =>
@@ -180,18 +178,7 @@ export const passwordResetApi = {
 
 // ── User / Profile ────────────────────────────────────────────────────
 
-export interface User {
-	id: string;
-	email: string;
-	is_admin: boolean;
-	first_name: string | null;
-	last_name: string | null;
-	avatar_url: string | null;
-	two_factor_enabled: boolean;
-	created_at: string;
-	/** Present (true) only on /users/me of an impersonation session (DIV-23). */
-	is_impersonated?: boolean;
-}
+export type User = Schema<"UserResponse">;
 
 export const usersApi = {
 	me: () => apiFetch<User>("/users/me"),
@@ -226,17 +213,7 @@ export const usersApi = {
 		apiFetchRaw(`/users/me/sessions/${id}`, { method: "DELETE" }),
 };
 
-export interface UserSession {
-	id: string;
-	ip_address: string | null;
-	user_agent: string | null;
-	is_current: boolean;
-	impersonated_by: string | null;
-	active_organization_id: string | null;
-	created_at: string;
-	last_active_at: string | null;
-	expires_at: string;
-}
+export type UserSession = Schema<"SessionResponse">;
 
 // ── API Keys (profile section) ─────────────────────────────────────────
 
@@ -288,25 +265,11 @@ export const apiKeysApi = {
 
 // ── Organizations ──────────────────────────────────────────────────────
 
-export interface Organization {
-	id: string;
-	name: string;
-	slug: string | null;
-	logo: string | null;
-	owner_id: string;
-}
+export type Organization = Schema<"OrganizationResponse">;
 
 // ── Redirects (proxy-domains task 7; plan task 11) ──────────────────────
 
-export interface Redirect {
-	id: string;
-	regex: string;
-	replacement: string;
-	permanent: boolean;
-	unique_config_key: number | null;
-	created_at: string;
-	application_id: string;
-}
+export type Redirect = Schema<"RedirectResponse">;
 
 export const redirectsApi = {
 	list: () => apiFetchList<Redirect>("/redirects"),
@@ -395,14 +358,7 @@ export const organizationsApi = {
 
 // ── Projects ──────────────────────────────────────────────────────────
 
-export interface Project {
-	id: string;
-	name: string;
-	description: string | null;
-	organization_id: string;
-	created_at: string;
-	updated_at: string;
-}
+export type Project = Schema<"ProjectResponse">;
 
 export const onboardingApi = {
 	status: () => apiFetch<{ completed: boolean; completed_at: string | null }>("/projects/onboarding/status"),
@@ -443,13 +399,7 @@ export const projectsApi = {
 
 // ── Environments ──────────────────────────────────────────────────────
 
-export interface Environment {
-	id: string;
-	name: string;
-	description: string | null;
-	project_id: string;
-	created_at: string;
-}
+export type Environment = Schema<"EnvironmentResponse">;
 
 /**
  * Read the stored `KEY=VALUE` lines into an object. Follows the server's own
@@ -862,16 +812,7 @@ export const dockerApi = {
 
 // ── Monitoring ────────────────────────────────────────────────────────
 
-export interface HostStats {
-	cpu_percent: number;
-	memory_percent: number;
-	disk_percent: number;
-	uptime_seconds: number;
-	total_memory_mb: number;
-	used_memory_mb: number;
-	total_disk_gb: number;
-	used_disk_gb: number;
-}
+export type HostStats = Schema<"HostStatsResponse">;
 
 export const monitoringApi = {
 	hostStats: () => apiFetch<HostStats>("/monitoring/host"),
@@ -902,42 +843,11 @@ export const monitoringApi = {
 
 // Backend wire format for GET /monitoring/fleet (routers/metrics.rs
 // FleetResponse). A server that does not report has `null` values.
-export interface FleetServer {
-	server_id: string;
-	name: string;
-	source: "agent" | "local";
-	reporting: boolean;
-	last_push_at: number | null;
-	agent_version: string | null;
-	cpu_percent: number | null;
-	memory_used_bytes: number | null;
-	memory_total_bytes: number | null;
-	memory_percent: number | null;
-	disk_used_bytes: number | null;
-	disk_total_bytes: number | null;
-	disk_percent: number | null;
-	load_1: number | null;
-	containers: number | null;
-	message: string | null;
-}
+export type FleetServer = Schema<"FleetServer">;
 
-export interface FleetTotals {
-	servers: number;
-	servers_reporting: number;
-	cpu_avg_percent: number;
-	memory_used_bytes: number;
-	memory_total_bytes: number;
-	memory_percent: number;
-	disk_used_bytes: number;
-	disk_total_bytes: number;
-	disk_percent: number;
-	containers: number;
-}
+export type FleetTotals = Schema<"FleetTotals">;
 
-export interface Fleet {
-	servers: FleetServer[];
-	totals: FleetTotals;
-}
+export type Fleet = Schema<"FleetResponse">;
 
 // Backend wire format for GET /servers/{id}/containers/metrics.
 export interface ContainerSeries {
@@ -1232,20 +1142,7 @@ export const backupApi = {
 		apiFetch<{ ok: boolean }>(`/backups/${id}/restore/webserver`, { method: "POST" }),
 };
 
-export interface VolumeBackup {
-	id: string;
-	name: string;
-	volume_name: string;
-	prefix: string;
-	service_type: string;
-	app_name: string;
-	cron_expression: string;
-	turn_off: boolean;
-	enabled: boolean | null;
-	application_id: string | null;
-	destination_id: string;
-	created_at: string;
-}
+export type VolumeBackup = Schema<"VolumeBackupResponse">;
 
 // J-15: aligned to BE CreateVolumeBackupRequest (routers/volume_backups.rs:123)
 // — prefix/app_name/destination_id are REQUIRED (garde min 1) on the wire;
@@ -1324,15 +1221,7 @@ export const NOTIFICATION_TYPES = [
 
 // ── DNS providers (proxy-domains task 6) ───────────────────────────────
 
-export interface DnsProvider {
-	id: string;
-	name: string;
-	provider_type: string;
-	/** Credential map — every value masked by the backend. */
-	config: Record<string, unknown>;
-	organization_id: string;
-	created_at: string;
-}
+export type DnsProvider = Schema<"DnsProviderResponse">;
 
 export const DNS_PROVIDER_TYPES = ["cloudflare", "route53", "porkbun", "infomaniak"] as const;
 
@@ -1367,17 +1256,7 @@ export const dnsProvidersApi = {
 
 // ── Overview (servers-monitoring task 13) ───────────────────────────────
 
-export interface OverviewStats {
-	applications: number;
-	composes: number;
-	deployments_running: number;
-	deployments_queued: number;
-	deployments_total: number;
-	databases: number;
-	backups: number;
-	domains: number;
-	servers: number;
-}
+export type OverviewStats = Schema<"OverviewResponse">;
 
 export const overviewApi = {
 	stats: () => apiFetch<OverviewStats>("/overview"),
@@ -1385,16 +1264,7 @@ export const overviewApi = {
 
 // ── Vault providers / Secrets (proxy-domains task 9) ───────────────────
 
-export interface VaultProvider {
-	id: string;
-	name: string;
-	provider_type: string;
-	/** Config — credential values masked by the backend. */
-	config: Record<string, unknown>;
-	assignments: unknown;
-	organization_id: string;
-	created_at: string;
-}
+export type VaultProvider = Schema<"VaultProviderResponse">;
 
 export const VAULT_PROVIDER_TYPES = [
 	"hashicorp", "infisical", "aws", "doppler", "azure", "scaleway", "phase",
@@ -1500,13 +1370,7 @@ export const registryApi = {
 
 // ── SSH Keys ──────────────────────────────────────────────────────────
 
-export interface SshKey {
-	id: string;
-	name: string;
-	description: string | null;
-	created_at: string;
-	last_used_at: string | null;
-}
+export type SshKey = Schema<"SshKeyResponse">;
 
 export const sshKeysApi = {
 	list: () => apiFetchList<SshKey>("/ssh-keys"),
@@ -1531,15 +1395,7 @@ export const sshKeysApi = {
 
 // ── Git Providers ──────────────────────────────────────────────────
 
-export interface GitProvider {
-	id: string;
-	name: string;
-	provider_type: string;
-	organization_id: string;
-	user_id: string;
-	shared_with_organization: boolean;
-	created_at: string;
-}
+export type GitProvider = Schema<"GitProviderResponse">;
 
 export const gitProvidersApi = {
 	list: () => apiFetchList<GitProvider>("/git-providers"),
@@ -1804,20 +1660,9 @@ export const networksApi = {
 
 // ── Swarm ────────────────────────────────────────────────────────────
 
-export interface SwarmService {
-	id: string;
-	name: string;
-	image: string | null;
-	replicas: number;
-}
+export type SwarmService = Schema<"SwarmServiceSummary">;
 
-export interface SwarmNode {
-	id: string;
-	hostname: string | null;
-	role: string | null;
-	status: string | null;
-	availability: string | null;
-}
+export type SwarmNode = Schema<"SwarmNodeSummary">;
 
 export const swarmApi = {
 	listServices: () => apiFetchList<SwarmService>("/swarm/services"),
@@ -1827,11 +1672,7 @@ export const swarmApi = {
 
 // ── Tags ──────────────────────────────────────────────────────────────
 
-export interface Tag {
-	id: string;
-	name: string;
-	color: string | null;
-}
+export type Tag = Schema<"TagResponse">;
 
 export const tagsApi = {
 	list: () => apiFetchList<Tag>("/tags"),
@@ -1857,17 +1698,7 @@ export const tagsApi = {
 
 // ── Destinations ──────────────────────────────────────────────────────
 
-// J-14: aligned to BE DestinationResponse (routers/destination.rs:20) —
-// the wire carries provider/bucket/region/endpoint; there is no `type`
-// field.
-export interface Destination {
-	id: string;
-	name: string;
-	provider: string | null;
-	bucket: string;
-	region: string;
-	endpoint: string;
-}
+export type Destination = Schema<"DestinationResponse">;
 
 export const destinationsApi = {
 	list: () => apiFetchList<Destination>("/destinations"),
@@ -2140,19 +1971,7 @@ export const aiApi = {
 
 // ── Mounts ──────────────────────────────────────────────────────────
 
-// J-12: aligned to BE MountResponse (routers/mount.rs:20).
-export interface Mount {
-	id: string;
-	mount_type: string;
-	host_path: string | null;
-	volume_name: string | null;
-	file_path: string | null;
-	content: string | null;
-	service_type: string;
-	mount_path: string;
-	application_id: string | null;
-	compose_id: string | null;
-}
+export type Mount = Schema<"MountResponse">;
 
 export const mountsApi = {
 	list: (applicationId: string) =>
@@ -2182,17 +2001,7 @@ export const mountsApi = {
 
 // ── Ports ───────────────────────────────────────────────────────────
 
-// J-10/J-25: aligned to BE PortResponse (routers/port.rs:15) — the wire
-// carries published_port/target_port (plus publish_mode), NOT
-// internal_port/external_port.
-export interface Port {
-	id: string;
-	application_id: string;
-	published_port: number;
-	target_port: number;
-	protocol: string;
-	publish_mode: string;
-}
+export type Port = Schema<"PortResponse">;
 
 export const portsApi = {
 	list: (applicationId: string) =>
@@ -2218,15 +2027,7 @@ export const portsApi = {
 
 // ── Security ────────────────────────────────────────────────────────
 
-// J-11: aligned to BE SecurityResponse (routers/security.rs:20) — basic
-// auth entries carry username (never the password) + created_at; there is
-// no rule_type/value on the wire.
-export interface SecurityRule {
-	id: string;
-	application_id: string;
-	username: string;
-	created_at: string;
-}
+export type SecurityRule = Schema<"SecurityResponse">;
 
 export const securityApi = {
 	list: (applicationId: string) =>
@@ -2480,18 +2281,7 @@ export const serverSettingsApi = {
 		}),
 };
 
-export interface PreviewDeployment {
-	id: string;
-	branch: string;
-	pull_request_id: string;
-	pull_request_number: string;
-	pull_request_url: string;
-	pull_request_title: string;
-	app_name: string;
-	application_id: string;
-	status: string;
-	created_at: string;
-}
+export type PreviewDeployment = Schema<"PreviewDeploymentResponse">;
 
 export const previewDeploymentApi = {
 	listByApp: (appId: string) =>
@@ -2520,13 +2310,7 @@ export const previewDeploymentApi = {
 		}),
 };
 
-export interface Rollback {
-	id: string;
-	deployment_id: string;
-	version: number | null;
-	image: string | null;
-	created_at: string;
-}
+export type Rollback = Schema<"RollbackResponse">;
 
 export const rollbackApi = {
 	list: () => apiFetchList<Rollback>("/rollbacks"),

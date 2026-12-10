@@ -5,7 +5,7 @@
 	import SearchCommand from "$lib/components/SearchCommand.svelte";
 	import SidebarNav from "$lib/components/shared/SidebarNav.svelte";
 	import MaturityLabel from "$lib/components/shared/MaturityLabel.svelte";
-	import type { FeatureMaturity } from "$lib/api/feature-maturity";
+	import { navItems } from "$lib/nav";
 	import {
 		SidebarProvider,
 		Sidebar,
@@ -62,47 +62,7 @@
 		fetchUser();
 	});
 
-	// ── Navigation ───────────────────────────────────────────────────────
-
-	type NavItem = { title: string; url: string; feature?: FeatureMaturity["key"] };
-
-	const allNavItems: NavItem[] = [
-		{ title: "Home", url: "/dashboard" },
-		{ title: "Overview", url: "/dashboard/overview" },
-		{ title: "Projects", url: "/dashboard/projects" },
-		{ title: "Deployments", url: "/dashboard/deployments", feature: "job-queue" },
-		{ title: "Docker", url: "/dashboard/docker" },
-		{ title: "Monitoring", url: "/dashboard/monitoring", feature: "monitoring" },
-		{ title: "Schedules", url: "/dashboard/schedules", feature: "schedules" },
-		{ title: "Swarm", url: "/dashboard/swarm" },
-		{ title: "Requests", url: "/dashboard/requests" },
-		{ title: "Traefik", url: "/dashboard/traefik", feature: "proxy-and-domains" },
-		{ title: "Access Logs", url: "/dashboard/access-logs" },
-		{ title: "Web Server", url: "/dashboard/settings/server", feature: "proxy-and-domains" },
-		{ title: "Profile", url: "/dashboard/settings/profile" },
-		// Round-6 vision/judge fix: these four existed in SidebarNav but not
-		// here, so title + breadcrumb fell back to "Home — Oxploy" on them.
-		{ title: "Two-Factor Auth", url: "/dashboard/settings/2fa" },
-		{ title: "Audit Logs", url: "/dashboard/settings/audit-logs" },
-		{ title: "Servers", url: "/dashboard/settings/servers" },
-		{ title: "Users", url: "/dashboard/settings/users", feature: "roles-and-permissions" },
-		{ title: "SSH Keys", url: "/dashboard/settings/ssh-keys" },
-		{ title: "AI", url: "/dashboard/settings/ai", feature: "ai" },
-		{ title: "Tags", url: "/dashboard/settings/tags" },
-		{ title: "Git Providers", url: "/dashboard/settings/git-providers", feature: "git-providers" },
-		{ title: "Registry", url: "/dashboard/settings/registry" },
-		{ title: "S3 Destinations", url: "/dashboard/settings/destinations" },
-		{ title: "Certificates", url: "/dashboard/settings/certificates", feature: "proxy-and-domains" },
-		{ title: "Cluster", url: "/dashboard/settings/cluster" },
-		{ title: "Notifications", url: "/dashboard/settings/notifications" },
-		{ title: "Sessions", url: "/dashboard/settings/sessions" },
-		{ title: "API Keys", url: "/dashboard/settings/api-keys", feature: "roles-and-permissions" },
-		{ title: "Deployments", url: "/dashboard/settings/deployments", feature: "builds" },
-		{ title: "DNS Providers", url: "/dashboard/settings/dns", feature: "proxy-and-domains" },
-		{ title: "Secrets", url: "/dashboard/settings/secrets", feature: "secrets-and-variables" },
-		{ title: "Networks", url: "/dashboard/settings/networks" },
-		{ title: "Redirects", url: "/dashboard/settings/redirects", feature: "proxy-and-domains" },
-	];
+	// ── Page title and active feature ───────────────────────────────────
 
 	function findActiveLabel(path: string): string {
 		// Handle deep project routes
@@ -114,14 +74,14 @@
 			return "Environment";
 		}
 
-		for (const item of allNavItems) {
+		for (const item of navItems) {
 			if (path === item.url) return item.title;
 		}
 
-		let bestMatch = allNavItems[0];
+		let bestMatch = navItems[0];
 		let bestLength = 0;
 
-		for (const item of allNavItems) {
+		for (const item of navItems) {
 			if (path.startsWith(item.url + "/") && item.url.length > bestLength) {
 				bestMatch = item;
 				bestLength = item.url.length;
@@ -135,7 +95,7 @@
 		push("/");
 	}
 
-	const activeFeature = $derived(allNavItems.find((item) => router.location === item.url)?.feature);
+	const activeFeature = $derived(navItems.find((item) => router.location === item.url)?.feature);
 
 	// J-54: keep the browser tab title in sync with the current dashboard
 	// page (previously stuck on the login title for the whole session).
@@ -143,7 +103,7 @@
 	// matching the J-53 404 page they render.
 	function isKnownRoute(path: string): boolean {
 		if (path.includes("/project/") && path.includes("/environment/")) return true;
-		return allNavItems.some(
+		return navItems.some(
 			(item) => path === item.url || path.startsWith(item.url + "/"),
 		);
 	}

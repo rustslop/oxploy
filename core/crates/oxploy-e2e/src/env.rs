@@ -1583,8 +1583,7 @@ impl Env {
         let anonymous = self.anonymous()?;
         let response =
             anonymous.admin_setup(&self.admin_email, &self.admin_password, "admin", &token).await?;
-        let code = response.code();
-        self.checks.eq("admin setup", &code, &200);
+        self.checks.is("admin setup", response.code() == 200, || response.problem());
         self.admin_id = response
             .decode::<crate::api::AdminSetup>()
             .ok()

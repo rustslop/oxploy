@@ -1009,7 +1009,7 @@ impl JobScheduler {
     /// error.
     async fn cleanup_targets(&self) -> Result<Vec<String>, JobError> {
         use oxploy_infra::db::entities::{server, web_server_settings};
-        use sea_orm::EntityTrait;
+        use sea_orm::{EntityTrait, QuerySelect};
 
         let mut targets = Vec::new();
 
@@ -1019,10 +1019,20 @@ impl JobScheduler {
             targets.push("local".to_owned());
         }
 
-        let servers = server::Entity::find().all(&self.db).await.map_err(JobError::Database)?;
-        for srv in &servers {
-            if srv.enable_docker_cleanup {
-                targets.push(srv.server_id.clone());
+        // Only the two columns this read needs: selecting the whole
+        // `server` row makes the sweep (and with it, timezone convergence)
+        // fail on any unrelated column a schema drift leaves missing.
+        let servers: Vec<(String, bool)> = server::Entity::find()
+            .select_only()
+            .column(server::Column::ServerId)
+            .column(server::Column::EnableDockerCleanup)
+            .into_tuple()
+            .all(&self.db)
+            .await
+            .map_err(JobError::Database)?;
+        for (server_id, enable_docker_cleanup) in &servers {
+            if *enable_docker_cleanup {
+                targets.push(server_id.clone());
             }
         }
 

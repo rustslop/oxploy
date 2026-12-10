@@ -1,5 +1,6 @@
 <script lang="ts" module>
 	import type { Snippet } from "svelte";
+	import type { House } from "lucide-svelte";
 
 	/** One column of a `ResourceTable`. */
 	export type Column<Row> = {
@@ -8,6 +9,8 @@
 		value: (row: Row) => string | number | null | undefined;
 		/** Classes of every cell of the column, such as `font-mono text-xs`. */
 		class?: string;
+		/** An icon, as `lucide-svelte` gives one, before the text of every cell of the column. */
+		icon?: (row: Row) => typeof House;
 	};
 </script>
 
@@ -67,8 +70,17 @@
 					<tr class="hover:bg-muted/40">
 						{#each columns as column (column.label)}
 							{@const cell = column.value(row)}
+							{@const text = cell === null || cell === undefined || cell === "" ? "—" : cell}
 							<td class="px-5 py-3 {column.class ?? ''}">
-								{cell === null || cell === undefined || cell === "" ? "—" : cell}
+								{#if column.icon}
+									{@const Icon = column.icon(row)}
+									<span class="inline-flex items-center gap-2">
+										<Icon class="size-4 shrink-0 text-muted-foreground" />
+										{text}
+									</span>
+								{:else}
+									{text}
+								{/if}
 							</td>
 						{/each}
 						{#if actions}

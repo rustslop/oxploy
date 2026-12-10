@@ -20,6 +20,7 @@
 		SortAsc,
 		Server,
 		Pencil,
+		Package,
 	} from "lucide-svelte";
 	import {
 		Card,
@@ -564,6 +565,10 @@
 				<DropdownMenuItem onclick={() => { newComposeName = ""; newComposeDesc = ""; newComposeContent = ""; activeDialog = "create-compose"; }}>
 					<CircuitBoard class="mr-2 size-4" />
 					Compose
+				</DropdownMenuItem>
+				<DropdownMenuItem onclick={() => push(`/dashboard/project/${projectId}/environment/${envId}/templates`)}>
+					<Package class="mr-2 size-4" />
+					From a template
 				</DropdownMenuItem>
 				<DropdownMenuSeparator />
 				<DropdownMenuSub>

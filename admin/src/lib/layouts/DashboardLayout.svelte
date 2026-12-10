@@ -71,6 +71,7 @@
 			if (path.includes("/application/") || path.includes("/compose/")) {
 				return "Service Detail";
 			}
+			if (path.includes("/templates")) return "Templates";
 			return "Environment";
 		}
 
@@ -328,7 +329,7 @@
 									<BreadcrumbItem>
 										<BreadcrumbLink onclick={(e) => {
 											e.preventDefault();
-											const base = router.location.split("/application/")[0] || router.location.split("/compose/")[0] || router.location;
+											const base = router.location.split("/application/")[0] || router.location.split("/compose/")[0] || router.location.split("/templates")[0] || router.location;
 											push(base);
 										}}>
 											Environment
@@ -337,6 +338,10 @@
 									{#if router.location.includes("/application/") || router.location.includes("/compose/")}
 										<BreadcrumbItem>
 											<span class="text-muted-foreground">Service</span>
+										</BreadcrumbItem>
+									{:else if router.location.includes("/templates")}
+										<BreadcrumbItem>
+											<span class="text-muted-foreground">Templates</span>
 										</BreadcrumbItem>
 									{/if}
 								{/if}

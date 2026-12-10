@@ -24,7 +24,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
 const ADMIN_TOKEN: &str = "test-session-token-for-secrets-tests";
-const ADMIN_USER: &str = "secrets-admin-user";
+const ADMIN_USER: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV"; // a ULID: AuthContext parses the session user id
 
 // ---------------------------------------------------------------------------
 // Harness

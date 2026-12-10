@@ -149,6 +149,10 @@ pub async fn default_wildcard_for_server(
 /// `disabled_hosts`, so the proxy answers `404` on it
 /// instead of leaving it to whatever it does with an address it does not know
 /// (P09.S05).
+///
+/// The `securities` rows are expected opened: their passwords are the
+/// plaintext the proxies hash ([`application_routes`] opens the sealed
+/// stored values before calling this).
 #[must_use]
 pub fn routes_from_rows(
     app_name: &str,
@@ -449,10 +453,20 @@ pub async fn application_routes(
         oxploy_infra::db::services::infra::find_domains_by_application(db, application_id)
             .await
             .map_err(load)?;
-    let securities =
+    let mut securities =
         oxploy_infra::db::services::infra::find_securities_by_application(db, application_id)
             .await
             .map_err(load)?;
+    // Open each sealed basic-auth password (P15.S03) before the rows become
+    // routes: Traefik hashes it as htpasswd SHA-1 and Caddy as bcrypt, and
+    // both need the plaintext. A sealed row whose key this process does not
+    // hold fails the routes loudly instead of hashing the ciphertext;
+    // legacy plaintext rows pass through unchanged.
+    for security in &mut securities {
+        security.password = crate::secrets::decrypt_stored(&security.password).map_err(|e| {
+            ProxyError::InvalidConfig(format!("basic-auth password cannot be opened: {e}"))
+        })?;
+    }
     let redirects =
         oxploy_infra::db::services::infra::find_redirects_by_application(db, application_id)
             .await

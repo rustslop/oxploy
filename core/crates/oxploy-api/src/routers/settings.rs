@@ -3066,7 +3066,13 @@ pub async fn save_ssh_private_key(
         .await?
         .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
-    active.ssh_private_key = Set(Some(body.private_key));
+    // Seal the global SSH private key at rest (P15.S03); a reader opens it
+    // with `crypto::decrypt_value`, which passes legacy plaintext rows
+    // through unchanged. With no data key the key is stored as it is.
+    let sealed_private_key =
+        crate::crypto::encrypt_value(state.encryption_key.as_deref(), &body.private_key)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    active.ssh_private_key = Set(Some(sealed_private_key));
     use sea_orm::ActiveModelTrait;
     active
         .update(&state.db)

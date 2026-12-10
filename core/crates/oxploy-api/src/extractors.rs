@@ -48,6 +48,15 @@ impl AuthUser {
         self.ctx.is_admin()
     }
 
+    /// Whether the user is a platform admin, instance-wide.
+    ///
+    /// Unlike [`Self::is_admin`], owning an organization does not qualify:
+    /// that resolves to an admin-level member role in the owned
+    /// organization only.
+    pub fn is_platform_admin(&self) -> bool {
+        self.ctx.is_platform_admin()
+    }
+
     /// The user's role within the organization.
     pub fn member_role(&self) -> MemberRole {
         self.ctx.member_role
@@ -780,6 +789,10 @@ async fn resolve_auth_context_from_db(
         token_scopes: None,
         owner_permissions: None,
         capabilities,
+        // The platform role, before any organization membership is folded
+        // into `member_role` above: only `user.role == "admin"` is a
+        // platform admin; an organization owner is not one instance-wide.
+        is_platform_admin: user_role == "admin",
     }
 }
 

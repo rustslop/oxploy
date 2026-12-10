@@ -4161,8 +4161,12 @@ enum RemoteStatus {
 /// the earlier one wins.
 ///
 /// A failed fetch is not an error here: the bundled list is still served,
-/// and the [`RemoteSource`] says what became of the rest.
-async fn catalog_listing(state: &AppState, force: bool) -> (Vec<CatalogEntry>, RemoteSource) {
+/// and the [`RemoteSource`] says what became of the rest. Whether the
+/// listing decides that a failed fetch is an upstream error instead (it
+/// is, when there is no local catalog to fall back to — TPL-012) is the
+/// caller's call, which is why the third element reports whether a local
+/// catalog was present.
+async fn catalog_listing(state: &AppState, force: bool) -> (Vec<CatalogEntry>, RemoteSource, bool) {
     let url = state.config.templates_registry_url.clone();
     let cache_dir = std::path::PathBuf::from(&state.config.data_dir).join("templates");
     let remote = oxploy_templates::registry::remote_templates_list(&cache_dir, &url, force).await;
@@ -4183,6 +4187,7 @@ async fn catalog_listing(state: &AppState, force: bool) -> (Vec<CatalogEntry>, R
         }
     };
 
+    let has_local = !local.is_empty();
     let entries = remote_entries
         .iter()
         .map(oxploy_templates::catalog::blueprint_entry)
@@ -4190,7 +4195,7 @@ async fn catalog_listing(state: &AppState, force: bool) -> (Vec<CatalogEntry>, R
         .chain(oxploy_templates::catalog::bundled().iter().map(|t| t.entry.clone()))
         .collect();
     let source = RemoteSource { url, status, fetched_at: fetched_at.map(|at| rfc3339(at)), error };
-    (oxploy_templates::catalog::dedupe(entries), source)
+    (oxploy_templates::catalog::dedupe(entries), source, has_local)
 }
 
 /// A time in seconds since the Unix epoch as RFC 3339, or nothing before the
@@ -4218,9 +4223,11 @@ fn registry_unreachable(remote: &RemoteSource) -> ApiError {
 /// The catalog is the remote blueprint registry (fresh, else cached on
 /// disk), then the local `{data_dir}/templates/*.json` catalog, then the
 /// templates bundled with the binary. `search`, `category`, `tag` and
-/// `format` narrow the list. A registry that cannot be reached is not an
-/// error: the bundled list is still served, and `remote` in the answer says
-/// what became of the rest.
+/// `format` narrow the list. A registry that cannot be reached is an
+/// upstream error when there is no local catalog to fall back to — an
+/// empty success would pretend the marketplace is merely empty while
+/// every fetch fails (TPL-012); with a local catalog present, the local
+/// list is served and `remote` says what became of the rest.
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -4243,7 +4250,10 @@ pub async fn templates(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
-    let (entries, remote) = catalog_listing(&state, false).await;
+    let (entries, remote, has_local) = catalog_listing(&state, false).await;
+    if remote.status == RemoteStatus::Unavailable && !has_local {
+        return Err(registry_unreachable(&remote));
+    }
     let templates = oxploy_templates::catalog::filter(&entries, &query);
 
     Ok(Json(serde_json::json!({ "templates": templates, "remote": remote })))
@@ -4270,7 +4280,7 @@ pub async fn refresh_templates(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
 
-    let (entries, remote) = catalog_listing(&state, true).await;
+    let (entries, remote, _has_local) = catalog_listing(&state, true).await;
     if remote.status == RemoteStatus::Unavailable {
         return Err(registry_unreachable(&remote));
     }
@@ -4347,7 +4357,7 @@ pub async fn get_tags(
         return Ok(Json(serde_json::json!({ "tags": [], "templateId": null })));
     };
 
-    let (entries, remote) = catalog_listing(&state, false).await;
+    let (entries, remote, _has_local) = catalog_listing(&state, false).await;
     let tags = match oxploy_templates::catalog::pick(&entries, template_id, params.format) {
         Some(entry) => serde_json::json!(entry.tags),
         None if remote.status == RemoteStatus::Unavailable => {
@@ -4946,8 +4956,8 @@ pub async fn import_compose(
 /// bundled template with no network. Each suggestion carries its `format`,
 /// which `/compose/ai/deploy` takes back, so the template that was suggested
 /// is the one deployed. A registry that cannot be reached is not an error
-/// here, as it is not in the listing: the bundled templates are still
-/// matched, and `remote` says what became of the rest. (Upstream routes this
+/// here: the bundled templates are still matched, and `remote` says what
+/// became of the rest. (Upstream routes this
 /// through a configured AI provider; the catalog matcher is the deterministic
 /// fallback when no provider is configured — declared deviation.)
 #[derive(Debug, Deserialize)]
@@ -4977,7 +4987,7 @@ pub async fn ai_suggest(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
-    let (entries, remote) = catalog_listing(&state, false).await;
+    let (entries, remote, _has_local) = catalog_listing(&state, false).await;
     let suggestions =
         oxploy_templates::catalog::suggest(&entries, &body.prompt, AI_SUGGESTION_LIMIT);
     let suggestions = suggestions

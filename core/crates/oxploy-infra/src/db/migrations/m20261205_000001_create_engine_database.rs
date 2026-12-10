@@ -101,6 +101,7 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum EngineDatabase {
     Table,
+    #[sea_orm(iden = "engineDatabaseId")]
     EngineDatabaseId,
     Engine,
     Name,

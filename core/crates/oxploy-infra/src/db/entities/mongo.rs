@@ -30,8 +30,10 @@ pub struct Model {
     pub init_scripts: Option<Json>,
     /// Whether the server speaks TLS, with a certificate the internal CA of its server issued
     /// (P07.S03).
+    #[sea_orm(column_name = "enableSsl")]
     pub enable_ssl: bool,
     /// What a client is told to ask of the connection: `require`, `verify-ca` or `verify-full`.
+    #[sea_orm(column_name = "sslMode")]
     pub ssl_mode: String,
     pub memory_reservation: Option<String>,
     pub external_port: Option<i32>,

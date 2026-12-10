@@ -26,28 +26,36 @@ impl MigrationTrait for Migration {
         manager
             .create_table(
                 Table::create()
-                    .table(Instance::Table)
-                    .col(ColumnDef::new(Instance::LeaseId).text().not_null().primary_key())
-                    .col(ColumnDef::new(Instance::JobId).text().not_null())
-                    .col(ColumnDef::new(Instance::Attempt).integer().not_null())
-                    .col(ColumnDef::new(Instance::BuilderId).text().not_null())
-                    .col(ColumnDef::new(Instance::BuilderName).text().not_null())
-                    .col(ColumnDef::new(Instance::Region).text().not_null())
-                    .col(ColumnDef::new(Instance::CloudInstanceId).text())
-                    .col(ColumnDef::new(Instance::Address).text())
+                    .table(CloudBuilderInstance::Table)
                     .col(
-                        ColumnDef::new(Instance::Status)
+                        ColumnDef::new(CloudBuilderInstance::LeaseId)
+                            .text()
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .col(ColumnDef::new(CloudBuilderInstance::JobId).text().not_null())
+                    .col(ColumnDef::new(CloudBuilderInstance::Attempt).integer().not_null())
+                    .col(ColumnDef::new(CloudBuilderInstance::BuilderId).text().not_null())
+                    .col(ColumnDef::new(CloudBuilderInstance::BuilderName).text().not_null())
+                    .col(ColumnDef::new(CloudBuilderInstance::Region).text().not_null())
+                    .col(ColumnDef::new(CloudBuilderInstance::CloudInstanceId).text())
+                    .col(ColumnDef::new(CloudBuilderInstance::Address).text())
+                    .col(
+                        ColumnDef::new(CloudBuilderInstance::Status)
                             .custom(Alias::new("cloud_instance_status"))
                             .not_null(),
                     )
                     .col(
-                        ColumnDef::new(Instance::CreatedAt)
+                        ColumnDef::new(CloudBuilderInstance::CreatedAt)
                             .timestamp_with_time_zone()
                             .not_null()
                             .default(Expr::current_timestamp()),
                     )
-                    .col(ColumnDef::new(Instance::TerminatedAt).timestamp_with_time_zone())
-                    .col(ColumnDef::new(Instance::Error).text())
+                    .col(
+                        ColumnDef::new(CloudBuilderInstance::TerminatedAt)
+                            .timestamp_with_time_zone(),
+                    )
+                    .col(ColumnDef::new(CloudBuilderInstance::Error).text())
                     .to_owned(),
             )
             .await?;
@@ -55,8 +63,8 @@ impl MigrationTrait for Migration {
             .create_index(
                 Index::create()
                     .name("idx_cloud_builder_instance_status")
-                    .table(Instance::Table)
-                    .col(Instance::Status)
+                    .table(CloudBuilderInstance::Table)
+                    .col(CloudBuilderInstance::Status)
                     .to_owned(),
             )
             .await?;
@@ -64,15 +72,15 @@ impl MigrationTrait for Migration {
             .create_index(
                 Index::create()
                     .name("idx_cloud_builder_instance_builder")
-                    .table(Instance::Table)
-                    .col(Instance::BuilderId)
+                    .table(CloudBuilderInstance::Table)
+                    .col(CloudBuilderInstance::BuilderId)
                     .to_owned(),
             )
             .await
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager.drop_table(Table::drop().table(Instance::Table).to_owned()).await?;
+        manager.drop_table(Table::drop().table(CloudBuilderInstance::Table).to_owned()).await?;
         let db = manager.get_connection();
         db.execute_unprepared("DROP TYPE \"cloud_instance_status\"").await?;
         Ok(())
@@ -80,18 +88,25 @@ impl MigrationTrait for Migration {
 }
 
 #[derive(DeriveIden)]
-enum Instance {
+enum CloudBuilderInstance {
     Table,
+    #[sea_orm(iden = "leaseId")]
     LeaseId,
+    #[sea_orm(iden = "jobId")]
     JobId,
     Attempt,
+    #[sea_orm(iden = "builderId")]
     BuilderId,
+    #[sea_orm(iden = "builderName")]
     BuilderName,
     Region,
+    #[sea_orm(iden = "cloudInstanceId")]
     CloudInstanceId,
     Address,
     Status,
+    #[sea_orm(iden = "createdAt")]
     CreatedAt,
+    #[sea_orm(iden = "terminatedAt")]
     TerminatedAt,
     Error,
 }

@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 //! Regression tests for the bugs that stopped a clean install (P00.S09).
 //!
 //! `just e2e smoke`, the smoke scenario of the E2E runner, proves these on
@@ -12,6 +12,7 @@ use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
 use oxploy_test_support::db::create_test_db_infra;
 use oxploy_test_support::skip_without_database;
+use sea_orm::EntityTrait;
 use serde_json::{Value, json};
 
 const AUTH_TOKEN: &str = "test-session-token-for-showstopper-tests";
@@ -485,7 +486,6 @@ async fn database_extra_env_is_stored_sealed() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    use sea_orm::EntityTrait;
     let row = oxploy_infra::db::entities::postgres::Entity::find_by_id(id.clone())
         .one(&state.db)
         .await

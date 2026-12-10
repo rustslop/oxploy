@@ -59,20 +59,15 @@ impl MigrationTrait for Migration {
             .create_table(
                 Table::create()
                     .table(TrafficRollup::Table)
-                    .col(ColumnDef::new(TrafficRollup::ServerId).text().not_null().primary_key())
+                    .col(ColumnDef::new(TrafficRollup::ServerId).text().not_null())
+                    .col(ColumnDef::new(TrafficRollup::ResourceType).text().not_null())
+                    .col(ColumnDef::new(TrafficRollup::ResourceId).text().not_null())
+                    .col(ColumnDef::new(TrafficRollup::Grain).text().not_null())
                     .col(
-                        ColumnDef::new(TrafficRollup::ResourceType).text().not_null().primary_key(),
+                        ColumnDef::new(TrafficRollup::Bucket).timestamp_with_time_zone().not_null(),
                     )
-                    .col(ColumnDef::new(TrafficRollup::ResourceId).text().not_null().primary_key())
-                    .col(ColumnDef::new(TrafficRollup::Grain).text().not_null().primary_key())
-                    .col(
-                        ColumnDef::new(TrafficRollup::Bucket)
-                            .timestamp_with_time_zone()
-                            .not_null()
-                            .primary_key(),
-                    )
-                    .col(ColumnDef::new(TrafficRollup::Dimension).text().not_null().primary_key())
-                    .col(ColumnDef::new(TrafficRollup::Value).text().not_null().primary_key())
+                    .col(ColumnDef::new(TrafficRollup::Dimension).text().not_null())
+                    .col(ColumnDef::new(TrafficRollup::Value).text().not_null())
                     .col(
                         ColumnDef::new(TrafficRollup::Requests).big_integer().not_null().default(0),
                     )
@@ -96,6 +91,16 @@ impl MigrationTrait for Migration {
                             .timestamp_with_time_zone()
                             .not_null()
                             .default(Expr::current_timestamp()),
+                    )
+                    .primary_key(
+                        Index::create()
+                            .col(TrafficRollup::ServerId)
+                            .col(TrafficRollup::ResourceType)
+                            .col(TrafficRollup::ResourceId)
+                            .col(TrafficRollup::Grain)
+                            .col(TrafficRollup::Bucket)
+                            .col(TrafficRollup::Dimension)
+                            .col(TrafficRollup::Value),
                     )
                     .to_owned(),
             )

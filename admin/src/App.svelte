@@ -62,7 +62,10 @@
 			import("./lib/pages/project/DatabaseDetail.svelte"),
 		),
 		"/dashboard/project/:projectId/environment/:envId/libsql/:serviceId": lazy(() =>
-			import("./lib/pages/project/DatabaseDetail.svelte"),
+		import("./lib/pages/project/DatabaseDetail.svelte"),
+		),
+		"/dashboard/project/:projectId/environment/:envId/templates": lazy(() =>
+		import("./lib/pages/project/Templates.svelte"),
 		),
 		"/dashboard/project/:projectId/environment/:envId": lazy(() =>
 			import("./lib/pages/project/Environment.svelte"),

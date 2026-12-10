@@ -8,6 +8,7 @@ test("a compose's page opens with its sections", async ({ page }) => {
 	await expect(page.getByRole("tab")).toHaveText([
 		"General",
 		"Compose File",
+		"Services",
 		"Containers",
 		"Deployments",
 		"Domains",

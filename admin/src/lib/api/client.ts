@@ -630,8 +630,9 @@ export const composeApi = {
 	// J-26 companion: BE UpdateComposeRequest (routers/compose.rs:327) has NO
 	// env_vars — compose env vars are saved via POST /compose/{id}/
 	// save-environment (mod.rs:342, SaveEnvironmentRequest) instead.
+	/** The variables of the compose as `KEY=VALUE` lines; `masked` is set when every value is a mask. */
 	getEnvironment: (id: string) =>
-		apiFetch<{ env: string }>(`/compose/${id}/environment`),
+		apiFetch<{ env: string; masked?: boolean }>(`/compose/${id}/environment`),
 
 	saveEnvironment: (id: string, envVars: Record<string, string>) =>
 		apiFetch<{ ok: boolean }>(`/compose/${id}/save-environment`, {
@@ -650,6 +651,83 @@ export const composeApi = {
 
 	start: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/compose/${id}/start`, { method: "POST" }),
+
+	/**
+	 * The compose file Docker was given or would be given (CMP-040): its services are named as
+	 * Docker knows them, with the suffix of a randomized compose.
+	 */
+	convertedCompose: (id: string) =>
+		apiFetch<{ composeFile: string }>(`/compose/${id}/converted-compose`),
+
+	/** Start, stop or restart one service of the stack, on the server of the compose (CMP-014). */
+	serviceAction: (id: string, service: string, action: ServiceAction) =>
+		apiFetch<{ ok: boolean; service: string; action: string }>(
+			`/compose/${id}/services/${encodeURIComponent(service)}/${action}`,
+			{ method: "POST" },
+		),
+};
+
+export type ServiceAction = "start" | "stop" | "restart";
+
+// ── Templates ──────────────────────────────────────────────────────────
+
+/** Which of the two template formats a catalog entry is (`TemplateFormat` of `oxploy-templates`). */
+export type TemplateFormat = "blueprint" | "magic-compose";
+
+/**
+ * One template of the catalog as `GET /compose/templates` answers it (`CatalogEntry` of
+ * `core/crates/oxploy-templates/src/catalog.rs`), which the document types only as an object.
+ * `logo` names a file inside the catalog; no route serves it.
+ */
+export interface CatalogTemplate {
+	format: TemplateFormat;
+	id: string;
+	name: string;
+	description: string;
+	version: string | null;
+	logo: string;
+	links: { github: string | null; website: string | null; docs: string | null };
+	tags: string[];
+	category: string | null;
+}
+
+/** The listing of `GET /compose/templates`: the templates, and how its remote part was got. */
+export interface CatalogListing {
+	templates: CatalogTemplate[];
+	remote: {
+		url: string;
+		/** `fetched` now, `cached` on disk, or `unavailable`: the bundled templates are listed all the same. */
+		status: "fetched" | "cached" | "unavailable";
+		fetched_at?: string;
+		error?: string;
+	};
+}
+
+/** What `POST /compose/templates/deploy` answers: the compose it made and the deployment it queued. */
+export interface TemplateDeployment {
+	composeId: string;
+	deploymentId: string;
+	status: string;
+}
+
+export const templatesApi = {
+	list: () => apiFetch<CatalogListing>("/compose/templates"),
+
+	/**
+	 * Make a compose from a template of the catalog and queue its deploy. The request names no
+	 * environment and no server: the compose goes to the default environment of the project.
+	 */
+	deploy: (body: {
+		name: string;
+		project_id: string;
+		template_id: string;
+		format: TemplateFormat;
+		variables?: Record<string, string>;
+	}) =>
+		apiFetch<TemplateDeployment>("/compose/templates/deploy", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
 };
 
 // ── Deployments ───────────────────────────────────────────────────────

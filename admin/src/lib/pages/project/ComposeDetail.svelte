@@ -69,14 +69,18 @@
 		type VolumeBackup,
 	} from "$lib/api/client";
 	import TerminalComponent from "$lib/components/Terminal.svelte";
+	import ComposeServices from "./ComposeServices.svelte";
 
 	let { params }: { params: { projectId: string; envId: string; serviceId: string } } = $props();
 	const projectId = $derived(params.projectId);
 	const envId = $derived(params.envId);
 	const serviceId = $derived(params.serviceId);
 
-	let activeTab = $state("general");
-	let showDelete = $state(false);
+let activeTab = $state("general");
+// The file behind the Services tab may be read from a clone of the compose's repository, so it is
+// read when the tab is first opened and not on every visit to the page.
+let servicesOpened = $state(false);
+let showDelete = $state(false);
 	let editContent = $state("");
 	let savedContent = $state("");
 	let editorEl: HTMLTextAreaElement | undefined = $state();
@@ -723,10 +727,11 @@ volumes:
 	</div>
 
 	<!-- Tabs -->
-	<TabsPrimitive.Root value={activeTab} onValueChange={(v: string) => activeTab = v}>
+	<TabsPrimitive.Root value={activeTab} onValueChange={(v: string) => { activeTab = v; if (v === "services") servicesOpened = true; }}>
 		<TabsPrimitive.List class="inline-flex h-9 items-center justify-center rounded-lg bg-muted p-1 text-muted-foreground">
 			<TabsPrimitive.Trigger value="general" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">General</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="compose" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Compose File</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="services" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Services</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="containers" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Containers</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="deployments" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Deployments</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="domains" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Domains</TabsPrimitive.Trigger>
@@ -843,6 +848,21 @@ volumes:
 							placeholder={'services:\n  app:\n    image: nginx:latest\n    ports:\n      - "80:80"'}
 						></textarea>
 					</div>
+				</CardContent>
+			</Card>
+		</TabsPrimitive.Content>
+
+		<TabsPrimitive.Content value="services" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Services</CardTitle>
+				</CardHeader>
+				<CardContent>
+					{#if servicesOpened}
+						<ComposeServices composeId={serviceId} />
+					{:else}
+						<p role="status" class="text-sm text-muted-foreground">Loading…</p>
+					{/if}
 				</CardContent>
 			</Card>
 		</TabsPrimitive.Content>

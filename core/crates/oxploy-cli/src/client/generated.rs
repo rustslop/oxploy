@@ -2333,6 +2333,48 @@ pub mod schemas {
         pub enabled: bool,
     }
 
+    #[doc = "What the one page of a database needs to know about its engine (P17.S05). Every engine has an entry, so a database of an engine added since is served by the same page."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct EngineDescription {
+        #[doc = "Whether the server has logical databases and users to list, make, grant and drop."]
+        pub admin: bool,
+        #[doc = "Whether `POST /backups` takes the engine as its `service_type`."]
+        pub backup: bool,
+        #[doc = "Where the engine mounts its configuration file, where it has one."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub config_path: Option<String>,
+        #[doc = "The image a database of the engine runs when none was chosen."]
+        pub default_image: String,
+        #[doc = "Whether every key of the database can be flushed."]
+        pub flush: bool,
+        #[doc = "Whether the engine keeps extra arguments for its container."]
+        pub has_args: bool,
+        #[doc = "Whether a database of the engine has a database of its own."]
+        pub has_database_name: bool,
+        #[doc = "Whether a database of the engine has an application user."]
+        pub has_database_user: bool,
+        #[doc = "Whether the image makes a superuser beside the application user."]
+        pub has_root_password: bool,
+        #[doc = "Whether a dump is imported into a database of the engine."]
+        pub import: bool,
+        #[doc = "The file ends the image runs as init scripts on its first start, where it runs any."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub init_script_extensions: Option<Vec<String>>,
+        #[doc = "The port the engine listens on inside its container, which a published port is forwarded to. Left out where the engine is a file and has none."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub internal_port: Option<i64>,
+        #[doc = "The engine as its name is written for people."]
+        pub label: String,
+        #[doc = "Whether the top queries of the database can be read."]
+        pub query_stats: bool,
+        #[doc = "The name of the engine on the wire: its route is `/{slug}/{id}`."]
+        pub slug: String,
+        #[doc = "Whether the server can be made to speak TLS."]
+        pub tls: bool,
+        #[doc = "Whether a backup of the database can keep a continuous archive of WAL."]
+        pub wal_archiving: bool,
+    }
+
     #[doc = "Request body for the restore of a ClickHouse or a SQLite backup."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct EngineRestoreRequest {
@@ -15594,6 +15636,23 @@ pub mod operations {
         const METHOD: Method = Method::Put;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/custom-roles/{id}/permissions";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /database-engines` `GET /database-engines`: every engine as its databases' one page shows them (P17.S05). The answer holds nothing of any tenant, so it takes a signed-in caller and no right."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDatabaseEngines;
+    impl Operation for GetDatabaseEngines {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::EngineDescription>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/database-engines";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }

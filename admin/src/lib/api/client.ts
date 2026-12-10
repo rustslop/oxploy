@@ -1257,14 +1257,66 @@ export interface CreateBackupBody {
 	secret_key?: string;
 	endpoint?: string;
 	region?: string;
+	/** An existing S3 destination; without it, the inline credentials above make one. */
+	destination_id?: string;
+	/** A second S3 destination that receives a copy after the primary upload (BAK-013). */
+	replica_destination_id?: string;
+	/** For a PostgreSQL backup: keep a continuous archive of WAL in the destination (P08.S05). */
+	wal_archiving?: boolean;
+}
+
+/** What `PATCH /backups/{id}` takes. Every field is optional; an empty `replica_destination_id` removes the replica. */
+export interface UpdateBackupBody {
+	schedule?: string;
+	enabled?: boolean;
+	keep_latest_count?: number;
+	destination_id?: string;
+	prefix?: string;
+	database?: string;
+	wal_archiving?: boolean;
+	replica_destination_id?: string;
 }
 
 export const backupApi = {
 	list: () => apiFetchList<Backup>("/backups"),
 	listByService: (serviceId: string) => apiFetchList<Backup>(`/backups?service_id=${serviceId}`),
+	/** The backups of one service, by its `app_name`: the name the backup row keeps. */
+	listByApp: (appName: string) =>
+		apiFetchList<Schema<"BackupResponse">>(`/backups?app_name=${encodeURIComponent(appName)}`),
 	get: (id: string) => apiFetch<Backup>(`/backups/${id}`),
-	create: (body: CreateBackupBody) => apiFetch<Backup>("/backups", { method: "POST", body: JSON.stringify(body) }),
+	create: (body: CreateBackupBody) =>
+		apiFetch<Schema<"BackupResponse">>("/backups", { method: "POST", body: JSON.stringify(body) }),
+	update: (id: string, body: UpdateBackupBody) =>
+		apiFetch<Schema<"BackupResponse">>(`/backups/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
 	delete: (id: string) => apiFetch<{ ok: boolean }>(`/backups/${id}`, { method: "DELETE" }),
+	/** Runs a backup now, by the engine the backup is of. */
+	manual: (id: string, engine: string) =>
+		apiFetch<Schema<"ManualBackupResponse">>(`/backups/${id}/manual/${engine}`, { method: "POST" }),
+	/** The runs of one backup, newest first. */
+	executions: (id: string) => apiFetchList<Schema<"BackupExecutionResponse">>(`/backups/${id}/executions`),
+	/** The files of the backup in its destination. */
+	files: (id: string) => apiFetch<Schema<"ListBackupFilesResponse">>(`/backups/${id}/files`),
+	/** A link that downloads one file of the backup, or the newest one, with no account for a short time. */
+	downloadUrl: (id: string, s3Key?: string) =>
+		apiFetch<Schema<"DownloadLinkResponse">>(
+			`/backups/${id}/download-url${s3Key ? `?s3_key=${encodeURIComponent(s3Key)}` : ""}`,
+		),
+	/** Queues the restore of the newest file, or of `s3_key`, and says where its log streams from. */
+	restoreWithLogs: (id: string, body: Schema<"RestoreBackupRequest">) =>
+		apiFetch<Schema<"RestoreWithLogsResponse">>(`/backups/${id}/restore-with-logs`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+	/** The restore of a ClickHouse or a SQLite backup, which `overwrite` lets replace what the database holds. */
+	restoreEngine: (
+		id: string,
+		engine: "clickhouse" | "sqlite",
+		body: Schema<"EngineRestoreRequest">,
+	) =>
+		apiFetch<Schema<"RestoreWithLogsResponse">>(`/backups/${id}/restore/${engine}`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
 
 	// Web-server backup/restore (plan task 9; wiring-fixes backup dispatch)
 	manualWebserver: (id: string) =>
@@ -1894,7 +1946,80 @@ interface CreateDatabaseBody {
 	database_root_password?: string;
 }
 
-function createDatabaseApi(prefix: DatabaseServiceType) {
+/** The body of `POST /{engine}/{id}/update`. Each engine takes the fields its row has room for. */
+export interface UpdateDatabaseBody {
+	name?: string;
+	database_name?: string;
+	database_user?: string;
+	docker_image?: string;
+	description?: string;
+	command?: string;
+	args?: string[];
+	config?: string;
+	init_scripts?: DatabaseInitScript[];
+	enable_ssl?: boolean;
+	ssl_mode?: string;
+	memory_reservation?: string;
+	memory_limit?: string;
+	cpu_reservation?: string;
+	cpu_limit?: string;
+	redeploy?: boolean;
+}
+
+/** The answer of `GET /{engine}/{id}/connection`: the URLs of the database and where its CA is downloaded from. */
+export interface DatabaseConnection {
+	engine: string;
+	enable_ssl: boolean;
+	ssl_mode: string;
+	internal_url: string | null;
+	external_url: string | null;
+	/** The password in the URLs is a mask: the caller may not read secrets. */
+	masked: boolean;
+	ca: { url: string; file: string; certificate: string } | null;
+	certificate: {
+		common_name: string;
+		subject_alternative_names: string[];
+		valid_until: string;
+		issued_at: string;
+	} | null;
+}
+
+/** A dump uploaded to an import, or the object of a destination it is read from. */
+export type DatabaseImportSource =
+	| { kind: "upload"; file: File; overwrite: boolean }
+	| { kind: "s3"; destination_id: string; s3_key: string; overwrite: boolean };
+
+/** What `POST …/import` answers: the job it queued and the deployment whose log it writes. */
+export interface QueuedImport {
+	job_id: string;
+	deploymentId: string;
+	status: string;
+}
+
+/** The options of an import request: the multipart body of an upload, which names its own content type, or the JSON that names an S3 object. */
+function importOptions(source: DatabaseImportSource): RequestInit {
+	if (source.kind === "upload") {
+		const form = new FormData();
+		form.append("file", source.file);
+		form.append("overwrite", String(source.overwrite));
+		return { body: form, headers: {} };
+	}
+	return {
+		body: JSON.stringify({
+			destination_id: source.destination_id,
+			s3_key: source.s3_key,
+			overwrite: source.overwrite,
+		}),
+	};
+}
+
+/** What a user may do in one logical database. Each level holds the ones below it. */
+export type Privilege = "read" | "write" | "ddl" | "all";
+
+/** What makes a query one of the top. */
+export type QueryStatsOrder = "total_time" | "calls" | "mean_time" | "rows";
+
+function createDatabaseApi(prefix: string) {
 	return {
 		list: () => apiFetchList<DatabaseService>(`/${prefix}`),
 
@@ -1980,7 +2105,94 @@ function createDatabaseApi(prefix: DatabaseServiceType) {
 				method: "POST",
 				body: JSON.stringify({ confirm_flush: true }),
 			}),
+
+		// The one page of a database (P17.S05), typed by the document.
+		detail: (id: string) => apiFetch<Schema<"DatabaseResponse">>(`/${prefix}/${id}`),
+
+		save: (id: string, body: UpdateDatabaseBody) =>
+			apiFetch<Schema<"DatabaseResponse">>(`/${prefix}/${id}/update`, {
+				method: "POST",
+				body: JSON.stringify(body),
+			}),
+
+		connection: (id: string) => apiFetch<DatabaseConnection>(`/${prefix}/${id}/connection`),
+
+		changePassword: (id: string, new_password: string) =>
+			apiFetch<{ ok: boolean }>(`/${prefix}/${id}/change-password`, {
+				method: "POST",
+				body: JSON.stringify({ new_password }),
+			}),
+
+		logicalDatabases: (id: string) => apiFetchList<Schema<"LogicalDatabase">>(`/${prefix}/${id}/databases`),
+
+		createLogicalDatabase: (id: string, name: string) =>
+			apiFetch<Schema<"LogicalDatabase">>(`/${prefix}/${id}/databases`, {
+				method: "POST",
+				body: JSON.stringify({ name }),
+			}),
+
+		// A drop cannot be undone, so the request says it means it.
+		dropLogicalDatabase: (id: string, name: string) =>
+			apiFetch<{ ok: boolean }>(`/${prefix}/${id}/databases/${name}/drop`, {
+				method: "POST",
+				body: JSON.stringify({ confirm_drop: true }),
+			}),
+
+		users: (id: string) => apiFetchList<Schema<"LogicalUser">>(`/${prefix}/${id}/users`),
+
+		createUser: (
+			id: string,
+			body: { username: string; password: string; database?: string; privileges: Privilege[] },
+		) =>
+			apiFetch<Schema<"LogicalUser">>(`/${prefix}/${id}/users`, {
+				method: "POST",
+				body: JSON.stringify(body),
+			}),
+
+		grant: (id: string, name: string, body: { database: string; privileges: Privilege[] }) =>
+			apiFetch<{ ok: boolean }>(`/${prefix}/${id}/users/${name}/privileges`, {
+				method: "POST",
+				body: JSON.stringify(body),
+			}),
+
+		dropUser: (id: string, name: string) =>
+			apiFetch<{ ok: boolean }>(`/${prefix}/${id}/users/${name}/drop`, {
+				method: "POST",
+				body: JSON.stringify({ confirm_drop: true }),
+			}),
+
+		queryStats: (id: string, params: { limit?: number; order?: QueryStatsOrder }) => {
+			const qs = new URLSearchParams();
+			if (params.limit !== undefined) qs.set("limit", String(params.limit));
+			if (params.order) qs.set("order", params.order);
+			const query = qs.toString();
+			return apiFetch<Schema<"QueryStats">>(`/${prefix}/${id}/query-stats${query ? `?${query}` : ""}`);
+		},
+
+		// Queues the import of a dump, into the database of the row or into the logical
+		// database `database` where the engine has them (P07.S07).
+		importDump: (id: string, source: DatabaseImportSource) =>
+			apiFetch<QueuedImport>(`/${prefix}/${id}/import`, { method: "POST", ...importOptions(source) }),
+
+		importInto: (id: string, database: string, source: DatabaseImportSource) =>
+			apiFetch<QueuedImport>(
+				`/${prefix}/${id}/databases/${database}/import`,
+				{ method: "POST", ...importOptions(source) },
+			),
 	};
+}
+
+/** Every engine's client, by the slug `GET /database-engines` gives it, made once. */
+const engineApis = new Map<string, ReturnType<typeof createDatabaseApi>>();
+
+/** The client of the engine `engine`: the same routes under `/{engine}`, whichever engine it is. */
+export function databaseApi(engine: string): ReturnType<typeof createDatabaseApi> {
+	let api = engineApis.get(engine);
+	if (!api) {
+		api = createDatabaseApi(engine);
+		engineApis.set(engine, api);
+	}
+	return api;
 }
 
 export const postgresApi = createDatabaseApi("postgres");
@@ -1989,6 +2201,14 @@ export const mariadbApi = createDatabaseApi("mariadb");
 export const mongoApi = createDatabaseApi("mongo");
 export const redisApi = createDatabaseApi("redis");
 export const libsqlApi = createDatabaseApi("libsql");
+
+/** What the one page of a database needs to know about its engine. */
+export type EngineDescription = Schema<"EngineDescription">;
+
+export const enginesApi = {
+	/** Every engine the panel serves, in the order it lists them. */
+	list: () => apiFetchList<EngineDescription>("/database-engines"),
+};
 
 export const databaseApis: Record<DatabaseServiceType, ReturnType<typeof createDatabaseApi>> = {
 	postgres: postgresApi,

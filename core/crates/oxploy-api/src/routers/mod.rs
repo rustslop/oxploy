@@ -1615,6 +1615,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(preview_deployment::delete_preview_deployment),
         )
         // Databases: one router for every engine (P07.S02), mounted under the engine's name.
+        // What the one page of a database needs to know about every engine (P17.S05).
+        .route("/database-engines", get(database::describe_engines))
         // Clone and move-between-servers are mounted for the fourteen engines a transfer can
         // carry: the six with a table of their own, and eight whose rows are in `engine_database`.
         .nest("/postgres", database::routes::<PostgresStore>())

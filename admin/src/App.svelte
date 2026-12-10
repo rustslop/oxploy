@@ -46,23 +46,10 @@
 		"/dashboard/project/:projectId/environment/:envId/compose/:serviceId": lazy(() =>
 			import("./lib/pages/project/ComposeDetail.svelte"),
 		),
-		"/dashboard/project/:projectId/environment/:envId/postgres/:serviceId": lazy(() =>
+		// Every database engine: the page reads the engine from the path (P17.S05). It stands
+		// after the application and the compose routes, which the router tries first.
+		"/dashboard/project/:projectId/environment/:envId/:engine/:serviceId": lazy(() =>
 			import("./lib/pages/project/DatabaseDetail.svelte"),
-		),
-		"/dashboard/project/:projectId/environment/:envId/mysql/:serviceId": lazy(() =>
-			import("./lib/pages/project/DatabaseDetail.svelte"),
-		),
-		"/dashboard/project/:projectId/environment/:envId/mariadb/:serviceId": lazy(() =>
-			import("./lib/pages/project/DatabaseDetail.svelte"),
-		),
-		"/dashboard/project/:projectId/environment/:envId/mongo/:serviceId": lazy(() =>
-			import("./lib/pages/project/DatabaseDetail.svelte"),
-		),
-		"/dashboard/project/:projectId/environment/:envId/redis/:serviceId": lazy(() =>
-			import("./lib/pages/project/DatabaseDetail.svelte"),
-		),
-		"/dashboard/project/:projectId/environment/:envId/libsql/:serviceId": lazy(() =>
-		import("./lib/pages/project/DatabaseDetail.svelte"),
 		),
 		"/dashboard/project/:projectId/environment/:envId/templates": lazy(() =>
 		import("./lib/pages/project/Templates.svelte"),

@@ -1,8 +1,9 @@
 //! Forward auth (P09.S04, PRX-018): the auth service of a server, and the
 //! domains it protects.
 //!
-//! Designed from the outside behaviour (decision D-12: upstream's
-//! `proprietary/forward-auth.ts` was neither read nor translated). The auth
+//! Designed from the outside behaviour (decision D-12: the upstream
+//! forward-auth feature this implements was neither read nor translated
+//! from its source). The auth
 //! service is one oauth2-proxy container per server
 //! ([`oxploy_proxy::FORWARD_AUTH_CONTAINER`]). The proxy of the server asks it
 //! about every request to a domain with forward auth enabled (`forwardAuth` in

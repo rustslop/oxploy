@@ -480,7 +480,6 @@ fn write_new_file(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
@@ -773,7 +772,7 @@ mod tests {
         // Path traversal from app dir to traefik dynamic config
         let result = validate_upload_path(
             "../../../traefik/dynamic/evil.yml",
-            Path::new("/var/dokploy/applications/my-app/code"),
+            Path::new("/var/lib/oxploy/applications/my-app/code"),
         );
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
@@ -783,8 +782,8 @@ mod tests {
     #[test]
     fn sanitize_rejects_sandbox_escape_traefik() {
         // Resolved path inside BASE_PATH but outside the app's code dir
-        let base = Path::new("/var/dokploy/applications/my-app/code");
-        let escaped = PathBuf::from("/var/dokploy/traefik/dynamic/evil.yml");
+        let base = Path::new("/var/lib/oxploy/applications/my-app/code");
+        let escaped = PathBuf::from("/var/lib/oxploy/traefik/dynamic/evil.yml");
         let result = sanitize_extracted_path(&escaped, base);
         assert!(result.is_none(), "sandbox escape to traefik should be rejected");
     }
@@ -792,8 +791,8 @@ mod tests {
     #[test]
     fn sanitize_rejects_sandbox_escape_to_monitoring() {
         // Escape from app code dir to monitoring data
-        let base = Path::new("/var/dokploy/applications/my-app/code");
-        let escaped = PathBuf::from("/var/dokploy/monitoring/other-app/stats.json");
+        let base = Path::new("/var/lib/oxploy/applications/my-app/code");
+        let escaped = PathBuf::from("/var/lib/oxploy/monitoring/other-app/stats.json");
         let result = sanitize_extracted_path(&escaped, base);
         assert!(result.is_none(), "sandbox escape to monitoring should be rejected");
     }
@@ -801,8 +800,9 @@ mod tests {
     #[test]
     fn sanitize_allows_path_within_sandbox() {
         // A legitimate deep path that stays within the app's code dir
-        let base = Path::new("/var/dokploy/applications/my-app/code");
-        let safe = PathBuf::from("/var/dokploy/applications/my-app/code/src/components/App.svelte");
+        let base = Path::new("/var/lib/oxploy/applications/my-app/code");
+        let safe =
+            PathBuf::from("/var/lib/oxploy/applications/my-app/code/src/components/App.svelte");
         let result = sanitize_extracted_path(&safe, base);
         assert_eq!(
             result,
@@ -816,7 +816,7 @@ mod tests {
         // A legitimate path that stays within the app's code dir
         let result = validate_upload_path(
             "src/components/App.svelte",
-            Path::new("/var/dokploy/applications/my-app/code"),
+            Path::new("/var/lib/oxploy/applications/my-app/code"),
         );
         assert!(result.is_ok());
     }

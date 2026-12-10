@@ -8,7 +8,7 @@ import {
 } from "./step-up.svelte";
 
 // A type the OpenAPI document has a schema for is that schema, read from `generated.ts`. One whose answer the
-// document types only as an object, or that reads a field the API does not send (UI-028), is declared here by hand.
+// document types only as an object is declared here by hand, with only fields the API sends (UI-028).
 
 const API_BASE = "/api/v1";
 
@@ -605,14 +605,7 @@ export const scimApi = {
 	deleteProvider: (id: string) => apiFetchRaw(`/scim/providers/${id}`, { method: "DELETE" }),
 };
 
-export interface Invitation {
-	id: string;
-	email: string;
-	role: string;
-	status: string;
-	organization_id: string;
-	created_at: string;
-}
+export type Invitation = Schema<"InvitationResponse">;
 
 export const organizationsApi = {
 	list: () => apiFetchList<Organization>("/organizations"),
@@ -749,12 +742,9 @@ export interface AppMonitoringSample {
 
 /**
  * An application as `GET /applications/{id}` answers it. The limits (J-16) are strings on the
- * wire, never numbers. `build_secrets` is the one field the answer does not send (UI-028): only
- * a request carries it.
+ * wire, never numbers.
  */
-export type Application = Schema<"ApplicationResponse"> & {
-	build_secrets?: string | null;
-};
+export type Application = Schema<"ApplicationResponse">;
 
 /**
  * The body of `PATCH /applications/{id}`: `UpdateApplicationRequest` of
@@ -762,6 +752,8 @@ export type Application = Schema<"ApplicationResponse"> & {
  * object. A field left out keeps the stored value.
  */
 export type UpdateApplicationRequest = Partial<Application> & {
+	/** The build secrets as a JSON object of name to value. A request carries them; the answer does not send them back. */
+	build_secrets?: string | null;
 	owner?: string;
 	repository?: string;
 	custom_git_url?: string;
@@ -1084,7 +1076,6 @@ export interface Compose {
 	compose_source_type: string;
 	compose_content: string | null;
 	environment_id: string;
-	project_id: string;
 	server_id: string | null;
 	repo_url: string | null;
 	branch: string | null;
@@ -1282,7 +1273,7 @@ export interface Deployment {
 	application_id: string | null;
 	compose_id: string | null;
 	server_id: string | null;
-	is_preview_deployment: boolean | null;
+	is_preview: boolean | null;
 	created_at: string;
 	started_at: string | null;
 	finished_at: string | null;
@@ -1335,28 +1326,7 @@ export const deploymentsApi = {
 
 // ── Servers ───────────────────────────────────────────────────────────
 
-export interface Server {
-	id: string;
-	name: string;
-	description: string | null;
-	ip_address: string;
-	port: number;
-	username: string;
-	app_name: string;
-	server_status: string;
-	server_type: string;
-	organization_id: string;
-	ssh_key_id: string | null;
-	docker_path: string | null;
-	docker_version: string | null;
-	containers_count: number | null;
-	images_count: number | null;
-	swarm_active: boolean | null;
-	last_connected_at: string | null;
-	created_at: string;
-	/** The cloud provider that made the server; absent for one added by its address. */
-	cloud?: Schema<"CloudSummary"> | null;
-}
+export type Server = Schema<"ServerResponse">;
 
 /** One check of a validation (`POST /servers/{id}/validate`), with what it saw. */
 export interface ServerCheck {
@@ -2386,7 +2356,6 @@ export const accessLogsApi = {
 export interface Schedule {
 	id: string;
 	name: string;
-	description: string | null;
 	cron_expression: string;
 	schedule_type: string;
 	/** Linked application/compose id ("app_..." / "cmp_..."); empty for commands. */
@@ -2438,7 +2407,6 @@ export interface Backup {
 	id: string;
 	app_name?: string;
 	service_type: string;
-	service_id?: string;
 	destination_id?: string;
 	schedule: string | null;
 	enabled: boolean;
@@ -2448,8 +2416,6 @@ export interface Backup {
 	/** Engine discriminator — web-server backups round-trip as
 	 * service_type "database" + database_type "WebServer" (backup.rs). */
 	database_type?: string;
-	created_at: string;
-	updated_at: string;
 }
 
 export interface CreateBackupBody {
@@ -2526,7 +2492,7 @@ export const backupApi = {
 
 	// Web-server backup/restore (plan task 9; wiring-fixes backup dispatch)
 	manualWebserver: (id: string) =>
-		apiFetch<{ deploymentId?: string }>(`/backups/${id}/manual/webserver`, { method: "POST" }),
+		apiFetch<Schema<"ManualBackupResponse">>(`/backups/${id}/manual/webserver`, { method: "POST" }),
 
 	restoreWebserver: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/backups/${id}/restore/webserver`, { method: "POST" }),
@@ -2772,7 +2738,6 @@ export interface Registry {
 	registry_url: string;
 	registry_type: string;
 	organization_id: string;
-	created_at: string;
 }
 
 export const registryApi = {
@@ -3793,7 +3758,7 @@ export const domainsApi = {
 // ── Cluster ───────────────────────────────────────────────────────────
 
 export const clusterApi = {
-	status: () => apiFetch<{ nodes: number; managers: number; workers: number }>("/cluster/status"),
+	status: () => apiFetch<Schema<"ClusterStatusResponse">>("/cluster/status"),
 
 	join: (body: { remote_address: string; remote_port?: number; join_token: string }) =>
 		apiFetch<void>("/cluster/join", {

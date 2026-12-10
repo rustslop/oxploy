@@ -8,6 +8,10 @@
 //! matching channel. Delivery failures are logged and skipped — a broken
 //! channel must never fail the deploy/backup/cleanup job that raised the
 //! event.
+//!
+//! A channel credential the API stored sealed is opened where it is used
+//! here ([`crate::secrets`]), with the data key of the process; one stored
+//! before the sealing, in the clear, is used as it is (P15.S03).
 
 use sea_orm::{DatabaseConnection, EntityTrait};
 
@@ -226,13 +230,14 @@ pub async fn register_and_send_for_event(
             let event_threads = crate::channels::TelegramSender::parse_event_thread_ids(
                 row.event_thread_ids.as_ref(),
             );
+            let bot_token = crate::secrets::open("telegram", &row.bot_token)?;
             if let Some(ev) = event {
                 let effective_thread = event_threads.get(&ev).cloned().or(row.message_thread_id);
-                dispatcher.register_telegram(name, row.bot_token, row.chat_id, effective_thread)?;
+                dispatcher.register_telegram(name, bot_token, row.chat_id, effective_thread)?;
             } else {
                 dispatcher.register_telegram_with_event_threads(
                     name,
-                    row.bot_token,
+                    bot_token,
                     row.chat_id,
                     row.message_thread_id,
                     event_threads,
@@ -265,7 +270,7 @@ pub async fn register_and_send_for_event(
                 smtp_server: row.smtp_server,
                 smtp_port: u16::try_from(row.smtp_port).unwrap_or(25),
                 username: row.username,
-                password: row.password,
+                password: crate::secrets::open("email", &row.password)?,
                 from_address: row.from_address,
                 to_addresses: parse_json_addresses(&row.to_addresses),
             };
@@ -283,7 +288,7 @@ pub async fn register_and_send_for_event(
                 .ok_or_else(|| NotificationError::config("resend", "resend config not found"))?;
             dispatcher.register_resend(
                 name,
-                row.api_key,
+                crate::secrets::open("resend", &row.api_key)?,
                 row.from_address,
                 parse_json_addresses(&row.to_addresses),
             )?;
@@ -298,7 +303,8 @@ pub async fn register_and_send_for_event(
                 .await
                 .map_err(|e| NotificationError::config("gotify", e.to_string()))?
                 .ok_or_else(|| NotificationError::config("gotify", "gotify config not found"))?;
-            dispatcher.register_gotify(name, row.server_url, row.app_token, row.priority)?;
+            let app_token = crate::secrets::open("gotify", &row.app_token)?;
+            dispatcher.register_gotify(name, row.server_url, app_token, row.priority)?;
             NotificationChannel::Gotify
         }
         enums::NotificationType::Ntfy => {
@@ -314,7 +320,7 @@ pub async fn register_and_send_for_event(
                 name,
                 row.server_url,
                 row.topic,
-                row.access_token,
+                crate::secrets::open_option("ntfy", &row.access_token)?,
                 row.priority,
             )?;
             NotificationChannel::Ntfy
@@ -378,8 +384,8 @@ pub async fn register_and_send_for_event(
                 })?;
             dispatcher.register_pushover(
                 name,
-                row.user_key,
-                row.api_token,
+                crate::secrets::open("pushover", &row.user_key)?,
+                crate::secrets::open("pushover", &row.api_token)?,
                 row.priority,
                 row.retry,
                 row.expire,

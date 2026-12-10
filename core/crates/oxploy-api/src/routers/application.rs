@@ -5248,7 +5248,18 @@ pub async fn save_docker_provider(
     active.source_type = Set(SourceType::Docker);
     active.docker_image = Set(body.docker_image);
     active.username = Set(body.username);
-    active.password = Set(body.password);
+    // Sealed with the data key before it is stored (P15.S03), as the
+    // `registry` table's password is; the deploy opens it with
+    // `decrypt_stored`. With no key configured it is stored as it is, and
+    // an empty password stays empty. A password stored before this, in the
+    // clear, reads back as it is there.
+    active.password = Set(match &body.password {
+        Some(password) if !password.is_empty() => Some(
+            crate::crypto::encrypt_value(state.encryption_key.as_deref(), password)
+                .map_err(|e| ApiError::Internal(format!("password encryption failed: {e}")))?,
+        ),
+        other => other.clone(),
+    });
     active.registry_url = Set(body.registry_url);
     active.application_status = Set(ApplicationStatus::Idle);
 

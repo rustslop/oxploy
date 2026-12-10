@@ -62,9 +62,12 @@ impl MigrationTrait for Migration {
             .create_table(
                 Table::create()
                     .table(UserGroupMember::Table)
-                    .col(ColumnDef::new(UserGroupMember::GroupId).text().not_null().primary_key())
-                    .col(ColumnDef::new(UserGroupMember::UserId).text().not_null().primary_key())
+                    .col(ColumnDef::new(UserGroupMember::GroupId).text().not_null())
+                    .col(ColumnDef::new(UserGroupMember::UserId).text().not_null())
                     .col(ColumnDef::new(UserGroupMember::CreatedAt).timestamp().not_null())
+                    .primary_key(
+                        Index::create().col(UserGroupMember::GroupId).col(UserGroupMember::UserId),
+                    )
                     .foreign_key(
                         ForeignKey::create()
                             .name("fk_user_group_member_group")

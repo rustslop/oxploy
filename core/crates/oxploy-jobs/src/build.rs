@@ -368,8 +368,14 @@ fn dockerfile_build_args_with_file(
 
 /// Parse build secrets (JSON-encoded `Vec<(String, String)>` or JSON array
 /// of `{name, value}` objects) into pairs.
+///
+/// The stored column holds the whole JSON sealed (P15.S08), so it is opened
+/// first; a value with no `enc:` prefix — a legacy plaintext column, or a
+/// build resource's config — is parsed as it is.
 fn parse_build_secrets(raw: &Option<String>) -> Vec<(String, String)> {
     let Some(raw) = raw else { return Vec::new() };
+    let opened = crate::secrets::decrypt_stored(raw).unwrap_or_else(|_| raw.clone());
+    let raw = &opened;
     if let Ok(pairs) = serde_json::from_str::<Vec<(String, String)>>(raw) {
         return pairs;
     }
@@ -1860,6 +1866,29 @@ mod tests {
     fn test_parse_build_secrets_object_json() {
         let raw = Some(r#"[{"name":"N","value":"V"}]"#.to_owned());
         assert_eq!(parse_build_secrets(&raw), vec![("N".to_owned(), "V".to_owned())]);
+    }
+
+    #[test]
+    fn test_parse_build_secrets_sealed_roundtrip() {
+        // The stored column holds the JSON sealed (P15.S08); the worker opens
+        // it before parsing. Sealing needs the data key from the process
+        // environment, which a test cannot set safely, so without one this
+        // run says why and proves nothing — run it with OXPLOY_DATA_KEY set.
+        let Ok(hex) = std::env::var("OXPLOY_DATA_KEY") else {
+            eprintln!("skipped: OXPLOY_DATA_KEY is not set");
+            return;
+        };
+        let Ok(key) = oxploy_auth::parse_key(&hex) else {
+            eprintln!("skipped: OXPLOY_DATA_KEY is not a usable key");
+            return;
+        };
+        let json = r#"[["TOKEN","s3cr3t"]]"#;
+        let sealed = format!("enc:{}", oxploy_auth::encrypt(&key, json).unwrap());
+        assert!(sealed.starts_with("enc:") && !sealed.contains("s3cr3t"));
+        assert_eq!(
+            parse_build_secrets(&Some(sealed)),
+            vec![("TOKEN".to_owned(), "s3cr3t".to_owned())]
+        );
     }
 
     #[test]

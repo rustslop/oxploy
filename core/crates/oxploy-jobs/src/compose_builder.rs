@@ -1562,6 +1562,33 @@ mod tests {
     }
 
     #[test]
+    fn decrypt_env_values_opens_sealed_and_passes_legacy_plain() {
+        // Legacy plaintext passes through unchanged, with no key needed.
+        assert_eq!(
+            decrypt_env_values(Some("A=plain\nB=two")).unwrap(),
+            Some("A=plain\nB=two".to_owned())
+        );
+        // A sealed blob (P15.S03) opens to the values it holds. Sealing
+        // needs the data key from the process environment, which a test
+        // cannot set safely, so without one this run says why and proves
+        // nothing — run it with OXPLOY_DATA_KEY set.
+        let Ok(hex) = std::env::var("OXPLOY_DATA_KEY") else {
+            eprintln!("skipped: OXPLOY_DATA_KEY is not set");
+            return;
+        };
+        let Ok(key) = oxploy_auth::parse_key(&hex) else {
+            eprintln!("skipped: OXPLOY_DATA_KEY is not a usable key");
+            return;
+        };
+        let sealed_value = format!("enc:{}", oxploy_auth::encrypt(&key, "s3cr3t-value").unwrap());
+        let blob = format!("SECRET={sealed_value}\nPLAIN=kept");
+        let opened = decrypt_env_values(Some(&blob)).unwrap().unwrap();
+        assert!(opened.contains("SECRET=s3cr3t-value"), "{opened}");
+        assert!(opened.contains("PLAIN=kept"), "{opened}");
+        assert!(!opened.contains("enc:"), "{opened}");
+    }
+
+    #[test]
     fn env_file_preserves_existing_docker_config() {
         let content = build_env_file_content("app", Some("DOCKER_CONFIG=/custom\n"), false, "");
         assert_eq!(content.matches("DOCKER_CONFIG").count(), 1);

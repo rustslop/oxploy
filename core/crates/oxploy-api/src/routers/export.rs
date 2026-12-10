@@ -230,7 +230,7 @@ async fn load_plan(
             items.push(Item::Env {
                 path,
                 resource: named("application", &row.name),
-                env: row.env.clone(),
+                env: reveal_env(key, row.env.as_deref())?,
             });
             row.name
         }
@@ -251,7 +251,7 @@ async fn load_plan(
                 find_environments_by_project(db, id).await?;
             for env in &environments {
                 for app in find_applications_by_environment(db, &env.environment_id).await? {
-                    push_application(&app, &mut namer, &mut items);
+                    push_application(key, &app, &mut namer, &mut items)?;
                 }
                 for compose_row in find_composes_by_environment(db, &env.environment_id).await? {
                     push_compose(db, key, &compose_row, &mut namer, &mut items).await?;
@@ -270,7 +270,7 @@ async fn load_plan(
                 .all(db)
                 .await?;
             for app in &apps {
-                push_application(app, &mut namer, &mut items);
+                push_application(key, app, &mut namer, &mut items)?;
             }
             let composes =
                 compose::Entity::find().filter(compose::Column::ServerId.eq(id)).all(db).await?;
@@ -294,9 +294,31 @@ async fn load_plan(
     })
 }
 
-fn push_application(app: &application::Model, namer: &mut Namer, items: &mut Vec<Item>) {
+fn push_application(
+    key: Option<&Vec<u8>>,
+    app: &application::Model,
+    namer: &mut Namer,
+    items: &mut Vec<Item>,
+) -> Result<(), ApiError> {
     let path = namer.unique(format!("applications/{}/.env", app.app_name));
-    items.push(Item::Env { path, resource: named("application", &app.name), env: app.env.clone() });
+    items.push(Item::Env {
+        path,
+        resource: named("application", &app.name),
+        env: reveal_env(key, app.env.as_deref())?,
+    });
+    Ok(())
+}
+
+/// A stored application or compose env blob with its sealed values in the
+/// clear, for the archive (P15.S03): an export carries secrets decrypted, as
+/// it carries database passwords decrypted. A legacy plaintext blob is
+/// returned as it is.
+fn reveal_env(key: Option<&Vec<u8>>, env: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(env) = env else {
+        return Ok(None);
+    };
+    let key = key.map(Vec::as_slice);
+    Ok(Some(oxploy_infra::db::services::env_var::reveal_env_text(key, env)?))
 }
 
 /// The env of a compose and the dumps of the database services its file defines (P06.S05).
@@ -308,7 +330,11 @@ async fn push_compose(
     items: &mut Vec<Item>,
 ) -> Result<(), ApiError> {
     let path = namer.unique(format!("composes/{}/.env", row.app_name));
-    items.push(Item::Env { path, resource: named("compose", &row.name), env: row.env.clone() });
+    items.push(Item::Env {
+        path,
+        resource: named("compose", &row.name),
+        env: reveal_env(key, row.env.as_deref())?,
+    });
     let recorded = compose_service_database::Entity::find()
         .filter(compose_service_database::Column::ComposeId.eq(&row.compose_id))
         .all(db)

@@ -1580,7 +1580,7 @@ pub(crate) async fn deployable_compose(
 /// `- SERVICE_URL_APP_3000`, `${SERVICE_USER_POSTGRES}` inside a value. The
 /// first deploy that starts gives each name its value, and no later one does:
 /// a value that `env` already holds is reused, so a redeploy never rotates a
-/// password. A new credential goes into `env` as a `KEY=enc:...` line, plain
+/// password. A new value goes into `env` as a `KEY=enc:...` line, plain
 /// text when no data key is configured, as every encrypted column is. Each
 /// host or URL name gets a domain row on the service that declares it.
 ///
@@ -1653,14 +1653,13 @@ pub(crate) async fn materialize_magic_variables(
     let mut env_text = current.env.clone().unwrap_or_default();
     let mut env_changed = false;
     for row in resolution.env.iter().filter(|row| row.generated) {
-        let value = if row.secret {
-            crate::crypto::encrypt_value(
-                state.encryption_key.as_deref(),
-                &oxploy_domain::env::sealable_env_value(&row.value),
-            )?
-        } else {
-            row.value.clone()
-        };
+        // Every generated value is sealed (P15.S03), a credential or not: the
+        // reads of the blob all open `enc:` lines, and a value with no data
+        // key configured is stored as it is.
+        let value = crate::crypto::encrypt_value(
+            state.encryption_key.as_deref(),
+            &oxploy_domain::env::sealable_env_value(&row.value),
+        )?;
         if !env_text.is_empty() && !env_text.ends_with('\n') {
             env_text.push('\n');
         }
@@ -1743,11 +1742,9 @@ pub(crate) fn reveal_env(state: &AppState, env: Option<&str>) -> Result<Option<S
             continue;
         };
         let plain = plain_env_value(state, value)?;
-        if plain.contains(['\n', '\r']) {
-            revealed.push(oxploy_domain::env::format_env_line(key, &plain, false));
-        } else {
-            revealed.push(format!("{key}={plain}"));
-        }
+        // Written as `.env` text writes a value, so a value a parser would
+        // read differently — quoted, spaced, or over lines — comes back whole.
+        revealed.push(oxploy_domain::env::format_env_line(key, &plain, false));
     }
     Ok(Some(revealed.join("\n")))
 }
@@ -1766,41 +1763,22 @@ pub(crate) fn plain_env_value(state: &AppState, sealed: &str) -> Result<String, 
     })
 }
 
-/// The `env` blob of a compose from its variables, for a save that keeps
-/// sealed what the stored blob held sealed (P15.S08).
+/// The `env` blob of a compose from its variables (P15.S08, P15.S03): every
+/// value sealed, as the blob of an application now is.
 ///
-/// A variable whose line the stored blob held sealed is sealed again, and what
-/// is sealed is the value itself, not the line that encodes it: `reveal_env`
-/// and the `.env` file of a deploy then read it back as it was written, where
-/// the quoted line gave them a value with its quotes. Every other variable is
-/// written as `.env` text, as the blob of an application holds it.
+/// The records hold values in the clear — one read from a sealed stored blob
+/// was revealed by `env_var::variables` before it reached here — so sealing
+/// them encrypts each value once, never a ciphertext again. What is sealed is
+/// the value itself, not the line that encodes it: `reveal_env` and the `.env`
+/// file of a deploy then read it back as it was written. With no data key the
+/// blob is the `.env` text of the variables, as it was before.
 pub(crate) fn sealed_env_text(
     state: &AppState,
-    stored: Option<&str>,
+    _stored: Option<&str>,
     records: &[oxploy_infra::db::services::env_var::EnvVarRecord],
 ) -> Result<String, ApiError> {
-    let sealed: std::collections::HashSet<&str> = stored
-        .into_iter()
-        .flat_map(str::lines)
-        .filter_map(|line| line.split_once('='))
-        .filter(|(_, value)| value.starts_with("enc:"))
-        .map(|(key, _)| key.trim())
-        .collect();
-    let mut lines = Vec::with_capacity(records.len());
-    for record in records {
-        let line = if sealed.contains(record.key.as_str()) {
-            let value = oxploy_domain::env::sealable_env_value(&record.value);
-            format!(
-                "{}={}",
-                record.key,
-                crate::crypto::encrypt_value(state.encryption_key.as_deref(), &value)?
-            )
-        } else {
-            oxploy_infra::db::services::env_var::export_text(std::slice::from_ref(record))
-        };
-        lines.push(line);
-    }
-    Ok(lines.join("\n"))
+    let key = state.encryption_key.as_deref().map(Vec::as_slice);
+    Ok(oxploy_infra::db::services::env_var::sealed_export_text(key, records)?)
 }
 
 /// Start a compose deployment the way the manual deploy route does (JOB-018).
@@ -4712,11 +4690,12 @@ pub async fn deploy_template(
         let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.clone().into();
         if let Some(ref processed) = processed {
             if !processed.envs.is_empty() {
-                // Template variables are already `KEY=VALUE` strings.
-                active.env = Set(Some(processed.envs.join(
-                    "
-",
-                )));
+                // Template variables are already `KEY=VALUE` strings; every
+                // value is sealed before it is stored (P15.S03).
+                let text = processed.envs.join("\n");
+                let key = state.encryption_key.as_deref().map(Vec::as_slice);
+                active.env =
+                    Set(Some(oxploy_infra::db::services::env_var::seal_env_text(key, &text)?));
             }
             // Template `isolated` opt-out (defaults to isolated upstream).
             if let Some(isolated) = body.isolated {

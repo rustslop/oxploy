@@ -118,10 +118,30 @@ async fn ensure_db_network(
     }
 }
 
-fn append_extra_env(env: &mut HashMap<String, String>, extra_env: Option<&str>) {
+/// The extra environment of the row, opened before it reaches the container
+/// (P15.S03): every value the API sealed is decrypted here, and a legacy
+/// plaintext line passes through as it is. A sealed value that cannot be
+/// opened stops the deploy rather than handing the container a ciphertext
+/// as its password.
+///
+/// # Errors
+///
+/// [`JobError::DeployFailed`] when a sealed value cannot be decrypted.
+fn append_extra_env(env: &mut HashMap<String, String>, extra_env: Option<&str>) -> JobResult<()> {
     if let Some(extra) = extra_env {
-        env.extend(extra_env_pairs(extra));
+        for (name, value) in extra_env_pairs(extra) {
+            env.insert(
+                name.clone(),
+                decrypt_secret(&value).map_err(|e| {
+                    JobError::DeployFailed(format!(
+                        "the extra environment value of {name} cannot be decrypted: {e}. \
+                     Nothing was deployed"
+                    ))
+                })?,
+            );
+        }
     }
+    Ok(())
 }
 
 fn decrypt_secret(value: &str) -> JobResult<String> {
@@ -892,7 +912,7 @@ async fn start_container(
         env.insert("MYSQL_ROOT_PASSWORD".into(), stand_in.clone());
     }
     // The API refuses a new extra environment that names one of those variables (DBS-045).
-    append_extra_env(&mut env, item.env.as_deref());
+    append_extra_env(&mut env, item.env.as_deref())?;
 
     let mut labels = HashMap::new();
     labels.insert("com.oxploy.type".into(), engine.slug().to_owned());
@@ -1032,4 +1052,34 @@ async fn start_container(
         },
     )
     .await
+}
+
+#[cfg(test)]
+mod extra_env_tests {
+    use super::*;
+
+    #[test]
+    fn append_extra_env_opens_sealed_and_passes_legacy_plain() {
+        // Legacy plaintext passes through unchanged, with no key needed.
+        let mut env = HashMap::new();
+        append_extra_env(&mut env, Some("EXTRA=plain")).unwrap();
+        assert_eq!(env.get("EXTRA").map(String::as_str), Some("plain"));
+
+        // A sealed extra environment (P15.S03) opens before it reaches the
+        // container. Sealing needs the data key from the process
+        // environment, which a test cannot set safely, so without one this
+        // run says why and proves nothing — run it with OXPLOY_DATA_KEY set.
+        let Ok(hex) = std::env::var("OXPLOY_DATA_KEY") else {
+            eprintln!("skipped: OXPLOY_DATA_KEY is not set");
+            return;
+        };
+        let Ok(key) = oxploy_auth::parse_key(&hex) else {
+            eprintln!("skipped: OXPLOY_DATA_KEY is not a usable key");
+            return;
+        };
+        let sealed = format!("enc:{}", oxploy_auth::encrypt(&key, "s3cr3t-value").unwrap());
+        let mut env = HashMap::new();
+        append_extra_env(&mut env, Some(&format!("EXTRA={sealed}"))).unwrap();
+        assert_eq!(env.get("EXTRA").map(String::as_str), Some("s3cr3t-value"));
+    }
 }

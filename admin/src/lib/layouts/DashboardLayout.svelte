@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { router, push } from "svelte-spa-router";
-	import { LogOut, Moon, Sun, Monitor, User, ScrollText, X, Eye } from "lucide-svelte";
+	import { LogOut, Moon, Sun, Monitor, User, ScrollText, X, Eye, Search, RefreshCw } from "lucide-svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
 	import SearchCommand from "$lib/components/SearchCommand.svelte";
 	import SidebarNav from "$lib/components/shared/SidebarNav.svelte";
@@ -39,7 +39,10 @@
 	import { Button } from "$lib/components/ui/button";
 	import { Badge } from "$lib/components/ui/badge";
 	import { getTheme, setTheme, resolvedTheme, type Theme } from "$lib/stores/theme.svelte";
-	import { usersApi, type User as UserType } from "$lib/api/client";
+	import { instanceSettingsApi, usersApi, type User as UserType } from "$lib/api/client";
+	import { useQuery } from "$lib/api/use-query.svelte";
+	import { branding } from "$lib/stores/branding.svelte";
+	import { openSearch } from "$lib/stores/search.svelte";
 
 	let { children }: { children: import("svelte").Snippet } = $props();
 
@@ -49,9 +52,16 @@
 	let userDisplayName = $derived(currentUser ? (currentUser.first_name || currentUser.email.split("@")[0]) : "...");
 	let userEmail = $derived(currentUser?.email ?? "...");
 
+	// The version the panel runs, in the footer: read once the user has arrived, since only an
+	// administrator may ask for it.
+	const version = useQuery(async () =>
+		currentUser?.is_admin ? (await instanceSettingsApi.version()).version : null,
+	);
+
 	async function fetchUser() {
 		try {
 			currentUser = await usersApi.me();
+			void version.refetch();
 		} catch {
 			// If fetch fails (e.g. not logged in), redirect to login
 			push("/");
@@ -112,8 +122,8 @@
 	$effect(() => {
 		const path = router.location;
 		document.title = isKnownRoute(path)
-			? `${findActiveLabel(path)} — Oxploy`
-			: "Page Not Found — Oxploy";
+			? `${findActiveLabel(path)} — ${branding.name}`
+			: `Page Not Found — ${branding.name}`;
 	});
 
 	// ── Drawer Logs (WebSocket) ──────────────────────────────────────────
@@ -237,7 +247,7 @@
 							<Logo class="size-4" />
 						</div>
 						<div class="grid flex-1 text-left text-sm leading-tight">
-							<span class="truncate font-semibold">Oxploy</span>
+							<span class="truncate font-semibold">{branding.name}</span>
 							<span class="truncate text-xs text-muted-foreground">Deployment Platform</span>
 						</div>
 					</SidebarMenuButton>
@@ -293,11 +303,18 @@
 						</DropdownMenuContent>
 					</DropdownMenu>
 				</SidebarMenuItem>
-				<SidebarMenuItem>
-					<div class="px-3 text-xs text-muted-foreground text-center group-data-[collapsible=icon]:hidden">
-						Version 0.1.0
-					</div>
-				</SidebarMenuItem>
+				{#if currentUser?.is_admin}
+					<SidebarMenuItem>
+						<SidebarMenuButton
+							tooltipContent="Updates"
+							class="text-xs text-muted-foreground"
+							onclick={() => push("/dashboard/settings/updates")}
+						>
+							<RefreshCw />
+							<span>{version.data ? `Version ${version.data}` : "Updates"}</span>
+						</SidebarMenuButton>
+					</SidebarMenuItem>
+				{/if}
 			</SidebarMenu>
 		</SidebarFooter>
 
@@ -357,6 +374,16 @@
 					<MaturityLabel feature={activeFeature} />
 				</div>
 				<div class="flex shrink-0 items-center gap-2">
+					<Button
+						variant="outline"
+						class="gap-2 text-muted-foreground sm:w-56 sm:justify-start"
+						aria-label="Search"
+						onclick={openSearch}
+					>
+						<Search class="size-4" />
+						<span class="hidden sm:inline">Search…</span>
+						<kbd class="hidden sm:inline ml-auto pointer-events-none text-xs text-muted-foreground">Ctrl K</kbd>
+					</Button>
 					{#if drawerSubscriptions.size > 0}
 						<Button
 							variant="outline"

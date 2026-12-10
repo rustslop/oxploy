@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { push, router } from "svelte-spa-router";
 	import OnboardingLayout from "$lib/layouts/OnboardingLayout.svelte";
+	import { branding } from "$lib/stores/branding.svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { ApiError, cliLoginApi, TOKEN_SCOPES, type CliRequest, type TokenScope } from "$lib/api/client";
@@ -64,7 +65,7 @@
 </script>
 
 <svelte:head>
-	<title>CLI sign-in — Oxploy</title>
+	<title>CLI sign-in — {branding.name}</title>
 </svelte:head>
 
 <OnboardingLayout>

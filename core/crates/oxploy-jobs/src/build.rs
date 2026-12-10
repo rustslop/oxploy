@@ -1631,7 +1631,7 @@ pub fn generate_image_tag_with_prefix(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::print_stderr)]
 mod tests {
     use super::*;
 

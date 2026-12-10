@@ -32,6 +32,7 @@ const PARAM = "\u0000";
 const DYNAMIC_FIRST: { first: string; why: string }[] = [
 	{ first: "prefix", why: "one client for every database engine" },
 	{ first: "type", why: "one client for every git provider type" },
+	{ first: "scope", why: "one client for the four scopes that have variables, and for the two a secret manager links" },
 ];
 
 /**

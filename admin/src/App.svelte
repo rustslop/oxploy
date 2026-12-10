@@ -8,6 +8,7 @@
 	import DashboardLayout from "./lib/layouts/DashboardLayout.svelte";
 	import RouteLoading from "./lib/components/shared/RouteLoading.svelte";
 	import RouteError from "./lib/components/shared/RouteError.svelte";
+	import StepUpPrompt from "./lib/components/shared/StepUpPrompt.svelte";
 
 	// Pages are lazy-loaded via dynamic import() so each route gets its own chunk
 	// (route-level code splitting); `wrap` is svelte-spa-router's typed helper
@@ -76,6 +77,9 @@
 		"/dashboard/settings/profile": lazy(() => import("./lib/pages/settings/Profile.svelte")),
 		"/dashboard/settings/servers": lazy(() => import("./lib/pages/settings/Servers.svelte")),
 		"/dashboard/settings/users": lazy(() => import("./lib/pages/settings/Users.svelte")),
+		"/dashboard/settings/authentication": lazy(() =>
+			import("./lib/pages/settings/Authentication.svelte"),
+		),
 		"/dashboard/settings/ssh-keys": lazy(() => import("./lib/pages/settings/SSHKeys.svelte")),
 		"/dashboard/settings/ai": lazy(() => import("./lib/pages/settings/AI.svelte")),
 		"/dashboard/settings/tags": lazy(() => import("./lib/pages/settings/Tags.svelte")),
@@ -102,9 +106,14 @@
 		),
 		"/dashboard/settings/dns": lazy(() => import("./lib/pages/settings/Dns.svelte")),
 		"/dashboard/settings/secrets": lazy(() => import("./lib/pages/settings/Secrets.svelte")),
+		"/dashboard/settings/variables": lazy(() =>
+			import("./lib/pages/settings/SharedVariables.svelte"),
+		),
 		"/dashboard/settings/networks": lazy(() => import("./lib/pages/settings/Networks.svelte")),
 		"/dashboard/settings/redirects": lazy(() => import("./lib/pages/settings/Redirects.svelte")),
 		"/accept-invitation": lazy(() => import("./lib/pages/AcceptInvitation.svelte")),
+		// Where `oxploy login` sends the person to approve or deny a sign-in of the CLI (IAM-036).
+		"/cli-login": lazy(() => import("./lib/pages/CliLogin.svelte")),
 		// J-53: unknown routes render a real 404 page (not Login inside the
 		// dashboard chrome when signed in).
 		"*": lazy(() => import("./lib/pages/NotFound.svelte")),
@@ -122,5 +131,6 @@
 		{:else}
 			<Router {routes} />
 		{/if}
+		<StepUpPrompt />
 	</div>
 </QueryClientProvider>

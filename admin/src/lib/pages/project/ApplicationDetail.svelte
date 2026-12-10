@@ -71,11 +71,11 @@
 	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
 	import SettingsForm from "$lib/components/shared/SettingsForm.svelte";
 	import DomainDnsNote from "$lib/components/shared/DomainDnsNote.svelte";
+	import EnvVars from "$lib/components/shared/EnvVars.svelte";
 	import { previewDeploymentApi, rollbackApi, volumeBackupApi, type PreviewDeployment, type Rollback, type VolumeBackup } from "$lib/api/client";
 	import {
 		applicationsApi,
 		buildsApi,
-		parseEnvLines,
 		deploymentsApi,
 		destinationsApi,
 		domainsApi,
@@ -168,23 +168,9 @@
 	// The last domain the form stored, with what the API answered about its DNS.
 	let addedDomain = $state<Domain | null>(null);
 
-	// Env vars editor state
-	let envVarKey = $state("");
-	let envVarValue = $state("");
-	let envVars = $state<Record<string, string>>({});
-
-	// Saved variables load once per application. Without this, the tab opens
-	// empty, and saving replaces everything with only what was typed.
-	// Build secrets are still not returned by the API.
-	$effect(() => {
-		const id = serviceId;
-		applicationsApi
-			.getEnvironment(id)
-			.then(({ env }) => {
-				if (id === serviceId) envVars = parseEnvLines(env);
-			})
-			.catch((e) => console.error("Failed to load environment variables", e));
-	});
+	// Environment: the variables are one table of their own (`EnvVars.svelte`), which reads them
+	// from the API when the page opens, so a change touches the one it names.
+	const onEnvWritten = () => appQuery.refetch();
 
 	// Build secrets editor state
 	let secretKey = $state("");
@@ -337,11 +323,6 @@
 				push(`/dashboard/project/${projectId}/environment/${envId}`);
 			},
 		},
-	);
-
-	const saveEnvMut = useMutation(
-		(_v: void) => applicationsApi.saveEnvironment(serviceId, envVars),
-		{ onSuccess: () => appQuery.refetch() },
 	);
 
 	const saveSecretsMut = useMutation(
@@ -1505,20 +1486,6 @@
 		return { protocol, protocolVariant, certLabel };
 	}
 
-	function addEnvVar() {
-		if (envVarKey.trim()) {
-			envVars = { ...envVars, [envVarKey.trim()]: envVarValue };
-			envVarKey = "";
-			envVarValue = "";
-		}
-	}
-
-	function removeEnvVar(key: string) {
-		const next = { ...envVars };
-		delete next[key];
-		envVars = next;
-	}
-
 	function addSecret() {
 		if (secretKey.trim()) {
 			buildSecrets = { ...buildSecrets, [secretKey.trim()]: secretValue };
@@ -1877,64 +1844,14 @@
 		<!-- Environment Tab -->
 		<TabsPrimitive.Content value="environment" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
 			<Card>
-				<CardHeader class="flex flex-row items-center justify-between">
+				<CardHeader>
 					<CardTitle class="text-base">Environment Variables</CardTitle>
-					<Button
-						size="sm"
-						onclick={() => saveEnvMut.mutate()}
-						disabled={saveEnvMut.isPending}
-					>
-						<Save class="mr-2 size-4" />
-						{saveEnvMut.isPending ? "Saving..." : "Save"}
-					</Button>
 				</CardHeader>
 				<CardContent>
-					<div class="flex flex-col gap-3">
-						{#each Object.entries(envVars) as [key, value] (key)}
-							<div class="flex items-center gap-2">
-								<input value="{key}" class="flex-1 font-mono text-sm h-9 w-full rounded-md border border-input bg-transparent px-3 py-1" disabled />
-								<input value="{value}" class="flex-1 font-mono text-sm h-9 w-full rounded-md border border-input bg-transparent px-3 py-1" disabled />
-								<Button
-									variant="ghost"
-									size="icon"
-									class="size-8"
-									onclick={() => removeEnvVar(key)}
-								>
-									<X class="size-4" />
-								</Button>
-							</div>
-						{/each}
-						<div class="flex items-center gap-2 pt-3 border-t">
-							<Input
-								placeholder="KEY"
-								class="flex-1 font-mono text-sm"
-								bind:value={envVarKey}
-							/>
-							<Input
-								placeholder="value"
-								class="flex-1 font-mono text-sm"
-								bind:value={envVarValue}
-							/>
-							<Button
-								variant="outline"
-								size="icon"
-								class="size-8"
-								onclick={addEnvVar}
-								disabled={!envVarKey.trim()}
-							>
-								<Plus class="size-4" />
-							</Button>
-						</div>
-					</div>
-					{#if Object.keys(envVars).length === 0}
-						<p class="text-sm text-muted-foreground text-center py-8">
-							No environment variables configured.
-						</p>
-					{/if}
+					<EnvVars scope="applications" id={serviceId} onwritten={onEnvWritten} />
 				</CardContent>
 			</Card>
 		</TabsPrimitive.Content>
-
 
 		<!-- Secrets Tab -->
 		<TabsPrimitive.Content value="secrets" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">

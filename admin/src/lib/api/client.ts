@@ -1,4 +1,11 @@
 import type { Schema } from "./generated";
+import {
+	STEP_UP_HEADER,
+	askStepUp,
+	forgetStepUpGrant,
+	liveStepUpGrant,
+	type StepUpGrant,
+} from "./step-up.svelte";
 
 // A type the OpenAPI document has a schema for is that schema, read from `generated.ts`. One whose answer the
 // document types only as an object, or that reads a field the API does not send (UI-028), is declared here by hand.
@@ -41,21 +48,47 @@ function problemFields(value: unknown): Record<string, string[]> {
 	return fields;
 }
 
+/** Whether a `403` is the API holding the request for the confirmation of a destructive action. */
+async function heldForStepUp(res: Response): Promise<boolean> {
+	const body: unknown = await res.clone().json().catch(() => null);
+	return typeof (body as { detail?: unknown } | null)?.detail === "string"
+		&& (body as { detail: string }).detail.startsWith("step-up confirmation required");
+}
+
+/**
+ * One request to the API. Where the instance asks that a destructive action be confirmed again
+ * (IAM-035), the last grant goes with it, and a request the API holds for that confirmation waits
+ * for the dialog (`StepUpPrompt.svelte`) and is sent again with the grant the dialog obtained.
+ */
+async function request(path: string, options?: RequestInit): Promise<Response> {
+	const send = (grant: string | null) => {
+		const base: Record<string, string> = (options?.headers as Record<string, string> | undefined)
+			?? { "Content-Type": "application/json" };
+		return fetch(`${API_BASE}${path}`, {
+			credentials: "include",
+			...options,
+			headers: grant ? { ...base, [STEP_UP_HEADER]: grant } : base,
+		});
+	};
+	const res = await send(liveStepUpGrant());
+	if (res.status !== 403 || !(await heldForStepUp(res))) return res;
+	forgetStepUpGrant();
+	return send(await askStepUp());
+}
+
 export async function apiFetch<T>(
 	path: string,
 	options?: RequestInit,
 ): Promise<T> {
-	const res = await fetch(`${API_BASE}${path}`, {
-		credentials: "include",
-		headers: { "Content-Type": "application/json" },
-		...options,
-	});
+	const res = await request(path, options);
 	// The server's SPA root-fallback answers unmatched /api routes with
 	// HTTP 200 + text/html. Treat that as an error instead of letting
 	// res.json() blow up (or worse, mask the failure as success).
 	if (res.ok && (res.headers.get("content-type") || "").includes("text/html")) {
 		throw new Error(`API route not found — html fallback (${path})`);
 	}
+	// A 204 answers no body; a caller reading `void` gets it.
+	if (res.status === 204) return undefined as T;
 	if (!res.ok) {
 		const body: unknown = await res.json().catch(() => ({}));
 		const problem = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
@@ -83,16 +116,15 @@ async function apiFetchList<T>(path: string): Promise<T[]> {
 	return res.data;
 }
 
+/**
+ * A request whose body the caller reads itself. It still throws where the confirmation dialog was
+ * dismissed; any other refusal is the caller's to see in the answer.
+ */
 export async function apiFetchRaw(
 	path: string,
 	options?: RequestInit,
 ): Promise<Response> {
-	const res = await fetch(`${API_BASE}${path}`, {
-		credentials: "include",
-		headers: { "Content-Type": "application/json" },
-		...options,
-	});
-	return res;
+	return request(path, options);
 }
 
 // ── Auth ──────────────────────────────────────────────────────────────
@@ -132,8 +164,43 @@ export const authApi = {
 			body: JSON.stringify(body),
 		}),
 
-	logout: () =>
-		apiFetch<void>("/auth/logout", { method: "POST" }),
+	logout: () => {
+		forgetStepUpGrant();
+		return apiFetch<void>("/auth/logout", { method: "POST" });
+	},
+
+	stepUp: (body: Schema<"StepUpRequest">) =>
+		apiFetch<StepUpGrant>("/auth/step-up", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** The options of a registration, with the challenge the browser has to answer (`RegisterStartResponse`). */
+	passkeyRegisterStart: () =>
+		apiFetch<{ challenge_id: string; options: { publicKey: PublicKeyCreationOptions } }>("/auth/passkey/register/start", {
+			method: "POST",
+		}),
+
+	passkeyRegisterFinish: (body: { challenge_id: string; name?: string; credential: RegisteredCredential }) =>
+		apiFetch<Schema<"PasskeyResponse">>("/auth/passkey/register/finish", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** The options of a sign-in, for the passkeys of `email` (`LoginStartResponse`). */
+	passkeyLoginStart: (email: string) =>
+		apiFetch<{ challenge_id: string; options: { publicKey: PublicKeyRequestOptions } }>("/auth/passkey/login/start", {
+			method: "POST",
+			body: JSON.stringify({ email }),
+		}),
+
+	passkeyLoginFinish: (body: { challenge_id: string; credential: SignedCredential }) =>
+		apiFetch<LoginResponse>("/auth/passkey/login/finish", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	passkeyStatus: () => apiFetch<Schema<"PasskeyStatusResponse">>("/auth/passkey/status"),
 
 	enroll2FA: (body: { password: string }) =>
 		apiFetch<{ secret: string; qr_svg_b64: string; recovery_codes: string[] }>("/auth/2fa/enroll", {
@@ -157,6 +224,117 @@ export const authApi = {
 		apiFetch<{ recovery_codes: string[] }>("/auth/2fa/backup-codes", {
 			method: "POST",
 			body: JSON.stringify(body),
+		}),
+};
+
+// ── Passkeys, the confirmation, the sign-in of the CLI ──────────────────
+
+export type { StepUpGrant };
+
+/** A credential as the browser made it (`RegisterPublicKeyCredential` of `webauthn-rs`). */
+export interface RegisteredCredential {
+	id: string;
+	rawId: string;
+	type: "public-key";
+	response: { attestationObject: string; clientDataJSON: string; transports?: string[] };
+}
+
+/** A credential as the browser signed with it (`PublicKeyCredential` of `webauthn-rs`). */
+export interface SignedCredential {
+	id: string;
+	rawId: string;
+	type: "public-key";
+	response: { authenticatorData: string; clientDataJSON: string; signature: string; userHandle?: string };
+}
+
+/**
+ * The options of a registration, as the API answers them (`CreationChallengeResponse` of
+ * `webauthn-rs`): `challenge`, `user.id` and each `id` are base64url where the browser wants
+ * bytes. `lib/webauthn.ts` converts them.
+ */
+export interface PublicKeyCreationOptions {
+	rp: PublicKeyCredentialRpEntity;
+	user: { id: string; name: string; displayName: string };
+	challenge: string;
+	pubKeyCredParams: PublicKeyCredentialParameters[];
+	timeout?: number;
+	excludeCredentials?: (Omit<PublicKeyCredentialDescriptor, "id"> & { id: string })[];
+	authenticatorSelection?: AuthenticatorSelectionCriteria;
+	attestation?: AttestationConveyancePreference;
+	extensions?: AuthenticationExtensionsClientInputs;
+}
+
+/**
+ * The options of a sign-in, as the API answers them (`RequestChallengeResponse`): `challenge` and
+ * each `id` are base64url.
+ */
+export interface PublicKeyRequestOptions {
+	challenge: string;
+	rpId: string;
+	timeout?: number;
+	allowCredentials: (Omit<PublicKeyCredentialDescriptor, "id"> & { id: string })[];
+	userVerification: UserVerificationRequirement;
+	extensions?: AuthenticationExtensionsClientInputs;
+}
+
+export const passkeysApi = {
+	list: () => apiFetch<Schema<"PasskeyResponse">[]>("/users/me/passkeys"),
+
+	rename: (id: string, name: string) =>
+		apiFetch<Schema<"PasskeyResponse">>(`/users/me/passkeys/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify({ name }),
+		}),
+
+	/** Forgets the passkey. The API refuses with a `409` while it is the last way into the account. */
+	remove: (id: string) => apiFetch<void>(`/users/me/passkeys/${id}`, { method: "DELETE" }),
+
+	/** Whether the instance lets passkeys be used (`GET` and `PUT /settings/passkeys`). */
+	settings: () => apiFetch<{ enabled: boolean }>("/settings/passkeys"),
+
+	setEnabled: (enabled: boolean) =>
+		apiFetch<{ enabled: boolean }>("/settings/passkeys", {
+			method: "PUT",
+			body: JSON.stringify({ enabled }),
+		}),
+};
+
+export const stepUpApi = {
+	/** Whether a destructive action needs the confirmation (`GET` and `PUT /settings/step-up`). */
+	settings: () => apiFetch<{ enabled: boolean }>("/settings/step-up"),
+
+	setEnabled: (enabled: boolean) =>
+		apiFetch<{ enabled: boolean }>("/settings/step-up", {
+			method: "PUT",
+			body: JSON.stringify({ enabled }),
+		}),
+};
+
+/** What a sign-in of the CLI asks for (`CliRequestResponse`). */
+export interface CliRequest {
+	user_code: string;
+	device_name: string;
+	scopes: TokenScope[];
+	expires_in_days: number | null;
+	client_ip: string | null;
+	created_at: string;
+	expires_at: string;
+}
+
+export const cliLoginApi = {
+	request: (userCode: string) =>
+		apiFetch<CliRequest>(`/auth/cli/request?user_code=${encodeURIComponent(userCode)}`),
+
+	approve: (userCode: string) =>
+		apiFetch<{ ok: boolean }>("/auth/cli/approve", {
+			method: "POST",
+			body: JSON.stringify({ user_code: userCode }),
+		}),
+
+	deny: (userCode: string) =>
+		apiFetch<{ ok: boolean }>("/auth/cli/deny", {
+			method: "POST",
+			body: JSON.stringify({ user_code: userCode }),
 		}),
 };
 
@@ -217,12 +395,27 @@ export type UserSession = Schema<"SessionResponse">;
 
 // ── API Keys (profile section) ─────────────────────────────────────────
 
+/** What a token may do (`TokenScope` of `oxploy-domain`); a token never exceeds the rights of its owner. */
+export type TokenScope = "read" | "read:sensitive" | "write" | "deploy" | "root";
+
+/** Every scope with what it lets a token do, in the order the API lists them. */
+export const TOKEN_SCOPES: { value: TokenScope; label: string; help: string }[] = [
+	{ value: "read", label: "Read", help: "Read resources, with the values of variables and secrets masked." },
+	{ value: "read:sensitive", label: "Read sensitive", help: "Read resources, with the values of variables and secrets as they are." },
+	{ value: "write", label: "Write", help: "Create, change and delete resources, and read as Read does." },
+	{ value: "deploy", label: "Deploy", help: "Deploy, start, stop, restart and roll back, and read as Read does." },
+	{ value: "root", label: "Root", help: "Everything its owner may." },
+];
+
 export interface ApiKey {
 	id: string;
 	name: string | null;
 	prefix: string | null;
 	enabled: boolean | null;
 	rate_limit_enabled: boolean | null;
+	scopes: TokenScope[];
+	/** Why the key should be replaced: it was made before scopes existed, and was given `root`. */
+	warning?: string;
 	expires_at: string | null;
 	created_at: string;
 	updated_at: string;
@@ -233,20 +426,33 @@ export interface CreatedApiKey {
 	name: string | null;
 	prefix: string;
 	key: string;
+	scopes: TokenScope[];
+	expires_at: string | null;
 	created_at: string;
+}
+
+/** A key as it is made. It gets the `read` scope alone when `scopes` is left out. */
+export interface NewApiKey {
+	name?: string;
+	scopes?: TokenScope[];
+	expires_in_days?: number;
+	rate_limit_max?: number;
+	rate_limit_time_window?: number;
 }
 
 export const apiKeysApi = {
 	list: () => apiFetchList<ApiKey>("/api-keys"),
 
-	create: (body: {
-		name?: string;
-		rate_limit_max?: number;
-		rate_limit_time_window?: number;
-		expires_in_days?: number;
-	}) =>
+	create: (body: NewApiKey) =>
 		apiFetch<CreatedApiKey>("/api-keys", {
 			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Changes what the body sets: `scopes` replaces the scopes of the key, and `expires_in_days` moves its expiry. */
+	update: (id: string, body: { name?: string; enabled?: boolean; scopes?: TokenScope[]; expires_in_days?: number }) =>
+		apiFetch<ApiKey>(`/api-keys/${id}`, {
+			method: "PATCH",
 			body: JSON.stringify(body),
 		}),
 
@@ -293,6 +499,45 @@ export const redirectsApi = {
 		apiFetch<{ ok: boolean }>(`/redirects/${id}/generate-config`, { method: "POST" }),
 };
 
+/** The OIDC settings of a provider (`SsoOidcConfig`). */
+export interface SsoOidcConfig {
+	client_id: string;
+	client_secret: string;
+	authorization_url: string;
+	token_url: string;
+	userinfo_url?: string;
+	scopes?: string;
+}
+
+/** The SAML settings of a provider (`SsoSamlConfig`): the metadata, the certificate and the keys are text. */
+export interface SsoSamlConfig {
+	idp_metadata_xml?: string;
+	idp_sso_url?: string;
+	idp_certificate?: string;
+	sp_entity_id?: string;
+	sp_signing_key?: string;
+	sp_signing_certificate?: string;
+	sp_decryption_key?: string;
+	sp_encryption_certificate?: string;
+	request_binding?: "redirect" | "post";
+	sign_authn_requests?: boolean;
+	require_signed_assertions?: boolean;
+	require_signed_metadata?: boolean;
+	force_authn?: boolean;
+	allow_create?: boolean;
+	name_id_format?: string;
+}
+
+/** What makes an SSO provider: exactly one of `oidc` and `saml`. */
+export interface SsoProviderBody {
+	provider_id?: string;
+	issuer?: string;
+	domain?: string;
+	organization_id?: string | null;
+	oidc?: SsoOidcConfig;
+	saml?: SsoSamlConfig;
+}
+
 export const ssoApi = {
 	getEnforceSso: () => apiFetch<{ enabled: boolean }>("/sso/enforce"),
 
@@ -301,6 +546,63 @@ export const ssoApi = {
 			method: "PUT",
 			body: JSON.stringify({ enabled }),
 		}),
+
+	listProviders: () => apiFetch<SsoProvider[]>("/sso/providers"),
+
+	createProvider: (body: SsoProviderBody) =>
+		apiFetch<SsoProvider>("/sso/providers", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Changes what the body sets. An `oidc` or `saml` object replaces the whole settings of that protocol. */
+	updateProvider: (providerId: string, body: SsoProviderBody) =>
+		apiFetch<SsoProvider>(`/sso/providers/${providerId}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	deleteProvider: (providerId: string) =>
+		apiFetchRaw(`/sso/providers/${providerId}`, { method: "DELETE" }),
+
+	/** The origins allowed to embed the panel: its own addresses, and those stored here. */
+	getTrustedOrigins: () => apiFetch<{ origins: string[] }>("/sso/trusted-origins"),
+
+	/** Replaces the stored origins; the panel's own addresses are always trusted on top of them. */
+	setTrustedOrigins: (origins: string[]) =>
+		apiFetch<{ ok: boolean }>("/sso/trusted-origins", {
+			method: "PUT",
+			body: JSON.stringify({ origins }),
+		}),
+};
+
+export type OAuthProviderSetting = Schema<"OAuthProviderSettingResponse">;
+
+export const oauthSettingsApi = {
+	list: () => apiFetch<OAuthProviderSetting[]>("/settings/oauth"),
+
+	/** Stores what the body sets; a field left out keeps its stored value. */
+	upsert: (provider: string, body: Schema<"UpsertOAuthProviderRequest">) =>
+		apiFetch<OAuthProviderSetting>(`/settings/oauth/${provider}`, {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+
+	/** Forgets the stored settings; a provider configured through the environment is used again. */
+	remove: (provider: string) => apiFetchRaw(`/settings/oauth/${provider}`, { method: "DELETE" }),
+};
+
+export const scimApi = {
+	listProviders: () => apiFetch<Schema<"ScimProviderResponse">[]>("/scim/providers"),
+
+	/** Answers the new provider with its token, which is shown this once. */
+	createProvider: (body: { provider_id: string; organization_id?: string | null }) =>
+		apiFetch<Schema<"ScimProviderResponse">>("/scim/providers", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	deleteProvider: (id: string) => apiFetchRaw(`/scim/providers/${id}`, { method: "DELETE" }),
 };
 
 export interface Invitation {
@@ -2602,14 +2904,24 @@ export interface ForwardAuthStatus {
 	dns_check: DnsCheck | null;
 }
 
-/** An SSO provider, as `GET /forward-auth/providers` answers it. */
+/**
+ * An SSO provider, as `GET /sso/providers` and `GET /forward-auth/providers` answer it
+ * (`SsoProviderResponse`); its secrets are never part of it.
+ */
 export interface SsoProvider {
 	id: string;
+	/** The slug its sign-in and callback URLs are made from. */
 	provider_id: string;
-	protocol: string;
+	protocol: "oidc" | "saml";
+	/** OpenID Connect: the issuer URL. SAML: the entity ID of the identity provider. */
 	issuer: string;
+	/** The email domain it signs in. */
 	domain: string;
 	organization_id: string | null;
+	/** The three addresses of a SAML provider: what its IdP knows the panel as, where it posts assertions, and its metadata. */
+	sp_entity_id?: string;
+	acs_url?: string;
+	metadata_url?: string;
 	created_at: string;
 }
 
@@ -3640,5 +3952,135 @@ export const rollbackApi = {
 	delete: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/rollbacks/${id}`, {
 			method: "DELETE",
+		}),
+};
+
+// ── Variables, one by one (P15) ─────────────────────────────────────────
+
+/** What has variables: an application, a compose, a team (`organizations`) or a server. */
+export type VariableScope = "applications" | "compose" | "organizations" | "servers";
+
+/** One variable as `GET /{scope}/{id}/env-vars` answers it (`VariableResponse`). */
+export interface Variable {
+	/** `null` for a line of the older blob that has no record yet. */
+	id: string | null;
+	key: string;
+	/** The value, or `********` where the caller may not read it. */
+	value: string;
+	build_time: boolean;
+	runtime: boolean;
+	multiline: boolean;
+	literal: boolean;
+	preview: boolean;
+	sort_order: number;
+}
+
+/** An application that takes a variable of a team or of a server. */
+export interface AffectedApplication {
+	application_id: string;
+	name: string;
+	environment_id: string;
+	project_id: string;
+	/** A change to the variable waits for its next deploy; nothing is deployed by a write. */
+	needs_redeploy: boolean;
+}
+
+/** The answer of the list, of a bulk update and of an import. */
+export interface VariableList {
+	variables: Variable[];
+	preview: boolean;
+	/** Every value is `********`: the caller may not read them. */
+	masked: boolean;
+	/** The applications that take a variable of a team or of a server; empty for an application or a compose. */
+	affected: AffectedApplication[];
+}
+
+/** A variable as it is written. A flag left out keeps its stored value on a change, and is on for a new one. */
+export interface VariableInput {
+	key: string;
+	value: string;
+	build_time?: boolean;
+	runtime?: boolean;
+	literal?: boolean;
+	sort_order?: number;
+}
+
+/** A variable as a write answers it, with what a change reaches where the scope is shared. */
+export type WrittenVariable = Variable & { affected?: AffectedApplication[] };
+
+export const envVarsApi = {
+	/** The variables in the order they were saved. `preview` reads the preview overlay of an application. */
+	list: (scope: VariableScope, id: string, preview = false) =>
+		apiFetch<VariableList>(`/${scope}/${id}/env-vars?preview=${preview}&order=saved`),
+
+	create: (scope: VariableScope, id: string, body: VariableInput & { preview?: boolean }) =>
+		apiFetch<WrittenVariable>(`/${scope}/${id}/env-vars`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Changes what the body sets. */
+	update: (scope: VariableScope, id: string, variableId: string, body: Partial<VariableInput>, preview = false) =>
+		apiFetch<WrittenVariable>(`/${scope}/${id}/env-vars/${variableId}?preview=${preview}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	/** Forgets the variable. */
+	remove: (scope: VariableScope, id: string, variableId: string, preview = false) =>
+		apiFetch<{ ok: boolean; removed: string; affected: AffectedApplication[] }>(
+			`/${scope}/${id}/env-vars/${variableId}?confirm=true&preview=${preview}`,
+			{ method: "DELETE" },
+		),
+
+	/** Changes, adds and sorts many at once: a variable is changed where the scope has its record or its name, and added where it has neither. */
+	bulk: (scope: VariableScope, id: string, body: { variables: (VariableInput & { id?: string | null })[]; preview?: boolean }) =>
+		apiFetch<VariableList>(`/${scope}/${id}/env-vars/bulk`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Replaces the whole set with a pasted `.env` text. A key that has a record keeps the flags the text cannot carry. */
+	import: (scope: VariableScope, id: string, body: { env: string; preview?: boolean }) =>
+		apiFetch<VariableList>(`/${scope}/${id}/env-vars/import`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** The variables as `.env` text. */
+	export: (scope: VariableScope, id: string, preview = false) =>
+		apiFetch<{ env: string; preview: boolean; masked: boolean }>(`/${scope}/${id}/env-vars/export?preview=${preview}&order=saved`),
+
+	/**
+	 * The names of the example environment of the repository of an application or of a compose
+	 * (`POST …/env-vars/prefill`, ENV-012). Nothing is stored until the variables are saved.
+	 */
+	prefill: (scope: "applications" | "compose", id: string) =>
+		apiFetch<Schema<"PrefillEnvResponse">>(`/${scope}/${id}/env-vars/prefill`, { method: "POST" }),
+};
+
+/** The vault provider an application or a compose is linked to (`LinkResponse`). */
+export const secretManagerApi = {
+	get: (scope: "applications" | "compose", id: string) =>
+		apiFetch<Schema<"LinkResponse">>(`/${scope}/${id}/secret-manager`),
+
+	/** Links the provider, replacing the link the resource had. It must be of the organization of the resource. */
+	link: (scope: "applications" | "compose", id: string, vaultProviderId: string) =>
+		apiFetch<Schema<"LinkResponse">>(`/${scope}/${id}/secret-manager`, {
+			method: "PUT",
+			body: JSON.stringify({ vault_provider_id: vaultProviderId }),
+		}),
+
+	unlink: (scope: "applications" | "compose", id: string) =>
+		apiFetchRaw(`/${scope}/${id}/secret-manager`, { method: "DELETE" }),
+
+	/** The names of the secrets of the linked provider; a value is never part of it. */
+	secrets: (scope: "applications" | "compose", id: string) =>
+		apiFetch<{ names: string[] }>(`/${scope}/${id}/secret-manager/secrets`),
+
+	/** Adds a variable that refers to each secret of the linked provider which no variable has a name for. */
+	import: (scope: "applications" | "compose", id: string) =>
+		apiFetch<{ imported: string[]; kept: string[]; skipped: string[] }>(`/${scope}/${id}/secret-manager/import`, {
+			method: "POST",
 		}),
 };

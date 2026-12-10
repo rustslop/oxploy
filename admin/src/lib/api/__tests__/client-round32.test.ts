@@ -147,7 +147,9 @@ describe("webserver backup/restore (task 9)", () => {
 	});
 
 	it("manual + restore POST the webserver-specific routes", async () => {
-		mockFetch.mockReturnValue(okJson({ deploymentId: "d1" }));
+		mockFetch.mockReturnValue(
+			okJson({ ok: true, message: "queued", job_id: "j1", deployment_id: "d1" }),
+		);
 		await backupApi.manualWebserver("b1");
 		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/backups/b1/manual/webserver");
 

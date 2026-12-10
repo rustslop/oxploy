@@ -8,7 +8,7 @@ import {
 } from "./step-up.svelte";
 
 // A type the OpenAPI document has a schema for is that schema, read from `generated.ts`. One whose answer the
-// document types only as an object, or that reads a field the API does not send (UI-028), is declared here by hand.
+// document types only as an object is declared here by hand, with only fields the API sends (UI-028).
 
 const API_BASE = "/api/v1";
 
@@ -76,6 +76,18 @@ async function request(path: string, options?: RequestInit): Promise<Response> {
 	return send(await askStepUp());
 }
 
+/** The `ApiError` of a refused answer: its problem `detail`, or its status line, and the fields it refused. */
+async function problemError(res: Response): Promise<ApiError> {
+	const body: unknown = await res.json().catch(() => ({}));
+	const problem = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+	const detail = typeof problem.detail === "string" ? problem.detail : "";
+	return new ApiError(
+		detail || `${res.status} ${res.statusText}`.trim(),
+		res.status,
+		problemFields(problem.errors),
+	);
+}
+
 export async function apiFetch<T>(
 	path: string,
 	options?: RequestInit,
@@ -89,16 +101,7 @@ export async function apiFetch<T>(
 	}
 	// A 204 answers no body; a caller reading `void` gets it.
 	if (res.status === 204) return undefined as T;
-	if (!res.ok) {
-		const body: unknown = await res.json().catch(() => ({}));
-		const problem = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-		const detail = typeof problem.detail === "string" ? problem.detail : "";
-		throw new ApiError(
-			detail || `${res.status} ${res.statusText}`.trim(),
-			res.status,
-			problemFields(problem.errors),
-		);
-	}
+	if (!res.ok) throw await problemError(res);
 	return res.json();
 }
 
@@ -117,14 +120,21 @@ async function apiFetchList<T>(path: string): Promise<T[]> {
 }
 
 /**
- * A request whose body the caller reads itself. It still throws where the confirmation dialog was
- * dismissed; any other refusal is the caller's to see in the answer.
+ * A request whose body the caller reads itself, as the upload does (by its status) and the
+ * deployment logs do (as text): on a 2xx answer the raw `Response` is returned unread. A
+ * refused answer is thrown as an `ApiError`, as `apiFetch` throws it, so a change the API
+ * refuses is never taken for a success by `useMutation` or a caller's `try` block.
  */
 export async function apiFetchRaw(
 	path: string,
 	options?: RequestInit,
 ): Promise<Response> {
-	return request(path, options);
+	const res = await request(path, options);
+	if (res.ok && (res.headers.get("content-type") || "").includes("text/html")) {
+		throw new Error(`API route not found — html fallback (${path})`);
+	}
+	if (!res.ok) throw await problemError(res);
+	return res;
 }
 
 // ── Auth ──────────────────────────────────────────────────────────────
@@ -605,14 +615,7 @@ export const scimApi = {
 	deleteProvider: (id: string) => apiFetchRaw(`/scim/providers/${id}`, { method: "DELETE" }),
 };
 
-export interface Invitation {
-	id: string;
-	email: string;
-	role: string;
-	status: string;
-	organization_id: string;
-	created_at: string;
-}
+export type Invitation = Schema<"InvitationResponse">;
 
 export const organizationsApi = {
 	list: () => apiFetchList<Organization>("/organizations"),
@@ -749,12 +752,9 @@ export interface AppMonitoringSample {
 
 /**
  * An application as `GET /applications/{id}` answers it. The limits (J-16) are strings on the
- * wire, never numbers. `build_secrets` is the one field the answer does not send (UI-028): only
- * a request carries it.
+ * wire, never numbers.
  */
-export type Application = Schema<"ApplicationResponse"> & {
-	build_secrets?: string | null;
-};
+export type Application = Schema<"ApplicationResponse">;
 
 /**
  * The body of `PATCH /applications/{id}`: `UpdateApplicationRequest` of
@@ -762,6 +762,8 @@ export type Application = Schema<"ApplicationResponse"> & {
  * object. A field left out keeps the stored value.
  */
 export type UpdateApplicationRequest = Partial<Application> & {
+	/** The build secrets as a JSON object of name to value. A request carries them; the answer does not send them back. */
+	build_secrets?: string | null;
 	owner?: string;
 	repository?: string;
 	custom_git_url?: string;
@@ -866,6 +868,14 @@ export const applicationsApi = {
 
 	reload: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/applications/${id}/reload`, { method: "POST" }),
+
+	/** Cancel every deployment of the application still queued. One a worker is running is left alone. */
+	cleanQueues: (id: string) =>
+		apiFetch<CleanQueuesResult>(`/applications/${id}/clean-queues`, { method: "POST" }),
+
+	/** Delete every deployment of the application but the newest; a queued one among them has its job cancelled first. */
+	clearDeployments: (id: string) =>
+		apiFetch<ClearDeploymentsResult>(`/applications/${id}/clear-deployments`, { method: "POST" }),
 
 	getEnvironment: (id: string) =>
 		apiFetch<{ env: string }>(`/applications/${id}/environment`),
@@ -1076,7 +1086,6 @@ export interface Compose {
 	compose_source_type: string;
 	compose_content: string | null;
 	environment_id: string;
-	project_id: string;
 	server_id: string | null;
 	repo_url: string | null;
 	branch: string | null;
@@ -1170,6 +1179,14 @@ export const composeApi = {
 
 	deploy: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/compose/${id}/deploy`, { method: "POST" }),
+
+	/** Cancel every deployment of the compose still queued. One a worker is running is left alone. */
+	cleanQueues: (id: string) =>
+		apiFetch<CleanQueuesResult>(`/compose/${id}/clean-queues`, { method: "POST" }),
+
+	/** Delete every deployment of the compose but the newest; a queued one among them has its job cancelled first. */
+	clearDeployments: (id: string) =>
+		apiFetch<ClearDeploymentsResult>(`/compose/${id}/clear-deployments`, { method: "POST" }),
 
 	stop: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/compose/${id}/stop`, { method: "POST" }),
@@ -1266,15 +1283,47 @@ export interface Deployment {
 	application_id: string | null;
 	compose_id: string | null;
 	server_id: string | null;
-	is_preview_deployment: boolean | null;
+	is_preview: boolean | null;
 	created_at: string;
 	started_at: string | null;
 	finished_at: string | null;
 	error_message: string | null;
 }
 
+/** One job of the deployment queue (`QueueJobResponse`): a deployment waiting for a worker, or one a worker is running. Its payload is not sent. */
+export type QueueJob = Schema<"QueueJobResponse">;
+
+/** What `POST /applications/{id}/clean-queues` and its compose twin answer: how many queued jobs were cancelled. The document types the answer only as an object. */
+export interface CleanQueuesResult {
+	ok: boolean;
+	cleaned: number;
+}
+
+/** What a `clear-deployments` route answers: the queued jobs cancelled for the rows it deleted, and the rows it deleted. */
+export interface ClearDeploymentsResult {
+	ok: boolean;
+	cancelled: number;
+	deleted: number;
+}
+
+/** What `POST /settings/clean-deployment-queue` answers. */
+export interface CleanDeploymentQueueResult {
+	status: string;
+	cancelled: number;
+	message: string;
+}
+
 export const deploymentsApi = {
 	list: () => apiFetchList<Deployment>("/deployments"),
+
+	/** The deployment queue, oldest first, narrowed by server or application where given. */
+	queue: (params?: { server_id?: string; application_id?: string }) => {
+		const qs = new URLSearchParams();
+		if (params?.server_id) qs.set("server_id", params.server_id);
+		if (params?.application_id) qs.set("application_id", params.application_id);
+		const query = qs.toString();
+		return apiFetchList<QueueJob>(`/deployments/queue${query ? `?${query}` : ""}`);
+	},
 
 	listByApp: (appId: string) =>
 		apiFetchList<Deployment>(`/deployments?application_id=${appId}`),
@@ -1287,28 +1336,7 @@ export const deploymentsApi = {
 
 // ── Servers ───────────────────────────────────────────────────────────
 
-export interface Server {
-	id: string;
-	name: string;
-	description: string | null;
-	ip_address: string;
-	port: number;
-	username: string;
-	app_name: string;
-	server_status: string;
-	server_type: string;
-	organization_id: string;
-	ssh_key_id: string | null;
-	docker_path: string | null;
-	docker_version: string | null;
-	containers_count: number | null;
-	images_count: number | null;
-	swarm_active: boolean | null;
-	last_connected_at: string | null;
-	created_at: string;
-	/** The cloud provider that made the server; absent for one added by its address. */
-	cloud?: Schema<"CloudSummary"> | null;
-}
+export type Server = Schema<"ServerResponse">;
 
 /** One check of a validation (`POST /servers/{id}/validate`), with what it saw. */
 export interface ServerCheck {
@@ -2189,6 +2217,8 @@ export interface AccessLogSummary {
 
 export interface AccessLogParams {
 	status?: string;
+	/** The endpoint has no method parameter, so `list` keeps only rows of this method. */
+	method?: string;
 	search?: string;
 	startDate?: string;
 	endDate?: string;
@@ -2286,17 +2316,20 @@ export const accessLogsApi = {
 		);
 		const perPage = params?.perPage ?? 50;
 		const total = wire.total_count ?? 0;
+		const rows = (wire.data ?? []).map((e) => ({
+			id: `${e.timestamp}-${e.status_code}-${e.request_path}`,
+			time: e.timestamp,
+			service: e.service_name ?? e.router_name ?? "-",
+			method: e.request_method,
+			path: e.request_path,
+			status: e.status_code,
+			latency: e.duration_ms,
+			ip: e.client_ip,
+		}));
 		return {
-			data: (wire.data ?? []).map((e) => ({
-				id: `${e.timestamp}-${e.status_code}-${e.request_path}`,
-				time: e.timestamp,
-				service: e.service_name ?? e.router_name ?? "-",
-				method: e.request_method,
-				path: e.request_path,
-				status: e.status_code,
-				latency: e.duration_ms,
-				ip: e.client_ip,
-			})),
+			data: params?.method
+				? rows.filter((row) => row.method.toUpperCase() === params.method?.toUpperCase())
+				: rows,
 			page: params?.page ?? 1,
 			per_page: perPage,
 			total,
@@ -2333,7 +2366,6 @@ export const accessLogsApi = {
 export interface Schedule {
 	id: string;
 	name: string;
-	description: string | null;
 	cron_expression: string;
 	schedule_type: string;
 	/** Linked application/compose id ("app_..." / "cmp_..."); empty for commands. */
@@ -2385,7 +2417,6 @@ export interface Backup {
 	id: string;
 	app_name?: string;
 	service_type: string;
-	service_id?: string;
 	destination_id?: string;
 	schedule: string | null;
 	enabled: boolean;
@@ -2395,8 +2426,6 @@ export interface Backup {
 	/** Engine discriminator — web-server backups round-trip as
 	 * service_type "database" + database_type "WebServer" (backup.rs). */
 	database_type?: string;
-	created_at: string;
-	updated_at: string;
 }
 
 export interface CreateBackupBody {
@@ -2473,7 +2502,7 @@ export const backupApi = {
 
 	// Web-server backup/restore (plan task 9; wiring-fixes backup dispatch)
 	manualWebserver: (id: string) =>
-		apiFetch<{ deploymentId?: string }>(`/backups/${id}/manual/webserver`, { method: "POST" }),
+		apiFetch<Schema<"ManualBackupResponse">>(`/backups/${id}/manual/webserver`, { method: "POST" }),
 
 	restoreWebserver: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/backups/${id}/restore/webserver`, { method: "POST" }),
@@ -2719,7 +2748,6 @@ export interface Registry {
 	registry_url: string;
 	registry_type: string;
 	organization_id: string;
-	created_at: string;
 }
 
 export const registryApi = {
@@ -3740,7 +3768,7 @@ export const domainsApi = {
 // ── Cluster ───────────────────────────────────────────────────────────
 
 export const clusterApi = {
-	status: () => apiFetch<{ nodes: number; managers: number; workers: number }>("/cluster/status"),
+	status: () => apiFetch<Schema<"ClusterStatusResponse">>("/cluster/status"),
 
 	join: (body: { remote_address: string; remote_port?: number; join_token: string }) =>
 		apiFetch<void>("/cluster/join", {
@@ -4061,6 +4089,10 @@ export const serverSettingsApi = {
 			method: "POST",
 			body: JSON.stringify({ enabled }),
 		}),
+
+	/** Cancel every deployment job still queued, on every server. One a worker is running is left alone. */
+	cleanDeploymentQueue: () =>
+		apiFetch<CleanDeploymentQueueResult>("/settings/clean-deployment-queue", { method: "POST" }),
 
 	getLogCleanup: () =>
 		apiFetch<{ active: boolean; cron: string }>("/settings/log-cleanup"),

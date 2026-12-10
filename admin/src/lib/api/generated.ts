@@ -3021,7 +3021,7 @@ export interface components {
 			"exists": boolean;
 			/** Variable name. */
 			"key": string;
-			/** The value the file holds: a placeholder or a default, often empty. */
+			/** The value the file holds: a stand-in or a default, often empty. */
 			"value": string;
 		};
 		"PreviewDeployRequest": {

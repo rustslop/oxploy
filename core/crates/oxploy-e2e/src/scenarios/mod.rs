@@ -1011,7 +1011,7 @@ mod tests {
             "dist/app.js",
             "node_modules/typescript/index.js",
             "playwright-report/index.html",
-            "ref/dokploy/README.md",
+            "ref/upstream/README.md",
             "target/debug/app",
             "test-results/a-failed.png",
         ];

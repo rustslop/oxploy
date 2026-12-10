@@ -1,0 +1,456 @@
+//! One clean environment, kept up for a browser suite (P01.S05).
+//!
+//! With `--stack` the runner brings an environment up as it does for a
+//! scenario, adds what the admin's pages list, and then holds it: nothing runs
+//! until the suite is done. `cd admin && bunx playwright test` starts it in
+//! place of a web server and learns from one line where everything is
+//! ([`Ready::line`]). The suite lets go of the stack by a signal or by closing
+//! the stack's standard input: the first is what a Playwright that is done
+//! sends, the second what one that exited leaves behind and what an ssh session
+//! that ended leaves behind. The stack is removed either way.
+
+use std::time::Instant;
+
+use reqwest::header::CONTENT_TYPE;
+use tokio::io::AsyncReadExt;
+
+use crate::api::{CreateCompose, CreateDatabase, DatabaseKind, UpdateCompose};
+use crate::env::{Env, Options};
+use crate::nodes::Topology;
+use crate::report::Out;
+use crate::runner::with_problems;
+use crate::scenarios::steps::{DB_PASSWORD, WHOAMI, accepted, image_app, project};
+use crate::{E2eError, Failure};
+
+/// The project the admin's pages list.
+pub const PROJECT: &str = "browser";
+
+/// An application in it, from a published image.
+const APPLICATION: &str = "browser-app";
+
+/// A compose in it, with raw text.
+const COMPOSE: &str = "browser-compose";
+
+/// A Postgres in it.
+const DATABASE: &str = "browser-db";
+
+/// What a browser suite needs to know about the stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ready {
+    /// Where the server under test answers a browser on this machine: its
+    /// admin SPA and its API.
+    pub url: String,
+    /// The email the admin logs in with.
+    pub email: String,
+    /// The admin's password, made up for this run: the ready line is the one
+    /// place it is written.
+    pub password: String,
+    /// The project the admin's pages list.
+    pub project: String,
+    /// An application in the project.
+    pub application: String,
+    /// A compose in the project.
+    pub compose: String,
+    /// A database in the project.
+    pub database: String,
+}
+
+impl Ready {
+    /// The stack as it stands.
+    #[must_use]
+    pub fn of(env: &Env) -> Self {
+        Self {
+            url: env.url(),
+            email: env.admin_email().to_owned(),
+            password: env.admin_password().to_owned(),
+            project: PROJECT.to_owned(),
+            application: APPLICATION.to_owned(),
+            compose: COMPOSE.to_owned(),
+            database: DATABASE.to_owned(),
+        }
+    }
+
+    /// One line, `name=value` after `OXPLOY_E2E: stack ready`. The regex in
+    /// `admin/playwright.config.ts` reads each value by its name. It carries
+    /// the admin's password, so it is not for a log that others can read.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "OXPLOY_E2E: stack ready url={} email={} password={} project={} application={} compose={} database={}",
+            self.url,
+            self.email,
+            self.password,
+            self.project,
+            self.application,
+            self.compose,
+            self.database
+        )
+    }
+}
+
+/// Bring a stack up and hold it for a browser suite (see this module's
+/// text). Returns the exit code: 0 when it was removed again without a trace,
+/// 1 when it could not come up, or left something behind.
+pub async fn hold(options: &Options, out: &Out) -> i32 {
+    let started = Instant::now();
+    let mut env = match Env::new(options, out.clone()) {
+        Ok(env) => env,
+        Err(error) => {
+            out.line(format!("stack: FAIL ({error})"));
+            return 1;
+        }
+    };
+    out.line(format!(
+        "run {}: oxploy {}, docker {}",
+        env.run_id(),
+        options.oxploy_bin.display(),
+        options.docker_host
+    ));
+    out.line(
+        "stack: one clean environment for a browser suite, kept up until the suite lets go of it",
+    );
+
+    if let Err(failure) = bring_up(&mut env).await {
+        env.diagnostics().await;
+        let problems = env.teardown().await;
+        out.line(format!(
+            "stack: FAIL ({}, {})",
+            with_problems(&failure.message, &problems),
+            env.check_summary()
+        ));
+        return 1;
+    }
+    let ready = Ready::of(&env);
+    out.line(ready.line());
+
+    let why = let_go().await;
+    let held = started.elapsed().as_secs();
+    out.line(format!("== The browser suite let go of the stack ({why}) after {held}s"));
+    let problems = env.teardown().await;
+    if problems.is_empty() {
+        out.line(format!("stack: PASS, held for {held}s, {}", env.check_summary()));
+        0
+    } else {
+        out.line(format!(
+            "stack: FAIL (left behind: {}), {}",
+            problems.join("; "),
+            env.check_summary()
+        ));
+        1
+    }
+}
+
+async fn bring_up(env: &mut Env) -> Result<(), Failure> {
+    env.up(Topology::OneNode).await?;
+    seed(env).await?;
+    serves_the_spa(env).await
+}
+
+/// What the admin's pages list: a project with an application, a compose and
+/// a database in it. None is deployed. The scenarios prove deploys; these
+/// pages have to render with nothing running.
+async fn seed(env: &mut Env) -> Result<(), Failure> {
+    env.section("For the browser");
+    let api = env.api()?;
+    let project = project(env, &api, PROJECT).await?;
+    env.pass("the stack has a project for its pages to list");
+    image_app(env, &api, &project, APPLICATION, WHOAMI).await?;
+    env.pass("the stack has an application in the project");
+
+    let compose = env.need_id(
+        "compose id",
+        api.create_compose(&CreateCompose {
+            name: COMPOSE.to_owned(),
+            project_id: project.clone(),
+            compose_source_type: Some("raw".to_owned()),
+        })
+        .await
+        .map(|answer| answer.id),
+    )?;
+    let text = api
+        .update_compose(
+            &compose,
+            &UpdateCompose { compose_content: format!("services:\n  web:\n    image: {WHOAMI}\n") },
+        )
+        .await?;
+    accepted("compose text", &text)?;
+    env.pass("the stack has a compose in the project");
+
+    let environment = env.need_id(
+        "environment id",
+        async {
+            Ok::<_, E2eError>(
+                api.environments(&project)
+                    .await?
+                    .data
+                    .into_iter()
+                    .next()
+                    .map_or_default(|environment| environment.id),
+            )
+        }
+        .await,
+    )?;
+    env.need_id(
+        "postgres id",
+        api.create_database(
+            DatabaseKind::Postgres,
+            &CreateDatabase {
+                name: DATABASE.to_owned(),
+                app_name: DATABASE.to_owned(),
+                database_name: Some("app".to_owned()),
+                database_user: Some("app".to_owned()),
+                database_password: DB_PASSWORD.to_owned(),
+                environment_id: environment,
+                ..CreateDatabase::default()
+            },
+        )
+        .await
+        .map(|answer| answer.id),
+    )?;
+    env.pass("the stack has a database in the project");
+    Ok(())
+}
+
+/// How many characters of the script's first line a failure repeats.
+const SCRIPT_LINE_CHARS: usize = 120;
+
+/// An answer of the server under test.
+struct Served {
+    /// The status.
+    status: u16,
+    /// The `Content-Type`, empty when there was none.
+    content_type: String,
+    /// The body.
+    body: String,
+}
+
+/// `GET <server><path>`.
+///
+/// # Errors
+///
+/// When the server cannot be reached.
+async fn fetch(env: &Env, path: &str) -> Result<Served, E2eError> {
+    let response = env.http().get(format!("{}{path}", env.url())).send().await?;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = response.text().await?;
+    Ok(Served { status, content_type, body })
+}
+
+/// Why the answer to `GET /` is not the admin SPA's page, when it is not.
+fn spa_problem(status: u16, content_type: &str, body: &str) -> Option<String> {
+    const PAGE: &str = "<div id=\"app\"></div>";
+    if status != 200 {
+        return Some(format!("status {status}"));
+    }
+    if !content_type.starts_with("text/html") {
+        return Some(format!("content type {content_type}, not text/html"));
+    }
+    if body.contains(PAGE) {
+        return None;
+    }
+    // The product answers 200 with a notice when it finds no admin SPA. A browser would show it, and no suite could run on it.
+    Some(if body.contains("Oxploy API is running") {
+        String::from("the page is not the admin SPA: it says the admin SPA is not installed")
+    } else {
+        String::from("the page is not the admin SPA")
+    })
+}
+
+/// The script the admin SPA's page starts with.
+fn entry_script(page: &str) -> Option<&str> {
+    let script = page.split("<script").nth(1)?;
+    let start = script.find("src=\"")? + "src=\"".len();
+    let end = script[start..].find('"')? + start;
+    Some(&script[start..end])
+}
+
+/// Whether the server under test serves the admin SPA: its page, and the
+/// script that starts it. Without them the stack is of no use to a browser.
+async fn serves_the_spa(env: &mut Env) -> Result<(), Failure> {
+    let page = fetch(env, "/").await?;
+    let label = "the server serves the admin SPA";
+    let problem = spa_problem(page.status, &page.content_type, &page.body);
+    env.is(label, problem.is_none(), || problem.clone().unwrap_or_default());
+    if let Some(problem) = problem {
+        return Err(Failure::new(format!("{label}: {problem}")));
+    }
+    let script =
+        env.need("the script the admin SPA's page starts with", entry_script(&page.body))?;
+    let answer = fetch(env, script).await?;
+    let label = "the SPA's entry script is served";
+    let served = answer.status == 200 && answer.content_type.contains("javascript");
+    env.is(label, served, || {
+        let first = answer.body.lines().next().unwrap_or_default();
+        format!(
+            "{script} answers {} as {}: {}",
+            answer.status,
+            answer.content_type,
+            first.chars().take(SCRIPT_LINE_CHARS).collect::<String>()
+        )
+    });
+    if served { Ok(()) } else { Err(Failure::new(label)) }
+}
+
+/// Resolve when the suite is done with the stack, and say how it let go.
+async fn let_go() -> &'static str {
+    let mut input = tokio::io::stdin();
+    let mut nothing = Vec::new();
+    tokio::select! {
+        how = crate::signal::signal() => how,
+        // Cancel safe: nothing is ever written to this input, so a read that is dropped loses nothing; only its end matters.
+        _ = input.read_to_end(&mut nothing) => "by closing its standard input",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::{Env, Options, bind};
+    use crate::report::Out;
+    use std::net::SocketAddr;
+    use std::path::Path;
+
+    /// The line `admin/tests/e2e-stack.test.ts` reads with the regex of
+    /// `admin/playwright.config.ts`: both sides are held to this text. Its
+    /// password is an example: the stack's own is made up for each run, and
+    /// this line is the one place it is written.
+    const LINE: &str = "OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com \
+                        password=made-up-for-this-line project=browser application=browser-app \
+                        compose=browser-compose database=browser-db";
+
+    fn stand_in(bind: Option<&str>, admin_dir: Option<&Path>) -> (Options, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let options = Options {
+            work_root: root.path().join("runs"),
+            bind: bind.and_then(|bind| bind.parse().ok()),
+            admin_dir: admin_dir.map(Path::to_path_buf),
+            ..Options::stand_in()
+        };
+        (options, root)
+    }
+
+    /// What follows `flag` in the server's arguments.
+    fn flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].as_str())
+    }
+
+    /// The value of `name` in a ready line: what follows its `=`, up to the
+    /// next space. That is the part the regex in `admin/playwright.config.ts`
+    /// reads.
+    fn value_of<'a>(line: &'a str, name: &str) -> &'a str {
+        let start = line.find(&format!("{name}=")).unwrap() + name.len() + 1;
+        let end = line[start..].find(' ').map_or(line.len(), |space| start + space);
+        &line[start..end]
+    }
+
+    #[test]
+    fn a_ready_line_carries_what_a_browser_suite_needs() {
+        let (options, _root) = stand_in(Some("0.0.0.0:3000"), None);
+        let (out, _) = Out::buffer();
+        let env = Env::new(&options, out).unwrap();
+        let ready = Ready::of(&env);
+        // The password is the one this run made up, and the line carries it whole: the browser
+        // suite has no other way to learn it.
+        assert_eq!(ready.password, env.admin_password());
+        assert_eq!(value_of(&ready.line(), "password"), env.admin_password());
+        // Every other field is where the fixture has it.
+        let fixture = format!("password={}", value_of(LINE, "password"));
+        assert_eq!(ready.line(), LINE.replace(&fixture, &format!("password={}", ready.password)));
+        // One line, and no field that a space could end early.
+        assert!(!LINE.contains('\n'));
+        for field in LINE.split(' ').skip(3) {
+            let (name, value) = field.split_once('=').unwrap();
+            assert!(!name.is_empty() && !value.is_empty(), "{field}");
+        }
+    }
+
+    #[test]
+    fn the_server_listens_where_it_was_bound_and_is_reached_on_loopback() {
+        let (options, _root) = stand_in(Some("0.0.0.0:20080"), Some(Path::new("/repo/admin/dist")));
+        let (out, _) = Out::buffer();
+        let env = Env::new(&options, out).unwrap();
+        assert_eq!(env.url(), "http://127.0.0.1:20080");
+        assert_eq!(env.api_base(), "http://127.0.0.1:20080/api/v1/");
+        let args = env.server_args();
+        assert_eq!(args.first().map(String::as_str), Some("serve"));
+        assert_eq!(flag(&args, "--bind"), Some("0.0.0.0:20080"));
+        assert_eq!(flag(&args, "--admin-url"), Some("http://127.0.0.1:20080"));
+        assert_eq!(flag(&args, "--admin-dir"), Some("/repo/admin/dist"));
+        assert_eq!(flag(&args, "--data-dir"), Some(env.work_dir().join("data").to_str().unwrap()));
+
+        // With neither setting, as every scenario has it: a free loopback port, and the SPA
+        // where the product looks for it itself.
+        let (options, _root) = stand_in(None, None);
+        let (out, _) = Out::buffer();
+        let env = Env::new(&options, out).unwrap();
+        let args = env.server_args();
+        assert_eq!(flag(&args, "--bind"), Some(env.url().trim_start_matches("http://")));
+        assert_eq!(flag(&args, "--admin-url"), Some(env.url().as_str()));
+        assert!(flag(&args, "--admin-dir").is_none());
+    }
+
+    #[test]
+    fn a_bind_is_an_address_with_a_port_or_nothing() {
+        assert_eq!(bind(None).unwrap(), None);
+        assert_eq!(
+            bind(Some("0.0.0.0:20080")).unwrap(),
+            Some("0.0.0.0:20080".parse::<SocketAddr>().unwrap())
+        );
+        for value in ["0.0.0.0:0", "localhost:20080", "20080", ""] {
+            let error = bind(Some(value)).unwrap_err().to_string();
+            assert!(error.contains("OXPLOY_E2E_BIND") && error.contains(value), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_spa_is_known_by_its_page_and_not_by_the_notice_of_a_missing_one() {
+        assert_eq!(spa_problem(200, "text/html; charset=utf-8", "<div id=\"app\"></div>"), None);
+        // The product answers 200 with this page when it finds no admin SPA: a browser would see it, and no suite.
+        assert_eq!(
+            spa_problem(200, "text/html; charset=utf-8", "<h1>Oxploy API is running</h1>")
+                .as_deref(),
+            Some("the page is not the admin SPA: it says the admin SPA is not installed")
+        );
+        assert_eq!(spa_problem(404, "text/plain", "Not Found").as_deref(), Some("status 404"));
+        assert_eq!(
+            spa_problem(200, "application/json", "{}").as_deref(),
+            Some("content type application/json, not text/html")
+        );
+        assert_eq!(
+            spa_problem(200, "text/html", "<h1>something else</h1>").as_deref(),
+            Some("the page is not the admin SPA")
+        );
+    }
+
+    #[test]
+    fn the_script_the_page_starts_with_is_found_in_the_page() {
+        let page = "<!doctype html>\n<html lang=\"en\">\n\t<body>\n\t\t<div id=\"app\"></div>\n\t\t\
+                    <script type=\"module\" crossorigin src=\"/assets/index-BV6LuEMf.js\"></script>\n\t</body>\n</html>\n";
+        assert_eq!(entry_script(page), Some("/assets/index-BV6LuEMf.js"));
+        // A page with no script names none, as one whose script is inline.
+        assert_eq!(entry_script("<div id=\"app\"></div>"), None);
+        assert_eq!(entry_script("<script>let inline = true;</script>"), None);
+    }
+
+    #[tokio::test]
+    async fn a_stack_that_cannot_start_says_why_and_removes_what_it_made() {
+        let (options, root) = stand_in(None, None);
+        let (out, written) = Out::buffer();
+        let code = hold(&options, &out).await;
+        assert_eq!(code, 1);
+        let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("stack: FAIL (") && text.contains("docker"), "{text}");
+        assert!(
+            !text.contains("stack ready"),
+            "a browser must not be pointed at a stack that is not there: {text}"
+        );
+        assert!(text.contains("Teardown removed 0 container(s)"), "{text}");
+        assert_eq!(std::fs::read_dir(root.path().join("runs")).unwrap().count(), 0);
+    }
+}

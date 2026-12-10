@@ -1,6 +1,6 @@
 //! Certificate management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -12,10 +12,11 @@ use axum::{
     extract::{Path, Query, State},
 };
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::{ActiveModelTrait, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CertificateResponse {
     pub id: String,
     pub name: String,
@@ -38,7 +39,8 @@ impl From<oxploy_infra::db::entities::certificate::Model> for CertificateRespons
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListCertificatesQuery {
     pub organization_id: Option<String>,
     pub page: Option<usize>,
@@ -55,6 +57,15 @@ impl ListCertificatesQuery {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/certificates",
+    operation_id = "certificate_list_certificates",
+    tag = "certificate",
+    params(ListCertificatesQuery),
+    responses((status = OK, body = PaginatedResponse<CertificateResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_certificates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -83,6 +94,15 @@ pub async fn list_certificates(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/certificates/{id}",
+    operation_id = "certificate_get_certificate",
+    tag = "certificate",
+    params(("id" = String, Path)),
+    responses((status = OK, body = CertificateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_certificate(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -96,17 +116,84 @@ pub async fn get_certificate(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/certificates/{id}",
+    operation_id = "certificate_delete_certificate",
+    tag = "certificate",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_certificate(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Certificate)?;
+    let cert = oxploy_infra::db::services::infra::find_certificate_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("certificate {id} not found")))?;
+    // A domain that names the certificate is served with its files (PRX-023),
+    // and so are the auth service of a server that names it (PRX-027) and the
+    // panel of these settings (DOM-021): gone, they would leave the proxy
+    // pointing at nothing.
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let named_by = oxploy_infra::db::entities::domain::Entity::find()
+        .filter(oxploy_infra::db::entities::domain::Column::CertificateId.eq(&id))
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|domain| domain.host)
+        .collect::<Vec<_>>();
+    let auth_of = oxploy_infra::db::entities::forward_auth_settings::Entity::find()
+        .filter(oxploy_infra::db::entities::forward_auth_settings::Column::CertificateId.eq(&id))
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|settings| settings.auth_domain)
+        .collect::<Vec<_>>();
+    let panel_of = oxploy_infra::db::entities::web_server_settings::Entity::find()
+        .filter(oxploy_infra::db::entities::web_server_settings::Column::CertificateId.eq(&id))
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|settings| settings.host)
+        .collect::<Vec<_>>();
+    if !named_by.is_empty() || !auth_of.is_empty() || !panel_of.is_empty() {
+        let mut namers = Vec::new();
+        if !named_by.is_empty() {
+            namers.push(format!("the domain(s) {}", named_by.join(", ")));
+        }
+        if !auth_of.is_empty() {
+            namers.push(format!("the auth service(s) of {}", auth_of.join(", ")));
+        }
+        if !panel_of.is_empty() {
+            let hosts =
+                panel_of.iter().flatten().map(String::as_str).collect::<Vec<_>>().join(", ");
+            namers.push(if hosts.is_empty() {
+                "the panel".to_owned()
+            } else {
+                format!("the panel at {hosts}")
+            });
+        }
+        return Err(ApiError::Conflict(format!(
+            "certificate {} is named by {}: point them at another certificate first",
+            cert.name,
+            namers.join(" and ")
+        )));
+    }
     let res = oxploy_infra::db::services::infra::delete_certificate(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("certificate {id} not found")));
     }
-    proxy_sync::remove_certificate_files(&id, &state.config.data_dir);
+    proxy_sync::remove_certificate_files(
+        &state.db,
+        cert.server_id.as_deref(),
+        &id,
+        &state.config.data_dir,
+    )
+    .await;
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
@@ -120,6 +207,7 @@ pub async fn delete_certificate(
 // every sibling field (`certificate_chain`, `organization_id`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UploadCertificateRequest {
     pub name: String,
     /// PEM certificate chain (`-----BEGIN CERTIFICATE-----`).
@@ -136,6 +224,15 @@ pub struct UploadCertificateRequest {
 /// certificate.yml dynamic config and registers the DB row
 /// (proxy-domains task 4).
 #[instrument(skip_all, fields(cert_name = %body.name))]
+#[utoipa::path(
+    post,
+    path = "/certificates",
+    operation_id = "certificate_upload_certificate",
+    tag = "certificate",
+    request_body = UploadCertificateRequest,
+    responses((status = OK, body = CertificateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn upload_certificate(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -148,11 +245,14 @@ pub async fn upload_certificate(
 
     let cert_id = ulid::Ulid::new().to_string();
     let dir = proxy_sync::write_certificate_files(
+        &state.db,
+        body.server_id.as_deref(),
         &cert_id,
         &body.certificate_chain,
         &body.private_key,
         &state.config.data_dir,
-    )?;
+    )
+    .await?;
 
     let encrypted_key =
         crate::crypto::encrypt_value(state.encryption_key.as_deref(), &body.private_key)
@@ -182,8 +282,160 @@ pub async fn upload_certificate(
     Ok(Json(CertificateResponse::from(created)))
 }
 
+/// Request body for replacing a certificate, or renaming it (DOM-005).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct UpdateCertificateRequest {
+    /// New name.
+    pub name: Option<String>,
+    /// Replacement PEM certificate chain. It goes together with
+    /// `private_key`: one without the other is refused.
+    pub certificate_chain: Option<String>,
+    /// Replacement PEM private key, stored encrypted at rest and never
+    /// included in any answer or log line.
+    pub private_key: Option<String>,
+    pub auto_renew: Option<bool>,
+}
+
+/// `PATCH /certificates/{id}`: replace a certificate, or change its name or
+/// `auto_renew` (DOM-005).
+///
+/// A new chain and key replace the files of the certificate on its server and
+/// the dynamic config file that registers them. That file is the certificate's
+/// live proxy config: Traefik watches the directory, so it reads the files
+/// again and serves the new certificate. A server that routes through Caddy
+/// gets the files too, but does not serve an uploaded certificate until a
+/// domain can name one (PRX-023).
+///
+/// The files are written before the row. When the row cannot be updated, the
+/// previous files are put back, and a restore that fails is logged with the
+/// certificate's id.
+#[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/certificates/{id}",
+    operation_id = "certificate_update_certificate",
+    tag = "certificate",
+    params(("id" = String, Path)),
+    request_body = UpdateCertificateRequest,
+    responses((status = OK, body = CertificateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn update_certificate(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateCertificateRequest>,
+) -> Result<Json<CertificateResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Certificate)?;
+    let existing = oxploy_infra::db::services::infra::find_certificate_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("certificate {id} not found")))?;
+
+    let name = match &body.name {
+        Some(name) if name.trim().is_empty() => {
+            return Err(ApiError::BadRequest("name cannot be empty".into()));
+        }
+        Some(name) => Some(name.trim().to_owned()),
+        None => None,
+    };
+    let replaced = match (&body.certificate_chain, &body.private_key) {
+        (Some(chain), Some(key)) => Some((chain.as_str(), key.as_str())),
+        (None, None) => None,
+        _ => {
+            return Err(ApiError::BadRequest(
+                "certificate_chain and private_key are replaced together".into(),
+            ));
+        }
+    };
+    let encrypted = match replaced {
+        Some((chain, key)) => {
+            proxy_sync::validate_certificate_pem(chain, key)?;
+            Some((
+                crate::crypto::encrypt_value(state.encryption_key.as_deref(), chain)
+                    .map_err(|e| ApiError::Internal(e.to_string()))?,
+                crate::crypto::encrypt_value(state.encryption_key.as_deref(), key)
+                    .map_err(|e| ApiError::Internal(e.to_string()))?,
+            ))
+        }
+        None => None,
+    };
+
+    if let Some((chain, key)) = replaced {
+        proxy_sync::write_certificate_files(
+            &state.db,
+            existing.server_id.as_deref(),
+            &id,
+            chain,
+            key,
+            &state.config.data_dir,
+        )
+        .await?;
+    }
+
+    let mut active: oxploy_infra::db::entities::certificate::ActiveModel = existing.clone().into();
+    if let Some(name) = name {
+        active.name = Set(name);
+    }
+    if let Some((chain, key)) = encrypted {
+        active.certificate_data = Set(chain);
+        active.private_key = Set(key);
+    }
+    if let Some(auto_renew) = body.auto_renew {
+        active.auto_renew = Set(Some(auto_renew));
+    }
+    let updated = match active.update(&state.db).await {
+        Ok(updated) => updated,
+        Err(e) => {
+            if replaced.is_some() {
+                restore_certificate_files(&state, &existing).await;
+            }
+            return Err(e.into());
+        }
+    };
+
+    Ok(Json(CertificateResponse::from(updated)))
+}
+
+/// Put the previous certificate files back after its row could not be
+/// updated with the new ones. The files on the server then hold the new chain
+/// and key while the row does not, so a failure to restore them is logged
+/// with the certificate's id.
+async fn restore_certificate_files(
+    state: &AppState,
+    existing: &oxploy_infra::db::entities::certificate::Model,
+) {
+    let data_key = state.encryption_key.as_deref();
+    let (Ok(chain), Ok(key)) = (
+        crate::crypto::decrypt_value(data_key, &existing.certificate_data),
+        crate::crypto::decrypt_value(data_key, &existing.private_key),
+    ) else {
+        tracing::warn!(
+            certificate_id = %existing.certificate_id,
+            "the row of the certificate was not updated and its previous files cannot be read back: the server holds the new chain and key"
+        );
+        return;
+    };
+    if proxy_sync::write_certificate_files(
+        &state.db,
+        existing.server_id.as_deref(),
+        &existing.certificate_id,
+        &chain,
+        &key,
+        &state.config.data_dir,
+    )
+    .await
+    .is_err()
+    {
+        tracing::warn!(
+            certificate_id = %existing.certificate_id,
+            "the row of the certificate was not updated and its previous files were not restored: the server holds the new chain and key"
+        );
+    }
+}
+
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

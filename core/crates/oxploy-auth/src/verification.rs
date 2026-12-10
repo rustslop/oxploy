@@ -145,15 +145,14 @@ pub fn build_verification_url(base_url: &str, kind: VerificationKind, token: &st
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
     #[test]
     fn generate_email_token_has_raw_hash_expiry() {
         let token = generate_email_verification_token();
-        assert!(!token.raw.is_empty());
-        assert!(!token.hash.is_empty());
+        assert_ne!(token.raw, "");
+        assert_ne!(token.hash, "");
         assert!(token.expires_at > OffsetDateTime::now_utc());
     }
 

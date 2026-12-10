@@ -1,31 +1,14 @@
 <script lang="ts">
-	import { router, push } from "svelte-spa-router";
+	import { push } from "svelte-spa-router";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
-	import {
-		ArrowLeft,
-		Play,
-		Square,
-		Rocket,
-		Trash2,
-		Save,
-		Copy,
-		ExternalLink,
-		RefreshCw,
-		Plus,
-		Database,
-	} from "lucide-svelte";
-	import {
-		Card,
-		CardHeader,
-		CardTitle,
-		CardDescription,
-		CardContent,
-	} from "$lib/components/ui/card";
+	import type { Schema } from "$lib/api/generated";
+	import { ArrowLeft, Play, Square, Rocket, Trash2, Save, Copy, RefreshCw, Plus } from "lucide-svelte";
+	import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "$lib/components/ui/card";
 	import { Button } from "$lib/components/ui/button";
 	import { Input } from "$lib/components/ui/input";
-	import { Badge } from "$lib/components/ui/badge";
 	import { Label } from "$lib/components/ui/label";
+	import { Badge } from "$lib/components/ui/badge";
 	import { Textarea } from "$lib/components/ui/textarea";
 	import {
 		Dialog,
@@ -36,53 +19,122 @@
 		DialogDescription,
 	} from "$lib/components/ui/dialog";
 	import {
-		databaseApis,
-		backupApi,
-		type DatabaseService,
-		type DatabaseServiceType,
-		type Backup,
+		databaseApi,
+		enginesApi,
+		type EngineDescription,
+		type DatabaseConnection,
+		type DatabaseInitScript,
 	} from "$lib/api/client";
+	import SettingsForm from "$lib/components/shared/SettingsForm.svelte";
+	import type { Field } from "$lib/components/shared/ResourceForm.svelte";
+	import DatabaseAdmin from "./database/DatabaseAdmin.svelte";
+	import DatabaseBackups from "./database/DatabaseBackups.svelte";
+	import DatabaseImport from "./database/DatabaseImport.svelte";
 
-	let { params }: { params: { projectId: string; envId: string; serviceId: string } } = $props();
-	const projectId = $derived(params.projectId);
-	const envId = $derived(params.envId);
-	const serviceId = $derived(params.serviceId);
+	// One page for every engine (P17.S05). What an engine can do comes from
+	// `GET /database-engines`, so a database of an engine added since needs no page code.
+	let { params }: { params: { projectId: string; envId: string; engine: string; serviceId: string } } = $props();
 
-	const dbType = $derived.by(() => {
-		const path = router.location;
-		for (const type of ["postgres", "mysql", "mariadb", "mongo", "redis", "libsql"] as DatabaseServiceType[]) {
-			if (path.includes(`/${type}/`)) return type;
+	type Database = Schema<"DatabaseResponse">;
+
+	const enginesQuery = useQuery(() => enginesApi.list());
+	const engine = $derived((enginesQuery.data ?? []).find((e) => e.slug === params.engine) ?? null);
+
+	let db = $state<Database | null>(null);
+	let dbError = $state<string | null>(null);
+	let dbLoading = $state(true);
+
+	async function load() {
+		dbError = null;
+		try {
+			db = await databaseApi(params.engine).detail(params.serviceId);
+		} catch (e) {
+			dbError = e instanceof Error ? e.message : String(e);
+		} finally {
+			dbLoading = false;
 		}
-		return "postgres" as DatabaseServiceType;
-	});
-
-	const DB_LABELS: Record<DatabaseServiceType, { name: string; icon: string; defaultPort: number }> = {
-		postgres: { name: "PostgreSQL", icon: "🐘", defaultPort: 5432 },
-		mysql: { name: "MySQL", icon: "🐬", defaultPort: 3306 },
-		mariadb: { name: "MariaDB", icon: "🦭", defaultPort: 3306 },
-		mongo: { name: "MongoDB", icon: "🍃", defaultPort: 27017 },
-		redis: { name: "Redis", icon: "🔴", defaultPort: 6379 },
-		libsql: { name: "LibSQL", icon: "📄", defaultPort: 8080 },
-	};
-
-	let activeTab = $state("general");
-	let showDeleteDialog = $state(false);
-	let deleteConfirmInput = $state("");
-	let envText = $state("");
-	let externalPort = $state<string>("");
-
-	const api = $derived(databaseApis[dbType]);
-	const dbQuery = useQuery(() => api.get(serviceId));
-	const db = $derived(dbQuery.data as DatabaseService | null);
+	}
 
 	$effect(() => {
-		if (db) {
-			envText = "";
-			externalPort = db.external_port?.toString() || "";
-		}
+		void params.engine;
+		void params.serviceId;
+		void load();
 	});
 
-	// plan task 13 — DB Logs tab (tail/since/search) + Advanced tab (update/rebuild)
+	function copyToClipboard(text: string) {
+		navigator.clipboard.writeText(text);
+	}
+
+	function statusLabel(status: string): string {
+		if (!status) return "Idle";
+		return status.charAt(0).toUpperCase() + status.slice(1);
+	}
+
+	function statusColor(status: string): string {
+		switch (status) {
+			case "running": return "bg-green-500";
+			case "done": return "bg-blue-500";
+			case "error": return "bg-red-500";
+			default: return "bg-gray-400";
+		}
+	}
+
+	// ── Tabs ────────────────────────────────────────────────────────────
+	type Tab = "general" | "environment" | "connection" | "logs" | "advanced" | "import" | "databases" | "backups";
+
+	const TABS: { id: Tab; label: string; shown: (engine: EngineDescription) => boolean }[] = [
+		{ id: "general", label: "General", shown: () => true },
+		{ id: "environment", label: "Environment", shown: () => true },
+		{ id: "connection", label: "Connection", shown: (e) => e.internal_port != null },
+		{ id: "logs", label: "Logs", shown: () => true },
+		{ id: "advanced", label: "Advanced", shown: () => true },
+		{ id: "import", label: "Import", shown: (e) => e.import },
+		{ id: "databases", label: "Databases", shown: (e) => e.admin },
+		{ id: "backups", label: "Backups", shown: (e) => e.backup },
+	];
+
+	const tabs = $derived(engine ? TABS.filter((tab) => tab.shown(engine)) : TABS.filter((tab) => ["general", "environment", "logs", "advanced"].includes(tab.id)));
+	let activeTab = $state<Tab>("general");
+
+	$effect(() => {
+		if (engine && !tabs.some((tab) => tab.id === activeTab)) activeTab = "general";
+	});
+
+	// ── Lifecycle ───────────────────────────────────────────────────────
+	const deployMut = useMutation((_v: void) => databaseApi(params.engine).deploy(params.serviceId), {
+		onSuccess: () => void load(),
+	});
+	const startMut = useMutation((_v: void) => databaseApi(params.engine).start(params.serviceId), {
+		onSuccess: () => void load(),
+	});
+	const stopMut = useMutation((_v: void) => databaseApi(params.engine).stop(params.serviceId), {
+		onSuccess: () => void load(),
+	});
+	const deleteMut = useMutation((_v: void) => databaseApi(params.engine).delete(params.serviceId), {
+		onSuccess: () => push(`/dashboard/project/${params.projectId}/environment/${params.envId}`),
+	});
+
+	let showDeleteDialog = $state(false);
+	let deleteConfirmInput = $state("");
+
+	// ── Environment ─────────────────────────────────────────────────────
+	let envText = $state("");
+	const saveEnvMut = useMutation(
+		(_v: void) => databaseApi(params.engine).saveEnvironment(params.serviceId, envText || null),
+		{ onSuccess: () => void load() },
+	);
+
+	// ── Connection ──────────────────────────────────────────────────────
+	let externalPort = $state("");
+	const saveConnMut = useMutation(
+		(_v: void) =>
+			databaseApi(params.engine).saveConnection(params.serviceId, externalPort ? parseInt(externalPort) : null),
+		{ onSuccess: () => void load() },
+	);
+	const connectionQuery = useQuery(() => databaseApi(params.engine).connection(params.serviceId));
+	const connection = $derived<DatabaseConnection | null>(connectionQuery.data ?? null);
+
+	// ── Logs ────────────────────────────────────────────────────────────
 	let logTail = $state("200");
 	let logSince = $state("");
 	let logSearch = $state("");
@@ -95,12 +147,11 @@
 		logsError = null;
 		try {
 			const since = logSince.trim() ? Math.floor(new Date(logSince).getTime() / 1000) : undefined;
-			const result = await api.logs(serviceId, {
+			const result = await databaseApi(params.engine).logs(params.serviceId, {
 				tail: Number(logTail) || 200,
 				since,
 				search: logSearch.trim() || undefined,
 			});
-			// Backend returns a single joined string — split AFTER fetch.
 			logLines = (result.logs ?? "").split("\n").filter((l: string) => l.length > 0);
 		} catch (e) {
 			logsError = e instanceof Error ? e.message : String(e);
@@ -109,148 +160,176 @@
 		}
 	}
 
-	let advImage = $state("");
-	let advCommand = $state("");
-	let advArgs = $state("");
-	let advMemoryLimit = $state("");
-	let advDescription = $state("");
+	// ── Advanced: the settings of the row ───────────────────────────────
+	type Settings = {
+		docker_image: string;
+		description: string;
+		command: string;
+		args: string[];
+		config: string;
+		memory_limit: string;
+		memory_reservation: string;
+		cpu_limit: string;
+		cpu_reservation: string;
+		enable_ssl: boolean;
+		ssl_mode: string;
+	};
+
+	function readSettings(row: Database): Settings {
+		return {
+			docker_image: row.docker_image,
+			description: row.description ?? "",
+			command: row.command ?? "",
+			args: Array.isArray(row.args) ? row.args.filter((arg): arg is string => typeof arg === "string") : [],
+			config: row.config ?? "",
+			memory_limit: row.memory_limit ?? "",
+			memory_reservation: row.memory_reservation ?? "",
+			cpu_limit: row.cpu_limit ?? "",
+			cpu_reservation: row.cpu_reservation ?? "",
+			enable_ssl: row.enable_ssl,
+			ssl_mode: row.ssl_mode || "verify-full",
+		};
+	}
+
+	function writeSettings(values: Settings): Promise<Database> {
+		// A blank limit, command or image is left as it is: the API reads an absent field as no change.
+		const filled = (text: string) => text.trim() || undefined;
+		return databaseApi(params.engine).save(params.serviceId, {
+			docker_image: filled(values.docker_image),
+			description: values.description,
+			command: filled(values.command),
+			args: engine?.has_args ? values.args : undefined,
+			config: engine?.config_path ? values.config : undefined,
+			memory_limit: filled(values.memory_limit),
+			memory_reservation: filled(values.memory_reservation),
+			cpu_limit: filled(values.cpu_limit),
+			cpu_reservation: filled(values.cpu_reservation),
+			enable_ssl: engine?.tls ? values.enable_ssl : undefined,
+			ssl_mode: engine?.tls ? values.ssl_mode : undefined,
+		});
+	}
+
+	const settingsFields = $derived.by(() => {
+		const list: Field<Settings>[] = [
+			{ kind: "text", name: "docker_image", label: "Docker image", placeholder: engine?.default_image },
+			{ kind: "text", name: "command", label: "Command", help: "Replaces the image's default command." },
+		];
+		if (engine?.has_args) {
+			list.push({
+				kind: "list",
+				name: "args",
+				label: "Args",
+				placeholder: "-c shared_buffers=256MB",
+				help: "One per line, after the command and after what makes the server read its config file.",
+			});
+		}
+		if (engine?.config_path) {
+			list.push({
+				kind: "code",
+				name: "config",
+				label: "Custom config",
+				help: `Read from ${engine.config_path} at every start. Blank uses the engine's own. Redeploy to apply.`,
+			});
+		}
+		list.push(
+			{ kind: "text", name: "description", label: "Description" },
+			{ kind: "text", name: "memory_limit", label: "Memory limit", placeholder: "512m" },
+			{ kind: "text", name: "memory_reservation", label: "Memory reservation", placeholder: "256m" },
+			{ kind: "text", name: "cpu_limit", label: "CPU limit", placeholder: "0.50" },
+			{ kind: "text", name: "cpu_reservation", label: "CPU reservation", placeholder: "0.25" },
+		);
+		if (engine?.tls) {
+			list.push(
+				{
+					kind: "toggle",
+					name: "enable_ssl",
+					label: "Speak TLS",
+					help: "With a certificate the CA of the server issues. Takes effect on the next deploy.",
+				},
+				{
+					kind: "select",
+					name: "ssl_mode",
+					label: "What a client is told to ask of the connection",
+					options: [
+						{ value: "require", label: "require" },
+						{ value: "verify-ca", label: "verify-ca" },
+						{ value: "verify-full", label: "verify-full" },
+					],
+				},
+			);
+		}
+		return list;
+	});
+
+	// ── Advanced: init scripts, flush, rebuild ──────────────────────────
+	let initScripts = $state<DatabaseInitScript[]>([]);
+	let readFrom = "";
 	$effect(() => {
-		if (db) {
-			advImage = db.docker_image || "";
-			advDescription = db.description || "";
+		if (db && readFrom !== db.id) {
+			readFrom = db.id;
+			initScripts = ((db.init_scripts ?? []) as DatabaseInitScript[]).map((script) => ({ ...script }));
 		}
 	});
-	const updateMut = useMutation(
-		() =>
-			api.update(serviceId, {
-				docker_image: advImage.trim() || undefined,
-				command: advCommand.trim() || undefined,
-				// LibSQL has no stored args, and the API rejects unknown fields.
-				args: dbType !== "libsql" && advArgs.trim() ? advArgs.trim().split(/\s+/) : undefined,
-				memory_limit: advMemoryLimit.trim() || undefined,
-				description: advDescription.trim() || undefined,
-			}),
-		{
-			onSuccess: () => {
-				dbQuery.refetch();
-			},
+
+	const saveScriptsMut = useMutation(
+		(_v: void) => databaseApi(params.engine).save(params.serviceId, { init_scripts: initScripts }),
+		{ onSuccess: (stored) => (db = stored) },
+	);
+
+	const rebuildMut = useMutation((_v: void) => databaseApi(params.engine).rebuild(params.serviceId), {
+		onSuccess: () => void load(),
+	});
+
+	let showFlushDialog = $state(false);
+	let flushConfirmInput = $state("");
+	const flushMut = useMutation((_v: void) => databaseApi(params.engine).flush(params.serviceId), {
+		onSuccess: () => {
+			showFlushDialog = false;
+			void load();
 		},
-	);
-	const rebuildMut = useMutation(
-		(_v: void) => api.rebuild(serviceId),
-		{ onSuccess: () => dbQuery.refetch() },
-	);
-
-	function statusColor(status: string): string {
-		switch (status) {
-			case "running": return "bg-green-500";
-			case "done": return "bg-blue-500";
-			case "error": return "bg-red-500";
-			default: return "bg-gray-400";
-		}
-	}
-
-	function statusLabel(status: string): string {
-		if (!status) return "Idle";
-		return status.charAt(0).toUpperCase() + status.slice(1);
-	}
-
-	const deployMut = useMutation((_v: void) => api.deploy(serviceId), {
-		onSuccess: () => dbQuery.refetch(),
 	});
-	const startMut = useMutation((_v: void) => api.start(serviceId), {
-		onSuccess: () => dbQuery.refetch(),
-	});
-	const stopMut = useMutation((_v: void) => api.stop(serviceId), {
-		onSuccess: () => dbQuery.refetch(),
-	});
-	const deleteMut = useMutation((_v: void) => api.delete(serviceId), {
-		onSuccess: () => push(`/dashboard/project/${projectId}/environment/${envId}`),
-	});
-	const saveEnvMut = useMutation((_v: void) => api.saveEnvironment(serviceId, envText || null), {
-		onSuccess: () => dbQuery.refetch(),
-	});
-	const saveConnMut = useMutation(
-		(_v: void) => api.saveConnection(serviceId, externalPort ? parseInt(externalPort) : null),
-		{ onSuccess: () => dbQuery.refetch() },
-	);
 
-	function copyToClipboard(text: string) {
-		navigator.clipboard.writeText(text);
-	}
-
-	// Backup state
-	let showCreateBackup = $state(false);
-	let showDeleteBackup = $state(false);
-	let backupToDelete = $state<Backup | null>(null);
-	let backupSchedule = $state("");
-	let backupDatabase = $state("");
-
-	const backupsQuery = useQuery(() => backupApi.listByService(serviceId));
-	const backups = $derived((backupsQuery.data as Backup[] | null) || []);
-
-	const createBackupMut = useMutation(
-		(_v: void) => backupApi.create({
-			service_type: dbType,
-			service_id: serviceId,
-			database: backupDatabase || undefined,
-			schedule: backupSchedule || undefined,
-		}),
-		{
-			onSuccess: () => {
-				backupsQuery.refetch();
-				showCreateBackup = false;
-				backupSchedule = "";
-				backupDatabase = "";
-			},
-		},
-	);
-
-	const deleteBackupMut = useMutation(
-		(id: string) => backupApi.delete(id),
-		{
-			onSuccess: () => {
-				backupsQuery.refetch();
-				showDeleteBackup = false;
-				backupToDelete = null;
-			},
-		},
-	);
-
-	const connectionString = $derived.by(() => {
-		if (!db) return "";
-		const host = "localhost";
-		const port = db.external_port || DB_LABELS[dbType].defaultPort;
-		switch (dbType) {
-			case "postgres": return `postgresql://user:password@${host}:${port}/db`;
-			case "mysql": return `mysql://user:password@${host}:${port}/db`;
-			case "mariadb": return `mariadb://user:password@${host}:${port}/db`;
-			case "mongo": return `mongodb://user:password@${host}:${port}`;
-			case "redis": return `redis://:password@${host}:${port}`;
-			case "libsql": return `http://${host}:${port}`;
-			default: return "";
+	// ── Import ──────────────────────────────────────────────────────────
+	let importTarget = $state("");
+	let logicalTargets = $state<string[]>([]);
+	let targetsLoaded = false;
+	$effect(() => {
+		if (activeTab === "import" && engine?.admin && !targetsLoaded) {
+			targetsLoaded = true;
+			databaseApi(params.engine)
+				.logicalDatabases(params.serviceId)
+				.then(
+					(rows) => (logicalTargets = rows.map((row) => row.name)),
+					() => (logicalTargets = []),
+				);
 		}
 	});
+
+	function back() {
+		push(`/dashboard/project/${params.projectId}/environment/${params.envId}`);
+	}
 </script>
 
+{#if enginesQuery.data && !engine}
+	<div class="flex flex-col items-center gap-3 py-12 text-center">
+		<p class="text-sm text-destructive">Unknown database engine: {params.engine}</p>
+		<Button variant="outline" onclick={back}>Back to the environment</Button>
+	</div>
+{:else}
 <div class="flex flex-col gap-6">
-	<!-- Header -->
 	<div class="flex items-center justify-between">
 		<div class="flex items-center gap-3">
-			<Button variant="ghost" size="icon" onclick={() => push(`/dashboard/project/${projectId}/environment/${envId}`)}>
+			<Button variant="ghost" size="icon" onclick={back}>
 				<ArrowLeft class="size-4" />
 			</Button>
-			<div class="flex items-center gap-3">
-				<span class="text-2xl">{DB_LABELS[dbType].icon}</span>
-				<div>
-					<div class="flex items-center gap-2">
-						<h1 class="text-2xl font-bold tracking-tight">{db?.name || DB_LABELS[dbType].name}</h1>
-						<Badge variant="secondary">{DB_LABELS[dbType].name}</Badge>
-					</div>
-					{#if db?.app_name}
-						<p class="text-sm text-muted-foreground">{db.app_name}</p>
-					{/if}
+			<div>
+				<div class="flex items-center gap-2">
+					<h1 class="text-2xl font-bold tracking-tight">{db?.name || engine?.label || params.engine}</h1>
+					{#if engine}<Badge variant="secondary">{engine.label}</Badge>{/if}
 				</div>
+				{#if db?.app_name}
+					<p class="text-sm text-muted-foreground">{db.app_name}</p>
+				{/if}
 			</div>
 		</div>
 		<div class="flex items-center gap-2">
@@ -277,15 +356,20 @@
 		</div>
 	</div>
 
-	<!-- Tabs -->
+	{#if dbError}
+		<p role="alert" class="text-sm text-destructive">{dbError}</p>
+	{:else if dbLoading}
+		<p role="status" class="text-sm text-muted-foreground">Loading…</p>
+	{/if}
+
 	<div class="tabs-wrapper">
 		<div class="flex gap-1 border-b mb-6">
-			{#each ["general", "environment", "connection", "logs", "advanced", "backups"] as tab}
+			{#each tabs as tab (tab.id)}
 				<button
-					class="px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px {activeTab === tab ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
-					onclick={() => (activeTab = tab)}
+					class="px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px {activeTab === tab.id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
+					onclick={() => (activeTab = tab.id)}
 				>
-					{tab.charAt(0).toUpperCase() + tab.slice(1)}
+					{tab.label}
 				</button>
 			{/each}
 		</div>
@@ -328,21 +412,34 @@
 					</CardContent>
 				</Card>
 
-				{#if db?.application_status === "running" && connectionString}
+				{#if connection}
 					<Card>
 						<CardHeader>
 							<CardTitle class="text-base">Connection String</CardTitle>
-							<CardDescription>Use this to connect your application</CardDescription>
+							<CardDescription>
+								{connection.masked ? "The password is a mask: your role does not read secrets. " : ""}
+								{connection.enable_ssl ? `TLS: ${connection.ssl_mode}.` : "TLS is off."}
+							</CardDescription>
 						</CardHeader>
-						<CardContent>
-							<div class="flex items-center gap-2">
-								<code class="flex-1 rounded bg-muted px-3 py-2 text-sm font-mono overflow-x-auto">
-									{connectionString}
-								</code>
-								<Button size="sm" variant="outline" onclick={() => copyToClipboard(connectionString)}>
-									<Copy class="size-3" />
-								</Button>
-							</div>
+						<CardContent class="flex flex-col gap-3">
+							{#each [connection.internal_url, connection.external_url] as url}
+								{#if url}
+									<div class="flex items-center gap-2">
+										<code class="flex-1 rounded bg-muted px-3 py-2 text-sm font-mono overflow-x-auto">{url}</code>
+										<Button size="sm" variant="outline" onclick={() => copyToClipboard(url)}>
+											<Copy class="size-3" />
+										</Button>
+									</div>
+								{/if}
+							{/each}
+							{#if connection.ca}
+								<p class="text-xs text-muted-foreground">
+									<a class="underline" href={`/api/v1${connection.ca.url}`} download={connection.ca.file}>Download the CA certificate</a>
+									{#if connection.certificate}
+										; the server certificate is valid until {new Date(connection.certificate.valid_until).toLocaleString()}.
+									{/if}
+								</p>
+							{/if}
 						</CardContent>
 					</Card>
 				{/if}
@@ -355,12 +452,10 @@
 				</CardHeader>
 				<CardContent>
 					<div class="flex flex-col gap-4">
-						<Textarea
-							placeholder="KEY=value"
-							rows={8}
-							class="font-mono text-sm"
-							bind:value={envText}
-						/>
+						<Textarea placeholder="KEY=value" rows={8} class="font-mono text-sm" bind:value={envText} />
+						{#if saveEnvMut.isError}
+							<p role="alert" class="text-sm text-destructive">{saveEnvMut.error}</p>
+						{/if}
 						<div class="flex justify-end">
 							<Button onclick={() => saveEnvMut.mutate()} disabled={saveEnvMut.isPending}>
 								<Save class="mr-2 size-4" />
@@ -377,29 +472,25 @@
 					<CardDescription>Map an external port for access outside Docker</CardDescription>
 				</CardHeader>
 				<CardContent>
-					<div class="flex flex-col gap-4">
-						<div class="flex items-end gap-4">
-							<div class="flex-1 max-w-xs">
-								<Label>External Port</Label>
-								<Input
-									type="number"
-									placeholder={DB_LABELS[dbType].defaultPort.toString()}
-									bind:value={externalPort}
-								/>
-							</div>
-							<Button onclick={() => saveConnMut.mutate()} disabled={saveConnMut.isPending}>
-								<Save class="mr-2 size-4" />
-								{saveConnMut.isPending ? "Saving..." : "Save"}
-							</Button>
+					<div class="flex items-end gap-4">
+						<div class="flex-1 max-w-xs">
+							<Label for="db-external-port">External Port</Label>
+							<Input id="db-external-port" type="number" placeholder={String(engine?.internal_port ?? "")} bind:value={externalPort} />
 						</div>
+						<Button onclick={() => saveConnMut.mutate()} disabled={saveConnMut.isPending}>
+							<Save class="mr-2 size-4" />
+							{saveConnMut.isPending ? "Saving..." : "Save"}
+						</Button>
 					</div>
+					{#if saveConnMut.isError}
+						<p role="alert" class="text-sm text-destructive mt-2">{saveConnMut.error}</p>
+					{/if}
 				</CardContent>
 			</Card>
 		{:else if activeTab === "logs"}
 			<Card>
 				<CardHeader>
 					<CardTitle class="text-base">Logs</CardTitle>
-					<CardDescription>Container logs with line count, since-filter and search (databases-backups task 8).</CardDescription>
 				</CardHeader>
 				<CardContent class="flex flex-col gap-4">
 					<div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
@@ -435,152 +526,118 @@
 				</CardContent>
 			</Card>
 		{:else if activeTab === "advanced"}
-			<Card>
-				<CardHeader>
-					<CardTitle class="text-base">Advanced</CardTitle>
-					<CardDescription>Image, command, args and resource settings (databases-backups task 7).</CardDescription>
-				</CardHeader>
-				<CardContent class="flex flex-col gap-4">
-					<div class="grid gap-2">
-						<Label for="db-adv-image">Docker Image</Label>
-						<Input id="db-adv-image" placeholder="postgres:16" bind:value={advImage} />
-					</div>
-					<div class="grid gap-2">
-						<Label for="db-adv-command">Command <span class="text-muted-foreground text-xs">(entrypoint override)</span></Label>
-						<Input id="db-adv-command" placeholder="postgres" bind:value={advCommand} />
-					</div>
-					<div class="grid gap-2">
-						<Label for="db-adv-args">Args <span class="text-muted-foreground text-xs">(space-separated)</span></Label>
-						<Input id="db-adv-args" placeholder="-c shared_buffers=256MB" bind:value={advArgs} />
-					</div>
-					<div class="grid gap-2">
-						<Label for="db-adv-memory">Memory Limit <span class="text-muted-foreground text-xs">(Docker format, e.g. 512m)</span></Label>
-						<Input id="db-adv-memory" placeholder="512m" bind:value={advMemoryLimit} />
-					</div>
-					<div class="grid gap-2">
-						<Label for="db-adv-description">Description</Label>
-						<Input id="db-adv-description" bind:value={advDescription} />
-					</div>
-					{#if updateMut.isError}
-						<p class="text-sm text-destructive">{updateMut.error}</p>
-					{/if}
-					<div class="flex items-center gap-3">
-						<Button onclick={() => updateMut.mutate()} disabled={updateMut.isPending}>
-							<Save class="size-4" />
-							{updateMut.isPending ? "Saving..." : "Save Changes"}
+			{#if db}
+				<div class="flex flex-col gap-6">
+					<SettingsForm
+						fields={settingsFields}
+						resource={db}
+						read={readSettings}
+						write={writeSettings}
+						title="Settings"
+						description="The image, the resources of the container, its config file and TLS."
+					/>
+				</div>
+			{/if}
+			{#if engine?.init_script_extensions}
+				<Card>
+					<CardHeader>
+						<CardTitle class="text-base">Init scripts</CardTitle>
+						<CardDescription>
+							The image runs them on the first start alone, while the data directory is empty, so a script
+							added here runs only when a new database is first deployed. Files ending in
+							{engine.init_script_extensions.map((extension) => `.${extension}`).join(", ")}.
+						</CardDescription>
+					</CardHeader>
+					<CardContent class="flex flex-col gap-4">
+						{#each initScripts as script, i (i)}
+							<div class="grid gap-2 rounded-lg border p-3">
+								<Input placeholder="01-init.sql" bind:value={script.filename} />
+								<Textarea placeholder="CREATE TABLE ..." rows={5} class="font-mono text-sm" bind:value={script.content} />
+								<div>
+									<Button variant="ghost" size="sm" onclick={() => initScripts.splice(i, 1)}>
+										<Trash2 class="mr-1 size-3" /> Remove
+									</Button>
+								</div>
+							</div>
+						{/each}
+						<Button variant="outline" size="sm" onclick={() => initScripts.push({ filename: "", content: "" })}>
+							<Plus class="mr-1 size-3" /> Add script
 						</Button>
-						<Button variant="outline" onclick={() => rebuildMut.mutate()} disabled={rebuildMut.isPending}>
-							<Rocket class="size-4" />
-							{rebuildMut.isPending ? "Rebuilding..." : "Rebuild"}
+						{#if saveScriptsMut.isError}
+							<p role="alert" class="text-sm text-destructive">{saveScriptsMut.error}</p>
+						{/if}
+						<Button
+							variant="outline"
+							onclick={() => saveScriptsMut.mutate()}
+							disabled={saveScriptsMut.isPending || initScripts.some((script) => !script.filename || !script.content)}
+						>
+							<Save class="mr-2 size-4" /> Save scripts
 						</Button>
-					</div>
-				</CardContent>
-			</Card>
-		{:else if activeTab === "backups"}
-			<Card>
-				<CardHeader class="flex flex-row items-center justify-between">
-					<div>
-						<CardTitle class="text-base">Backups</CardTitle>
-						<CardDescription>Database backup schedules with automatic retention</CardDescription>
-					</div>
-					<Button size="sm" onclick={() => { showCreateBackup = true; backupSchedule = ""; backupDatabase = ""; }}>
-						<Plus class="mr-1 size-3" /> Create Backup
+					</CardContent>
+				</Card>
+			{/if}
+			<div class="flex items-center gap-3">
+				<Button variant="outline" onclick={() => rebuildMut.mutate()} disabled={rebuildMut.isPending}>
+					<Rocket class="size-4" />
+					{rebuildMut.isPending ? "Rebuilding..." : "Rebuild"}
+				</Button>
+				{#if engine?.flush}
+					<Button
+						variant="destructive"
+						size="sm"
+						onclick={() => {
+							showFlushDialog = true;
+							flushConfirmInput = "";
+						}}
+					>
+						Flush database
 					</Button>
-				</CardHeader>
-				<CardContent>
-					{#if backupsQuery.isLoading}
-						<div class="space-y-3">
-							{#each Array(3) as _}
-								<div class="h-14 bg-muted/30 rounded animate-pulse"></div>
-							{/each}
-						</div>
-					{:else if backups.length === 0}
-						<div class="flex flex-col items-center justify-center py-12 text-center">
-							<Database class="size-8 text-muted-foreground/40 mb-3" />
-							<p class="text-sm text-muted-foreground">No backups configured.</p>
-							<p class="text-xs text-muted-foreground mt-1">Create a backup to protect your database data.</p>
-						</div>
-					{:else}
-						<div class="rounded-lg border">
-							<table class="w-full text-sm">
-								<thead>
-									<tr class="border-b bg-muted/30">
-										<th class="text-left font-medium px-4 py-2.5 text-muted-foreground">Schedule</th>
-										<th class="text-left font-medium px-4 py-2.5 text-muted-foreground">Status</th>
-										<th class="text-left font-medium px-4 py-2.5 text-muted-foreground">Database</th>
-										<th class="text-left font-medium px-4 py-2.5 text-muted-foreground hidden sm:table-cell">Created</th>
-										<th class="text-right font-medium px-4 py-2.5 text-muted-foreground">Actions</th>
-									</tr>
-								</thead>
-								<tbody class="divide-y">
-									{#each backups as backup (backup.id)}
-										<tr class="hover:bg-muted/40 transition-colors">
-											<td class="px-4 py-3 font-mono text-xs">{backup.schedule || "Manual"}</td>
-											<td class="px-4 py-3">
-												<span class="inline-flex items-center gap-1.5">
-													<span class="size-2 rounded-full {backup.enabled ? 'bg-emerald-500' : 'bg-muted-foreground/40'}"></span>
-													{backup.enabled ? "Active" : "Inactive"}
-												</span>
-											</td>
-											<td class="px-4 py-3 text-xs">{backup.service_type}</td>
-											<td class="px-4 py-3 text-xs text-muted-foreground hidden sm:table-cell">
-												{new Date(backup.created_at).toLocaleDateString()}
-											</td>
-											<td class="px-4 py-3 text-right">
-												<Button variant="ghost" size="sm" onclick={() => { backupToDelete = backup; showDeleteBackup = true; }}>
-													<Trash2 class="size-4 text-destructive" />
-												</Button>
-											</td>
-										</tr>
-									{/each}
-								</tbody>
-							</table>
-						</div>
-					{/if}
-				</CardContent>
-			</Card>
+				{/if}
+			</div>
+		{:else if activeTab === "import"}
+			<DatabaseImport engine={params.engine} serviceId={params.serviceId} targets={logicalTargets} preset={importTarget} />
+		{:else if activeTab === "databases"}
+			<DatabaseAdmin
+				engine={params.engine}
+				serviceId={params.serviceId}
+				onimport={(database) => {
+					importTarget = database;
+					activeTab = "import";
+				}}
+				queryStats={engine?.query_stats ?? false}
+			/>
+		{:else if activeTab === "backups"}
+			{#if db}
+				<DatabaseBackups engine={params.engine} serviceId={params.serviceId} appName={db.app_name} walArchiving={engine?.wal_archiving ?? false} />
+			{/if}
 		{/if}
 	</div>
 </div>
 
-<!-- Create Backup Dialog -->
-<Dialog open={showCreateBackup} onOpenChange={(v) => { if (!v) showCreateBackup = false; }}>
+<!-- Flush Dialog -->
+<Dialog bind:open={showFlushDialog}>
 	<DialogContent class="sm:max-w-md">
 		<DialogHeader>
-			<DialogTitle>Create Backup</DialogTitle>
-			<DialogDescription>Configure a backup schedule for this database.</DialogDescription>
+			<DialogTitle>Flush {engine?.label ?? params.engine}</DialogTitle>
+			<DialogDescription>
+				This removes every key in <strong>{db?.name}</strong>. It cannot be undone. Type
+				<strong>flush</strong> to confirm.
+			</DialogDescription>
 		</DialogHeader>
-		<div class="flex flex-col gap-4 py-4">
-			<div>
-				<Label>Schedule (cron)</Label>
-				<Input placeholder="0 2 * * *" bind:value={backupSchedule} />
-				<p class="text-xs text-muted-foreground mt-1">Leave empty for manual-only backups.</p>
-			</div>
-			<div>
-				<Label>Database Name</Label>
-				<Input placeholder="mydb" bind:value={backupDatabase} />
-			</div>
+		<div class="py-4">
+			<Input placeholder='Type "flush" to confirm' bind:value={flushConfirmInput} />
 		</div>
+		{#if flushMut.isError}
+			<p role="alert" class="text-sm text-destructive">{flushMut.error}</p>
+		{/if}
 		<DialogFooter>
-			<Button variant="outline" onclick={() => (showCreateBackup = false)}>Cancel</Button>
-			<Button onclick={() => createBackupMut.mutate()} disabled={createBackupMut.isPending}>
-				{createBackupMut.isPending ? "Creating..." : "Create"}
-			</Button>
-		</DialogFooter>
-	</DialogContent>
-</Dialog>
-
-<!-- Delete Backup Dialog -->
-<Dialog open={showDeleteBackup} onOpenChange={(v) => { if (!v) { showDeleteBackup = false; backupToDelete = null; } }}>
-	<DialogContent class="sm:max-w-md">
-		<DialogHeader>
-			<DialogTitle>Delete Backup</DialogTitle>
-			<DialogDescription>Are you sure you want to delete this backup schedule? This action cannot be undone.</DialogDescription>
-		</DialogHeader>
-		<DialogFooter>
-			<Button variant="outline" onclick={() => { showDeleteBackup = false; backupToDelete = null; }}>Cancel</Button>
-			<Button variant="destructive" onclick={() => backupToDelete && deleteBackupMut.mutate(backupToDelete.id)} disabled={deleteBackupMut.isPending}>
-				{deleteBackupMut.isPending ? "Deleting..." : "Delete"}
+			<Button variant="outline" onclick={() => (showFlushDialog = false)}>Cancel</Button>
+			<Button
+				variant="destructive"
+				onclick={() => flushMut.mutate()}
+				disabled={flushMut.isPending || flushConfirmInput !== "flush"}
+			>
+				{flushMut.isPending ? "Flushing..." : "Flush"}
 			</Button>
 		</DialogFooter>
 	</DialogContent>
@@ -590,25 +647,20 @@
 <Dialog bind:open={showDeleteDialog}>
 	<DialogContent class="sm:max-w-md">
 		<DialogHeader>
-			<DialogTitle>Delete {DB_LABELS[dbType].name}</DialogTitle>
+			<DialogTitle>Delete {db?.name || engine?.label}</DialogTitle>
 			<DialogDescription>
 				Type <strong>{db?.name}</strong> to confirm deletion. This action cannot be undone.
 			</DialogDescription>
 		</DialogHeader>
 		<div class="py-4">
-			<Input
-				placeholder={`Type "${db?.name}" to confirm`}
-				bind:value={deleteConfirmInput}
-			/>
+			<Input placeholder={`Type "${db?.name}" to confirm`} bind:value={deleteConfirmInput} />
 		</div>
 		<DialogFooter>
 			<Button variant="outline" onclick={() => (showDeleteDialog = false)}>Cancel</Button>
 			<Button
 				variant="destructive"
 				onclick={() => {
-					if (db && deleteConfirmInput === db.name) {
-						deleteMut.mutate();
-					}
+					if (db && deleteConfirmInput === db.name) deleteMut.mutate();
 				}}
 				disabled={deleteMut.isPending || deleteConfirmInput !== db?.name}
 			>
@@ -617,3 +669,4 @@
 		</DialogFooter>
 	</DialogContent>
 </Dialog>
+{/if}

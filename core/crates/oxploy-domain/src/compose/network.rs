@@ -3,8 +3,6 @@
 //! Network suffixing: renames root keys and updates service references.
 //! `oxploy-network` is never suffixed.
 
-#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
-
 use crate::compose::randomize::add_suffix;
 use crate::compose::{ComposeSpecification, OXPLOY_NETWORK};
 use std::collections::HashMap;
@@ -30,7 +28,7 @@ fn suffix_root_networks(spec: &mut ComposeSpecification, suffix: &str) -> HashMa
 
     for (name, def) in networks {
         if name == OXPLOY_NETWORK {
-            new_networks.insert(name.clone(), def);
+            new_networks.insert(name, def);
             continue;
         }
         let new_name = add_suffix(&name, suffix);
@@ -55,7 +53,7 @@ fn suffix_service_networks(
         return;
     };
 
-    for (_name, svc) in services.iter_mut() {
+    for svc in services.values_mut() {
         let Some(networks) = svc.networks.take() else {
             continue;
         };
@@ -109,13 +107,13 @@ fn rename_network(name: &str, rename_map: &HashMap<String, String>, suffix: &str
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::compose::parse_compose;
 
     #[test]
-    fn root_network_keys_get_suffixed_except_dokploy() {
+    fn root_network_keys_get_suffixed_except_default_network() {
         let yaml = r#"
 networks:
   frontend:
@@ -237,7 +235,7 @@ networks:
     }
 
     #[test]
-    fn dokploy_network_alone_unchanged() {
+    fn default_network_alone_unchanged() {
         let yaml = r#"
 networks:
   oxploy-network:

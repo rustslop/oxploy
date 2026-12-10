@@ -1,7 +1,5 @@
 //! Maps to: dokploy/packages/server/src/db/schema/user.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
-
 use sea_orm::entity::prelude::*;
 
 /// User model.
@@ -82,18 +80,17 @@ pub struct Model {
     /// Whether this is an enterprise cloud user.
     #[sea_orm(column_name = "isEnterpriseCloud")]
     pub is_enterprise_cloud: bool,
-    /// Trusted origins (JSON array of strings).
-    #[sea_orm(column_name = "trustedOrigins")]
-    pub trusted_origins: Option<Json>,
     /// Bookmarked templates (JSON array of strings).
     #[sea_orm(column_name = "bookmarkedTemplates")]
     pub bookmarked_templates: Option<Json>,
     /// When the onboarding wizard was completed (NULL keeps it visible).
     #[sea_orm(column_name = "onboardingCompletedAt")]
     pub onboarding_completed_at: Option<DateTime>,
+    /// When true, the user must change their password before accessing other endpoints (IAM-027).
+    pub force_password_reset: bool,
 }
 
-#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+/// This table relates to no other entity.
+pub type Relation = super::no_relation::NoRelation;
 
 impl ActiveModelBehavior for ActiveModel {}

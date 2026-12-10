@@ -1,6 +1,10 @@
-//! Maps to: dokploy/packages/server/src/db/schema/CustomRole.ts
+//! Oxploy's own table (migration m20250907_000005_create_custom_role).
+//!
+//! Upstream keeps its custom-role schema inside source-available code we
+//! do not read; the feature is built from public behaviour and our own
+//! RBAC (decision D-12), so nothing here maps to an upstream file.
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use sea_orm::entity::prelude::*;
 

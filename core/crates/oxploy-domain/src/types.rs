@@ -28,6 +28,16 @@ pub enum ApplicationStatus {
     Done,
     /// The last deployment failed.
     Error,
+    /// Some containers run and others do not, or a running container is
+    /// unhealthy (RUN-032).
+    Degraded,
+    /// Nothing runs, and it was not the user who stopped it (RUN-032).
+    Exited,
+    /// A container is being restarted after a crash (RUN-032).
+    Restarting,
+    /// Paused by the user on the standalone runtime; nothing serves until it
+    /// is unpaused (RUN-036).
+    Paused,
 }
 
 /// Type of compose file orchestration.
@@ -101,6 +111,54 @@ pub enum ServerType {
     Build,
 }
 
+/// Container runtime target for a server (D-07).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeTarget {
+    /// Docker Swarm services (default).
+    #[default]
+    Swarm,
+    /// Plain standalone Docker containers (no Swarm).
+    Standalone,
+}
+
+impl RuntimeTarget {
+    /// Canonical lowercase string representation stored in the database.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Swarm => "swarm",
+            Self::Standalone => "standalone",
+        }
+    }
+
+    /// Parse a runtime target string, returning `None` for unknown values.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "swarm" => Some(Self::Swarm),
+            "standalone" => Some(Self::Standalone),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for RuntimeTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for RuntimeTarget {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| {
+            format!("invalid runtime_target '{s}': expected 'swarm' or 'standalone'")
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Source Types (Application)
 // ---------------------------------------------------------------------------
@@ -124,6 +182,8 @@ pub enum SourceType {
     Gitea,
     /// Drop-based deployment (file upload).
     Drop,
+    /// Inline Dockerfile content (no Git repository).
+    Dockerfile,
 }
 
 /// Where the compose file source comes from.
@@ -290,8 +350,8 @@ pub enum ScheduleType {
     Compose,
     /// Remote server schedule.
     Server,
-    /// Dokploy server schedule.
-    DokployServer,
+    /// Local-server (control plane) schedule.
+    LocalServer,
 }
 
 // ---------------------------------------------------------------------------

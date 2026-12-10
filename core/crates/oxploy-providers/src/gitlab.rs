@@ -1,11 +1,12 @@
 //! GitLab API client.
 
-#![allow(clippy::missing_errors_doc, clippy::redundant_closure)]
-
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use crate::connection::ConnectionFailure;
 use crate::error::{ProviderError, reqwest_to_provider_error};
+use crate::file::RepositoryFile;
+use crate::token_refresh::{OAuthToken, RefreshError, percent_encode};
 use crate::webhook::{GitProvider, Webhook, WebhookEvent, WebhookEventKind};
 use std::fmt::Write as _;
 
@@ -160,6 +161,21 @@ impl GitLabClient {
         Ok(repos)
     }
 
+    /// Ask for the projects the token may read, as a connection check.
+    ///
+    /// The first page is asked for (P10.S01): how many there are when GitLab
+    /// answered, and its refusal in its own words when it did not.
+    #[instrument(skip_all)]
+    pub async fn check_connection(&self) -> Result<usize, ConnectionFailure> {
+        let url = format!("{}/api/v4/projects?membership=true&page=1&per_page=100", self.base_url);
+        let response = crate::connection::send(
+            self.client.get(&url).header("PRIVATE-TOKEN", &self.token),
+            &self.token,
+        )
+        .await?;
+        crate::connection::count(response, None).await
+    }
+
     /// Get a single project's info.
     ///
     /// `project` is the URL-encoded path (e.g. `group%2Fproject` or `group/project`).
@@ -287,6 +303,52 @@ impl GitLabClient {
         })
     }
 
+    /// Read a file of a project at `reference`, a branch, a tag or a commit
+    /// (GIT-020): `GET /projects/:id/repository/files/:file_path?ref=:ref`.
+    ///
+    /// `project` is the path with its namespace, as `group/project`. A file
+    /// that is not there is [`ProviderError::NotFound`].
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError`] when GitLab could not be reached or answered
+    /// anything but a file.
+    #[instrument(skip_all)]
+    pub async fn read_file(
+        &self,
+        project: &str,
+        path: &str,
+        reference: &str,
+    ) -> Result<RepositoryFile, ProviderError> {
+        let url = format!(
+            "{}/api/v4/projects/{}/repository/files/{}?ref={}",
+            self.base_url,
+            percent_encode(project),
+            percent_encode(path),
+            percent_encode(reference)
+        );
+
+        let resp = self
+            .client
+            .get(&url)
+            .header("PRIVATE-TOKEN", &self.token)
+            .send()
+            .await
+            .map_err(|e| reqwest_to_provider_error(PROVIDER, e))?;
+
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_status(PROVIDER, status, &body, path));
+        }
+
+        let answer: serde_json::Value = resp.json().await.map_err(|e| ProviderError::Parse {
+            provider: PROVIDER.to_owned(),
+            reason: e.to_string(),
+        })?;
+        crate::file::from_base64(PROVIDER, path, &answer)
+    }
+
     /// List deployments of a project.
     #[instrument(skip_all)]
     pub async fn list_deployments(&self, project: &str) -> Result<Vec<Deployment>, ProviderError> {
@@ -404,6 +466,88 @@ impl GitLabClient {
         Ok(())
     }
 
+    /// The page a member is sent to, to let Oxploy read their GitLab: the
+    /// authorization code grant of GitLab. `state` is what GitLab gives back
+    /// with the code, and is left out when empty.
+    #[must_use]
+    pub fn authorize_url(
+        base_url: &str,
+        application_id: &str,
+        redirect_uri: &str,
+        state: &str,
+    ) -> String {
+        let base = base_url.trim_end_matches('/');
+        let mut url = format!(
+            "{base}/oauth/authorize?client_id={}&redirect_uri={}&response_type=code",
+            percent_encode(application_id),
+            percent_encode(redirect_uri),
+        );
+        if !state.is_empty() {
+            let _ = write!(url, "&state={}", percent_encode(state));
+        }
+        url
+    }
+
+    /// Exchange the code GitLab gave a member for an access token and a
+    /// refresh token: `POST {base_url}/oauth/token` with
+    /// `grant_type=authorization_code`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RefreshError`] when GitLab refuses the code, cannot be
+    /// reached, or answers anything but a token.
+    #[instrument(skip_all, fields(provider = PROVIDER))]
+    pub async fn exchange_code(
+        base_url: &str,
+        application_id: &str,
+        secret: &str,
+        code: &str,
+        redirect_uri: &str,
+    ) -> Result<OAuthToken, RefreshError> {
+        let url = format!("{}/oauth/token", base_url.trim_end_matches('/'));
+        let answer = http()
+            .post(&url)
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("client_id", application_id),
+                ("client_secret", secret),
+            ])
+            .send()
+            .await;
+        token_answer(PROVIDER, answer, &[secret, code]).await
+    }
+
+    /// Ask GitLab for a new access token with a refresh token: `POST
+    /// {base_url}/oauth/token` with `grant_type=refresh_token`. GitLab takes
+    /// the refresh token with the request: the answer carries the next one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RefreshError`] when GitLab refuses the refresh token,
+    /// cannot be reached, or answers anything but a token.
+    #[instrument(skip_all, fields(provider = PROVIDER))]
+    pub async fn refresh_access_token(
+        base_url: &str,
+        application_id: &str,
+        secret: &str,
+        refresh_token: &str,
+    ) -> Result<OAuthToken, RefreshError> {
+        let url = format!("{}/oauth/token", base_url.trim_end_matches('/'));
+        let answer = http()
+            .post(&url)
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+                ("client_id", application_id),
+                ("client_secret", secret),
+            ])
+            .send()
+            .await;
+        token_answer(PROVIDER, answer, &[secret, refresh_token]).await
+    }
+
     /// Parse an incoming GitLab webhook payload.
     ///
     /// Verifies the `X-Gitlab-Token` header when `secret` is `Some`.
@@ -493,6 +637,24 @@ impl GitLabClient {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// A client for the token endpoint. Refreshes are rare, so each request
+/// builds its own.
+pub(crate) fn http() -> reqwest::Client {
+    reqwest::Client::builder().build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Read a token endpoint's answer, whatever the host.
+pub(crate) async fn token_answer(
+    provider: &str,
+    answer: Result<reqwest::Response, reqwest::Error>,
+    secrets: &[&str],
+) -> Result<OAuthToken, RefreshError> {
+    match answer {
+        Ok(response) => crate::token_refresh::read_token(provider, response, secrets).await,
+        Err(error) => Err(crate::token_refresh::unreachable(&error)),
+    }
+}
 
 fn urlencoding(s: &str) -> String {
     s.replace('/', "%2F")

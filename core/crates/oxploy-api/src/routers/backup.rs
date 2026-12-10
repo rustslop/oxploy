@@ -6,7 +6,7 @@
 //! database type, file listing on S3 destinations, and restore with log
 //! streaming.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+#![allow(missing_docs)]
 use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -18,18 +18,19 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::databases::Engine;
 use oxploy_infra::db::entities::enums::{BackupType, DatabaseType};
 use oxploy_infra::db::services::core::find_compose_by_id;
 use oxploy_infra::db::services::infra::{
     find_backup_by_id, find_destination_by_id, find_libsql_by_id, find_mariadb_by_id,
     find_mongo_by_id, find_mysql_by_id, find_postgres_by_id,
 };
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for backup resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BackupResponse {
     pub id: String,
     pub app_name: String,
@@ -41,10 +42,20 @@ pub struct BackupResponse {
     pub prefix: String,
     pub keep_latest_count: Option<i32>,
     pub database_type: String,
+    /// Whether the backup keeps a continuous archive of WAL in its destination,
+    /// so its PostgreSQL database can be restored to a moment (P08.S05).
+    pub wal_archiving: bool,
+    /// Optional second S3 destination that receives a copy after the primary upload (BAK-013).
+    pub replica_destination_id: Option<String>,
+    /// When this backup last completed successfully, as RFC 3339 (BAK-014).
+    pub last_success_at: Option<String>,
 }
 
 impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
     fn from(m: oxploy_infra::db::entities::backup::Model) -> Self {
+        let last_success_at = m.last_success_at.map(|at| {
+            at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+        });
         Self {
             id: m.backup_id,
             app_name: m.app_name,
@@ -56,6 +67,9 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
             prefix: m.prefix,
             keep_latest_count: m.keep_latest_count,
             database_type: database_type_to_str(m.database_type).to_owned(),
+            wal_archiving: m.wal_archiving,
+            replica_destination_id: m.replica_destination_id,
+            last_success_at,
         }
     }
 }
@@ -65,7 +79,8 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
 /// `app_name` and `destination_id` scope the list to one
 /// service/destination instead of always returning every backup row;
 /// without filters the behavior is unchanged.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListBackupsQuery {
     /// Scope to one service by its app name.
     pub app_name: Option<String>,
@@ -88,6 +103,15 @@ impl ListBackupsQuery {
 
 /// List backups, optionally scoped by app/destination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/backups",
+    operation_id = "backup_list_backups",
+    tag = "backup",
+    params(ListBackupsQuery),
+    responses((status = OK, body = PaginatedResponse<BackupResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_backups(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -124,6 +148,7 @@ pub async fn list_backups(
 /// when the backup task starts so `deployment.log_path` always points at a
 /// real file (previously the path was recorded but the file never written).
 /// Best-effort: I/O failures are WARN-logged, never abort the backup flow.
+#[cfg(test)]
 async fn append_backup_log(log_path: &str, line: &str) {
     if ensure_backup_log_parent_dir(log_path).await {
         write_backup_log_line(log_path, line).await;
@@ -132,6 +157,7 @@ async fn append_backup_log(log_path: &str, line: &str) {
 
 /// Create the parent directories of the backup log file; `false` on failure
 /// (already WARN-logged).
+#[cfg(test)]
 async fn ensure_backup_log_parent_dir(log_path: &str) -> bool {
     let Some(parent) = std::path::Path::new(log_path).parent() else {
         return true;
@@ -147,6 +173,7 @@ async fn ensure_backup_log_parent_dir(log_path: &str) -> bool {
 
 /// Open (creating if needed) the backup log in append mode; `None` on
 /// failure (already WARN-logged).
+#[cfg(test)]
 async fn open_backup_log(log_path: &str) -> Option<tokio::fs::File> {
     match tokio::fs::OpenOptions::new().create(true).append(true).open(log_path).await {
         Ok(f) => Some(f),
@@ -159,6 +186,7 @@ async fn open_backup_log(log_path: &str) -> Option<tokio::fs::File> {
 
 /// Open (creating if needed) the backup log in append mode and write one
 /// line; failures are WARN-logged and dropped.
+#[cfg(test)]
 async fn write_backup_log_line(log_path: &str, line: &str) {
     use tokio::io::AsyncWriteExt;
     let Some(mut file) = open_backup_log(log_path).await else { return };
@@ -172,33 +200,6 @@ async fn write_backup_log_line(log_path: &str, line: &str) {
     // waits for the in-flight write, making appends deterministic.
     if let Err(e) = file.flush().await {
         tracing::warn!(log_path = %log_path, error = %e, "could not flush backup log line");
-    }
-}
-
-/// J-34 (run 6): reconcile a failed manual backup — append the reason to the
-/// deployment log AND persist it into `deployment.error_message` with status
-/// `error`. Previously the row kept `error_message = NULL` (reason existed
-/// only in the server log) and the early-return failure paths even skipped
-/// the status update, leaving the deployment `running` forever.
-async fn fail_backup_deployment(
-    db: &sea_orm::DatabaseConnection,
-    deployment_id: Option<&str>,
-    log_path: &str,
-    reason: &str,
-) {
-    tracing::error!(log_path = %log_path, reason = %reason, "manual backup failed");
-    append_backup_log(log_path, &format!("Backup failed: {reason}")).await;
-    if let Some(id) = deployment_id {
-        if let Err(e) = oxploy_infra::db::services::core::update_deployment_status_with_error(
-            db,
-            id,
-            oxploy_infra::db::entities::enums::DeploymentStatus::Error,
-            Some(reason.to_owned()),
-        )
-        .await
-        {
-            tracing::warn!(deployment_id = %id, error = %e, "could not persist backup failure to deployment");
-        }
     }
 }
 
@@ -243,10 +244,27 @@ pub struct CreateBackupRequest {
     pub endpoint: Option<String>,
     #[garde(length(max = 255))]
     pub region: Option<String>,
+    /// For a PostgreSQL backup: keep a continuous archive of WAL in the
+    /// destination, so the database can be restored to a moment (P08.S05).
+    #[garde(skip)]
+    pub wal_archiving: Option<bool>,
+    /// Optional second S3 destination that receives a copy after the primary
+    /// upload (P08.S04, BAK-013).
+    #[garde(skip)]
+    pub replica_destination_id: Option<String>,
 }
 
 /// Create a new backup.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups",
+    operation_id = "backup_create_backup",
+    tag = "backup",
+    request_body = Object,
+    responses((status = OK, body = BackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -265,9 +283,14 @@ pub async fn create_backup(
         "mysql" => (BackupType::Database, DatabaseType::Mysql),
         "mongo" => (BackupType::Database, DatabaseType::Mongo),
         "libsql" => (BackupType::Database, DatabaseType::Libsql),
+        "clickhouse" => (BackupType::Database, DatabaseType::Clickhouse),
+        "sqlite" => (BackupType::Database, DatabaseType::Sqlite),
+        "postgis" => (BackupType::Database, DatabaseType::Postgis),
+        "timescaledb" => (BackupType::Database, DatabaseType::Timescaledb),
         other => {
             return Err(ApiError::BadRequest(format!(
-                "unknown service_type '{other}' (expected postgres, mariadb, mysql, mongo, libsql, compose or web-server)"
+                "unknown service_type '{other}' (expected postgres, mariadb, mysql, mongo, libsql, \
+                 clickhouse, sqlite, postgis, timescaledb, compose or web-server)"
             )));
         }
     };
@@ -279,6 +302,14 @@ pub async fn create_backup(
         && let Err(msg) = oxploy_jobs::scheduler::validate_cron_expression(schedule)
     {
         return Err(ApiError::BadRequest(msg));
+    }
+
+    // WAL archiving is of a PostgreSQL database's own server (P08.S05).
+    if body.wal_archiving.unwrap_or(false) && service_type != "postgres" {
+        return Err(ApiError::BadRequest(
+            "wal_archiving is for a PostgreSQL backup: its server is the one that archives its WAL"
+                .to_owned(),
+        ));
     }
 
     // Destination resolution (databases-backups task 2): inline credentials
@@ -316,6 +347,11 @@ pub async fn create_backup(
                 additional_flags: sea_orm::Set(None),
                 organization_id: sea_orm::Set(auth.resolve_organization_id(&state.db).await),
                 created_at: sea_orm::Set(chrono::Utc::now().naive_utc()),
+                is_usable: sea_orm::Set(true),
+                unusable_since: sea_orm::Set(None),
+                last_error: sea_orm::Set(None),
+                last_checked_at: sea_orm::Set(None),
+                alert_sent_at: sea_orm::Set(None),
             },
             &txn,
         )
@@ -333,12 +369,54 @@ pub async fn create_backup(
         ));
     };
 
+    let replica_destination_id =
+        match body.replica_destination_id.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(replica_id) => {
+                if replica_id == destination_id {
+                    return Err(ApiError::BadRequest(
+                        "replica_destination_id must differ from destination_id".to_owned(),
+                    ));
+                }
+                oxploy_infra::db::services::infra::find_destination_by_id(&state.db, replica_id)
+                    .await?
+                    .ok_or_else(|| {
+                        ApiError::NotFound(format!("replica destination {replica_id} not found"))
+                    })?;
+                Some(replica_id.to_owned())
+            }
+            None => None,
+        };
+
     // Resolve the linked engine entity: real app_name, service container
     // name, default database, and the engine FK column (task 2 — previously
     // destination_id was set to service_id and no FK column was written).
     let mut app_name = service_type.to_owned();
     let mut service_name = None;
     let mut database = body.database.clone().unwrap_or_default();
+    // A ClickHouse, SQLite, PostGIS or TimescaleDB database keeps its row in the shared table
+    // (P07.S02, P07.S06). KeyDB, Dragonfly, Valkey and RustFS have no dump tool, so there is
+    // nothing to back up.
+    let engine_database_id = match service_type {
+        "clickhouse" | "sqlite" | "postgis" | "timescaledb" => {
+            let id = body.service_id.trim();
+            if id.is_empty() {
+                return Err(ApiError::BadRequest("service_id is required".to_owned()));
+            }
+            let engine = oxploy_infra::databases::Engine::parse(service_type).ok_or_else(|| {
+                ApiError::Internal("a known service_type named no engine".to_owned())
+            })?;
+            let row = oxploy_infra::databases::find_database(&state.db, engine, id)
+                .await?
+                .ok_or_else(|| ApiError::NotFound(format!("{service_type} {id} not found")))?;
+            app_name.clone_from(&row.app_name);
+            service_name = Some(row.app_name.clone());
+            if database.is_empty() {
+                database.clone_from(&row.database_name.clone().unwrap_or_default());
+            }
+            Some(row.id)
+        }
+        _ => None,
+    };
     let (postgres_id, mysql_id, mariadb_id, mongo_id, libsql_id, compose_id) = match service_type {
         "postgres" => {
             let id = body.service_id.trim();
@@ -475,9 +553,16 @@ pub async fn create_backup(
             mysql_id: sea_orm::Set(mysql_id),
             mongo_id: sea_orm::Set(mongo_id),
             libsql_id: sea_orm::Set(libsql_id),
+            engine_database_id: sea_orm::Set(engine_database_id),
+            service_database_id: sea_orm::Set(None),
             user_id: sea_orm::Set(None),
             metadata: sea_orm::Set(metadata),
             include_encryption_key: sea_orm::Set(true),
+            wal_archiving: sea_orm::Set(body.wal_archiving.unwrap_or(false)),
+            replica_destination_id: sea_orm::Set(replica_destination_id),
+            created_at: sea_orm::NotSet,
+            last_success_at: sea_orm::Set(None),
+            missing_alert_sent_at: sea_orm::Set(None),
         },
         &txn,
     )
@@ -502,11 +587,29 @@ pub struct UpdateBackupRequest {
     pub destination_id: Option<String>,
     pub prefix: Option<String>,
     pub database: Option<String>,
+    /// For a PostgreSQL backup: keep a continuous archive of WAL in the
+    /// destination, so the database can be restored to a moment (P08.S05).
+    /// It is turned on by the next run of the backup, which restarts the
+    /// database once for it.
+    pub wal_archiving: Option<bool>,
+    /// Optional second S3 destination that receives a copy after the primary
+    /// upload (P08.S04, BAK-013). Pass an empty string to remove the replica.
+    pub replica_destination_id: Option<String>,
 }
 
 /// Update a backup configuration (schedule/enabled/retention/destination)
 /// and reschedule the live cron (databases-backups task 4).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/backups/{id}",
+    operation_id = "backup_update_backup",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = BackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -518,10 +621,51 @@ pub async fn update_backup(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {id} not found")))?;
 
+    let effective_primary = body
+        .destination_id
+        .as_deref()
+        .filter(|d| !d.is_empty())
+        .unwrap_or(existing.destination_id.as_str())
+        .to_owned();
     if let Some(dest_id) = body.destination_id.as_deref().filter(|d| !d.is_empty()) {
         oxploy_infra::db::services::infra::find_destination_by_id(&state.db, dest_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("destination {dest_id} not found")))?;
+    }
+    let updated_replica = if let Some(raw) = body.replica_destination_id.as_deref() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Some(None)
+        } else {
+            if trimmed == effective_primary {
+                return Err(ApiError::BadRequest(
+                    "replica_destination_id must differ from destination_id".to_owned(),
+                ));
+            }
+            oxploy_infra::db::services::infra::find_destination_by_id(&state.db, trimmed)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::NotFound(format!("replica destination {trimmed} not found"))
+                })?;
+            Some(Some(trimmed.to_owned()))
+        }
+    } else {
+        if existing.replica_destination_id.as_deref() == Some(effective_primary.as_str()) {
+            return Err(ApiError::BadRequest(
+                "destination_id cannot match the configured replica_destination_id".to_owned(),
+            ));
+        }
+        None
+    };
+
+    // WAL archiving is of a PostgreSQL database's own server (P08.S05). Turning it off
+    // stops the shipping: the server goes on archiving into its spool until it is turned on
+    // again.
+    if body.wal_archiving.is_some() && existing.database_type != DatabaseType::Postgres {
+        return Err(ApiError::BadRequest(format!(
+            "wal_archiving is for a PostgreSQL backup, and this one is of a {}",
+            database_type_to_str(existing.database_type)
+        )));
     }
 
     // Judge databases-backups round 14 (LOW): same cron validation on update.
@@ -531,6 +675,7 @@ pub async fn update_backup(
         return Err(ApiError::BadRequest(msg));
     }
 
+    let reset_missing_alert = body.schedule.is_some() || body.enabled.is_some();
     let mut active: oxploy_infra::db::entities::backup::ActiveModel = existing.into();
     if let Some(schedule) = body.schedule {
         active.schedule = sea_orm::Set(schedule);
@@ -538,17 +683,26 @@ pub async fn update_backup(
     if let Some(enabled) = body.enabled {
         active.enabled = sea_orm::Set(Some(enabled));
     }
+    if reset_missing_alert {
+        active.missing_alert_sent_at = sea_orm::Set(None);
+    }
     if let Some(keep) = body.keep_latest_count {
         active.keep_latest_count = sea_orm::Set(Some(keep));
     }
     if let Some(dest_id) = body.destination_id.filter(|d| !d.is_empty()) {
         active.destination_id = sea_orm::Set(dest_id);
     }
+    if let Some(replica_opt) = updated_replica {
+        active.replica_destination_id = sea_orm::Set(replica_opt);
+    }
     if let Some(prefix) = body.prefix {
         active.prefix = sea_orm::Set(prefix);
     }
     if let Some(database) = body.database {
         active.database = sea_orm::Set(database);
+    }
+    if let Some(wal_archiving) = body.wal_archiving {
+        active.wal_archiving = sea_orm::Set(wal_archiving);
     }
     use sea_orm::ActiveModelTrait;
     let updated = active.update(&state.db).await?;
@@ -558,23 +712,32 @@ pub async fn update_backup(
 }
 
 /// Tell the scheduler a backup row changed (upsert or remove its cron).
-async fn notify_scheduler_backup_upsert(
+pub(crate) async fn notify_scheduler_backup_upsert(
     state: &AppState,
     backup: &oxploy_infra::db::entities::backup::Model,
 ) {
-    if let Some(ref scheduler) = state.scheduler {
-        if let Err(e) = scheduler.upsert_backup_cron(backup).await {
-            tracing::warn!(
-                backup_id = %backup.backup_id,
-                error = %e,
-                "failed to notify scheduler of backup upsert"
-            );
-        }
+    if let Some(ref scheduler) = state.scheduler
+        && let Err(e) = scheduler.upsert_backup_cron(backup).await
+    {
+        tracing::warn!(
+            backup_id = %backup.backup_id,
+            error = %e,
+            "failed to notify scheduler of backup upsert"
+        );
     }
 }
 
 /// Get a backup by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/backups/{id}",
+    operation_id = "backup_get_backup",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = BackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -589,6 +752,15 @@ pub async fn get_backup(
 
 /// Delete a backup by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/backups/{id}",
+    operation_id = "backup_delete_backup",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_backup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -610,62 +782,138 @@ pub async fn delete_backup(
 /// Request body for triggering a restore.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct RestoreBackupRequest {
     /// Specific S3 key to restore. If empty, restores the latest backup.
     pub s3_key: Option<String>,
+    /// For a PostgreSQL backup that keeps a continuous archive: the moment the
+    /// restore ends at, as RFC 3339 writes it, such as `2026-12-05T10:00:00Z`.
+    /// The data directory is replaced with the newest base backup that ended
+    /// before it, and the archived WAL is replayed up to it (P08.S05).
+    pub restore_to: Option<String>,
 }
 
 /// Response for a restore operation.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RestoreResponse {
+    /// Queued job ID.
+    pub job_id: String,
     pub ok: bool,
     pub backup_id: String,
     pub s3_key: String,
     pub message: String,
 }
 
-/// Trigger a restore from a specific backup.
-///
-/// POST /api/v1/backups/{id}/restore
-///
-/// Looks up the backup record, finds the associated database entity for
-/// credentials, constructs an S3Service from the destination, and spawns
-/// a restore job via `tokio::spawn`.
-#[instrument(skip_all)]
-pub async fn restore_backup(
-    auth: AuthUser,
-    State(state): State<AppState>,
-    Path(backup_id): Path<String>,
-    Json(body): Json<RestoreBackupRequest>,
-) -> Result<Json<RestoreResponse>, ApiError> {
-    auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    // 1. Load backup record
-    let backup = find_backup_by_id(&state.db, &backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+/// What a route answers once it has put the restore of a backup on the queue.
+#[derive(Debug)]
+struct QueuedRestore {
+    /// The job that runs the restore.
+    job_id: String,
+    /// The deployment whose log the job writes while it runs.
+    deployment_id: String,
+    /// That log, under the data directory.
+    log_path: String,
+    /// The file the restore reads; empty for a restore to a moment, which reads
+    /// the archive and picks its base backup when it runs.
+    s3_key: String,
+    /// The moment the restore ends at.
+    restore_to: Option<String>,
+}
 
-    // 2. Load destination for S3 config
+impl QueuedRestore {
+    fn message(&self) -> String {
+        match &self.restore_to {
+            Some(moment) => format!("restore job queued: the archive is replayed up to {moment}"),
+            None => "restore job queued".to_owned(),
+        }
+    }
+}
+
+/// The file a restore reads: the one the request names, or the newest one
+/// under the backup's folder, where the job writes.
+async fn s3_key_to_restore(
+    state: &AppState,
+    backup: &oxploy_infra::db::entities::backup::Model,
+    requested: Option<String>,
+) -> Result<String, ApiError> {
+    if let Some(key) = requested.filter(|key| !key.is_empty()) {
+        return Ok(key);
+    }
     let destination =
         find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
             ApiError::NotFound(format!("destination {} not found", backup.destination_id))
         })?;
+    let s3 = destination_client(state, &destination).await?;
+    newest_backup_file(&s3, backup).await
+}
 
-    // 3. Resolve the S3 key (use provided key, or list and pick latest)
-    let s3_key = match body.s3_key {
-        Some(key) if !key.is_empty() => key,
-        _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
+/// Put the restore of `backup` on the queue, with the deployment whose log
+/// the job writes while it runs.
+///
+/// `overwrite` lets a ClickHouse or a SQLite restore replace what the database
+/// holds; without it the job refuses a database that is not empty before
+/// anything changes (P08.S07).
+///
+/// The job names the deployment in its payload, so the queue keeps the
+/// deployment's status in step with the job (JOB-013), and what the job does
+/// is read from `/ws/listen-deployment/{deployment_id}` as a deploy's log is.
+/// The two rows and the job are written in one transaction, as a backup's are
+/// ([`oxploy_jobs::backup::enqueue_backup`]), so a job the queue does not
+/// take leaves no record behind (JOB-022).
+async fn queue_restore(
+    state: &AppState,
+    auth: &AuthUser,
+    backup: &oxploy_infra::db::entities::backup::Model,
+    body: &RestoreBackupRequest,
+    overwrite: bool,
+) -> Result<QueuedRestore, ApiError> {
+    let (database_type, database_user, _database_password, server_id) =
+        resolve_database_credentials(&state.db, backup, state.encryption_key.as_deref()).await?;
+
+    if overwrite && !matches!(backup.database_type, DatabaseType::Clickhouse | DatabaseType::Sqlite)
+    {
+        return Err(ApiError::BadRequest(
+            "overwrite is for the restore of a ClickHouse or a SQLite backup: every other restore \
+             replaces what the dump names without being asked"
+                .to_owned(),
+        ));
+    }
+    // A restore to a moment reads the continuous archive, which only a PostgreSQL
+    // backup keeps (P08.S05); for any other engine it is not built. A PostGIS or a
+    // TimescaleDB database is restored from its dump as a PostgreSQL one is
+    // (P08.S11), but no archive is kept of it, so a restore of it to a moment is
+    // not built either.
+    let to_a_moment = body.restore_to.as_deref().filter(|moment| !moment.is_empty());
+    if let Some(moment) = to_a_moment {
+        if backup.database_type != DatabaseType::Postgres {
+            return Err(ApiError::NotImplemented(
+                "restoring a database to a moment is built for PostgreSQL only".to_owned(),
+            ));
+        }
+        chrono::DateTime::parse_from_rfc3339(moment).map_err(|_| {
+            ApiError::BadRequest(format!(
+                "restore_to must be a moment as RFC 3339 writes it, with its offset, such as \
+                 2026-12-05T10:00:00Z: '{moment}' is not"
+            ))
+        })?;
+    }
+    let s3_key = if to_a_moment.is_some() {
+        String::new()
+    } else {
+        s3_key_to_restore(state, backup, body.s3_key.clone()).await?
     };
 
-    // 4. Load database credentials from the linked entity
-    let (database_type, database_user, database_password) =
-        resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
-
-    // 5. Determine service name for container lookup
-    let service_name = backup.service_name.unwrap_or_else(|| backup.app_name.clone());
-
-    // 6. Build and spawn the restore job
-    let db = state.db.clone();
-    let enc_key = state.encryption_key.clone();
+    let service_name = backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone());
+    let log_path = format!("{}/logs/restores/{}.log", state.config.data_dir, backup.backup_id);
+    let tx = state.db.begin().await?;
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &tx,
+        format!("Restore: {}", backup.app_name),
+        log_path.clone(),
+        None,
+        None,
+    )
+    .await?;
     let job = oxploy_jobs::job::RestoreJob {
         backup_id: backup.backup_id.clone(),
         destination_id: backup.destination_id.clone(),
@@ -675,72 +923,79 @@ pub async fn restore_backup(
         database: backup.database.clone(),
         prefix: backup.prefix.clone(),
         s3_key: s3_key.clone(),
-        server_id: None,
-        log_path: None,
+        server_id,
+        log_path: Some(log_path.clone()),
         database_user,
-        database_password,
+        database_password: String::new(),
+        deployment_id: Some(deployment.deployment_id.clone()),
+        restore_to: to_a_moment.map(str::to_owned),
+        overwrite,
     };
-
-    let backup_id_clone = backup.backup_id.clone();
-    let _s3_key_clone = s3_key.clone();
-
-    tokio::spawn(async move {
-        let endpoint = if destination.endpoint.is_empty() {
-            None
-        } else {
-            Some(destination.endpoint.as_str())
-        };
-
-        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination access key");
-                return;
-            }
-        };
-        let secret_key = match crypto::decrypt_value(
-            enc_key.as_deref(),
-            &destination.secret_access_key,
-        ) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
-                return;
-            }
-        };
-
-        let s3 = oxploy_infra::s3::S3Service::new(
-            endpoint,
-            &destination.region,
-            &destination.bucket,
-            &access_key,
-            &secret_key,
-        )
-        .await;
-
-        match s3 {
-            Ok(s3) => {
-                if let Err(e) = oxploy_jobs::restore::run_restore(&db, &s3, job).await {
-                    tracing::error!(backup_id = %backup_id_clone, error = %e, "restore job failed");
-                }
-            }
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to create S3 client for restore");
-            }
-        }
-    });
-
-    Ok(Json(RestoreResponse {
-        ok: true,
-        backup_id: backup.backup_id,
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::Restore,
+        &job,
+        job.server_id.as_deref(),
+        crate::routers::actor_of(auth),
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+    tx.commit().await?;
+    Ok(QueuedRestore {
+        job_id: queued.id,
+        deployment_id: deployment.deployment_id,
+        log_path,
         s3_key,
-        message: "restore job started".to_owned(),
-    }))
+        restore_to: to_a_moment.map(str::to_owned),
+    })
+}
+
+/// Trigger a restore from a specific backup.
+///
+/// POST /api/v1/backups/{id}/restore
+///
+/// Looks up the backup record, finds the associated database entity for
+/// credentials, constructs an S3Service from the destination, and puts a
+/// restore job on the queue, with the deployment whose log the job writes.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore",
+    operation_id = "backup_restore_backup",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = RestoreBackupRequest,
+    responses((status = OK, body = RestoreResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn restore_backup(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Json(body): Json<RestoreBackupRequest>,
+) -> Result<(axum::http::StatusCode, Json<RestoreResponse>), ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let queued = queue_restore(&state, &auth, &backup, &body, false).await?;
+    let message = queued.message();
+
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(RestoreResponse {
+            job_id: queued.job_id,
+            ok: true,
+            backup_id: backup.backup_id,
+            s3_key: queued.s3_key,
+            message,
+        }),
+    ))
 }
 
 /// Request body for a compose volume restore.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ComposeRestoreRequest {
     /// Specific S3 key to restore. If empty, restores the latest backup.
     pub s3_key: Option<String>,
@@ -756,12 +1011,22 @@ pub struct ComposeRestoreRequest {
 /// Docker volume using a helper container. Requires that no containers
 /// are currently using the target volume.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore/compose",
+    operation_id = "backup_restore_compose_volume",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = ComposeRestoreRequest,
+    responses((status = OK, body = RestoreResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_compose_volume(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(backup_id): Path<String>,
     Json(body): Json<ComposeRestoreRequest>,
-) -> Result<Json<RestoreResponse>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<RestoreResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
 
     // Anti-traversal guard (same discipline as backup paths): the volume
@@ -779,9 +1044,12 @@ pub async fn restore_compose_volume(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
 
-    if backup.compose_id.is_none() {
-        return Err(ApiError::BadRequest("backup is not linked to a compose service".to_owned()));
-    }
+    let compose_id = backup.compose_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest("backup is not linked to a compose service".to_owned())
+    })?;
+    let compose = find_compose_by_id(&state.db, compose_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
 
     // 2. Load destination for S3 config
     let destination =
@@ -792,10 +1060,13 @@ pub async fn restore_compose_volume(
     // 3. Resolve the S3 key
     let s3_key = match body.s3_key {
         Some(key) if !key.is_empty() => key,
-        _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
+        _ => {
+            let s3 = destination_client(&state, &destination).await?;
+            newest_backup_file(&s3, &backup).await?
+        }
     };
 
-    // 4. Build and spawn the volume restore job
+    // 4. Build and enqueue the volume restore job targeting the compose server
     let job = oxploy_jobs::job::VolumeRestoreJob {
         backup_id: backup.backup_id.clone(),
         destination_id: backup.destination_id.clone(),
@@ -803,128 +1074,90 @@ pub async fn restore_compose_volume(
         prefix: backup.prefix.clone(),
         s3_key: s3_key.clone(),
         volume_name: body.volume_name.clone(),
-        server_id: None,
+        server_id: compose.server_id,
         log_path: None,
+        deployment_id: None,
     };
 
-    let backup_id_clone = backup.backup_id.clone();
-    let enc_key = state.encryption_key.clone();
-
-    tokio::spawn(async move {
-        let endpoint = if destination.endpoint.is_empty() {
-            None
-        } else {
-            Some(destination.endpoint.as_str())
-        };
-
-        // Decrypt the S3 credentials before constructing the client — these
-        // restore paths previously passed AES-GCM ciphertext straight to S3
-        // (wiring-fixes task 11).
-        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination access key");
-                return;
-            }
-        };
-        let secret_key = match crypto::decrypt_value(
-            enc_key.as_deref(),
-            &destination.secret_access_key,
-        ) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
-                return;
-            }
-        };
-
-        match oxploy_infra::s3::S3Service::new(
-            endpoint,
-            &destination.region,
-            &destination.bucket,
-            &access_key,
-            &secret_key,
-        )
-        .await
-        {
-            Ok(s3) => {
-                if let Err(e) = oxploy_jobs::restore::run_volume_restore(&s3, job).await {
-                    tracing::error!(backup_id = %backup_id_clone, error = %e, "volume restore job failed");
-                }
-            }
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to create S3 client for volume restore");
-            }
-        }
-    });
-
-    Ok(Json(RestoreResponse {
-        ok: true,
-        backup_id: backup.backup_id,
-        s3_key,
-        message: format!("volume restore job started for {}", body.volume_name),
-    }))
-}
-
-/// Resolve the latest S3 backup key by listing objects under the backup prefix
-/// and returning the most recently-named key (sorted lexicographically, which
-/// works for ISO-timestamped keys like `20250101_120000.dump`).
-async fn resolve_latest_s3_key(
-    state: &AppState,
-    backup: &oxploy_infra::db::entities::backup::Model,
-    destination: &oxploy_infra::db::entities::destination::Model,
-) -> Result<String, ApiError> {
-    let db_type_str = format!("{:?}", backup.database_type).to_lowercase();
-    let prefix = if backup.prefix.is_empty() {
-        format!("backups/{}/{}/", backup.app_name, db_type_str)
-    } else {
-        format!("{}/{}/{}/", backup.prefix, backup.app_name, db_type_str)
-    };
-
-    let endpoint =
-        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
-
-    let access_key =
-        crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)
-            .map_err(|e| ApiError::Internal(format!("failed to decrypt access key: {e}")))?;
-    let secret_key =
-        crypto::decrypt_value(state.encryption_key.as_deref(), &destination.secret_access_key)
-            .map_err(|e| ApiError::Internal(format!("failed to decrypt secret key: {e}")))?;
-
-    let s3 = oxploy_infra::s3::S3Service::new(
-        endpoint,
-        &destination.region,
-        &destination.bucket,
-        &access_key,
-        &secret_key,
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::VolumeRestore,
+        &job,
+        job.server_id.as_deref(),
+        crate::routers::actor_of(&auth),
     )
-    .await
-    .map_err(|e| ApiError::Internal(format!("failed to create S3 client: {e}")))?;
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await.map_err(ApiError::from)?;
 
-    let mut keys = s3.list_objects(&prefix).await.map_err(|e| {
-        ApiError::Internal(format!("failed to list S3 objects under {prefix}: {e}"))
-    })?;
-
-    if keys.is_empty() {
-        return Err(ApiError::NotFound(format!("no backup files found under S3 prefix {prefix}")));
-    }
-
-    keys.sort();
-    let latest = keys
-        .into_iter()
-        .next_back()
-        .unwrap_or_else(|| unreachable!("keys is non-empty after sort"));
-    tracing::info!(%latest, "resolved latest S3 backup key");
-    Ok(latest)
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(RestoreResponse {
+            job_id: queued.id,
+            ok: true,
+            backup_id: backup.backup_id,
+            s3_key,
+            message: format!("volume restore job queued for {}", body.volume_name),
+        }),
+    ))
 }
 
-/// Resolve database credentials from the linked entity in the backup record.
+/// The newest file of `backup` in `s3`, the client of its destination: what
+/// every route of a backup reads when the request names no file (P08.S10,
+/// BAK-029).
+///
+/// The folder is the one the job writes into, for a web-server, a compose and
+/// an engine backup alike, and every page of its listing is read. Answered
+/// with 404 when the folder holds no file, and 502 when it cannot be listed.
+async fn newest_backup_file(
+    s3: &oxploy_infra::s3::S3Service,
+    backup: &oxploy_infra::db::entities::backup::Model,
+) -> Result<String, ApiError> {
+    oxploy_jobs::backup::newest_backup_file(s3, backup).await.map_err(|error| match error {
+        error @ oxploy_jobs::JobError::NotFound { .. } => ApiError::NotFound(error.to_string()),
+        error @ oxploy_jobs::JobError::S3(_) => ApiError::Upstream(error.to_string()),
+        other => ApiError::Internal(other.to_string()),
+    })
+}
+
+/// Resolve database credentials and owning server ID from the linked entity.
 async fn resolve_database_credentials(
     db: &sea_orm::DatabaseConnection,
     backup: &oxploy_infra::db::entities::backup::Model,
     encryption_key: Option<&Vec<u8>>,
-) -> Result<(oxploy_jobs::job::DatabaseRestoreType, String, String), ApiError> {
+) -> Result<(oxploy_jobs::job::DatabaseRestoreType, String, String, Option<String>), ApiError> {
     use oxploy_jobs::job::DatabaseRestoreType;
+
+    // A database service of a compose (P06.S05) keeps its credentials on the
+    // row recorded for it, and runs on the server of its compose.
+    if let Some(id) = backup.service_database_id.as_deref() {
+        let recorded = oxploy_infra::db::services::core::find_service_database_by_id(db, id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("service database {id} not found")))?;
+        let compose = find_compose_by_id(db, &recorded.compose_id).await?.ok_or_else(|| {
+            ApiError::NotFound(format!("compose {} not found", recorded.compose_id))
+        })?;
+        let restore_type = match recorded.engine.as_str() {
+            "postgres" => DatabaseRestoreType::Postgres,
+            "mysql" => DatabaseRestoreType::Mysql,
+            "mariadb" => DatabaseRestoreType::Mariadb,
+            "mongo" => DatabaseRestoreType::Mongo,
+            other => {
+                return Err(ApiError::Internal(format!(
+                    "the backup names a database service of the unknown engine '{other}'"
+                )));
+            }
+        };
+        let db_password = match recorded.database_password.as_deref() {
+            Some(stored) => crypto::decrypt_value(encryption_key, stored)
+                .map_err(|e| ApiError::Internal(e.to_string()))?,
+            None => String::new(),
+        };
+        return Ok((
+            restore_type,
+            recorded.database_user.unwrap_or_default(),
+            db_password,
+            compose.server_id,
+        ));
+    }
 
     // Check each FK in order of specificity
     if let Some(ref pg_id) = backup.postgres_id {
@@ -933,7 +1166,7 @@ async fn resolve_database_credentials(
             .ok_or_else(|| ApiError::NotFound(format!("postgres {pg_id} not found")))?;
         let db_password = crypto::decrypt_value(encryption_key, &pg.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        return Ok((DatabaseRestoreType::Postgres, pg.database_user, db_password));
+        return Ok((DatabaseRestoreType::Postgres, pg.database_user, db_password, pg.server_id));
     }
 
     if let Some(ref mysql_id) = backup.mysql_id {
@@ -946,6 +1179,7 @@ async fn resolve_database_credentials(
             DatabaseRestoreType::Mysql,
             String::new(), // MySQL uses root password, not user
             db_password,
+            mysql.server_id,
         ));
     }
 
@@ -955,7 +1189,12 @@ async fn resolve_database_credentials(
             .ok_or_else(|| ApiError::NotFound(format!("mariadb {mariadb_id} not found")))?;
         let db_password = crypto::decrypt_value(encryption_key, &mariadb.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        return Ok((DatabaseRestoreType::Mariadb, mariadb.database_user, db_password));
+        return Ok((
+            DatabaseRestoreType::Mariadb,
+            mariadb.database_user,
+            db_password,
+            mariadb.server_id,
+        ));
     }
 
     if let Some(ref mongo_id) = backup.mongo_id {
@@ -964,14 +1203,47 @@ async fn resolve_database_credentials(
             .ok_or_else(|| ApiError::NotFound(format!("mongo {mongo_id} not found")))?;
         let db_password = crypto::decrypt_value(encryption_key, &mongo.database_password)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        return Ok((DatabaseRestoreType::Mongo, mongo.database_user, db_password));
+        return Ok((DatabaseRestoreType::Mongo, mongo.database_user, db_password, mongo.server_id));
     }
 
     if let Some(ref libsql_id) = backup.libsql_id {
-        let _libsql = find_libsql_by_id(db, libsql_id)
+        let libsql = find_libsql_by_id(db, libsql_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("libsql {libsql_id} not found")))?;
-        return Ok((DatabaseRestoreType::Libsql, String::new(), String::new()));
+        return Ok((DatabaseRestoreType::Libsql, String::new(), String::new(), libsql.server_id));
+    }
+
+    if let Some(id) = backup.engine_database_id.as_deref() {
+        // A ClickHouse or a SQLite database keeps its row in the shared table, and its backup
+        // is restored through `restore/clickhouse` or `restore/sqlite` (P08.S07).
+        let row = oxploy_infra::db::services::infra::find_engine_database_by_id(db, id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("database {id} not found")))?;
+        let restore_type = match row.engine.as_str() {
+            "clickhouse" => DatabaseRestoreType::Clickhouse,
+            "sqlite" => DatabaseRestoreType::Sqlite,
+            // PostGIS and TimescaleDB are the image of PostgreSQL with an extension added, so
+            // the `pg_dump` archive of their backup goes back through `pg_restore`, as the
+            // dump of a PostgreSQL database does (P08.S11).
+            "postgis" | "timescaledb" => DatabaseRestoreType::Postgres,
+            other => {
+                return Err(ApiError::NotImplemented(format!(
+                    "restoring a backup of a database of the engine '{other}' is not built yet"
+                )));
+            }
+        };
+        let db_password = crypto::decrypt_value(encryption_key, &row.database_password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let user = match restore_type {
+            DatabaseRestoreType::Sqlite => String::new(),
+            // The dump ran as the user of the row, or as `postgres` where the row names none,
+            // which is the superuser the image makes then: the restore connects as the same one.
+            DatabaseRestoreType::Postgres => {
+                row.database_user.clone().unwrap_or_else(|| "postgres".to_owned())
+            }
+            _ => row.database_user.unwrap_or_default(),
+        };
+        return Ok((restore_type, user, db_password, row.server_id));
     }
 
     Err(ApiError::BadRequest("backup record has no linked database entity".to_owned()))
@@ -982,12 +1254,30 @@ async fn resolve_database_credentials(
 // ---------------------------------------------------------------------------
 
 /// Response returned after triggering a manual backup.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ManualBackupResponse {
     /// Whether the backup job was accepted.
     pub ok: bool,
     /// Human-readable status message.
     pub message: String,
+    /// The job that runs the backup.
+    pub job_id: Option<String>,
+    /// The deployment whose log the job writes while it runs. Its log streams
+    /// from `/ws/listen-deployment/{deployment_id}`, as a deploy's does.
+    pub deployment_id: Option<String>,
+}
+
+/// What a manual backup route answers once the backup is on the queue.
+fn manual_backup_response(
+    queued: oxploy_jobs::backup::QueuedBackup,
+    what: &str,
+) -> ManualBackupResponse {
+    ManualBackupResponse {
+        ok: true,
+        message: format!("{what} backup job started"),
+        job_id: Some(queued.job_id),
+        deployment_id: Some(queued.deployment_id),
+    }
 }
 
 /// POST /api/v1/backups/{id}/manual/postgres
@@ -996,6 +1286,15 @@ pub struct ManualBackupResponse {
 /// the postgres entity for the service name and database, builds an S3
 /// client from the destination, and spawns a backup job via `tokio::spawn`.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/postgres",
+    operation_id = "backup_manual_backup_postgres",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_postgres(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1014,14 +1313,32 @@ pub async fn manual_backup_postgres(
     let service_name = pg.app_name.clone();
     let database = pg.database_name;
 
-    spawn_backup_job(state, backup, "postgres", &service_name, &database);
-    Ok(Json(ManualBackupResponse { ok: true, message: "postgres backup job started".to_owned() }))
+    let queued = enqueue_backup_job(
+        state,
+        backup,
+        "postgres",
+        &service_name,
+        &database,
+        pg.server_id,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
+    Ok(Json(manual_backup_response(queued, "postgres")))
 }
 
 /// POST /api/v1/backups/{id}/manual/mysql
 ///
 /// Trigger a manual MySQL backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/mysql",
+    operation_id = "backup_manual_backup_mysql",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_mysql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1040,14 +1357,32 @@ pub async fn manual_backup_mysql(
     let service_name = mysql.app_name.clone();
     let database = mysql.database_name;
 
-    spawn_backup_job(state, backup, "mysql", &service_name, &database);
-    Ok(Json(ManualBackupResponse { ok: true, message: "mysql backup job started".to_owned() }))
+    let queued = enqueue_backup_job(
+        state,
+        backup,
+        "mysql",
+        &service_name,
+        &database,
+        mysql.server_id,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
+    Ok(Json(manual_backup_response(queued, "mysql")))
 }
 
 /// POST /api/v1/backups/{id}/manual/mariadb
 ///
 /// Trigger a manual MariaDB backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/mariadb",
+    operation_id = "backup_manual_backup_mariadb",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_mariadb(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1066,14 +1401,32 @@ pub async fn manual_backup_mariadb(
     let service_name = mariadb.app_name.clone();
     let database = mariadb.database_name;
 
-    spawn_backup_job(state, backup, "mariadb", &service_name, &database);
-    Ok(Json(ManualBackupResponse { ok: true, message: "mariadb backup job started".to_owned() }))
+    let queued = enqueue_backup_job(
+        state,
+        backup,
+        "mariadb",
+        &service_name,
+        &database,
+        mariadb.server_id,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
+    Ok(Json(manual_backup_response(queued, "mariadb")))
 }
 
 /// POST /api/v1/backups/{id}/manual/mongo
 ///
 /// Trigger a manual MongoDB backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/mongo",
+    operation_id = "backup_manual_backup_mongo",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_mongo(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1093,14 +1446,32 @@ pub async fn manual_backup_mongo(
     // Mongo uses `name` as the database name.
     let database = mongo.name;
 
-    spawn_backup_job(state, backup, "mongo", &service_name, &database);
-    Ok(Json(ManualBackupResponse { ok: true, message: "mongo backup job started".to_owned() }))
+    let queued = enqueue_backup_job(
+        state,
+        backup,
+        "mongo",
+        &service_name,
+        &database,
+        mongo.server_id,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
+    Ok(Json(manual_backup_response(queued, "mongo")))
 }
 
 /// POST /api/v1/backups/{id}/manual/libsql
 ///
 /// Trigger a manual LibSQL backup.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/libsql",
+    operation_id = "backup_manual_backup_libsql",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_libsql(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1120,8 +1491,132 @@ pub async fn manual_backup_libsql(
     // LibSQL uses `name` as the database name.
     let database = libsql.name;
 
-    spawn_backup_job(state, backup, "libsql", &service_name, &database);
-    Ok(Json(ManualBackupResponse { ok: true, message: "libsql backup job started".to_owned() }))
+    let queued = enqueue_backup_job(
+        state,
+        backup,
+        "libsql",
+        &service_name,
+        &database,
+        libsql.server_id,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
+    Ok(Json(manual_backup_response(queued, "libsql")))
+}
+
+/// POST /api/v1/backups/{id}/manual/clickhouse
+///
+/// Trigger a manual ClickHouse backup.
+#[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/clickhouse",
+    operation_id = "backup_manual_backup_clickhouse",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn manual_backup_clickhouse(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    manual_backup_shared(&auth, &state, &backup_id, Engine::Clickhouse).await
+}
+
+/// POST /api/v1/backups/{id}/manual/postgis
+///
+/// Trigger a manual PostGIS backup.
+#[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/postgis",
+    operation_id = "backup_manual_backup_postgis",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn manual_backup_postgis(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    manual_backup_shared(&auth, &state, &backup_id, Engine::Postgis).await
+}
+
+/// POST /api/v1/backups/{id}/manual/timescaledb
+///
+/// Trigger a manual TimescaleDB backup.
+#[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/timescaledb",
+    operation_id = "backup_manual_backup_timescaledb",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn manual_backup_timescaledb(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    manual_backup_shared(&auth, &state, &backup_id, Engine::Timescaledb).await
+}
+
+/// POST /api/v1/backups/{id}/manual/sqlite
+///
+/// Trigger a manual SQLite backup.
+#[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/sqlite",
+    operation_id = "backup_manual_backup_sqlite",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn manual_backup_sqlite(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    manual_backup_shared(&auth, &state, &backup_id, Engine::Sqlite).await
+}
+
+/// Start a manual backup of a database that keeps its row in the shared table, read through
+/// `store`: the engine named in the URL, which has to be the one the backup is of.
+async fn manual_backup_shared(
+    auth: &AuthUser,
+    state: &AppState,
+    backup_id: &str,
+    engine: Engine,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = load_backup_for_manual_run(state, backup_id).await?;
+
+    let id = backup.engine_database_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest(format!("backup is not linked to a {} database", engine.label()))
+    })?;
+    let row = oxploy_infra::databases::find_database(&state.db, engine, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("{} {id} not found", engine.slug())))?;
+
+    let queued = enqueue_backup_job(
+        state.clone(),
+        backup,
+        engine.slug(),
+        &row.app_name,
+        &row.database_name.clone().unwrap_or_default(),
+        row.server_id,
+        crate::routers::actor_of(auth),
+    )
+    .await?;
+    Ok(Json(manual_backup_response(queued, engine.slug())))
 }
 
 /// POST /api/v1/backups/{id}/manual/compose
@@ -1129,6 +1624,15 @@ pub async fn manual_backup_libsql(
 /// Trigger a manual compose backup. Backs up all volumes from a compose
 /// stack by archiving them and uploading to S3.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/compose",
+    operation_id = "backup_manual_backup_compose",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_compose(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1137,15 +1641,74 @@ pub async fn manual_backup_compose(
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
     let backup = load_backup_for_manual_run(&state, &backup_id).await?;
 
-    if backup.compose_id.is_none() {
-        return Err(ApiError::BadRequest("backup is not linked to a compose service".to_owned()));
-    }
+    let compose_id = backup.compose_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest("backup is not linked to a compose service".to_owned())
+    })?;
+    let compose = find_compose_by_id(&state.db, compose_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
 
     let service_name = backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone());
     let database = backup.database.clone();
 
-    spawn_backup_job(state, backup, "compose", &service_name, &database);
-    Ok(Json(ManualBackupResponse { ok: true, message: "compose backup job started".to_owned() }))
+    let queued = enqueue_backup_job(
+        state,
+        backup,
+        "compose",
+        &service_name,
+        &database,
+        compose.server_id,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
+    Ok(Json(manual_backup_response(queued, "compose")))
+}
+
+/// POST /api/v1/backups/{id}/manual/service-database
+///
+/// Trigger by hand the backup of a database service of a compose (P06.S05):
+/// the job its schedule starts, started now.
+#[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/service-database",
+    operation_id = "backup_manual_backup_service_database",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn manual_backup_service_database(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+) -> Result<Json<ManualBackupResponse>, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = load_backup_for_manual_run(&state, &backup_id).await?;
+    if backup.service_database_id.is_none() {
+        return Err(ApiError::BadRequest(
+            "backup is not linked to a database service of a compose".to_owned(),
+        ));
+    }
+    let (database_type, service_name, database, server_id) =
+        oxploy_jobs::backup::manual_route(&state.db, &backup).await.map_err(|e| match e {
+            oxploy_jobs::JobError::NotFound { resource_type, id } => {
+                ApiError::NotFound(format!("{resource_type} {id} not found"))
+            }
+            other => ApiError::Internal(other.to_string()),
+        })?;
+
+    let queued = enqueue_backup_job(
+        state,
+        backup,
+        database_type,
+        &service_name,
+        &database,
+        server_id,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
+    Ok(Json(manual_backup_response(queued, "service database")))
 }
 
 /// POST /api/v1/backups/{id}/manual/webserver
@@ -1153,6 +1716,15 @@ pub async fn manual_backup_compose(
 /// Trigger a manual web-server backup. Backs up the Traefik config, ACME
 /// certificates, and any other web-server settings to S3.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/manual/webserver",
+    operation_id = "backup_manual_backup_webserver",
+    tag = "backup",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ManualBackupResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn manual_backup_webserver(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1164,31 +1736,60 @@ pub async fn manual_backup_webserver(
     let service_name = backup.service_name.clone().unwrap_or_default();
     let database = backup.database.clone();
 
-    spawn_backup_job(state, backup, "web-server", &service_name, &database);
-    Ok(Json(ManualBackupResponse { ok: true, message: "web-server backup job started".to_owned() }))
+    let queued = enqueue_backup_job(
+        state,
+        backup,
+        "web-server",
+        &service_name,
+        &database,
+        None,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
+    Ok(Json(manual_backup_response(queued, "web-server")))
 }
 
 /// Request body for a web-server restore.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct WebServerRestoreRequest {
     /// Specific S3 key to restore. If empty, restores the latest backup.
     pub s3_key: Option<String>,
 }
 
-/// Trigger a web-server restore from S3.
+/// Trigger a web-server restore from S3, with a live log.
 ///
 /// POST /api/v1/backups/{id}/restore/webserver
 ///
-/// Downloads the tar archive from S3 and extracts it into the data directory.
-/// Restores Traefik configs, ACME certificates, and other web-server settings.
+/// Puts on the queue the job that downloads the tar archive and extracts it
+/// into the data directory, restoring Traefik configs, ACME certificates and
+/// other web-server settings. The job writes the log of its deployment while
+/// it runs, which `log_stream` sends as it is written, as a volume restore's
+/// does ([`super::volume_backups::restore_volume_backup_with_logs`]). The
+/// deployment and the job are written in one transaction, so a job the queue
+/// does not take leaves no record behind (JOB-022).
+///
+/// The log is kept in the directory the archive is extracted into, under a
+/// name made for this one run: an archive holds every file that directory had
+/// when it was taken, and would write over a log whose name it knows.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore/webserver",
+    operation_id = "backup_restore_webserver",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = WebServerRestoreRequest,
+    responses((status = OK, body = RestoreWithLogsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn restore_webserver(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(backup_id): Path<String>,
     Json(body): Json<WebServerRestoreRequest>,
-) -> Result<Json<RestoreResponse>, ApiError> {
+) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
 
     // 1. Load backup record
@@ -1205,78 +1806,63 @@ pub async fn restore_webserver(
     // 3. Resolve the S3 key
     let s3_key = match body.s3_key {
         Some(key) if !key.is_empty() => key,
-        _ => resolve_latest_s3_key(&state, &backup, &destination).await?,
+        _ => {
+            let s3 = destination_client(&state, &destination).await?;
+            newest_backup_file(&s3, &backup).await?
+        }
     };
 
-    // 4. Build and spawn the web-server restore job
-    let data_dir = state.config.data_dir.clone();
+    // 4. Write the deployment and the job together
+    let log_path = format!(
+        "{}/logs/restores/{}.log",
+        state.config.data_dir,
+        oxploy_infra::db::services::core::generate_id()
+    );
+    let tx = state.db.begin().await?;
+    let deployment = oxploy_infra::db::services::core::create_deployment(
+        &tx,
+        format!("Restore: {}", backup.app_name),
+        log_path.clone(),
+        None,
+        None,
+    )
+    .await?;
     let job = oxploy_jobs::job::WebServerRestoreJob {
         backup_id: backup.backup_id.clone(),
         destination_id: backup.destination_id.clone(),
         app_name: backup.app_name.clone(),
         prefix: backup.prefix.clone(),
         s3_key: s3_key.clone(),
-        data_dir,
+        data_dir: state.config.data_dir.clone(),
         server_id: None,
+        deployment_id: Some(deployment.deployment_id.clone()),
+        log_path: Some(log_path.clone()),
     };
+    let new_job = oxploy_jobs::queue::NewJob::new(
+        oxploy_infra::db::entities::enums::JobKind::WebServerRestore,
+        &job,
+        job.server_id.as_deref(),
+        crate::routers::actor_of(&auth),
+    )
+    .map_err(ApiError::from)?;
+    let queued = oxploy_jobs::queue::enqueue_in(&tx, new_job).await.map_err(ApiError::from)?;
+    tx.commit().await?;
 
-    let backup_id_clone = backup.backup_id.clone();
-    let enc_key = state.encryption_key.clone();
-
-    tokio::spawn(async move {
-        let endpoint = if destination.endpoint.is_empty() {
-            None
-        } else {
-            Some(destination.endpoint.as_str())
-        };
-
-        // Decrypt the S3 credentials before constructing the client — these
-        // restore paths previously passed AES-GCM ciphertext straight to S3
-        // (wiring-fixes task 11).
-        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination access key");
-                return;
-            }
-        };
-        let secret_key = match crypto::decrypt_value(
-            enc_key.as_deref(),
-            &destination.secret_access_key,
-        ) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
-                return;
-            }
-        };
-
-        match oxploy_infra::s3::S3Service::new(
-            endpoint,
-            &destination.region,
-            &destination.bucket,
-            &access_key,
-            &secret_key,
-        )
-        .await
-        {
-            Ok(s3) => {
-                if let Err(e) = oxploy_jobs::restore::run_webserver_restore(&s3, job).await {
-                    tracing::error!(backup_id = %backup_id_clone, error = %e, "web-server restore job failed");
-                }
-            }
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to create S3 client for web-server restore");
-            }
-        }
-    });
-
-    Ok(Json(RestoreResponse {
-        ok: true,
-        backup_id: backup.backup_id,
-        s3_key,
-        message: "web-server restore job started".to_owned(),
-    }))
+    let log_stream = format!("/ws/listen-deployment/{}", deployment.deployment_id);
+    let message = "web-server restore job queued: its log is written while it runs, and log_stream sends each line as it is written".to_owned();
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(RestoreWithLogsResponse {
+            job_id: queued.id,
+            deployment_id: deployment.deployment_id,
+            log_path,
+            log_stream,
+            ok: true,
+            backup_id: backup.backup_id,
+            s3_key,
+            message,
+        }),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1284,16 +1870,17 @@ pub async fn restore_webserver(
 // ---------------------------------------------------------------------------
 
 /// Query parameters for listing backup files on a destination.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListBackupFilesParams {
     /// S3 prefix or search path to filter files under.
     pub search: Option<String>,
-    /// Optional server ID (reserved for remote execution).
+    /// Optional server ID filter (S3 listing queries the backup's destination directly).
     pub server_id: Option<String>,
 }
 
 /// A single file entry returned from the S3 bucket listing.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BackupFileEntry {
     /// Full S3 key (path).
     pub path: String,
@@ -1306,7 +1893,7 @@ pub struct BackupFileEntry {
 }
 
 /// Response for listing backup files.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ListBackupFilesResponse {
     /// List of matching files (max 100).
     pub files: Vec<BackupFileEntry>,
@@ -1320,6 +1907,15 @@ pub struct ListBackupFilesResponse {
 /// destination. Supports an optional `search` query parameter to filter
 /// results by path substring.
 #[instrument(skip(auth, state))]
+#[utoipa::path(
+    get,
+    path = "/backups/{id}/files",
+    operation_id = "backup_list_backup_files",
+    tag = "backup",
+    params(("id" = String, Path), ListBackupFilesParams),
+    responses((status = OK, body = ListBackupFilesResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_backup_files(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1354,23 +1950,19 @@ pub async fn list_backup_files(
             ApiError::Internal(format!("failed to decrypt destination secret key: {e}"))
         })?;
 
-    let endpoint =
-        if destination.endpoint.is_empty() { None } else { Some(destination.endpoint.as_str()) };
+    let s3 = oxploy_infra::s3::S3Service::for_destination(&destination, &access_key, &secret_key)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))?;
 
-    let s3 = oxploy_infra::s3::S3Service::new(
-        endpoint,
-        &destination.region,
-        &destination.bucket,
-        &access_key,
-        &secret_key,
-    )
-    .await
-    .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))?;
-
+    // Every page is read, and the WAL segments of a continuous archive are left
+    // out (P08.S05): they are thousands of small objects no one restores by
+    // hand, and among a thousand keys they would leave no room for the dumps.
     let objects = s3
-        .list_objects_with_sizes(&base_prefix)
+        .list_every_object_with_sizes(&base_prefix)
         .await
         .map_err(|e| ApiError::Upstream(format!("failed to list S3 objects: {e}")))?;
+    let objects: Vec<_> =
+        objects.into_iter().filter(|obj| !obj.key.contains("/pitr/wal/")).collect();
 
     // Apply search filter if provided.
     let search_term = params.search.as_deref().unwrap_or("").to_lowercase();
@@ -1400,144 +1992,578 @@ pub async fn list_backup_files(
 }
 
 // ---------------------------------------------------------------------------
-// Restore with logs (stub — WebSocket log streaming is the real implementation)
+// Download link
 // ---------------------------------------------------------------------------
 
-/// Request body for a restore-with-logs operation.
+/// How long a download link works when the request does not say: ten minutes.
+const DOWNLOAD_LINK_DEFAULT_SECS: u64 = 600;
+
+/// The longest a download link works, in seconds: an hour. A link downloads a
+/// file with no account, so it is never a link for days.
+const DOWNLOAD_LINK_MAX_SECS: u64 = 3_600;
+
+/// Query parameters of the download link of a backup.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RestoreWithLogsRequest {
-    /// The specific backup file (S3 key) to restore.
-    pub backup_file: String,
-    /// Database type override (postgres, mysql, mariadb, mongo, libsql, web-server).
-    pub database_type: Option<String>,
-    /// Backup type (database or compose).
-    pub backup_type: Option<String>,
-    /// ID of the database/compose service to restore into.
-    pub database_id: Option<String>,
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct DownloadLinkParams {
+    /// The file to link to, as `GET /backups/{id}/files` names it. When empty,
+    /// the newest file of the backup.
+    pub s3_key: Option<String>,
+    /// How long the link works, in seconds, from 1 to 3600. The default is 600.
+    pub expires_in_secs: Option<u64>,
 }
 
-/// Response for a restore-with-logs operation.
-#[derive(Debug, Serialize)]
-pub struct RestoreWithLogsResponse {
-    /// Whether the restore job was accepted.
-    pub ok: bool,
-    /// The backup ID being restored.
-    pub backup_id: String,
-    /// Human-readable status message.
-    pub message: String,
+/// Response of `GET /api/v1/backups/{id}/download-url`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DownloadLinkResponse {
+    /// A URL that downloads the file with no account, until `expires_at`.
+    pub url: String,
+    /// The file the URL downloads.
+    pub s3_key: String,
+    /// How many bytes the file holds.
+    pub size_bytes: u64,
+    /// How long the link works, in seconds.
+    pub expires_in_secs: u64,
+    /// When the link stops working, as RFC 3339.
+    pub expires_at: String,
 }
 
-/// POST /api/v1/backups/{id}/restore-with-logs
+/// GET /api/v1/backups/{id}/download-url
 ///
-/// Restore a backup with log streaming. This endpoint spawns a restore job
-/// in the background. For real-time log streaming, clients should use the
-/// WebSocket `/ws/listen-deployment/{deployment_id}` endpoint.
-///
-/// The restore is dispatched based on the `database_type` and `backup_type`
-/// fields in the request body.
-#[instrument(skip(auth, state))]
-pub async fn restore_with_logs(
+/// A signed URL that downloads one file of the backup from its destination
+/// with no account, for a short time and no longer. The request names the file
+/// or gets the newest one, and may say how long the link works, up to an hour.
+/// Only a file of this backup can be linked to: one under the application's
+/// own folder, which is all the backup ever writes.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/backups/{id}/download-url",
+    operation_id = "backup_download_url",
+    tag = "backup",
+    params(("id" = String, Path), DownloadLinkParams),
+    responses((status = OK, body = DownloadLinkResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn download_url(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(backup_id): Path<String>,
-    Json(body): Json<RestoreWithLogsRequest>,
-) -> Result<Json<RestoreWithLogsResponse>, ApiError> {
-    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    Query(params): Query<DownloadLinkParams>,
+) -> Result<Json<DownloadLinkResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Backup)?;
+    let expires_in_secs = match params.expires_in_secs {
+        Some(secs) if (1..=DOWNLOAD_LINK_MAX_SECS).contains(&secs) => secs,
+        Some(_) => {
+            return Err(ApiError::BadRequest(format!(
+                "expires_in_secs must be between 1 and {DOWNLOAD_LINK_MAX_SECS}"
+            )));
+        }
+        None => DOWNLOAD_LINK_DEFAULT_SECS,
+    };
 
     let backup = find_backup_by_id(&state.db, &backup_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
-
     let destination =
         find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
             ApiError::NotFound(format!("destination {} not found", backup.destination_id))
         })?;
 
-    // Resolve database type from request or backup record for the message.
-    let database_type = body.database_type.clone().unwrap_or_else(|| {
-        serde_json::to_value(backup.database_type)
-            .ok()
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_else(|| "unknown".to_owned())
-    });
+    let enc_key = state.encryption_key.as_deref();
+    let access_key = crypto::decrypt_value(enc_key, &destination.access_key).map_err(|e| {
+        ApiError::Internal(format!("failed to decrypt destination access key: {e}"))
+    })?;
+    let secret_key =
+        crypto::decrypt_value(enc_key, &destination.secret_access_key).map_err(|e| {
+            ApiError::Internal(format!("failed to decrypt destination secret key: {e}"))
+        })?;
+    let s3 = oxploy_infra::s3::S3Service::for_destination(&destination, &access_key, &secret_key)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))?;
 
-    // Resolve database credentials.
-    let (restore_type, database_user, database_password) =
-        resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
+    // Everything the backup writes is under its application's folder, in its
+    // prefix, where the job writes it.
+    let folder = oxploy_jobs::backup::app_folder(&backup.app_name, &backup.prefix);
+    // The newest file of a database backup is its newest dump, not a segment of
+    // the WAL archive that lies beside the dumps (P08.S05).
+    let s3_key = match params.s3_key.filter(|key| !key.is_empty()) {
+        Some(key) => key,
+        None => newest_backup_file(&s3, &backup).await?,
+    };
+    if !s3_key.starts_with(&folder) || s3_key.ends_with('/') {
+        return Err(ApiError::BadRequest(format!(
+            "s3_key must name a file of this backup, under {folder}"
+        )));
+    }
 
-    let service_name = backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone());
-
-    let db = state.db.clone();
-    let enc_key = state.encryption_key.clone();
-
-    let job = oxploy_jobs::job::RestoreJob {
-        backup_id: backup.backup_id.clone(),
-        destination_id: backup.destination_id.clone(),
-        app_name: backup.app_name.clone(),
-        database_type: restore_type,
-        service_name,
-        database: backup.database.clone(),
-        prefix: backup.prefix.clone(),
-        s3_key: body.backup_file.clone(),
-        server_id: None,
-        log_path: None,
-        database_user,
-        database_password,
+    let size_bytes = s3
+        .object_size(&s3_key)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to look up S3 object {s3_key}: {e}")))?;
+    let Some(size_bytes) = size_bytes else {
+        return Err(ApiError::NotFound(format!(
+            "the object {s3_key} is not in bucket {}",
+            destination.bucket
+        )));
     };
 
-    let backup_id_clone = backup.backup_id.clone();
-    tokio::spawn(async move {
-        let endpoint = if destination.endpoint.is_empty() {
-            None
-        } else {
-            Some(destination.endpoint.as_str())
-        };
+    let url = s3
+        .presigned_url(&s3_key, std::time::Duration::from_secs(expires_in_secs))
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to sign the download link: {e}")))?;
 
-        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination access key");
-                return;
-            }
-        };
-        let secret_key = match crypto::decrypt_value(
-            enc_key.as_deref(),
-            &destination.secret_access_key,
-        ) {
-            Ok(k) => k,
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to decrypt destination secret key");
-                return;
-            }
-        };
-
-        let s3 = oxploy_infra::s3::S3Service::new(
-            endpoint,
-            &destination.region,
-            &destination.bucket,
-            &access_key,
-            &secret_key,
-        )
-        .await;
-
-        match s3 {
-            Ok(s3) => {
-                if let Err(e) = oxploy_jobs::restore::run_restore(&db, &s3, job).await {
-                    tracing::error!(backup_id = %backup_id_clone, error = %e, "restore with logs job failed");
-                }
-            }
-            Err(e) => {
-                tracing::error!(backup_id = %backup_id_clone, error = %e, "failed to create S3 client for restore with logs");
-            }
-        }
-    });
-
-    Ok(Json(RestoreWithLogsResponse {
-        ok: true,
-        backup_id: backup.backup_id,
-        message: format!("restore job started for {database_type}"),
+    let seconds = i64::try_from(expires_in_secs).unwrap_or(i64::MAX);
+    let expires_at =
+        chrono::Utc::now() + chrono::Duration::try_seconds(seconds).unwrap_or_default();
+    tracing::info!(
+        backup_id = %backup.backup_id,
+        s3_key = %s3_key,
+        expires_in_secs,
+        "a download link was signed for a backup file"
+    );
+    Ok(Json(DownloadLinkResponse {
+        url,
+        s3_key,
+        size_bytes,
+        expires_in_secs,
+        expires_at: expires_at.to_rfc3339(),
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Restore with logs
+// ---------------------------------------------------------------------------
+
+/// Response of `POST /api/v1/backups/{id}/restore-with-logs`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct RestoreWithLogsResponse {
+    /// Queued job ID.
+    pub job_id: String,
+    /// The deployment whose log the restore writes while it runs.
+    pub deployment_id: String,
+    /// That log, under the data directory.
+    pub log_path: String,
+    /// The WebSocket that streams that log: the one deployments use.
+    pub log_stream: String,
+    pub ok: bool,
+    pub backup_id: String,
+    pub s3_key: String,
+    pub message: String,
+}
+
+/// POST /api/v1/backups/{id}/restore-with-logs
+///
+/// The restore of [`restore_backup`], answering with where its output really
+/// goes: the job that runs it, the deployment whose log the job writes while
+/// it runs, and `log_stream`, the WebSocket of deployments, which sends each
+/// line of that log as it is written.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore-with-logs",
+    operation_id = "backup_restore_with_logs",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = RestoreBackupRequest,
+    responses((status = OK, body = RestoreWithLogsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn restore_with_logs(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Json(body): Json<RestoreBackupRequest>,
+) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let queued = queue_restore(&state, &auth, &backup, &body, false).await?;
+    let log_stream = format!("/ws/listen-deployment/{}", queued.deployment_id);
+    let message = format!(
+        "{}: its log is written while it runs, and log_stream sends each line as it is written",
+        queued.message()
+    );
+
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(RestoreWithLogsResponse {
+            job_id: queued.job_id,
+            deployment_id: queued.deployment_id,
+            log_path: queued.log_path,
+            log_stream,
+            ok: true,
+            backup_id: backup.backup_id,
+            s3_key: queued.s3_key,
+            message,
+        }),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Restore of a ClickHouse or a SQLite backup (P08.S07)
+// ---------------------------------------------------------------------------
+
+/// Request body for the restore of a ClickHouse or a SQLite backup.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct EngineRestoreRequest {
+    /// Specific S3 key to restore. If empty, restores the latest backup.
+    pub s3_key: Option<String>,
+    /// Whether to replace what the database holds. Without it, a restore into
+    /// a database that is not empty is refused before anything changes.
+    pub overwrite: Option<bool>,
+}
+
+/// Put the restore of the `engine` backup `backup` on the queue, as
+/// [`restore_with_logs`] does, and answer with where its log goes. The engine
+/// named in the URL has to be the one the backup is of, as the manual routes
+/// read it.
+#[instrument(skip_all)]
+async fn restore_engine(
+    auth: AuthUser,
+    state: AppState,
+    backup_id: String,
+    engine: Engine,
+    body: EngineRestoreRequest,
+) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let id = backup.engine_database_id.as_deref().ok_or_else(|| {
+        ApiError::BadRequest(format!("backup is not linked to a {} database", engine.label()))
+    })?;
+    oxploy_infra::databases::find_database(&state.db, engine, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("{} {id} not found", engine.slug())))?;
+
+    let overwrite = body.overwrite.unwrap_or(false);
+    let request = RestoreBackupRequest { s3_key: body.s3_key, restore_to: None };
+    let queued = queue_restore(&state, &auth, &backup, &request, overwrite).await?;
+    let log_stream = format!("/ws/listen-deployment/{}", queued.deployment_id);
+    let message = if overwrite {
+        format!(
+            "{} restore job queued with overwrite: its log is written while it runs, and \
+             log_stream sends each line as it is written",
+            engine.label()
+        )
+    } else {
+        format!(
+            "{} restore job queued: a database that is not empty is refused without overwrite. \
+             Its log is written while it runs, and log_stream sends each line as it is written",
+            engine.label()
+        )
+    };
+
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(RestoreWithLogsResponse {
+            job_id: queued.job_id,
+            deployment_id: queued.deployment_id,
+            log_path: queued.log_path,
+            log_stream,
+            ok: true,
+            backup_id: backup.backup_id,
+            s3_key: queued.s3_key,
+            message,
+        }),
+    ))
+}
+
+/// POST /api/v1/backups/{id}/restore/clickhouse
+///
+/// Puts the restore of a ClickHouse backup on the queue. The job writes the
+/// archive into the database's container and the server restores the database
+/// from it with `RESTORE DATABASE ... FROM File(...)` (P08.S07). A database
+/// that is not empty is refused before anything changes unless the request
+/// says `overwrite`, which drops its tables first.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore/clickhouse",
+    operation_id = "backup_restore_clickhouse",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = EngineRestoreRequest,
+    responses((status = OK, body = RestoreWithLogsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn restore_clickhouse(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Json(body): Json<EngineRestoreRequest>,
+) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
+    restore_engine(auth, state, backup_id, Engine::Clickhouse, body).await
+}
+
+/// POST /api/v1/backups/{id}/restore/sqlite
+///
+/// Puts the restore of a SQLite backup on the queue. The job streams the dump
+/// into `sqlite3` against the file of the database, which it makes when it is
+/// not there (P08.S07). A database that is not empty is refused before
+/// anything changes unless the request says `overwrite`, which drops its
+/// tables first.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/backups/{id}/restore/sqlite",
+    operation_id = "backup_restore_sqlite",
+    tag = "backup",
+    params(("id" = String, Path)),
+    request_body = EngineRestoreRequest,
+    responses((status = OK, body = RestoreWithLogsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn restore_sqlite(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Json(body): Json<EngineRestoreRequest>,
+) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
+    restore_engine(auth, state, backup_id, Engine::Sqlite, body).await
+}
+
+// ---------------------------------------------------------------------------
+// Restore plan (P08.S05)
+// ---------------------------------------------------------------------------
+
+/// Query parameters of the plan of a restore.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct RestorePlanParams {
+    /// The file a restore of a dump would read, as `GET /backups/{id}/files`
+    /// names it. When empty, the newest file of the backup.
+    pub s3_key: Option<String>,
+    /// The moment a restore of the archive would end at, as RFC 3339 writes
+    /// it. Given, the file is not looked at: the plan is of a restore to the
+    /// moment.
+    pub restore_to: Option<String>,
+    /// Whether the restore would replace what a ClickHouse or a SQLite
+    /// database holds, which it is refused without while the database is not
+    /// empty (P08.S07).
+    pub overwrite: Option<bool>,
+}
+
+/// The client of a backup's destination, with its keys read.
+async fn destination_client(
+    state: &AppState,
+    destination: &oxploy_infra::db::entities::destination::Model,
+) -> Result<oxploy_infra::s3::S3Service, ApiError> {
+    let enc_key = state.encryption_key.as_deref();
+    let access_key = crypto::decrypt_value(enc_key, &destination.access_key).map_err(|e| {
+        ApiError::Internal(format!("failed to decrypt destination access key: {e}"))
+    })?;
+    let secret_key =
+        crypto::decrypt_value(enc_key, &destination.secret_access_key).map_err(|e| {
+            ApiError::Internal(format!("failed to decrypt destination secret key: {e}"))
+        })?;
+    oxploy_infra::s3::S3Service::for_destination(destination, &access_key, &secret_key)
+        .await
+        .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))
+}
+
+/// What the API answers for an error of a job's code.
+fn api_error_of(e: oxploy_jobs::JobError) -> ApiError {
+    match e {
+        oxploy_jobs::JobError::NotFound { resource_type, id } => {
+            ApiError::NotFound(format!("{resource_type} {id} not found"))
+        }
+        other => ApiError::Internal(other.to_string()),
+    }
+}
+
+/// GET /api/v1/backups/{id}/restore-plan
+///
+/// What a restore would do, found out before anything changes (P08.S05): the
+/// versions of the server that made the backup and of the one it goes into,
+/// the room on its disk against what the restore writes, what the target holds
+/// that the restore replaces, and whether its container has the tools the
+/// restore runs. `errors` says why the restore would be refused, and the job
+/// of the restore refuses the same before it touches anything.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/backups/{id}/restore-plan",
+    operation_id = "backup_restore_plan",
+    tag = "backup",
+    params(("id" = String, Path), RestorePlanParams),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn restore_plan(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Query(params): Query<RestorePlanParams>,
+) -> Result<Json<oxploy_jobs::restore_plan::RestorePlan>, ApiError> {
+    use oxploy_jobs::restore_plan::{RestoreRequest, RestoreTarget};
+
+    auth.require_permission(Action::Read, ResourceType::Backup)?;
+    let backup = find_backup_by_id(&state.db, &backup_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let (database_type, database_user, database_password, server_id) =
+        resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
+    let destination =
+        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
+            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
+        })?;
+    let s3 = destination_client(&state, &destination).await?;
+    // A moment written as an empty string is no moment, as the restore reads it.
+    let restore_to = params.restore_to.filter(|moment| !moment.is_empty());
+    // A plan of a restore that names no file is the plan of the newest one,
+    // which is the file the restore would read (P08.S10).
+    let s3_key = if restore_to.is_some() {
+        params.s3_key
+    } else {
+        match params.s3_key.filter(|key| !key.is_empty()) {
+            Some(key) => Some(key),
+            None => Some(newest_backup_file(&s3, &backup).await?),
+        }
+    };
+    let target = RestoreTarget {
+        database_type,
+        service_name: backup.service_name.clone().unwrap_or_else(|| backup.app_name.clone()),
+        database: backup.database.clone(),
+        database_user,
+        database_password,
+        server_id,
+    };
+    let request =
+        RestoreRequest { s3_key, restore_to, overwrite: params.overwrite.unwrap_or(false) };
+    let plan = oxploy_jobs::restore_plan::plan_restore(&state.db, &s3, &backup, &target, &request)
+        .await
+        .map_err(api_error_of)?;
+    Ok(Json(plan))
+}
+
+// ---------------------------------------------------------------------------
+// Execution history
+// ---------------------------------------------------------------------------
+
+/// Query parameters for listing the runs of one backup.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct ListExecutionsQuery {
+    /// Page number (1-based).
+    pub page: Option<usize>,
+    /// Items per page.
+    pub per_page: Option<usize>,
+}
+
+impl ListExecutionsQuery {
+    fn pagination(&self) -> PaginationParams {
+        PaginationParams {
+            page: self.page.unwrap_or(1).max(1),
+            per_page: self.per_page.unwrap_or(50).clamp(1, 200),
+        }
+    }
+}
+
+/// One run of a backup, as `backup_execution` keeps it (P08.S01).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BackupExecutionResponse {
+    /// The job that ran the backup.
+    pub job_id: String,
+    pub backup_id: String,
+    /// The deployment whose log the run wrote. Its log streams from
+    /// `/ws/listen-deployment/{deployment_id}`.
+    pub deployment_id: Option<String>,
+    /// `queued`, `running`, `cancel_requested`, `done`, `failed`, `cancelled`
+    /// or `interrupted`, as the job is.
+    pub status: String,
+    /// How many bytes the run uploaded, once its upload ended.
+    pub size_bytes: Option<i64>,
+    /// How long workers ran the job in total.
+    pub duration_ms: i64,
+    /// The key of the file the run uploaded in its destination.
+    pub file_key: Option<String>,
+    /// Why the run failed, or why it was cancelled.
+    pub error: Option<String>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    /// The replica destination targeted by this run, when configured (BAK-013).
+    pub replica_destination_id: Option<String>,
+    /// Whether the replica upload succeeded (`Some(true)`), failed (`Some(false)`), or none was configured.
+    pub replica_uploaded: Option<bool>,
+    /// Warning text when the replica upload failed (the backup itself still succeeded).
+    pub replica_warning: Option<String>,
+}
+
+impl From<oxploy_infra::db::entities::backup_execution::Model> for BackupExecutionResponse {
+    fn from(m: oxploy_infra::db::entities::backup_execution::Model) -> Self {
+        let stamp = |at: Option<time::OffsetDateTime>| {
+            at.map(|at| {
+                at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+            })
+        };
+        Self {
+            job_id: m.job_id,
+            backup_id: m.backup_id,
+            deployment_id: m.deployment_id,
+            status: m.status.to_string(),
+            size_bytes: m.size_bytes,
+            duration_ms: m.duration_ms,
+            file_key: m.file_key,
+            error: m.error,
+            created_at: stamp(Some(m.created_at)).unwrap_or_default(),
+            started_at: stamp(m.started_at),
+            finished_at: stamp(m.finished_at),
+            replica_destination_id: m.replica_destination_id,
+            replica_uploaded: m.replica_uploaded,
+            replica_warning: m.replica_warning,
+        }
+    }
+}
+
+/// GET /api/v1/backups/{id}/executions
+///
+/// The runs of one backup, newest first: one row for each time its schedule
+/// or a user started it, whether it ran, failed, was cancelled or is still
+/// waiting. A run that failed says why in `error`, and one that ended says
+/// how large a file it wrote.
+#[instrument(skip(auth, state))]
+#[utoipa::path(
+    get,
+    path = "/backups/{id}/executions",
+    operation_id = "backup_list_backup_executions",
+    tag = "backup",
+    params(("id" = String, Path), ListExecutionsQuery),
+    responses((status = OK, body = PaginatedResponse<BackupExecutionResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn list_backup_executions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(backup_id): Path<String>,
+    Query(query): Query<ListExecutionsQuery>,
+) -> Result<Json<PaginatedResponse<BackupExecutionResponse>>, ApiError> {
+    use sea_orm::PaginatorTrait;
+    auth.require_permission(Action::Read, ResourceType::Backup)?;
+    if find_backup_by_id(&state.db, &backup_id).await?.is_none() {
+        return Err(ApiError::NotFound(format!("backup {backup_id} not found")));
+    }
+    let params = query.pagination();
+    let runs = oxploy_infra::db::entities::backup_execution::Entity::find()
+        .filter(oxploy_infra::db::entities::backup_execution::Column::BackupId.eq(backup_id))
+        .order_by_desc(oxploy_infra::db::entities::backup_execution::Column::CreatedAt)
+        .order_by_desc(oxploy_infra::db::entities::backup_execution::Column::JobId)
+        .paginate(&state.db, params.limit());
+    let total = runs.num_items().await?;
+    let rows = runs.fetch_page(params.page.saturating_sub(1) as u64).await?;
+    let items = rows.into_iter().map(BackupExecutionResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, usize::try_from(total).unwrap_or(usize::MAX))))
 }
 
 // ---------------------------------------------------------------------------
@@ -1570,14 +2596,18 @@ fn database_type_to_str(database_type: DatabaseType) -> &'static str {
         DatabaseType::Mongo => "Mongo",
         DatabaseType::WebServer => "WebServer",
         DatabaseType::Libsql => "Libsql",
+        DatabaseType::Clickhouse => "Clickhouse",
+        DatabaseType::Sqlite => "Sqlite",
+        DatabaseType::Postgis => "Postgis",
+        DatabaseType::Timescaledb => "Timescaledb",
     }
 }
 
-/// Validate a Docker volume name (anti-traversal for volume restores).
-fn is_valid_docker_volume_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+/// Validate a Docker volume name (anti-traversal for volume restores). The
+/// rule is the one the job of a volume backup keeps, which a schedule reaches
+/// with no route in front of it (P08.S08).
+pub(crate) fn is_valid_docker_volume_name(name: &str) -> bool {
+    oxploy_jobs::backup::is_valid_docker_volume_name(name)
 }
 
 /// Load a backup record, returning 404 if not found.
@@ -1591,218 +2621,37 @@ async fn load_backup_for_manual_run(
     Ok(backup)
 }
 
-/// Spawn a backup job in the background.
+/// Put the backup job of a manual route on the queue, and return the job and
+/// the deployment whose log it writes.
 ///
-/// Resolves the S3 destination credentials, builds an [`S3Service`], and
-/// dispatches to [`oxploy_jobs::backup::run_backup`].
-fn spawn_backup_job(
+/// The job is built by [`oxploy_jobs::backup::enqueue_backup`], which the cron
+/// of a scheduled backup goes through too (JOB-023), so both start the same
+/// job. The deployment record and the job are one transaction: a job the queue
+/// does not take leaves no record behind (JOB-022).
+async fn enqueue_backup_job(
     state: AppState,
     backup: oxploy_infra::db::entities::backup::Model,
     database_type: &str,
     service_name: &str,
     database: &str,
-) {
-    let db = state.db.clone();
-    let enc_key = state.encryption_key.clone();
-    let destination_id = backup.destination_id.clone();
-    let backup_id = backup.backup_id.clone();
-    let app_name = backup.app_name.clone();
-    let prefix = backup.prefix.clone();
-    let keep_latest_count = backup.keep_latest_count;
-    // Match on the enum, never serde_json::to_string (wiring-fixes task 9).
-    // The web-server manual backup passes "web-server" as the database type
-    // (there is no BackupType::WebServer variant) — propagate it so
-    // run_backup dispatches to dump_webserver instead of dump_database
-    // (judge wiring-fixes round 1, finding 1).
-    let backup_type_str = if database_type == "web-server" {
-        "web-server".to_owned()
-    } else {
-        backup_type_to_str(backup.backup_type).to_owned()
-    };
-    let database_type = database_type.to_owned();
-    let service_name = service_name.to_owned();
-    let database = database.to_owned();
-    let data_dir = Some(state.config.data_dir.clone());
-    // J-34 (run 6): computed once and used for BOTH the deployment row and
-    // the actual log file the task writes, so they can never diverge.
-    let log_path = format!(
-        "{}/logs/backups/{backup_id}.log",
-        data_dir.as_deref().unwrap_or("/var/lib/oxploy")
-    );
-
-    tokio::spawn(async move {
-        // J-34 (run 6): create the log file eagerly so the recorded
-        // `deployment.log_path` points at a real file from the start.
-        append_backup_log(&log_path, &format!("Backup started: {app_name} ({database_type})"))
-            .await;
-
-        // Deployment audit record so manual backups surface in the
-        // deployments UI (databases-backups task 10).
-        let deployment = oxploy_infra::db::services::core::create_deployment(
-            &db,
-            format!("Backup: {app_name}"),
-            log_path.clone(),
-            None,
-            None,
-        )
-        .await
-        .ok();
-        let deployment_id = deployment.as_ref().map(|d| d.deployment_id.clone());
-
-        // Resolve the engine credentials for the dump command
-        // (wiring-fixes task 10: pg_dump -U postgres / mysqldump without a
-        // password were hardcoded).
-        let (database_user, database_password) = match resolve_database_credentials(
-            &db,
-            &backup,
-            enc_key.as_deref(),
-        )
-        .await
-        {
-            Ok((_, user, password)) => (Some(user), Some(password)),
-            Err(e) => {
-                tracing::warn!(
-                    backup_id = %backup_id,
-                    error = ?e,
-                    "could not resolve database credentials for backup, using container defaults"
-                );
-                (None, None)
-            }
-        };
-        // Load destination for S3 credentials.
-        let destination = match find_destination_by_id(&db, &destination_id).await {
-            Ok(Some(d)) => d,
-            Ok(None) => {
-                fail_backup_deployment(
-                    &db,
-                    deployment_id.as_deref(),
-                    &log_path,
-                    "destination not found",
-                )
-                .await;
-                return;
-            }
-            Err(e) => {
-                fail_backup_deployment(
-                    &db,
-                    deployment_id.as_deref(),
-                    &log_path,
-                    &format!("failed to load destination: {e}"),
-                )
-                .await;
-                return;
-            }
-        };
-
-        // Decrypt credentials.
-        let access_key = match crypto::decrypt_value(enc_key.as_deref(), &destination.access_key) {
-            Ok(k) => k,
-            Err(e) => {
-                fail_backup_deployment(
-                    &db,
-                    deployment_id.as_deref(),
-                    &log_path,
-                    &format!("failed to decrypt destination access key: {e}"),
-                )
-                .await;
-                return;
-            }
-        };
-        let secret_key =
-            match crypto::decrypt_value(enc_key.as_deref(), &destination.secret_access_key) {
-                Ok(k) => k,
-                Err(e) => {
-                    fail_backup_deployment(
-                        &db,
-                        deployment_id.as_deref(),
-                        &log_path,
-                        &format!("failed to decrypt destination secret key: {e}"),
-                    )
-                    .await;
-                    return;
-                }
-            };
-
-        let endpoint = if destination.endpoint.is_empty() {
-            None
-        } else {
-            Some(destination.endpoint.as_str())
-        };
-
-        let s3 = match oxploy_infra::s3::S3Service::new(
-            endpoint,
-            &destination.region,
-            &destination.bucket,
-            &access_key,
-            &secret_key,
-        )
-        .await
-        {
-            Ok(s3) => s3,
-            Err(e) => {
-                fail_backup_deployment(
-                    &db,
-                    deployment_id.as_deref(),
-                    &log_path,
-                    &format!("failed to create S3 client: {e}"),
-                )
-                .await;
-                return;
-            }
-        };
-
-        let job = oxploy_jobs::job::BackupJob {
-            backup_id: backup_id.clone(),
-            destination_id: destination_id.clone(),
-            app_name: app_name.clone(),
-            database_type: database_type.clone(),
-            service_name: service_name.clone(),
-            database: database.clone(),
-            prefix: prefix.clone(),
-            keep_latest_count,
-            backup_type: backup_type_str,
-            database_user,
-            database_password,
-            data_dir,
-            include_encryption_key: backup.include_encryption_key,
-        };
-
-        let outcome = oxploy_jobs::backup::run_backup(&db, &s3, job).await;
-        match outcome {
-            Ok(result) => {
-                append_backup_log(
-                    &log_path,
-                    &format!(
-                        "Backup completed: key={}, {} bytes",
-                        result.s3_key, result.size_bytes
-                    ),
-                )
-                .await;
-                if let Some(ref id) = deployment_id {
-                    let _ = oxploy_infra::db::services::core::update_deployment_status(
-                        &db,
-                        id,
-                        oxploy_infra::db::entities::enums::DeploymentStatus::Done,
-                    )
-                    .await;
-                }
-                tracing::info!(
-                    backup_id = %backup_id,
-                    s3_key = %result.s3_key,
-                    size_bytes = result.size_bytes,
-                    "manual backup completed successfully"
-                );
-            }
-            Err(e) => {
-                fail_backup_deployment(&db, deployment_id.as_deref(), &log_path, &format!("{e}"))
-                    .await;
-            }
-        }
-    });
+    server_id: Option<String>,
+    actor: oxploy_jobs::queue::Actor,
+) -> Result<oxploy_jobs::backup::QueuedBackup, ApiError> {
+    oxploy_jobs::backup::enqueue_backup(
+        &state.db,
+        &state.config.data_dir,
+        &backup,
+        database_type,
+        service_name,
+        database,
+        server_id,
+        actor,
+    )
+    .await
+    .map_err(ApiError::from)
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -1835,9 +2684,16 @@ mod tests {
                 mysql_id: None,
                 mongo_id: None,
                 libsql_id: None,
+                engine_database_id: None,
+                service_database_id: None,
                 user_id: None,
                 metadata: None,
                 include_encryption_key: false,
+                wal_archiving: false,
+                replica_destination_id: None,
+                created_at: time::OffsetDateTime::UNIX_EPOCH,
+                last_success_at: None,
+                missing_alert_sent_at: None,
             };
             let json = serde_json::to_value(BackupResponse::from(m)).unwrap();
             let s = json["database_type"].as_str().expect("plain string");
@@ -1897,6 +2753,9 @@ mod tests {
             prefix: "prod".to_string(),
             keep_latest_count: Some(7),
             database_type: "postgres".to_string(),
+            wal_archiving: false,
+            replica_destination_id: None,
+            last_success_at: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["id"], "bk_abc123");
@@ -1924,6 +2783,9 @@ mod tests {
             prefix: String::new(),
             keep_latest_count: None,
             database_type: "mysql".to_string(),
+            wal_archiving: false,
+            replica_destination_id: None,
+            last_success_at: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["keep_latest_count"], serde_json::Value::Null);
@@ -1942,6 +2804,9 @@ mod tests {
             prefix: String::new(),
             keep_latest_count: None,
             database_type: String::new(),
+            wal_archiving: false,
+            replica_destination_id: None,
+            last_success_at: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["id"], "");
@@ -1961,6 +2826,9 @@ mod tests {
             prefix: "staging".to_string(),
             keep_latest_count: Some(3),
             database_type: "mongo".to_string(),
+            wal_archiving: false,
+            replica_destination_id: None,
+            last_success_at: None,
         };
         let serialized = serde_json::to_string(&resp).unwrap();
         let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
@@ -2086,6 +2954,8 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -2106,6 +2976,8 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2126,6 +2998,8 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
+            replica_destination_id: None,
         };
         // databases-backups task 2: empty service_id is now VALID — upstream
         // sends "" for compose/web-server backups (no linked engine entity).
@@ -2148,6 +3022,8 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2168,6 +3044,8 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -2188,6 +3066,8 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -2208,6 +3088,8 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2228,6 +3110,8 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2248,6 +3132,8 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -2269,6 +3155,8 @@ mod tests {
             destination_id: None,
             service_name: None,
             metadata: None,
+            wal_archiving: None,
+            replica_destination_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -2317,6 +3205,7 @@ mod tests {
     #[test]
     fn restore_response_serialize_full() {
         let resp = RestoreResponse {
+            job_id: "job-1".into(),
             ok: true,
             backup_id: "bk_001".to_string(),
             s3_key: "backups/myapp/20250101_120000.dump".to_string(),
@@ -2332,6 +3221,7 @@ mod tests {
     #[test]
     fn restore_response_serialize_failed() {
         let resp = RestoreResponse {
+            job_id: "job-1".into(),
             ok: false,
             backup_id: "bk_002".to_string(),
             s3_key: String::new(),
@@ -2345,6 +3235,7 @@ mod tests {
     #[test]
     fn restore_response_serialize_roundtrip() {
         let resp = RestoreResponse {
+            job_id: "job-1".into(),
             ok: true,
             backup_id: "bk_rt".to_string(),
             s3_key: "backups/prod/db.dump".to_string(),
@@ -2363,33 +3254,55 @@ mod tests {
 
     #[test]
     fn manual_backup_response_serialize_success() {
-        let resp =
-            ManualBackupResponse { ok: true, message: "postgres backup job started".to_string() };
+        let resp = ManualBackupResponse {
+            ok: true,
+            message: "postgres backup job started".to_string(),
+            job_id: Some("job_1".to_string()),
+            deployment_id: Some("dep_1".to_string()),
+        };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["ok"], true);
         assert_eq!(json["message"], "postgres backup job started");
+        assert_eq!(json["job_id"], "job_1");
+        assert_eq!(json["deployment_id"], "dep_1");
     }
 
     #[test]
-    fn manual_backup_response_serialize_only_has_ok_and_message() {
-        let resp = ManualBackupResponse { ok: false, message: "error".to_string() };
+    fn manual_backup_response_serialize_has_its_four_fields() {
+        let resp = ManualBackupResponse {
+            ok: false,
+            message: "error".to_string(),
+            job_id: None,
+            deployment_id: None,
+        };
         let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 2);
+        assert_eq!(json.as_object().unwrap().len(), 4);
         assert!(json.get("ok").is_some());
         assert!(json.get("message").is_some());
+        assert_eq!(json["job_id"], serde_json::Value::Null);
+        assert_eq!(json["deployment_id"], serde_json::Value::Null);
     }
 
     #[test]
     fn manual_backup_response_serialize_empty_message() {
-        let resp = ManualBackupResponse { ok: true, message: String::new() };
+        let resp = ManualBackupResponse {
+            ok: true,
+            message: String::new(),
+            job_id: None,
+            deployment_id: None,
+        };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["message"], "");
     }
 
     #[test]
     fn manual_backup_response_serialize_roundtrip() {
-        let resp =
-            ManualBackupResponse { ok: true, message: "mongo backup job started".to_string() };
+        let resp = ManualBackupResponse {
+            ok: true,
+            message: "mongo backup job started".to_string(),
+            job_id: Some("job_2".to_string()),
+            deployment_id: None,
+        };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["ok"], true);
         assert_eq!(json["message"], "mongo backup job started");
@@ -2592,127 +3505,6 @@ mod tests {
     }
 
     // =========================================================================
-    // RestoreWithLogsRequest (Deserialize)
-    // =========================================================================
-
-    #[test]
-    fn restore_with_logs_request_deserialize_all_fields() {
-        let json = r#"{
-            "backup_file": "backups/app/20250101.dump",
-            "database_type": "postgres",
-            "backup_type": "database",
-            "database_id": "pg_001"
-        }"#;
-        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.backup_file, "backups/app/20250101.dump");
-        assert_eq!(req.database_type.as_deref(), Some("postgres"));
-        assert_eq!(req.backup_type.as_deref(), Some("database"));
-        assert_eq!(req.database_id.as_deref(), Some("pg_001"));
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_minimal() {
-        let json = r#"{"backup_file": "backups/app/dump.sql"}"#;
-        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.backup_file, "backups/app/dump.sql");
-        assert!(req.database_type.is_none());
-        assert!(req.backup_type.is_none());
-        assert!(req.database_id.is_none());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_optional_null() {
-        let json = r#"{
-            "backup_file": "f.dump",
-            "database_type": null,
-            "backup_type": null,
-            "database_id": null
-        }"#;
-        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.backup_file, "f.dump");
-        assert!(req.database_type.is_none());
-        assert!(req.backup_type.is_none());
-        assert!(req.database_id.is_none());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_missing_backup_file_fails() {
-        let json = r#"{"database_type": "postgres"}"#;
-        let result = serde_json::from_str::<RestoreWithLogsRequest>(json);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_empty_json_fails() {
-        let result = serde_json::from_str::<RestoreWithLogsRequest>("{}");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_invalid_json_fails() {
-        let result = serde_json::from_str::<RestoreWithLogsRequest>("not json");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_extra_fields_rejected() {
-        let json = r#"{"backup_file": "f.dump", "unknown_field": 123}"#;
-        assert!(serde_json::from_str::<RestoreWithLogsRequest>(json).is_err());
-    }
-
-    #[test]
-    fn restore_with_logs_request_deserialize_empty_backup_file() {
-        let json = r#"{"backup_file": ""}"#;
-        let req: RestoreWithLogsRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.backup_file, "");
-    }
-
-    // =========================================================================
-    // RestoreWithLogsResponse (Serialize)
-    // =========================================================================
-
-    #[test]
-    fn restore_with_logs_response_serialize_success() {
-        let resp = RestoreWithLogsResponse {
-            ok: true,
-            backup_id: "bk_001".to_string(),
-            message: "restore job started for postgres".to_string(),
-        };
-        let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(json["ok"], true);
-        assert_eq!(json["backup_id"], "bk_001");
-        assert_eq!(json["message"], "restore job started for postgres");
-    }
-
-    #[test]
-    fn restore_with_logs_response_serialize_only_has_three_fields() {
-        let resp = RestoreWithLogsResponse {
-            ok: false,
-            backup_id: "bk_002".to_string(),
-            message: "failed".to_string(),
-        };
-        let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 3);
-        assert!(json.get("ok").is_some());
-        assert!(json.get("backup_id").is_some());
-        assert!(json.get("message").is_some());
-    }
-
-    #[test]
-    fn restore_with_logs_response_serialize_roundtrip() {
-        let resp = RestoreWithLogsResponse {
-            ok: true,
-            backup_id: "bk_rt".to_string(),
-            message: "restore job started for mongo".to_string(),
-        };
-        let serialized = serde_json::to_string(&resp).unwrap();
-        let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(deserialized["ok"], true);
-        assert_eq!(deserialized["backup_id"], "bk_rt");
-        assert_eq!(deserialized["message"], "restore job started for mongo");
-    }
-
-    // =========================================================================
     // Cross-cutting edge cases
     // =========================================================================
 
@@ -2721,7 +3513,6 @@ mod tests {
         assert!(serde_json::from_str::<CreateBackupRequest>("null").is_err());
         assert!(serde_json::from_str::<RestoreBackupRequest>("null").is_err());
         assert!(serde_json::from_str::<ListBackupFilesParams>("null").is_err());
-        assert!(serde_json::from_str::<RestoreWithLogsRequest>("null").is_err());
     }
 
     #[test]
@@ -2729,7 +3520,6 @@ mod tests {
         assert!(serde_json::from_str::<CreateBackupRequest>("[]").is_err());
         assert!(serde_json::from_str::<RestoreBackupRequest>("[]").is_err());
         assert!(serde_json::from_str::<ListBackupFilesParams>("[]").is_err());
-        assert!(serde_json::from_str::<RestoreWithLogsRequest>("[]").is_err());
     }
 
     #[test]
@@ -2745,11 +3535,15 @@ mod tests {
             prefix: "p".into(),
             keep_latest_count: Some(5),
             database_type: "dt".into(),
+            wal_archiving: false,
+            replica_destination_id: None,
+            last_success_at: None,
         })
         .unwrap();
         assert!(backup.is_object());
 
         let restore = serde_json::to_value(RestoreResponse {
+            job_id: "job-1".into(),
             ok: true,
             backup_id: "1".into(),
             s3_key: "k".into(),
@@ -2758,8 +3552,13 @@ mod tests {
         .unwrap();
         assert!(restore.is_object());
 
-        let manual =
-            serde_json::to_value(ManualBackupResponse { ok: true, message: "m".into() }).unwrap();
+        let manual = serde_json::to_value(ManualBackupResponse {
+            ok: true,
+            message: "m".into(),
+            job_id: None,
+            deployment_id: None,
+        })
+        .unwrap();
         assert!(manual.is_object());
 
         let file_entry = serde_json::to_value(BackupFileEntry {
@@ -2774,14 +3573,6 @@ mod tests {
         let list_resp =
             serde_json::to_value(ListBackupFilesResponse { files: vec![], total: 0 }).unwrap();
         assert!(list_resp.is_object());
-
-        let restore_logs = serde_json::to_value(RestoreWithLogsResponse {
-            ok: true,
-            backup_id: "1".into(),
-            message: "m".into(),
-        })
-        .unwrap();
-        assert!(restore_logs.is_object());
     }
 
     // =========================================================================
@@ -2819,9 +3610,9 @@ mod tests {
 
     #[test]
     fn webserver_restore_request_deserialize_full() {
-        let raw = r#"{"s3_key":"backups/dokploy/web-server/20250101.tar"}"#;
+        let raw = r#"{"s3_key":"backups/oxploy/web-server/20250101.tar"}"#;
         let req: WebServerRestoreRequest = serde_json::from_str(raw).unwrap();
-        assert_eq!(req.s3_key.as_deref(), Some("backups/dokploy/web-server/20250101.tar"));
+        assert_eq!(req.s3_key.as_deref(), Some("backups/oxploy/web-server/20250101.tar"));
     }
 
     #[test]

@@ -9,8 +9,6 @@
 //! patterns (compose labels, redirects) that mirror dokploy's
 //! `createDomainLabels`.
 
-#![allow(clippy::redundant_clone, clippy::branches_sharing_code)]
-
 use std::collections::HashMap;
 
 use crate::TraefikDynamicConfig;
@@ -168,7 +166,7 @@ pub fn generate_redirect_config(
     let mut routers = HashMap::new();
     let mut middlewares = HashMap::new();
 
-    routers.insert(router_name.clone(), {
+    routers.insert(router_name, {
         let mut r = TraefikRouter::new(format!("Host(`{from}`)"), format!("noop-{name}"));
         r.entrypoints = vec!["web".to_owned()];
         r.middlewares = vec![middleware_name.clone()];
@@ -210,7 +208,7 @@ pub fn generate_redirect_config(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

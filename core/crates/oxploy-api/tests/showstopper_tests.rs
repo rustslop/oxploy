@@ -1,8 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used)]
 //! Regression tests for the bugs that stopped a clean install (P00.S09).
 //!
-//! `scripts/smoke.sh` proves these on real infrastructure. These tests keep
-//! each one fixed without needing it.
+//! `just e2e smoke`, the smoke scenario of the E2E runner, proves these on
+//! real infrastructure. These tests keep each one fixed without needing
+//! Docker.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -10,6 +11,7 @@ use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
 use oxploy_test_support::db::create_test_db_infra;
+use oxploy_test_support::skip_without_database;
 use serde_json::{Value, json};
 
 const AUTH_TOKEN: &str = "test-session-token-for-showstopper-tests";
@@ -48,9 +50,9 @@ async fn setup_auth(db: &sea_orm::DatabaseConnection) {
         servers_quantity: Set(0),
         send_invoice_notifications: Set(false),
         is_enterprise_cloud: Set(false),
-        trusted_origins: Set(None),
         bookmarked_templates: Set(None),
         onboarding_completed_at: Set(None),
+        force_password_reset: Set(false),
     };
     user.insert(db).await.unwrap();
     let session = oxploy_infra::db::entities::session::ActiveModel {
@@ -80,15 +82,8 @@ async fn state_infra() -> AppState {
     use sea_orm::ConnectionTrait;
     let db = create_test_db_infra().await;
     setup_auth(&db).await;
-    // The shared SQLite schema has no channel tables yet. P01.S01 moves tests
-    // to real Postgres, which removes this.
-    db.execute_unprepared(
-        r#"CREATE TABLE IF NOT EXISTS "custom" (
-            "customId" TEXT PRIMARY KEY, "endpoint" TEXT NOT NULL, "headers" TEXT
-        )"#,
-    )
-    .await
-    .unwrap();
+    // Channel tables (like "custom") come from the real migrations now; only
+    // the default organization row is seeded by hand.
     db.execute_unprepared(
         r#"INSERT INTO "organization" ("id", "name", "created_at", "owner_id")
            VALUES ('default', 'Default', '2026-01-01 00:00:00', 'test-admin-user-id')"#,
@@ -152,6 +147,9 @@ async fn new_app(state: &AppState, project: &str) -> String {
 /// Unknown API routes used to answer `200 text/html`, so typos looked like success.
 #[tokio::test]
 async fn unknown_api_routes_are_404_problem_json() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state_core().await;
     let app = oxploy_api::app(state);
     for uri in ["/api/v1/does-not-exist", "/api/nope", "/api"] {
@@ -166,6 +164,9 @@ async fn unknown_api_routes_are_404_problem_json() {
 /// The SPA fallback must keep working for the browser routes it exists for.
 #[tokio::test]
 async fn browser_routes_still_reach_the_spa_fallback() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state_core().await;
     let app = oxploy_api::app(state);
     for uri in ["/dashboard/projects", "/apiary", "/settings"] {
@@ -182,6 +183,9 @@ async fn browser_routes_still_reach_the_spa_fallback() {
 /// The admin sends an object. It must be stored as lines and read back the same.
 #[tokio::test]
 async fn saved_env_is_stored_as_lines_and_can_be_read_back() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state_core().await;
     let project = new_project(&state).await;
     let app = new_app(&state, &project).await;
@@ -215,6 +219,9 @@ async fn saved_env_is_stored_as_lines_and_can_be_read_back() {
 
 #[tokio::test]
 async fn bad_env_input_is_rejected_and_stores_nothing() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state_core().await;
     let project = new_project(&state).await;
     let app = new_app(&state, &project).await;
@@ -233,6 +240,9 @@ async fn bad_env_input_is_rejected_and_stores_nothing() {
 /// `environment_id` was accepted and ignored: every app went to the default.
 #[tokio::test]
 async fn create_application_honors_environment_id() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state_core().await;
     let project = new_project(&state).await;
     let (status, env) = call(
@@ -269,6 +279,9 @@ async fn create_application_honors_environment_id() {
 /// A typo used to return `200` and quietly change nothing.
 #[tokio::test]
 async fn unknown_fields_are_rejected() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state_core().await;
     let project = new_project(&state).await;
     let app = new_app(&state, &project).await;
@@ -291,6 +304,9 @@ async fn unknown_fields_are_rejected() {
 /// A new channel that silently receives nothing is a trap, so events start on.
 #[tokio::test]
 async fn new_channels_receive_every_event_unless_told_otherwise() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state_infra().await;
     let (status, created) = call(
         &state,
@@ -327,6 +343,9 @@ async fn new_channels_receive_every_event_unless_told_otherwise() {
 /// The generic test said "not implemented" with `200`, and a failed send was `200`.
 #[tokio::test]
 async fn a_failed_notification_test_returns_a_failure_status() {
+    if skip_without_database().await {
+        return;
+    }
     let state = state_infra().await;
     // Nothing listens on port 9, so this send must fail.
     let (_, created) = call(

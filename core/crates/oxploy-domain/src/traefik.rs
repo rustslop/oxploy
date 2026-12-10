@@ -356,6 +356,11 @@ pub enum TraefikMiddleware {
         /// The prefix to strip.
         prefixes: Vec<String>,
     },
+    /// Put a prefix in front of the request path (PRX-022).
+    AddPrefix {
+        /// The prefix to add.
+        prefix: String,
+    },
     /// Add response header middleware.
     Headers {
         /// Custom response headers to add.
@@ -487,7 +492,7 @@ pub fn router_name(domain_type: DomainType, app_name: &str, idx: usize) -> Strin
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     /// Regression (P00.S09): Traefik refuses a whole file with one unknown key,
     /// so `load_balancer` and `entrypoints` meant no application domain routed.

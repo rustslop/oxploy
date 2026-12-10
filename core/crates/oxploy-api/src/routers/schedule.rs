@@ -1,6 +1,6 @@
 //! Schedule management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::expect_used, clippy::unwrap_used)]
+#![allow(missing_docs)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for schedule resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ScheduleResponse {
     pub id: String,
     pub name: String,
@@ -28,10 +28,23 @@ pub struct ScheduleResponse {
     pub enabled: bool,
     pub created_at: String,
     pub updated_at: String,
+    /// Instance timezone the cron fires in and `next_run_at` is rendered in
+    /// (PLT-019) — the same zone the scheduler registers the job with.
+    pub timezone: String,
+    /// Next fire time, RFC 3339 with the instance timezone's offset; `null`
+    /// when the stored expression cannot be parsed.
+    pub next_run_at: Option<String>,
 }
 
-impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
-    fn from(m: oxploy_infra::db::entities::schedule::Model) -> Self {
+impl ScheduleResponse {
+    /// Build a response, rendering `next_run_at` in the instance timezone
+    /// `tz` (resolve it once per request with
+    /// [`oxploy_jobs::timezone::resolve_instance_timezone`]).
+    #[must_use]
+    pub fn from_model_in_timezone(
+        m: oxploy_infra::db::entities::schedule::Model,
+        tz: chrono_tz::Tz,
+    ) -> Self {
         let service_id = m
             .application_id
             .as_ref()
@@ -39,10 +52,14 @@ impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
             .or(m.server_id.as_ref())
             .cloned()
             .unwrap_or_default();
+        let cron_expression = m.cron_expression.clone();
+        let next_run_at =
+            oxploy_jobs::timezone::next_run_in_timezone(&cron_expression, tz, chrono::Utc::now())
+                .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
         Self {
             id: m.schedule_id,
             name: m.name,
-            cron_expression: m.cron_expression,
+            cron_expression,
             command: if m.command.is_empty() { None } else { Some(m.command) },
             shell_type: format!("{:?}", m.shell_type).to_lowercase(),
             schedule_type: format!("{:?}", m.schedule_type).to_lowercase(),
@@ -50,12 +67,23 @@ impl From<oxploy_infra::db::entities::schedule::Model> for ScheduleResponse {
             enabled: m.enabled,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
+            timezone: tz.name().to_owned(),
+            next_run_at,
         }
     }
 }
 
 /// List all schedules.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/schedules",
+    operation_id = "schedule_list_schedules",
+    tag = "schedule",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<ScheduleResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_schedules(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -66,14 +94,16 @@ pub async fn list_schedules(
         oxploy_infra::db::entities::schedule::Entity,
     >(&state.db, params.page as u64, params.limit())
     .await?;
+    let tz = oxploy_jobs::timezone::resolve_instance_timezone(&state.db).await;
     let items: Vec<ScheduleResponse> =
-        result.data.into_iter().map(ScheduleResponse::from).collect();
+        result.data.into_iter().map(|m| ScheduleResponse::from_model_in_timezone(m, tz)).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
 }
 
 /// Request body for creating a schedule.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateScheduleRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -106,8 +136,8 @@ fn validate_schedule_cron(expression: &str) -> Result<(), ApiError> {
 
 /// Map a request `schedule_type` string to the entity enum. Strict
 /// (fixarea-H): unknown values are rejected with a 422 instead of silently
-/// coercing to an Application schedule. The wire spelling of DokployServer
-/// ("dokployserver", emitted by the GET serializer) is accepted too so a
+/// coercing to an Application schedule. The wire spelling of LocalServer
+/// ("localserver", emitted by the GET serializer) is accepted too so a
 /// fetched schedule can be re-posted losslessly.
 fn map_schedule_type(
     value: &str,
@@ -117,12 +147,12 @@ fn map_schedule_type(
         "application" => Ok(ScheduleType::Application),
         "compose" => Ok(ScheduleType::Compose),
         "server" => Ok(ScheduleType::Server),
-        "dokploy-server" | "dokployserver" => Ok(ScheduleType::DokployServer),
+        "local-server" | "localserver" => Ok(ScheduleType::LocalServer),
         other => Err(ApiError::Validation {
             fields: std::iter::once((
                 "schedule_type".to_owned(),
                 vec![format!(
-                    "unknown schedule type '{other}' (expected one of application, compose, server, dokploy-server)"
+                    "unknown schedule type '{other}' (expected one of application, compose, server, local-server)"
                 )],
             )).into_iter()
             .collect(),
@@ -135,6 +165,15 @@ fn map_schedule_type(
 // `map_schedule_type` helper above, leaving this public async handler
 // (CLAUDE.md rule 8) untraced.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/schedules",
+    operation_id = "schedule_create_schedule",
+    tag = "schedule",
+    request_body = CreateScheduleRequest,
+    responses((status = OK, body = ScheduleResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -162,7 +201,7 @@ pub async fn create_schedule(
             ScheduleType::Compose => {
                 core_svc::find_compose_by_id(&state.db, &body.service_id).await?.is_some()
             }
-            ScheduleType::Server | ScheduleType::DokployServer => {
+            ScheduleType::Server | ScheduleType::LocalServer => {
                 core_svc::find_server_by_id(&state.db, &body.service_id).await?.is_some()
             }
         };
@@ -197,11 +236,21 @@ pub async fn create_schedule(
     // Notify the live scheduler
     notify_scheduler_upsert(&state, &final_schedule).await;
 
-    Ok(Json(ScheduleResponse::from(final_schedule)))
+    let tz = oxploy_jobs::timezone::resolve_instance_timezone(&state.db).await;
+    Ok(Json(ScheduleResponse::from_model_in_timezone(final_schedule, tz)))
 }
 
 /// Get a schedule by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/schedules/{id}",
+    operation_id = "schedule_get_schedule",
+    tag = "schedule",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ScheduleResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -211,12 +260,14 @@ pub async fn get_schedule(
     let schedule = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;
-    Ok(Json(ScheduleResponse::from(schedule)))
+    let tz = oxploy_jobs::timezone::resolve_instance_timezone(&state.db).await;
+    Ok(Json(ScheduleResponse::from_model_in_timezone(schedule, tz)))
 }
 
 /// Request body for updating a schedule.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateScheduleRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -230,6 +281,16 @@ pub struct UpdateScheduleRequest {
 
 /// Update a schedule by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/schedules/{id}",
+    operation_id = "schedule_update_schedule",
+    tag = "schedule",
+    params(("id" = String, Path)),
+    request_body = UpdateScheduleRequest,
+    responses((status = OK, body = ScheduleResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -262,11 +323,21 @@ pub async fn update_schedule(
     // Notify the live scheduler
     notify_scheduler_upsert(&state, &updated).await;
 
-    Ok(Json(ScheduleResponse::from(updated)))
+    let tz = oxploy_jobs::timezone::resolve_instance_timezone(&state.db).await;
+    Ok(Json(ScheduleResponse::from_model_in_timezone(updated, tz)))
 }
 
 /// Delete a schedule by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/schedules/{id}",
+    operation_id = "schedule_delete_schedule",
+    tag = "schedule",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_schedule(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -284,32 +355,92 @@ pub async fn delete_schedule(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+/// One run of a schedule, as `GET /schedules/{id}/executions` lists it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ScheduleExecutionResponse {
+    pub id: String,
+    pub deployment_id: Option<String>,
+    /// `running`, `success` or `failed`.
+    pub status: String,
+    /// What the command wrote, cut at 64 KiB to a stream.
+    pub output: Option<String>,
+    /// Why the run failed, or ran no command.
+    pub error: Option<String>,
+    pub exit_code: Option<i32>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+impl ScheduleExecutionResponse {
+    fn from_model(m: oxploy_infra::db::entities::schedule_execution::Model) -> Self {
+        let written = |at: time::OffsetDateTime| {
+            at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+        };
+        Self {
+            id: m.schedule_execution_id,
+            deployment_id: m.deployment_id,
+            status: m.status.as_str().to_owned(),
+            output: m.output,
+            error: m.error,
+            exit_code: m.exit_code,
+            started_at: written(m.started_at),
+            finished_at: m.finished_at.map(written),
+        }
+    }
+}
+
+/// List the runs of a schedule, newest first (OBS-022).
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/schedules/{id}/executions",
+    operation_id = "schedule_list_executions",
+    tag = "schedule",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<ScheduleExecutionResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn list_executions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<ScheduleExecutionResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Schedule)?;
+    if oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id).await?.is_none() {
+        return Err(ApiError::NotFound(format!("schedule {id} not found")));
+    }
+    let runs = oxploy_jobs::schedule_history::list(&state.db, &id)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to read the runs of the schedule: {e}")))?;
+    Ok(Json(runs.into_iter().map(ScheduleExecutionResponse::from_model).collect()))
+}
+
 /// Notify the live scheduler that a schedule was created or updated.
 async fn notify_scheduler_upsert(
     state: &AppState,
     schedule: &oxploy_infra::db::entities::schedule::Model,
 ) {
-    if let Some(ref scheduler) = state.scheduler {
-        if let Err(e) = scheduler.upsert_schedule(schedule).await {
-            tracing::warn!(
-                schedule_id = %schedule.schedule_id,
-                error = %e,
-                "failed to notify scheduler of schedule upsert"
-            );
-        }
+    if let Some(ref scheduler) = state.scheduler
+        && let Err(e) = scheduler.upsert_schedule(schedule).await
+    {
+        tracing::warn!(
+            schedule_id = %schedule.schedule_id,
+            error = %e,
+            "failed to notify scheduler of schedule upsert"
+        );
     }
 }
 
 /// Notify the live scheduler that a schedule was deleted.
 async fn notify_scheduler_remove(state: &AppState, schedule_id: &str) {
-    if let Some(ref scheduler) = state.scheduler {
-        if let Err(e) = scheduler.remove_schedule(schedule_id).await {
-            tracing::warn!(
-                schedule_id,
-                error = %e,
-                "failed to notify scheduler of schedule removal"
-            );
-        }
+    if let Some(ref scheduler) = state.scheduler
+        && let Err(e) = scheduler.remove_schedule(schedule_id).await
+    {
+        tracing::warn!(
+            schedule_id,
+            error = %e,
+            "failed to notify scheduler of schedule removal"
+        );
     }
 }
 
@@ -321,6 +452,15 @@ async fn notify_scheduler_remove(state: &AppState, schedule_id: &str) {
 /// cron scheduler uses, which is not exposed to routers — those return 503
 /// with an honest message.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/schedules/{id}/run",
+    operation_id = "schedule_run_schedule_manually",
+    tag = "schedule",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn run_schedule_manually(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -339,7 +479,12 @@ pub async fn run_schedule_manually(
                     .await?
                     .ok_or_else(|| ApiError::NotFound(format!("application {app_id} not found")))?;
                 let deployment_id =
-                    crate::routers::application::spawn_application_deploy(&state, &app).await?;
+                    crate::routers::application::spawn_application_deploy(
+                        &state,
+                        &app,
+                        crate::routers::actor_of(&auth),
+                    )
+                    .await?;
                 let log_path = format!("{}/deployments/{app_id}/log", state.config.data_dir.trim_end_matches('/'));
                 return Ok(Json(serde_json::json!({
                     "deploymentId": deployment_id,
@@ -353,20 +498,42 @@ pub async fn run_schedule_manually(
                         .ok_or_else(|| {
                             ApiError::NotFound(format!("compose {compose_id} not found"))
                         })?;
+                // The deployment record and its job are one transaction: a
+                // job the queue refuses leaves no record behind (JOB-022).
+                //
+                // The compose gets its magic variables first (CMP-039): the
+                // file a deploy would deploy is read before the transaction
+                // opens, and the scan runs inside it, as `start_compose_deploy`
+                // does, so a compose first deployed from here gets its
+                // `SERVICE_*` values.
+                let source = crate::routers::compose::deployable_compose(&state, &compose).await?;
+                use sea_orm::TransactionTrait;
+                let tx = state.db.begin().await?;
+                let compose = &crate::routers::compose::materialize_magic_variables(
+                    &tx,
+                    &state,
+                    compose_id,
+                    &source,
+                )
+                .await?;
                 let deployment = oxploy_infra::db::services::core::create_deployment(
-                    &state.db,
+                    &tx,
                     format!("schedule-manual-{}", compose.app_name),
                     format!("{}/deployments/compose-{compose_id}/log", state.config.data_dir.trim_end_matches('/')),
                     None,
                     Some(compose_id.clone()),
                 )
                 .await?;
-                crate::routers::compose::spawn_compose_deploy(
+                crate::routers::compose::enqueue_compose_deploy(
+                    &tx,
                     &state,
-                    &compose,
+                    compose,
                     &deployment,
                     false,
-                );
+                    crate::routers::actor_of(&auth),
+                )
+                .await?;
+                tx.commit().await?;
                 return Ok(Json(serde_json::json!({
                     "deploymentId": deployment.deployment_id,
                     "logPath": deployment.log_path,
@@ -376,7 +543,7 @@ pub async fn run_schedule_manually(
                 "schedule has no applicationId or composeId to run".into(),
             ))
         }
-        ScheduleType::Server | ScheduleType::DokployServer => {
+        ScheduleType::Server | ScheduleType::LocalServer => {
             Err(ApiError::Unavailable(
                 "manual run for command schedules is executed by the cron scheduler dispatch path and is not exposed to the API yet".into(),
             ))
@@ -385,7 +552,6 @@ pub async fn run_schedule_manually(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -404,6 +570,8 @@ mod tests {
             enabled: true,
             created_at: "2025-06-15T10:30:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
+            timezone: "UTC".into(),
+            next_run_at: None,
         };
         let val = serde_json::to_value(&resp).expect("serialize should succeed");
         assert_eq!(val["id"], "sch_01ABC");
@@ -428,10 +596,14 @@ mod tests {
             enabled: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
+            timezone: "Asia/Tokyo".into(),
+            next_run_at: Some("2025-01-02T09:00:00+09:00".into()),
         };
         let val = serde_json::to_value(&resp).expect("serialize should succeed");
         assert_eq!(val["command"], serde_json::Value::Null);
         assert_eq!(val["enabled"], false);
+        assert_eq!(val["timezone"], "Asia/Tokyo");
+        assert_eq!(val["next_run_at"], "2025-01-02T09:00:00+09:00");
     }
 
     // --- CreateScheduleRequest (Deserialize + Validate) ---
@@ -707,15 +879,15 @@ mod tests {
     #[test]
     fn schedule_type_wire_spellings_accepted_and_unknown_rejected() {
         use oxploy_infra::db::entities::enums::ScheduleType;
-        // The GET serializer emits debug-lowercase ("dokployserver"); the
+        // The GET serializer emits debug-lowercase ("localserver"); the
         // create handler must accept both spellings and reject unknowns
         // instead of silently coercing to Application.
         for (input, expected) in [
             ("application", ScheduleType::Application),
             ("compose", ScheduleType::Compose),
             ("server", ScheduleType::Server),
-            ("dokploy-server", ScheduleType::DokployServer),
-            ("dokployserver", ScheduleType::DokployServer),
+            ("local-server", ScheduleType::LocalServer),
+            ("localserver", ScheduleType::LocalServer),
         ] {
             let parsed = map_schedule_type(input).expect("known spelling must parse");
             assert_eq!(parsed, expected, "input {input}");

@@ -266,6 +266,164 @@ pub fn should_destroy_preview(branch: &str, closed_branches: &[&str]) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// The address of a preview (PRV-008)
+// ---------------------------------------------------------------------------
+
+/// The template a preview's address is made from when the application names
+/// none: the number of the pull request, a dot, and the host of a domain of
+/// the application.
+pub const DEFAULT_PREVIEW_URL_TEMPLATE: &str = "{{pr_id}}.{{domain}}";
+
+/// The address of a preview from the template of its application.
+///
+/// `{{pr_id}}` is the number of the pull request and `{{domain}}` the host of
+/// one of the application's domains. A template that is blank is the default
+/// one. The address keeps a scheme the template names (`https://` or
+/// `http://`); otherwise it has none.
+///
+/// # Examples
+///
+/// ```
+/// use oxploy_domain::preview::render_preview_url_template;
+///
+/// assert_eq!(render_preview_url_template("", 42, "example.com"), "42.example.com");
+/// assert_eq!(
+///     render_preview_url_template("https://{{pr_id}}.preview.{{domain}}", 7, "example.com"),
+///     "https://7.preview.example.com"
+/// );
+/// ```
+#[must_use]
+pub fn render_preview_url_template(template: &str, pr_number: u64, domain: &str) -> String {
+    let template = template.trim();
+    let template = if template.is_empty() { DEFAULT_PREVIEW_URL_TEMPLATE } else { template };
+    template.replace("{{domain}}", domain.trim()).replace("{{pr_id}}", &pr_number.to_string())
+}
+
+/// Split the scheme from the address of a preview: its host, and whether it
+/// is served over HTTPS. An address that names no scheme, or `http://`, is
+/// served over plain HTTP.
+#[must_use]
+pub fn split_preview_address(address: &str) -> (String, bool) {
+    for (scheme, secure) in [("https://", true), ("http://", false)] {
+        if let Some(rest) = address.strip_prefix(scheme) {
+            return (rest.trim_end_matches('/').to_owned(), secure);
+        }
+    }
+    (address.trim_end_matches('/').to_owned(), false)
+}
+
+// ---------------------------------------------------------------------------
+// Who gets a preview (PRV-006, PRV-007, PRV-009)
+// ---------------------------------------------------------------------------
+
+/// The limit a new preview runs into, when it does.
+///
+/// It is the application's `preview_limit` when it already keeps as many
+/// other previews, and `None` when it names none or has room. A limit of `0`
+/// keeps no preview at all.
+#[must_use]
+pub fn preview_limit_reached(limit: Option<i32>, other_previews: usize) -> Option<i32> {
+    let limit = limit?;
+    let full = usize::try_from(limit).map_or(true, |capacity| other_previews >= capacity);
+    full.then_some(limit)
+}
+
+/// Whether a pull request from a fork is built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForkVerdict {
+    /// The preview is built.
+    Build,
+    /// The preview is not built. The reason goes into the comment left on
+    /// the pull request.
+    Blocked(String),
+}
+
+/// Whether a permission GitHub names for an author lets them write to the
+/// repository.
+///
+/// `admin` and `write` do. `None`, `read` or anything else makes the author of
+/// a pull request no collaborator, whose build must then be given nothing of
+/// the application's (PRV-015).
+#[must_use]
+pub fn author_is_collaborator(permission: Option<&str>) -> bool {
+    matches!(permission, Some("admin" | "write"))
+}
+
+/// Say whether a pull request from a fork gets a preview of the application.
+///
+/// A branch of the repository itself can only be pushed by someone who may
+/// write to it; a pull request from a fork can come from anyone, and it is
+/// built with the application's environment. So the author is asked of
+/// GitHub first: `permission` is what GitHub says the author has on the
+/// repository (`admin`, `write`, `read` or `none`), or `None` when the
+/// author is no collaborator or GitHub could not be asked.
+///
+/// - `previewRequireCollaboratorPermissions` off: every fork is built, as
+///   Dokploy does without it.
+/// - Otherwise the author must have `admin` or `write`.
+/// - A pull request of another author is still built when public pull request
+///   deployments are on (`isPrDeploymentsPublicEnabled`, Coolify's
+///   `is_pr_deployments_public_enabled`), unless the collaborator requirement
+///   is on.
+///
+/// `repository` is the repository as `owner/name`, for the reason.
+pub fn fork_pull_request_verdict(
+    repository: &str,
+    author: &str,
+    require_collaborator: Option<bool>,
+    public_enabled: bool,
+    permission: Option<&str>,
+) -> ForkVerdict {
+    if require_collaborator == Some(false) {
+        return ForkVerdict::Build;
+    }
+    if author_is_collaborator(permission) {
+        return ForkVerdict::Build;
+    }
+    if public_enabled && require_collaborator.is_none() {
+        return ForkVerdict::Build;
+    }
+    ForkVerdict::Blocked(format!(
+        "its author @{author} is not a collaborator of {repository} with write access, and \
+         public pull request deployments are off for this application"
+    ))
+}
+
+/// The comment left on a pull request whose preview is over the limit of its
+/// application (PRV-006).
+#[must_use]
+pub fn preview_limit_comment(app_name: &str, limit: i32, other_previews: usize) -> String {
+    format!(
+        "Oxploy preview deployment skipped for **{app_name}**: the application keeps at most \
+         {limit} preview(s) and {other_previews} already stand. Close one of those pull \
+         requests, or raise the preview limit of the application, to get a preview of this one."
+    )
+}
+
+/// The comment left on a pull request from a fork whose preview is blocked
+/// (PRV-007).
+#[must_use]
+pub fn preview_blocked_comment(app_name: &str, reason: &str) -> String {
+    format!("Oxploy preview deployment blocked for **{app_name}**: {reason}.")
+}
+
+/// The comment left on a pull request whose previews were started: the name
+/// of each application and the addresses its preview is served at.
+#[must_use]
+pub fn preview_started_comment(previews: &[(String, Vec<String>)]) -> String {
+    let mut lines = vec!["Oxploy preview deployments started:".to_owned()];
+    for (app_name, addresses) in previews {
+        let where_at = if addresses.is_empty() {
+            "its address is not known yet".to_owned()
+        } else {
+            addresses.join(", ")
+        };
+        lines.push(format!("- **{app_name}**: {where_at}"));
+    }
+    lines.join("\n")
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 

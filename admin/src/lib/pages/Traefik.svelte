@@ -31,6 +31,7 @@
 
 	const directory = useQuery(() => serverSettingsApi.listTraefikFiles());
 	const staticConfig = useQuery(() => serverSettingsApi.getTraefikConfig());
+	const localProxy = useQuery(() => serverSettingsApi.getLocalProxy());
 
 	$effect(() => {
 		if (mode === "static" && staticConfig.data) {
@@ -100,6 +101,27 @@
 			},
 		},
 	);
+
+	// Proxy operations (P09.S02): the version this host's proxy runs, the
+	// upgrade of it, and the routers and services it holds.
+	const proxyVersion = useQuery(() => serverSettingsApi.getProxyVersion());
+	const proxyOverview = useQuery(() => serverSettingsApi.getProxyOverview());
+	let upgradeVersion = $state("");
+	let upgradeNote = $state<{ ok: boolean; message: string } | null>(null);
+	let overviewKind = $state<"routers" | "services">("routers");
+
+	const upgradeMut = useMutation(
+		(version: string | undefined) => serverSettingsApi.upgradeProxy("local", { version, confirm: true }),
+		{
+			onSuccess: (res) => {
+				upgradeNote = { ok: true, message: `Upgrade to Traefik ${res.version} queued as job ${res.job_id}; the task history says how it ended.` };
+				upgradeVersion = "";
+			},
+			onError: (err) => {
+				upgradeNote = { ok: false, message: `Upgrade refused: ${err}` };
+			},
+		},
+	);
 </script>
 
 <div class="w-full">
@@ -115,6 +137,108 @@
 				</CardDescription>
 			</CardHeader>
 			<CardContent class="space-y-2 py-8 border-t">
+				{#if localProxy.data?.warning}
+					<div class="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm" role="alert">
+						<AlertCircle class="mt-0.5 size-4 shrink-0 text-amber-500" />
+						<span>
+							<strong>Bring your own proxy.</strong>
+							{localProxy.data.warning} Nothing on this page is read by a proxy on this host.
+						</span>
+					</div>
+				{/if}
+				{#if localProxy.data && !localProxy.data.warning}
+					<section class="flex flex-col gap-3 rounded-lg border p-3" aria-labelledby="proxy-operations">
+						<h2 id="proxy-operations" class="text-sm font-semibold">Proxy operations</h2>
+						<p class="text-sm">
+							Traefik {proxyVersion.data?.current_version ?? "unknown"}
+							{#if proxyVersion.data?.image}<span class="text-muted-foreground">({proxyVersion.data.image})</span>{/if}
+							· recommended {proxyVersion.data?.recommended_version ?? "unknown"}
+							· <span class="font-medium">{proxyVersion.data?.version_status?.replaceAll("_", " ")}</span>
+						</p>
+						{#if proxyVersion.error}
+							<p class="text-xs text-destructive">{proxyVersion.error}</p>
+						{/if}
+						<form
+							class="flex items-end gap-2"
+							onsubmit={(e) => {
+								e.preventDefault();
+								upgradeMut.mutate(upgradeVersion.trim() || undefined);
+							}}
+						>
+							<div class="flex flex-col gap-1">
+								<Label for="proxy-upgrade-version">Upgrade to</Label>
+								<Input id="proxy-upgrade-version" placeholder={proxyVersion.data?.recommended_version ?? "3.7.16"} bind:value={upgradeVersion} />
+							</div>
+							<Button type="submit" variant="outline" size="sm" disabled={upgradeMut.isPending || !proxyVersion.data}>
+								{upgradeMut.isPending ? "Queuing..." : "Upgrade"}
+							</Button>
+						</form>
+						<p class="text-xs text-muted-foreground">The proxy container is replaced; every site is unreachable for a few seconds, and the previous container comes back when the new one is not up in time.</p>
+						{#if upgradeNote}
+							<p class="text-xs {upgradeNote.ok ? 'text-muted-foreground' : 'text-destructive'}">{upgradeNote.message}</p>
+						{/if}
+
+						<div class="flex items-center gap-1 pt-2">
+							<span class="text-sm font-medium">Overview</span>
+							<Button variant="ghost" size="sm" onclick={() => { proxyOverview.refetch(); proxyVersion.refetch(); }} aria-label="Refresh the overview" title="Refresh">
+								<RefreshCw class="size-3.5" />
+							</Button>
+							<Button variant={overviewKind === "routers" ? "secondary" : "ghost"} size="sm" onclick={() => (overviewKind = "routers")}>Routers</Button>
+							<Button variant={overviewKind === "services" ? "secondary" : "ghost"} size="sm" onclick={() => (overviewKind = "services")}>Services</Button>
+						</div>
+						{#if proxyOverview.error}
+							<p class="text-xs text-destructive">{proxyOverview.error}</p>
+						{:else if proxyOverview.data}
+							<div class="overflow-x-auto rounded-md border">
+								<table class="w-full text-xs">
+									{#if overviewKind === "routers"}
+										<thead class="bg-muted text-left">
+								<tr>
+											<th class="px-2 py-1.5">Router</th>
+											<th class="px-2 py-1.5">Rule</th>
+											<th class="px-2 py-1.5">Entrypoints</th>
+											<th class="px-2 py-1.5">Service</th>
+											<th class="px-2 py-1.5">Status</th>
+								</tr>
+										</thead>
+										<tbody>
+											{#each proxyOverview.data.routers as router (router.name)}
+												<tr class="border-t">
+													<td class="px-2 py-1.5 font-mono">{router.name}</td>
+													<td class="px-2 py-1.5 font-mono">{router.rule}</td>
+													<td class="px-2 py-1.5">{router.entry_points.join(", ")}</td>
+													<td class="px-2 py-1.5 font-mono">{router.service}</td>
+													<td class="px-2 py-1.5">{router.status}</td>
+												</tr>
+											{/each}
+										</tbody>
+									{:else}
+										<thead class="bg-muted text-left">
+								<tr>
+											<th class="px-2 py-1.5">Service</th>
+											<th class="px-2 py-1.5">Kind</th>
+											<th class="px-2 py-1.5">Servers</th>
+											<th class="px-2 py-1.5">Used by</th>
+											<th class="px-2 py-1.5">Status</th>
+								</tr>
+										</thead>
+										<tbody>
+											{#each proxyOverview.data.services as service (service.name)}
+												<tr class="border-t">
+													<td class="px-2 py-1.5 font-mono">{service.name}</td>
+													<td class="px-2 py-1.5">{service.kind}</td>
+													<td class="px-2 py-1.5">{service.servers}</td>
+													<td class="px-2 py-1.5">{service.used_by.join(", ")}</td>
+													<td class="px-2 py-1.5">{service.status}</td>
+												</tr>
+											{/each}
+										</tbody>
+									{/if}
+								</table>
+							</div>
+						{/if}
+					</section>
+				{/if}
 				<div class="flex flex-col lg:flex-row gap-4 md:gap-10 w-full">
 					<!-- Sidebar -->
 					<div class="flex flex-col gap-2 w-full lg:w-64 shrink-0">

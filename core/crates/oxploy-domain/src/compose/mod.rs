@@ -8,15 +8,18 @@
 
 pub mod configs;
 pub mod network;
+pub mod policy;
 pub mod randomize;
 pub mod root;
 pub mod root_network;
 pub mod secrets;
 pub mod service;
+pub mod service_database;
 pub mod validation;
 pub mod volume;
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use tracing::instrument;
 
@@ -114,6 +117,12 @@ pub struct ServiceDefinition {
     /// Docker labels
     #[serde(rename = "labels", skip_serializing_if = "Option::is_none")]
     pub labels: Option<serde_yaml::Value>,
+
+    /// Logging driver of the service and its options: what the file says,
+    /// or the block a deploy gives a service that opted into the log drain
+    /// of its server (OBS-014, P12.S04)
+    #[serde(rename = "logging", skip_serializing_if = "Option::is_none")]
+    pub logging: Option<serde_yaml::Value>,
 
     /// Health check configuration
     #[serde(rename = "healthcheck", skip_serializing_if = "Option::is_none")]
@@ -275,14 +284,58 @@ pub struct SecretDefinition {
 /// The special network name that is never suffixed.
 pub const OXPLOY_NETWORK: &str = "oxploy-network";
 
-/// Parse a Docker Compose YAML string into a [`ComposeSpecification`].
+/// Parse a Docker Compose YAML string into a [`ComposeSpecification`], after resolving every merge key (`<<: *anchor`, CMP-029), so a service that takes a field from an anchor keeps it.
 ///
-/// # Errors
-///
-/// Returns `DomainError::InvalidComposeYaml` if parsing fails.
+/// Returns `DomainError::InvalidComposeYaml` when parsing fails or a merge key cannot be resolved.
 #[instrument(skip_all)]
 pub fn parse_compose(yaml: &str) -> Result<ComposeSpecification, crate::DomainError> {
-    serde_yaml::from_str(yaml).map_err(|e| crate::DomainError::InvalidComposeYaml(e.to_string()))
+    let mut document: serde_yaml::Value = serde_yaml::from_str(yaml)
+        .map_err(|e| crate::DomainError::InvalidComposeYaml(e.to_string()))?;
+    let text = if merge_keys_in(&document) == 0 {
+        Cow::Borrowed(yaml)
+    } else {
+        resolve_merge_keys(&mut document)?;
+        // Read back from text, not from the Value: serde_yaml's Value deserializer refuses a plain
+        // `version: 3.8` as a float, where its text reader takes any scalar for a string.
+        let merged = serde_yaml::to_string(&document)
+            .map_err(|e| crate::DomainError::InvalidComposeYaml(e.to_string()))?;
+        Cow::Owned(merged)
+    };
+    serde_yaml::from_str(&text).map_err(|e| crate::DomainError::InvalidComposeYaml(e.to_string()))
+}
+
+const MERGE_KEY: &str = "<<";
+
+/// Resolve every merge key (`<<`) of `document`, a mapping's own keys winning over the merged ones, or answer `InvalidComposeYaml` for a merge key that is not a mapping or a list of mappings.
+pub(crate) fn resolve_merge_keys(
+    document: &mut serde_yaml::Value,
+) -> Result<(), crate::DomainError> {
+    let merge_keys = merge_keys_in(document);
+    for _ in 0..=merge_keys {
+        document.apply_merge().map_err(|e| {
+            crate::DomainError::InvalidComposeYaml(format!(
+                "the compose file has a merge key that cannot be resolved: {e}"
+            ))
+        })?;
+        if merge_keys_in(document) == 0 {
+            return Ok(());
+        }
+    }
+    Err(crate::DomainError::InvalidComposeYaml(
+        "the compose file chains its merge keys too deeply to resolve".to_owned(),
+    ))
+}
+
+fn merge_keys_in(value: &serde_yaml::Value) -> usize {
+    match value {
+        serde_yaml::Value::Mapping(mapping) => {
+            mapping.iter().map(|(_, item)| merge_keys_in(item)).sum::<usize>()
+                + usize::from(mapping.contains_key(MERGE_KEY))
+        }
+        serde_yaml::Value::Sequence(items) => items.iter().map(merge_keys_in).sum(),
+        serde_yaml::Value::Tagged(tagged) => merge_keys_in(&tagged.value),
+        _ => 0,
+    }
 }
 
 /// Serialize a [`ComposeSpecification`] back to YAML.
@@ -314,10 +367,11 @@ mod network_const_tests {
 
     /// J-57 (run 6): every module now references the const instead of
     /// repeating the literal — this test is the single place that still pins
-    /// the concrete upstream value (`oxploy-network`, the shared Dokploy
-    /// overlay that compose randomization must never suffix).
+    /// the concrete value (`oxploy-network`, our name for the shared proxy
+    /// overlay that upstream Dokploy calls `dokploy-network`) that compose
+    /// randomization must never suffix.
     #[test]
-    fn dokploy_network_const_pins_upstream_value() {
+    fn oxploy_network_const_pins_value() {
         assert_eq!(OXPLOY_NETWORK, "oxploy-network");
     }
 }

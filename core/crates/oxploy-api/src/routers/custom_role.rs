@@ -1,12 +1,13 @@
 //! Custom role management endpoints.
 //!
-//! Maps to: dokploy/packages/server/src/routes/custom-role.ts
-//!
-//! Provides CRUD operations for organization-level custom roles with
-//! granular RBAC permissions. Custom roles allow admins to define
-//! permission sets beyond the built-in Owner/Admin/Member roles.
-
-#![allow(missing_docs, clippy::missing_errors_doc)]
+//! Organization-level custom roles with granular RBAC permissions, letting
+//! admins define permission sets beyond the built-in Owner/Admin/Member
+//! roles. Built from Oxploy's own design (decision D-12): the permission
+//! vocabulary is [`oxploy_domain::permissions`] (`"resource_type:action"`
+//! strings over our own `ResourceType`/`Action` enums), storage is our own
+//! `custom_role` table (migration `m20250907_000005`), and the REST
+//! surface follows our API rules (decision D-17), not any upstream API
+//! shape.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -26,7 +27,7 @@ use tracing::instrument;
 // ---------------------------------------------------------------------------
 
 /// Custom role returned by list/get endpoints.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct CustomRoleResponse {
     /// Unique role identifier.
     pub id: String,
@@ -43,7 +44,7 @@ pub struct CustomRoleResponse {
 }
 
 /// Role permissions response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct RolePermissionsResponse {
     /// Unique role identifier.
     pub id: String,
@@ -52,7 +53,7 @@ pub struct RolePermissionsResponse {
 }
 
 /// Member summary returned by `members_by_role`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct MemberSummary {
     /// Unique member identifier.
     pub id: String,
@@ -65,7 +66,7 @@ pub struct MemberSummary {
 }
 
 /// Available permission metadata returned by `get_statements`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PermissionStatementsResponse {
     /// All resource types that permissions can target.
     pub resource_types: Vec<String>,
@@ -80,6 +81,7 @@ pub struct PermissionStatementsResponse {
 /// Request body for creating a new custom role.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateRoleRequest {
     /// Role name (1–255 characters, required for creation).
     #[garde(length(min = 1, max = 255))]
@@ -116,6 +118,7 @@ pub struct UpsertRoleRequest {
 /// Request body for updating role permissions.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdatePermissionsRequest {
     /// Permissions in `"resource_type:action"` format.
     #[garde(length(max = 500))]
@@ -240,6 +243,15 @@ async fn model_to_response(
 ///
 /// `GET /api/v1/custom-roles`
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/custom-roles",
+    operation_id = "custom_role_list_roles",
+    tag = "custom_role",
+    params(PaginationParams),
+    responses((status = OK, body = PaginatedResponse<CustomRoleResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_roles(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -262,6 +274,15 @@ pub async fn list_roles(
 ///
 /// `POST /api/v1/custom-roles`
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/custom-roles",
+    operation_id = "custom_role_create_role",
+    tag = "custom_role",
+    request_body = CreateRoleRequest,
+    responses((status = OK, body = CustomRoleResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_role(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -289,6 +310,16 @@ pub async fn create_role(
 ///
 /// `PATCH /api/v1/custom-roles/{id}`
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/custom-roles/{id}",
+    operation_id = "custom_role_update_role",
+    tag = "custom_role",
+    params(("id" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = CustomRoleResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_role(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -327,6 +358,15 @@ pub async fn update_role(
 ///
 /// `DELETE /api/v1/custom-roles/{id}`
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/custom-roles/{id}",
+    operation_id = "custom_role_delete_role",
+    tag = "custom_role",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_role(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -356,6 +396,15 @@ pub async fn delete_role(
 ///
 /// `GET /api/v1/custom-roles/{id}/members`
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/custom-roles/{id}/members",
+    operation_id = "custom_role_members_by_role",
+    tag = "custom_role",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<MemberSummary>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn members_by_role(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -396,6 +445,15 @@ pub async fn members_by_role(
 ///
 /// `GET /api/v1/custom-roles/{id}/permissions`
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/custom-roles/{id}/permissions",
+    operation_id = "custom_role_get_role_permissions",
+    tag = "custom_role",
+    params(("id" = String, Path)),
+    responses((status = OK, body = RolePermissionsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_role_permissions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -416,6 +474,16 @@ pub async fn get_role_permissions(
 ///
 /// `PUT /api/v1/custom-roles/{id}/permissions`
 #[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/custom-roles/{id}/permissions",
+    operation_id = "custom_role_update_role_permissions",
+    tag = "custom_role",
+    params(("id" = String, Path)),
+    request_body = UpdatePermissionsRequest,
+    responses((status = OK, body = RolePermissionsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_role_permissions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -444,6 +512,14 @@ pub async fn update_role_permissions(
 ///
 /// `GET /api/v1/custom-roles/statements`
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/custom-roles/statements",
+    operation_id = "custom_role_get_statements",
+    tag = "custom_role",
+    responses((status = OK, body = PermissionStatementsResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_statements(
     auth: AuthUser,
 ) -> Result<Json<PermissionStatementsResponse>, ApiError> {
@@ -457,7 +533,6 @@ pub async fn get_statements(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -584,7 +659,7 @@ mod tests {
         let req: CreateRoleRequest = serde_json::from_str(raw).expect("deserialize");
         assert_eq!(req.name, "Viewer");
         assert!(req.description.is_none());
-        assert!(req.permissions.is_empty());
+        assert_eq!(req.permissions, [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -702,7 +777,7 @@ mod tests {
     fn test_update_permissions_request_deserialize_empty() {
         let raw = r#"{"permissions":[]}"#;
         let req: UpdatePermissionsRequest = serde_json::from_str(raw).expect("deserialize");
-        assert!(req.permissions.is_empty());
+        assert_eq!(req.permissions, [] as [std::string::String; 0]);
     }
 
     #[test]

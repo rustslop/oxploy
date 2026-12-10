@@ -1,6 +1,6 @@
 //! Maps to: dokploy/packages/server/src/db/schema/Server.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use super::enums::{ServerStatus, ServerTypeEnum};
 use sea_orm::entity::prelude::*;
@@ -45,6 +45,112 @@ pub struct Model {
     /// Concurrent build slots allowed on this server (upstream 0172).
     #[sea_orm(column_name = "buildsConcurrency")]
     pub builds_concurrency: i32,
+    /// Maximum number of queued deployments allowed on this server (JOB-005).
+    pub deployment_queue_limit: i32,
+    /// Optional SSH jump/bastion server ID through which connections to this server are tunneled (EXE-014).
+    pub jump_server_id: Option<String>,
+    /// Container runtime target for this server: `"swarm"` (default) or `"standalone"` (D-07, RUN-022).
+    pub runtime_target: String,
+    /// Whether the Sysbox OCI runtime (`sysbox-runc`) is installed on this server (RUN-030).
+    pub sysbox_installed: bool,
+    /// The reverse proxy this server routes through: `"traefik"`, `"caddy"`
+    /// or `"none"` for bring your own (D-08, P09.S01).
+    pub proxy_type: String,
+    /// The domain default URLs of this server are generated under, as
+    /// `{name}.{wildcard_domain}`; `traefik.me` without one (DOM-013, P09.S05).
+    pub wildcard_domain: Option<String>,
+    /// The token the `cloudflared` connector of this server runs with, stored
+    /// `enc:`-encrypted; `None` while the tunnel is disabled (DNS-008).
+    pub cloudflare_tunnel_token: Option<String>,
+    /// The public hostname of the Cloudflare Tunnel that carries this server's
+    /// SSH. Where it is set, SSH to the server goes through `cloudflared
+    /// access` and not to `ip_address` directly (DNS-008).
+    pub cloudflare_tunnel_ssh_hostname: Option<String>,
+    /// The id at Cloudflare of the tunnel Oxploy made for this server through
+    /// a DNS provider, and the account it is in (DNS-015): `disable` deletes
+    /// it there. `None` while the tunnel is disabled, and for a tunnel whose
+    /// token was given by hand.
+    pub cloudflare_tunnel_id: Option<String>,
+    /// The Cloudflare account the tunnel `cloudflare_tunnel_id` names is in.
+    pub cloudflare_tunnel_account_id: Option<String>,
+    /// The DNS provider whose token made the tunnel, and whose zone carries
+    /// its record.
+    pub cloudflare_tunnel_dns_provider_id: Option<String>,
+    /// What the last check of the updates waiting found (SRV-010), as the
+    /// answer of `GET /servers/{id}/security/updates` sends it; `None` before
+    /// the first check that succeeded.
+    pub patch_check_result: Option<Json>,
+    /// Why the last check of the updates waiting failed; `None` when it did not.
+    pub patch_check_error: Option<String>,
+    /// When the updates waiting were last checked, in seconds since the epoch.
+    pub patch_checked_at: Option<i64>,
+    /// Whether a terminal of the panel may open a shell on this server
+    /// (SRV-020).
+    pub terminal_enabled: bool,
+    /// The addresses a terminal may connect from, each an address or a
+    /// network; `None` and an empty list let every address in (SRV-020).
+    pub terminal_allowed_ips: Option<Json>,
+    /// The cloud provider that made the server, as
+    /// `oxploy_cloud::CloudProvider::as_str` spells it; `None` for a server
+    /// added by its address (CLD-002).
+    pub cloud_provider: Option<String>,
+    /// The token of the provider the server is reached through.
+    pub cloud_provider_token_id: Option<String>,
+    /// The server's id at the provider, once the provider said which it
+    /// made; `None` before, and where the provider refused to.
+    pub cloud_provider_server_id: Option<String>,
+    /// The region the server was asked in.
+    pub cloud_region: Option<String>,
+    /// The size it was asked with.
+    pub cloud_size: Option<String>,
+    /// The image it was asked from.
+    pub cloud_image: Option<String>,
+    /// The cloud-init script the server was made with (CLD-006); `None`
+    /// where it was made with none, and once the script is deleted.
+    pub cloud_init_script_id: Option<String>,
+    /// Whether Oxploy finished making the server one of its own: `creating`,
+    /// `provisioning`, `ready` or `failed`; `None` for a server that no
+    /// provider made.
+    pub cloud_provision_status: Option<String>,
+    /// Why making the server one of Oxploy's failed; `None` when it did not.
+    pub cloud_provision_error: Option<String>,
+    /// What the provider last said of the server, as
+    /// `oxploy_cloud::CloudServerStatus::as_str` spells it.
+    pub cloud_status: Option<String>,
+    /// When the provider was last asked, in seconds since the epoch.
+    pub cloud_status_checked_at: Option<i64>,
+    /// The SHA-256 of the token the metrics agent of this server pushes with,
+    /// as hex; `None` while none is issued, and from a revoke on (OBS-008).
+    #[sea_orm(column_name = "agentTokenHash")]
+    pub agent_token_hash: Option<String>,
+    /// When the token was issued, in seconds since the epoch.
+    #[sea_orm(column_name = "agentTokenIssuedAt")]
+    pub agent_token_issued_at: Option<i64>,
+    /// The panel URL the agent was installed with, and the one an upgrade
+    /// starts it again with; `None` before an install.
+    #[sea_orm(column_name = "agentPanelUrl")]
+    pub agent_panel_url: Option<String>,
+    /// Seconds between two readings of the agent (OBS-007).
+    #[sea_orm(column_name = "agentIntervalSecs")]
+    pub agent_interval_secs: i32,
+    /// When the agent last pushed a batch the panel took, in seconds since
+    /// the epoch.
+    #[sea_orm(column_name = "agentLastPushAt")]
+    pub agent_last_push_at: Option<i64>,
+    /// The version the agent named in its last batch.
+    #[sea_orm(column_name = "agentVersion")]
+    pub agent_version: Option<String>,
+    /// The settings of the log drain of this server as one JSON object
+    /// (`oxploy_infra::server::log_drain::LogDrain`), with its keys
+    /// `enc:`-encrypted; `None` where none was saved (OBS-014, OBS-015,
+    /// OBS-016, OBS-017).
+    #[sea_orm(column_name = "logDrain")]
+    pub log_drain: Option<Json>,
+    /// The providers the telemetry collector of this server sends to, as a
+    /// JSON array of the ids of `telemetry_provider` (OBS-018); `None` or
+    /// empty where it sends to none.
+    #[sea_orm(column_name = "telemetryProviderIds")]
+    pub telemetry_provider_ids: Option<Json>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

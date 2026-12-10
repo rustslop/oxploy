@@ -1,0 +1,90 @@
+# cargo-deny configuration. Checked by `cargo deny check` in CI (P00.S01,
+# REP-001), which runs every check: advisories, bans, licenses and sources.
+# Every identifier below was chosen by examining what the dependency
+# tree actually carries; anything not listed is rejected. Copyleft licenses are
+# intentionally absent: r-efi's "MIT OR Apache-2.0 OR LGPL-2.1-or-later"
+# resolves through MIT, so LGPL never needs an entry.
+
+[advisories]
+# Mirrors core/.cargo/audit.toml (read by `cargo audit`), where each entry
+# carries the full reason. The 1.99.1 bump and its `cargo update` (P00.S08,
+# 2026-11-06) cleared three former entries: proc-macro-error2 left with
+# sea-orm 1.1.20, anyhow 1.0.104 is past its unsoundness advisory, and
+# phonenumber moved to the fixed quick-xml 0.41.
+#
+# P00.S16 (2026-11-28) cleared four more: zip 3 left the tree with
+# utoipa-swagger-ui, which no target of oxploy-api loaded, and took its two
+# vulnerabilities (RUSTSEC-2026-0545, -0548) with it.
+#
+# P16.S01 (2026-12-09) brought utoipa-swagger-ui back, at 10.0.2: it unzips
+# with zip 9.9.0, already in the tree, so neither zip 3 nor an ignore returned.
+#
+# The AWS SDK is held at its 2026-10-01 release train (aws-config 1.12.0,
+# aws-types 1.6.0, aws-smithy-http-client 1.5.0), retested at the 1.100.0 bump
+# (P00.S08, 2026-11-23). `cargo update` on its own does not keep that set: it
+# takes aws-config to 1.12.0 but aws-types to 1.7.0, and the two disagree on
+# aws-smithy-schema (^0.2.0 against ^1.0.0), so aws-config fails with E0308 in
+# aws-config-1.12.0/src/lib.rs. aws-config 1.13.x does not resolve at all: its
+# aws-runtime needs aws-sigv4 >= 1.6.5, which conflicts with russh 0.60.3
+# (P18.S09 takes russh to >= 0.65.0). That AWS set is what still pins
+# h2 0.3.27, rustls 0.21.12, rustls-webpki 0.101.7 and pin-utils here, so the
+# ignore list is unchanged; `cargo deny check` on 2026-11-23 matched every
+# entry and reported no `advisory-not-detected`, and so did the run of
+# 2026-11-28 after P00.S16. Retest at the quarterly
+# toolchain update (docs/README.md) and when russh or the AWS SDK move.
+#
+# Vulnerabilities (real CVEs) stay denied: every entry below carries a written
+# reason. cargo-deny 0.20 hard-denies unmaintained and unsound advisories with
+# no severity knob (only `yanked` is configurable), so the warning-class
+# advisories — the same ones `cargo audit` reports as allowed warnings — are
+# ignored individually below, each with its reason, instead of failing CI on
+# working code no fixed version replaces.
+yanked = "warn"
+ignore = [
+    # Warning-class advisories (cargo-audit reports the same as allowed
+    # warnings). cargo-deny 0.20 hard-denies unmaintained/unsound, so they are
+    # ignored here individually, each with its reason.
+    { id = "RUSTSEC-2026-0440", reason = "astral-tokio-tar is unmaintained but is testcontainers 0.27.3's tar layer, a test-only dependency of oxploy-test-support; its vulnerability advisory RUSTSEC-2026-0145 was fixed by updating to 0.6.4" },
+    { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill is unmaintained (folded into core long ago); transitive via heapless <- postcard <- phonenumber's build script, no fixed release exists" },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils is unmaintained; transitive via aws-smithy-http 0.64.1, part of the AWS SDK set held at its 2026-10-01 release train (see the section header). Retest at the quarterly toolchain update" },
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained; it is serde_yaml's backend and serde_yaml 0.9 is itself deprecated. Oxploy-api uses it directly; replacing it is a code change tracked as a follow-up" },
+    { id = "RUSTSEC-2026-0183", reason = "git2 Remote::list() UB; neither place that uses git2 (oxploy-infra/src/git/operations.rs, and the E2E sample repository in oxploy-e2e/src/git.rs) ever calls it (verified by grep)" },
+    { id = "RUSTSEC-2026-0184", reason = "git2 blame-hunk Signature UB; oxploy never uses git2's blame API (verified by grep)" },
+    # Vulnerability-class advisories: no fixed version reachable. The AWS SDK
+    # family is held at its 2026-10-01 release train (see the section header);
+    # retest at the quarterly toolchain update (docs/README.md).
+    { id = "RUSTSEC-2026-0258", reason = "h2 0.3.27 pinned by aws-smithy-http-client 1.5.0; every newer AWS set either does not compile or does not resolve against russh 0.60.3 (see the section header)" },
+    { id = "RUSTSEC-2026-0346", reason = "rustls 0.21.12 pinned by aws-smithy-http-client 1.5.0; our own rustls 0.23.46 copy is fixed" },
+    { id = "RUSTSEC-2026-0349", reason = "rustls 0.21.12 pinned by aws-smithy-http-client 1.5.0" },
+    { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.101.7 comes with rustls 0.21 via the AWS SDK; rustls-webpki 0.103.16 copy is fixed" },
+    { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.101.7 via the AWS SDK" },
+    { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.101.7 via the AWS SDK" },
+    { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.101.7 via the AWS SDK" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via aws-sigv4 1.6.0, and 0.7.0-rc.28 pinned by the crypto-primes pre-release in russh's forked ssh-key; no in-range fix while the AWS SDK set is pinned (see the section header). The affected operations run on keys we generate" },
+    { id = "RUSTSEC-2023-0071", reason = "rsa has no fixed release upstream; both copies (jsonwebtoken 10.4.0 via octocrab, and russh's forked ssh-key) only sign with our own keys, never decrypt attacker ciphertext" },
+]
+
+[licenses]
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+# BSD-1-Clause: fiat-crypto only (RustCrypto).
+# BSL-1.0 (Boost): ryu, wasite, whoami.
+# CDLA-Permissive-2.0: webpki-roots ships Mozilla's CA bundle as data.
+# MIT-0: attribution-free MIT variant (aws-lc-sys, constant_time_eq, dunce).
+# Unicode-3.0: Unicode data and terms (ICU4X crates).
+# MPL-2.0 and OpenSSL are absent on purpose: nothing in the tree carries them
+# today, and cargo-deny warns about unused allowances. Add them back, with a
+# reason, when a crate actually brings that license in.

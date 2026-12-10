@@ -3,14 +3,7 @@
 //!
 //! Each function wraps a SeaORM active-model operation with tracing spans.
 
-#![allow(
-    clippy::missing_errors_doc,
-    missing_docs,
-    clippy::doc_markdown,
-    clippy::too_many_arguments,
-    clippy::wildcard_imports,
-    unused_imports
-)]
+#![allow(missing_docs, clippy::too_many_arguments, clippy::wildcard_imports)]
 
 use sea_orm::PaginatorTrait;
 use sea_orm::*;
@@ -22,11 +15,12 @@ use crate::db::entities::enums::{
     ShellType, SqldNode,
 };
 use crate::db::entities::{
-    ai, backup, certificate, custom_notification, destination, discord, domain, email_notification,
-    git_provider, gotify, lark, libsql, mariadb, mattermost, mongo, mount, mysql, notification,
-    ntfy, patch, port, postgres, preview_deployment, project_tag, pushover, redirect, redis,
-    registry, resend, rollback, schedule, security, slack, ssh_key, tag, teams, telegram,
-    volume_backup, web_server_settings,
+    ai, backup, bitbucket, certificate, custom_notification, deployment, destination, discord,
+    domain, email_notification, engine_database, git_provider, gitea, github, gitlab, gotify, lark,
+    libsql, mariadb, mattermost, mongo, mount, mysql, notification, ntfy, organization, patch,
+    port, postgres, preview_deployment, project_tag, pushover, redirect, redis, registry, resend,
+    resource_transfer, rollback, schedule, security, server_registry, slack, ssh_key, tag, teams,
+    telegram, volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {
@@ -53,7 +47,6 @@ pub async fn paginate<E: EntityTrait>(
     page: u64,
     per_page: u64,
 ) -> Result<PaginatedResult<E::Model>, DbErr> {
-    use sea_orm::QueryResult;
     let total: u64 = E::find()
         .into_json()
         .count(db)
@@ -71,6 +64,7 @@ pub async fn paginate<E: EntityTrait>(
 pub async fn create_registry(
     db: &DatabaseConnection,
     name: String,
+    image_prefix: Option<String>,
     username: String,
     password: String,
     registry_url: String,
@@ -80,7 +74,7 @@ pub async fn create_registry(
     let model = registry::ActiveModel {
         registry_id: Set(generate_id()),
         registry_name: Set(name),
-        image_prefix: Set(None),
+        image_prefix: Set(image_prefix),
         username: Set(username),
         password: Set(password),
         registry_url: Set(registry_url),
@@ -118,6 +112,48 @@ pub async fn delete_registry(db: &DatabaseConnection, id: &str) -> Result<Delete
     registry::Entity::delete_by_id(id).exec(db).await
 }
 
+/// The registries attached to a server (SRV-023): a deploy on the server
+/// logs into each of them.
+#[instrument(skip(db), fields(server_id = %server_id))]
+pub async fn find_registries_of_server(
+    db: &DatabaseConnection,
+    server_id: &str,
+) -> Result<Vec<registry::Model>, DbErr> {
+    registry::Entity::find()
+        .join(JoinType::InnerJoin, registry::Relation::ServerRegistries.def())
+        .filter(server_registry::Column::ServerId.eq(server_id))
+        .all(db)
+        .await
+}
+
+/// Attach exactly the registries `registry_ids` names to a server (SRV-023).
+///
+/// One transaction takes away the registries attached before that are not
+/// named and adds the ones named, so the server is never left with none by
+/// a failure halfway.
+#[instrument(skip(db, registry_ids), fields(server_id = %server_id, count = registry_ids.len()))]
+pub async fn replace_server_registries(
+    db: &DatabaseConnection,
+    server_id: &str,
+    registry_ids: &[String],
+) -> Result<(), DbErr> {
+    let txn = db.begin().await?;
+    server_registry::Entity::delete_many()
+        .filter(server_registry::Column::ServerId.eq(server_id))
+        .exec(&txn)
+        .await?;
+    for registry_id in registry_ids {
+        server_registry::ActiveModel {
+            server_id: Set(server_id.to_owned()),
+            registry_id: Set(registry_id.clone()),
+            created_at: Set(now_rfc3339()),
+        }
+        .insert(&txn)
+        .await?;
+    }
+    txn.commit().await
+}
+
 // ===========================================================================
 // SSH Key
 // ===========================================================================
@@ -143,12 +179,32 @@ pub async fn create_ssh_key(
     model.insert(db).await
 }
 
+fn decrypt_stored_ssh_key(value: &str) -> Result<String, DbErr> {
+    let Some(ciphertext) = value.strip_prefix("enc:") else {
+        return Ok(value.to_owned());
+    };
+    let hex = std::env::var("OXPLOY_DATA_KEY").unwrap_or_default();
+    if hex.is_empty() {
+        return Err(DbErr::Custom(
+            "OXPLOY_DATA_KEY is not set; cannot decrypt stored SSH private key".to_owned(),
+        ));
+    }
+    let key = oxploy_auth::parse_key(&hex)
+        .map_err(|e| DbErr::Custom(format!("invalid OXPLOY_DATA_KEY: {e}")))?;
+    oxploy_auth::decrypt(&key, ciphertext)
+        .map_err(|e| DbErr::Custom(format!("failed to decrypt SSH private key: {e}")))
+}
+
 #[instrument(skip(db), fields(ssh_key_id = %id))]
 pub async fn find_ssh_key_by_id(
     db: &DatabaseConnection,
     id: &str,
 ) -> Result<Option<ssh_key::Model>, DbErr> {
-    ssh_key::Entity::find_by_id(id).one(db).await
+    let Some(mut model) = ssh_key::Entity::find_by_id(id).one(db).await? else {
+        return Ok(None);
+    };
+    model.private_key = decrypt_stored_ssh_key(&model.private_key)?;
+    Ok(Some(model))
 }
 
 #[instrument(skip(db), fields(org_id = %org_id))]
@@ -196,6 +252,11 @@ pub async fn create_destination(
         additional_flags: Set(None),
         organization_id: Set(organization_id),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        is_usable: Set(true),
+        unusable_since: Set(None),
+        last_error: Set(None),
+        last_checked_at: Set(None),
+        alert_sent_at: Set(None),
     };
     model.insert(db).await
 }
@@ -262,9 +323,16 @@ pub async fn create_backup(
         mysql_id: Set(None),
         mongo_id: Set(None),
         libsql_id: Set(None),
+        engine_database_id: Set(None),
+        service_database_id: Set(None),
         user_id: Set(None),
         metadata: Set(None),
         include_encryption_key: Set(true),
+        wal_archiving: Set(false),
+        replica_destination_id: Set(None),
+        created_at: NotSet,
+        last_success_at: Set(None),
+        missing_alert_sent_at: Set(None),
     };
     model.insert(db).await
 }
@@ -384,6 +452,8 @@ pub async fn create_domain(
         middlewares: Set(None),
         enabled: Set(true),
         forward_auth_enabled: Set(false),
+        is_primary: Set(false),
+        certificate_id: Set(None),
     };
     model.insert(db).await
 }
@@ -434,6 +504,8 @@ pub async fn create_git_provider(
         organization_id: Set(organization_id),
         user_id: Set(user_id),
         shared_with_organization: Set(false),
+        broken_reason: Set(None),
+        broken_at: Set(None),
     };
     model.insert(db).await
 }
@@ -465,9 +537,50 @@ pub async fn find_all_git_providers(
     git_provider::Entity::find().all(db).await
 }
 
+/// What deleting a git provider took away with it (GIT-028).
+#[derive(Debug)]
+pub struct GitProviderDeletion {
+    /// How many accounts went with the provider: one for each host it held
+    /// one with.
+    pub accounts: u64,
+}
+
+/// Delete a git provider with every account that names it (GIT-028).
+///
+/// Run it in a transaction the caller commits. The provider's row is locked
+/// first, as the account routes lock it to make an account: a request that
+/// makes an account through them at the same time is held apart from this
+/// one, so either its account is finished first and goes with the provider,
+/// or it finds no provider. Without the lock the account could be stored
+/// between the two deletes and outlive the provider.
+///
+/// The four account tables have no foreign key to `git_provider`, and a
+/// provider may still hold an account of another host from before the change
+/// of its kind was refused under an account, so every account naming the
+/// provider goes, whatever its host. The applications and composes that name
+/// an account keep naming it. `None` when there is no such provider.
 #[instrument(skip(db), fields(provider_id = %id))]
-pub async fn delete_git_provider(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
-    git_provider::Entity::delete_by_id(id).exec(db).await
+pub async fn delete_git_provider<C: ConnectionTrait>(
+    db: &C,
+    id: &str,
+) -> Result<Option<GitProviderDeletion>, DbErr> {
+    if git_provider::Entity::find_by_id(id).lock_exclusive().one(db).await?.is_none() {
+        return Ok(None);
+    }
+    let mut accounts = 0;
+    for gone in [
+        github::Entity::delete_many().filter(github::Column::GitProviderId.eq(id)).exec(db).await?,
+        gitlab::Entity::delete_many().filter(gitlab::Column::GitProviderId.eq(id)).exec(db).await?,
+        gitea::Entity::delete_many().filter(gitea::Column::GitProviderId.eq(id)).exec(db).await?,
+        bitbucket::Entity::delete_many()
+            .filter(bitbucket::Column::GitProviderId.eq(id))
+            .exec(db)
+            .await?,
+    ] {
+        accounts += gone.rows_affected;
+    }
+    git_provider::Entity::delete_by_id(id).exec(db).await?;
+    Ok(Some(GitProviderDeletion { accounts }))
 }
 
 // ===========================================================================
@@ -488,10 +601,27 @@ pub async fn create_notification(
         app_build_error: Set(true),
         database_backup: Set(true),
         volume_backup: Set(true),
-        dokploy_restart: Set(true),
-        dokploy_backup: Set(true),
+        server_restart: Set(true),
+        server_backup: Set(true),
         docker_cleanup: Set(true),
         server_threshold: Set(true),
+        container_status_changed: Set(true),
+        restart_limit_reached: Set(true),
+        image_update_available: Set(false),
+        server_updates_pending: Set(false),
+        cloud_provision_failed: Set(false),
+        app_unhealthy: Set(false),
+        proxy_outdated: Set(false),
+        proxy_down: Set(false),
+        backup_failed: Set(false),
+        server_unreachable: Set(false),
+        high_disk_usage: Set(false),
+        certificate_expiring: Set(false),
+        api_token_expiring: Set(false),
+        scheduled_task: Set(false),
+        swarm_unhealthy: Set(false),
+        version_mismatch: Set(false),
+        weekly_digest: Set(false),
         notification_type: Set(notification_type),
         created_at: Set(now_rfc3339()),
         updated_at: Set(now_rfc3339()),
@@ -587,6 +717,7 @@ pub async fn create_mount(
         mysql_id: Set(None),
         postgres_id: Set(None),
         redis_id: Set(None),
+        engine_database_id: Set(None),
     };
     model.insert(db).await
 }
@@ -605,6 +736,87 @@ pub async fn find_mounts_by_application(
     app_id: &str,
 ) -> Result<Vec<mount::Model>, DbErr> {
     mount::Entity::find().filter(mount::Column::ApplicationId.eq(app_id)).all(db).await
+}
+
+/// Input for creating a mount attached to any supported service type.
+#[derive(Debug, Clone)]
+pub struct MountCreateInput {
+    pub mount_type: MountType,
+    pub service_type: ServiceType,
+    pub mount_path: String,
+    pub application_id: Option<String>,
+    pub compose_id: Option<String>,
+    pub postgres_id: Option<String>,
+    pub mysql_id: Option<String>,
+    pub mariadb_id: Option<String>,
+    pub mongo_id: Option<String>,
+    pub redis_id: Option<String>,
+    pub libsql_id: Option<String>,
+    /// The database in `engine_database` the mount is for.
+    pub engine_database_id: Option<String>,
+    pub host_path: Option<String>,
+    pub volume_name: Option<String>,
+    pub file_path: Option<String>,
+    pub content: Option<String>,
+}
+
+#[instrument(skip(db, input), fields(service_type = ?input.service_type))]
+pub async fn create_mount_for_service(
+    db: &DatabaseConnection,
+    input: MountCreateInput,
+) -> Result<mount::Model, DbErr> {
+    let model = mount::ActiveModel {
+        mount_id: Set(generate_id()),
+        mount_type: Set(input.mount_type),
+        host_path: Set(input.host_path),
+        volume_name: Set(input.volume_name),
+        file_path: Set(input.file_path),
+        content: Set(input.content),
+        service_type: Set(input.service_type),
+        mount_path: Set(input.mount_path),
+        application_id: Set(input.application_id),
+        compose_id: Set(input.compose_id),
+        libsql_id: Set(input.libsql_id),
+        mariadb_id: Set(input.mariadb_id),
+        mongo_id: Set(input.mongo_id),
+        mysql_id: Set(input.mysql_id),
+        postgres_id: Set(input.postgres_id),
+        redis_id: Set(input.redis_id),
+        engine_database_id: Set(input.engine_database_id),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(service_type = ?service_type, service_id = %service_id))]
+pub async fn find_mounts_by_service(
+    db: &DatabaseConnection,
+    service_type: ServiceType,
+    service_id: &str,
+) -> Result<Vec<mount::Model>, DbErr> {
+    let col = match service_type {
+        ServiceType::Application => mount::Column::ApplicationId,
+        ServiceType::Compose => mount::Column::ComposeId,
+        ServiceType::Postgres => mount::Column::PostgresId,
+        ServiceType::Mysql => mount::Column::MysqlId,
+        ServiceType::Mariadb => mount::Column::MariadbId,
+        ServiceType::Mongo => mount::Column::MongoId,
+        ServiceType::Redis => mount::Column::RedisId,
+        ServiceType::Libsql => mount::Column::LibsqlId,
+        ServiceType::EngineDatabase => mount::Column::EngineDatabaseId,
+    };
+    mount::Entity::find().filter(col.eq(service_id)).all(db).await
+}
+
+#[instrument(skip(db), fields(app_id = %app_id))]
+pub async fn find_named_mounts_by_application(
+    db: &DatabaseConnection,
+    app_id: &str,
+) -> Result<Vec<mount::Model>, DbErr> {
+    mount::Entity::find()
+        .filter(mount::Column::ApplicationId.eq(app_id))
+        .filter(mount::Column::MountType.eq(MountType::Volume))
+        .all(db)
+        .await
 }
 
 #[instrument(skip(db), fields(mount_id = %id))]
@@ -756,6 +968,17 @@ pub async fn create_rollback(
     image: Option<String>,
     full_context: Option<serde_json::Value>,
 ) -> Result<rollback::Model, DbErr> {
+    create_rollback_in(db, deployment_id, version, image, full_context).await
+}
+
+#[instrument(skip(db), fields(deployment_id = %deployment_id))]
+pub async fn create_rollback_in<C: ConnectionTrait>(
+    db: &C,
+    deployment_id: String,
+    version: Option<i32>,
+    image: Option<String>,
+    full_context: Option<serde_json::Value>,
+) -> Result<rollback::Model, DbErr> {
     let model = rollback::ActiveModel {
         rollback_id: Set(generate_id()),
         deployment_id: Set(deployment_id),
@@ -780,7 +1003,74 @@ pub async fn find_rollbacks_by_deployment(
     db: &DatabaseConnection,
     deployment_id: &str,
 ) -> Result<Vec<rollback::Model>, DbErr> {
-    rollback::Entity::find().filter(rollback::Column::DeploymentId.eq(deployment_id)).all(db).await
+    rollback::Entity::find()
+        .filter(rollback::Column::DeploymentId.eq(deployment_id))
+        .order_by_desc(rollback::Column::Version)
+        .order_by_desc(rollback::Column::CreatedAt)
+        .order_by_desc(rollback::Column::RollbackId)
+        .all(db)
+        .await
+}
+
+/// List all rollback snapshots for an application, newest first.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn find_rollbacks_by_application<C: ConnectionTrait>(
+    db: &C,
+    application_id: &str,
+) -> Result<Vec<rollback::Model>, DbErr> {
+    rollback::Entity::find()
+        .inner_join(deployment::Entity)
+        .filter(deployment::Column::ApplicationId.eq(application_id))
+        .order_by_desc(rollback::Column::Version)
+        .order_by_desc(rollback::Column::CreatedAt)
+        .order_by_desc(rollback::Column::RollbackId)
+        .all(db)
+        .await
+}
+
+/// Return every non-empty image reference currently retained by a rollback row.
+#[instrument(skip(db))]
+pub async fn find_all_rollback_images<C: ConnectionTrait>(db: &C) -> Result<Vec<String>, DbErr> {
+    let rows =
+        rollback::Entity::find().filter(rollback::Column::Image.is_not_null()).all(db).await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| row.image)
+        .map(|image| image.trim().to_owned())
+        .filter(|image| !image.is_empty())
+        .collect())
+}
+
+/// Link a deployment row to the rollback snapshot recorded for it.
+#[instrument(skip(db), fields(deployment_id = %deployment_id, rollback_id = %rollback_id))]
+pub async fn set_deployment_rollback_ref<C: ConnectionTrait>(
+    db: &C,
+    deployment_id: &str,
+    rollback_id: &str,
+) -> Result<(), DbErr> {
+    deployment::Entity::update_many()
+        .col_expr(
+            deployment::Column::RollbackId,
+            sea_query::Expr::value(Some(rollback_id.to_owned())),
+        )
+        .filter(deployment::Column::DeploymentId.eq(deployment_id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Clear any `deployment.rollbackId` references pointing at `rollback_id`.
+#[instrument(skip(db), fields(rollback_id = %rollback_id))]
+pub async fn clear_deployment_rollback_ref<C: ConnectionTrait>(
+    db: &C,
+    rollback_id: &str,
+) -> Result<(), DbErr> {
+    deployment::Entity::update_many()
+        .col_expr(deployment::Column::RollbackId, sea_query::Expr::value(Option::<String>::None))
+        .filter(deployment::Column::RollbackId.eq(rollback_id))
+        .exec(db)
+        .await?;
+    Ok(())
 }
 
 /// List all rollbacks (unfiltered).
@@ -791,6 +1081,14 @@ pub async fn find_all_rollbacks(db: &DatabaseConnection) -> Result<Vec<rollback:
 
 #[instrument(skip(db), fields(rollback_id = %id))]
 pub async fn delete_rollback(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    delete_rollback_in(db, id).await
+}
+
+#[instrument(skip(db), fields(rollback_id = %id))]
+pub async fn delete_rollback_in<C: ConnectionTrait>(
+    db: &C,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
     rollback::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -833,6 +1131,9 @@ pub async fn create_volume_backup(
         compose_id: Set(None),
         created_at: Set(now_rfc3339()),
         destination_id: Set(destination_id),
+        replica_destination_id: Set(None),
+        last_success_at: Set(None),
+        missing_alert_sent_at: Set(None),
     };
     model.insert(db).await
 }
@@ -869,8 +1170,8 @@ pub async fn delete_volume_backup(
 // ===========================================================================
 
 #[instrument(skip(db), fields(branch = %branch))]
-pub async fn create_preview_deployment(
-    db: &DatabaseConnection,
+pub async fn create_preview_deployment<C: ConnectionTrait>(
+    db: &C,
     branch: String,
     pull_request_id: String,
     pull_request_number: String,
@@ -896,6 +1197,62 @@ pub async fn create_preview_deployment(
         expires_at: Set(None),
     };
     model.insert(db).await
+}
+
+/// Bring the preview of the pull request `pull_request_number` of the
+/// application `application_id` to a new deploy, making it where the
+/// application has none (P05.S17, PRV-011).
+///
+/// An application that keeps a preview of that pull request keeps its row, under
+/// the id and the name it has: its branch is written again, its title too where
+/// `pull_request_title` gives one, and its status goes back to `Idle`. So a
+/// pull request pushed to again never asks for a second row under the name the
+/// first one has, which the table refuses (`app_name` is unique). An
+/// application that has none gets a new row, as [`create_preview_deployment`]
+/// makes one, under `app_name`, with no comment id. What a kept row says of the
+/// pull request besides its branch and its title is left as it is.
+///
+/// A caller that gives a transaction gets the write inside it.
+#[instrument(
+    skip(db),
+    fields(application_id = %application_id, pull_request_number = %pull_request_number)
+)]
+pub async fn upsert_preview_deployment<C: ConnectionTrait>(
+    db: &C,
+    branch: String,
+    pull_request_id: String,
+    pull_request_number: String,
+    pull_request_url: String,
+    pull_request_title: Option<String>,
+    app_name: String,
+    application_id: String,
+) -> Result<preview_deployment::Model, DbErr> {
+    let existing = preview_deployment::Entity::find()
+        .filter(preview_deployment::Column::ApplicationId.eq(application_id.as_str()))
+        .filter(preview_deployment::Column::PullRequestNumber.eq(pull_request_number.as_str()))
+        .one(db)
+        .await?;
+    let Some(existing) = existing else {
+        return create_preview_deployment(
+            db,
+            branch,
+            pull_request_id,
+            pull_request_number,
+            pull_request_url,
+            pull_request_title.unwrap_or_default(),
+            String::new(),
+            app_name,
+            application_id,
+        )
+        .await;
+    };
+    let mut active: preview_deployment::ActiveModel = existing.into();
+    active.branch = Set(branch);
+    if let Some(title) = pull_request_title {
+        active.pull_request_title = Set(title);
+    }
+    active.preview_status = Set(ApplicationStatus::Idle);
+    active.update(db).await
 }
 
 #[instrument(skip(db), fields(preview_deployment_id = %id))]
@@ -974,7 +1331,38 @@ pub async fn find_patches_by_application(
     db: &DatabaseConnection,
     app_id: &str,
 ) -> Result<Vec<patch::Model>, DbErr> {
-    patch::Entity::find().filter(patch::Column::ApplicationId.eq(app_id)).all(db).await
+    patch::Entity::find()
+        .filter(patch::Column::ApplicationId.eq(app_id))
+        .order_by_asc(patch::Column::FilePath)
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(compose_id = %compose_id))]
+pub async fn find_patches_by_compose(
+    db: &DatabaseConnection,
+    compose_id: &str,
+) -> Result<Vec<patch::Model>, DbErr> {
+    patch::Entity::find()
+        .filter(patch::Column::ComposeId.eq(compose_id))
+        .order_by_asc(patch::Column::FilePath)
+        .all(db)
+        .await
+}
+
+#[instrument(skip(db), fields(entity_id = %entity_id, is_compose, file_path = %file_path))]
+pub async fn find_patch_by_entity_and_file_path(
+    db: &DatabaseConnection,
+    entity_id: &str,
+    is_compose: bool,
+    file_path: &str,
+) -> Result<Option<patch::Model>, DbErr> {
+    let col = if is_compose { patch::Column::ComposeId } else { patch::Column::ApplicationId };
+    patch::Entity::find()
+        .filter(col.eq(entity_id))
+        .filter(patch::Column::FilePath.eq(file_path))
+        .one(db)
+        .await
 }
 
 /// List all patches (unfiltered).
@@ -1077,6 +1465,7 @@ pub async fn create_web_server_settings(
         id: Set(generate_id()),
         server_ip: Set(None),
         certificate_type: Set(certificate_type),
+        certificate_id: Set(None),
         https: Set(https),
         host: Set(None),
         lets_encrypt_email: Set(None),
@@ -1094,6 +1483,24 @@ pub async fn create_web_server_settings(
         enforce_sso: Set(false),
         builds_concurrency: Set(1),
         traefik_dashboard: Set(false),
+        instance_timezone: Set(None),
+        deployment_queue_limit: Set(25),
+        allow_privileged_container_options: Set(false),
+        max_restart_count: Set(oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT),
+        max_upload_size_mb: Set(crate::upload::DEFAULT_MAX_UPLOAD_SIZE_MB),
+        rollback_retention_count: Set(oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT),
+        proxy_type: Set(oxploy_domain::constants::DEFAULT_PROXY_TYPE.to_owned()),
+        wildcard_domain: Set(None),
+        panel_domains: Set(None),
+        is_registration_enabled: Set(true),
+        is_passkey_enabled: Set(true),
+        api_allowed_ips: Set(None),
+        is_step_up_required: Set(false),
+        is_auto_update_enabled: Set(false),
+        auto_update_window: Set(None),
+        is_backup_before_update_enabled: Set(true),
+        is_mcp_write_enabled: Set(false),
+        trusted_origins: Set(None),
     };
     model.insert(db).await
 }
@@ -1148,6 +1555,10 @@ pub async fn create_postgres(
         command: Set(None),
         args: Set(None),
         env: Set(None),
+        config: Set(None),
+        init_scripts: Set(None),
+        enable_ssl: Set(false),
+        ssl_mode: Set("verify-full".to_owned()),
         memory_reservation: Set(None),
         external_port: Set(None),
         memory_limit: Set(None),
@@ -1169,8 +1580,9 @@ pub async fn create_postgres(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
     };
     model.insert(db).await
 }
@@ -1190,6 +1602,7 @@ pub async fn find_all_postgres(db: &DatabaseConnection) -> Result<Vec<postgres::
 
 #[instrument(skip(db), fields(postgres_id = %id))]
 pub async fn delete_postgres(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "postgres", id).await?;
     postgres::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1267,6 +1680,10 @@ pub async fn create_mysql(
         command: Set(None),
         args: Set(None),
         env: Set(None),
+        config: Set(None),
+        init_scripts: Set(None),
+        enable_ssl: Set(false),
+        ssl_mode: Set("verify-full".to_owned()),
         memory_reservation: Set(None),
         external_port: Set(None),
         memory_limit: Set(None),
@@ -1288,8 +1705,9 @@ pub async fn create_mysql(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
     };
     model.insert(db).await
 }
@@ -1309,6 +1727,7 @@ pub async fn find_all_mysql(db: &DatabaseConnection) -> Result<Vec<mysql::Model>
 
 #[instrument(skip(db), fields(mysql_id = %id))]
 pub async fn delete_mysql(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "mysql", id).await?;
     mysql::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1386,6 +1805,10 @@ pub async fn create_mariadb(
         command: Set(None),
         args: Set(None),
         env: Set(None),
+        config: Set(None),
+        init_scripts: Set(None),
+        enable_ssl: Set(false),
+        ssl_mode: Set("verify-full".to_owned()),
         memory_reservation: Set(None),
         external_port: Set(None),
         memory_limit: Set(None),
@@ -1407,8 +1830,9 @@ pub async fn create_mariadb(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
     };
     model.insert(db).await
 }
@@ -1428,6 +1852,7 @@ pub async fn find_all_mariadb(db: &DatabaseConnection) -> Result<Vec<mariadb::Mo
 
 #[instrument(skip(db), fields(mariadb_id = %id))]
 pub async fn delete_mariadb(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "mariadb", id).await?;
     mariadb::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1501,6 +1926,10 @@ pub async fn create_mongo(
         command: Set(None),
         args: Set(None),
         env: Set(None),
+        config: Set(None),
+        init_scripts: Set(None),
+        enable_ssl: Set(false),
+        ssl_mode: Set("verify-full".to_owned()),
         memory_reservation: Set(None),
         external_port: Set(None),
         memory_limit: Set(None),
@@ -1523,8 +1952,9 @@ pub async fn create_mongo(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
     };
     model.insert(db).await
 }
@@ -1544,6 +1974,7 @@ pub async fn find_all_mongo(db: &DatabaseConnection) -> Result<Vec<mongo::Model>
 
 #[instrument(skip(db), fields(mongo_id = %id))]
 pub async fn delete_mongo(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "mongo", id).await?;
     mongo::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1615,6 +2046,10 @@ pub async fn create_redis(
         command: Set(None),
         args: Set(None),
         env: Set(None),
+        config: Set(None),
+        init_scripts: Set(None),
+        enable_ssl: Set(false),
+        ssl_mode: Set("verify-full".to_owned()),
         memory_reservation: Set(None),
         external_port: Set(None),
         memory_limit: Set(None),
@@ -1636,8 +2071,9 @@ pub async fn create_redis(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
     };
     model.insert(db).await
 }
@@ -1657,6 +2093,7 @@ pub async fn find_all_redis(db: &DatabaseConnection) -> Result<Vec<redis::Model>
 
 #[instrument(skip(db), fields(redis_id = %id))]
 pub async fn delete_redis(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "redis", id).await?;
     redis::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1731,6 +2168,10 @@ pub async fn create_libsql(
         docker_image: Set(docker_image),
         command: Set(None),
         env: Set(None),
+        config: Set(None),
+        init_scripts: Set(None),
+        enable_ssl: Set(false),
+        ssl_mode: Set("verify-full".to_owned()),
         memory_reservation: Set(None),
         external_port: Set(None),
         memory_limit: Set(None),
@@ -1754,8 +2195,9 @@ pub async fn create_libsql(
         created_at: Set(now_rfc3339()),
         environment_id: Set(environment_id),
         server_id: Set(None),
+        network_id: Set(None),
         network_ids: Set(None),
-        detach_dokploy_network: Set(false),
+        detach_default_network: Set(false),
         description: Set(None),
     };
     model.insert(db).await
@@ -1776,6 +2218,7 @@ pub async fn find_all_libsql(db: &DatabaseConnection) -> Result<Vec<libsql::Mode
 
 #[instrument(skip(db), fields(libsql_id = %id))]
 pub async fn delete_libsql(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
+    super::core::delete_service_dependencies(db, "libsql", id).await?;
     libsql::Entity::delete_by_id(id).exec(db).await
 }
 
@@ -1822,6 +2265,96 @@ pub async fn update_libsql_external_port(
     let mut active: libsql::ActiveModel = existing.into();
     active.external_port = Set(external_port);
     active.update(db).await
+}
+
+// ===========================================================================
+// Engine database: KeyDB, Dragonfly, ClickHouse and SQLite (P07.S02)
+// ===========================================================================
+
+#[instrument(skip(db), fields(engine = %engine, engine_database_name = %name))]
+pub async fn create_engine_database(
+    db: &DatabaseConnection,
+    engine: &str,
+    name: String,
+    app_name: String,
+    docker_image: String,
+    environment_id: String,
+) -> Result<engine_database::Model, DbErr> {
+    let model = engine_database::ActiveModel {
+        engine_database_id: Set(generate_id()),
+        engine: Set(engine.to_owned()),
+        name: Set(name),
+        app_name: Set(app_name),
+        database_name: Set(None),
+        database_user: Set(None),
+        database_password: Set(String::new()),
+        description: Set(None),
+        docker_image: Set(docker_image),
+        command: Set(None),
+        args: Set(None),
+        env: Set(None),
+        config: Set(None),
+        init_scripts: Set(None),
+        enable_ssl: Set(false),
+        ssl_mode: Set("verify-full".to_owned()),
+        memory_reservation: Set(None),
+        external_port: Set(None),
+        memory_limit: Set(None),
+        cpu_reservation: Set(None),
+        cpu_limit: Set(None),
+        application_status: Set(ApplicationStatus::Idle),
+        created_at: Set(now_rfc3339()),
+        environment_id: Set(environment_id),
+        server_id: Set(None),
+        network_id: Set(None),
+    };
+    model.insert(db).await
+}
+
+#[instrument(skip(db), fields(engine_database_id = %id))]
+pub async fn find_engine_database_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<engine_database::Model>, DbErr> {
+    engine_database::Entity::find_by_id(id).one(db).await
+}
+
+/// Every database of one engine, in no particular order.
+#[instrument(skip(db), fields(engine = %engine))]
+pub async fn find_engine_databases(
+    db: &DatabaseConnection,
+    engine: &str,
+) -> Result<Vec<engine_database::Model>, DbErr> {
+    engine_database::Entity::find().filter(engine_database::Column::Engine.eq(engine)).all(db).await
+}
+
+/// One page of the databases of one engine, and how many there are.
+#[instrument(skip(db), fields(engine = %engine))]
+pub async fn page_engine_databases(
+    db: &DatabaseConnection,
+    engine: &str,
+    page: u64,
+    per_page: u64,
+) -> Result<PaginatedResult<engine_database::Model>, DbErr> {
+    use sea_orm::{ColumnTrait, PaginatorTrait, QueryFilter, QueryOrder};
+    let query =
+        || engine_database::Entity::find().filter(engine_database::Column::Engine.eq(engine));
+    let total = query().count(db).await?;
+    let data = query()
+        .order_by_asc(engine_database::Column::CreatedAt)
+        .offset(page.saturating_sub(1) * per_page)
+        .limit(per_page)
+        .all(db)
+        .await?;
+    Ok(PaginatedResult { data, total })
+}
+
+#[instrument(skip(db), fields(engine_database_id = %id))]
+pub async fn delete_engine_database(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<DeleteResult, DbErr> {
+    engine_database::Entity::delete_by_id(id).exec(db).await
 }
 
 // ===========================================================================
@@ -1916,6 +2449,104 @@ pub async fn update_ai(
 #[instrument(skip(db), fields(ai_id = %id))]
 pub async fn delete_ai(db: &DatabaseConnection, id: &str) -> Result<DeleteResult, DbErr> {
     ai::Entity::delete_by_id(id.to_owned()).exec(db).await
+}
+
+/// A custom AI provider endpoint an organization allows (PLT-016).
+///
+/// Stored as the `ai_providers` array inside `organization.metadata`, like
+/// Dokploy's `aiProviders`. A non-empty list restricts which `api_url` an
+/// AI configuration may use.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AiCustomProvider {
+    /// Display name of the provider.
+    pub name: String,
+    /// OpenAI-compatible base URL.
+    pub api_url: String,
+}
+
+/// Key for the provider list inside `organization.metadata`.
+const AI_PROVIDERS_METADATA_KEY: &str = "ai_providers";
+
+/// Normalize a provider URL for comparison: trim whitespace and trailing
+/// slashes, so `http://h/v1` and `http://h/v1/` are the same endpoint
+/// (Dokploy `normalizeApiUrl`).
+#[must_use]
+pub fn normalize_ai_api_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_owned()
+}
+
+/// Read an organization's custom AI providers.
+///
+/// A missing organization — or missing/invalid metadata — yields an empty
+/// list, matching upstream `getCustomAiProviders`.
+#[instrument(skip(db), fields(org_id = %org_id))]
+pub async fn find_ai_custom_providers(
+    db: &DatabaseConnection,
+    org_id: &str,
+) -> Result<Vec<AiCustomProvider>, DbErr> {
+    let Some(org) = organization::Entity::find_by_id(org_id.to_owned()).one(db).await? else {
+        return Ok(Vec::new());
+    };
+    Ok(ai_custom_providers_from_metadata(org.metadata.as_deref()))
+}
+
+/// Replace an organization's custom AI provider list (upstream
+/// `saveCustomAiProviders`). Other metadata keys are preserved.
+///
+/// The read-modify-write of the `metadata` JSON blob runs inside a
+/// transaction that holds the row with `SELECT ... FOR UPDATE`, so a
+/// concurrent writer of another metadata key (or another save of this list)
+/// is serialized against us instead of being clobbered by a whole-column
+/// overwrite. Metadata that is present but neither empty nor a JSON object
+/// is refused rather than silently reset to `{}` — the read path stays
+/// tolerant, the write path must not destroy bytes it could not read.
+#[instrument(skip(db, providers), fields(org_id = %org_id, count = providers.len()))]
+pub async fn save_ai_custom_providers(
+    db: &DatabaseConnection,
+    org_id: &str,
+    providers: &[AiCustomProvider],
+) -> Result<Vec<AiCustomProvider>, DbErr> {
+    let txn = db.begin().await?;
+    let org = organization::Entity::find_by_id(org_id.to_owned())
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(format!("organization {org_id} not found")))?;
+
+    let mut metadata: serde_json::Map<String, serde_json::Value> = match org.metadata.as_deref() {
+        None | Some("") => serde_json::Map::new(),
+        Some(raw) => match serde_json::from_str::<serde_json::Value>(raw) {
+            Ok(serde_json::Value::Object(map)) => map,
+            Ok(_) | Err(_) => {
+                return Err(DbErr::Json(format!(
+                    "organization {org_id} metadata is not a JSON object; refusing to overwrite it"
+                )));
+            }
+        },
+    };
+    metadata.insert(
+        AI_PROVIDERS_METADATA_KEY.to_owned(),
+        serde_json::to_value(providers).map_err(|e| DbErr::Json(e.to_string()))?,
+    );
+    let metadata_json = serde_json::to_string(&metadata).map_err(|e| DbErr::Json(e.to_string()))?;
+
+    let mut active: organization::ActiveModel = org.into();
+    active.metadata = Set(Some(metadata_json));
+    active.update(&txn).await?;
+    txn.commit().await?;
+    Ok(providers.to_vec())
+}
+
+/// Parse the provider list out of an `organization.metadata` JSON string.
+fn ai_custom_providers_from_metadata(metadata: Option<&str>) -> Vec<AiCustomProvider> {
+    let Some(raw) = metadata else { return Vec::new() };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    serde_json::from_value(
+        map.get(AI_PROVIDERS_METADATA_KEY).cloned().unwrap_or(serde_json::Value::Null),
+    )
+    .unwrap_or_default()
 }
 
 // ===========================================================================
@@ -2063,12 +2694,14 @@ pub async fn create_telegram(
     bot_token: String,
     chat_id: String,
     message_thread_id: Option<String>,
+    event_thread_ids: Option<serde_json::Value>,
 ) -> Result<telegram::Model, DbErr> {
     let model = telegram::ActiveModel {
         telegram_id: Set(generate_id()),
         bot_token: Set(bot_token),
         chat_id: Set(chat_id),
         message_thread_id: Set(message_thread_id),
+        event_thread_ids: Set(event_thread_ids),
     };
     model.insert(db).await
 }
@@ -2080,6 +2713,7 @@ pub async fn update_telegram(
     bot_token: String,
     chat_id: String,
     message_thread_id: Option<String>,
+    event_thread_ids: sea_orm::ActiveValue<Option<serde_json::Value>>,
 ) -> Result<telegram::Model, DbErr> {
     let existing = telegram::Entity::find_by_id(&id)
         .one(db)
@@ -2089,6 +2723,7 @@ pub async fn update_telegram(
     active.bot_token = Set(bot_token);
     active.chat_id = Set(chat_id);
     active.message_thread_id = Set(message_thread_id);
+    active.event_thread_ids = event_thread_ids;
     active.update(db).await
 }
 
@@ -2491,4 +3126,214 @@ pub async fn link_notification_channel(
         NotificationType::Teams => active.teams_id = Set(Some(channel_id.to_string())),
     }
     active.update(db).await
+}
+
+// ===========================================================================
+// Resource transfers: clones and server moves (P05.S09)
+// ===========================================================================
+
+/// Create the checkpoint row of a transfer.
+#[instrument(skip_all)]
+pub async fn create_resource_transfer(
+    db: &DatabaseConnection,
+    transfer: resource_transfer::ActiveModel,
+) -> Result<resource_transfer::Model, DbErr> {
+    transfer.insert(db).await
+}
+
+#[instrument(skip(db), fields(transfer_id = %id))]
+pub async fn find_resource_transfer_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<resource_transfer::Model>, DbErr> {
+    resource_transfer::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// The transfers of one resource, newest first.
+pub async fn find_resource_transfers_by_source(
+    db: &DatabaseConnection,
+    resource_type: &str,
+    source_id: &str,
+) -> Result<Vec<resource_transfer::Model>, DbErr> {
+    resource_transfer::Entity::find()
+        .filter(resource_transfer::Column::ResourceType.eq(resource_type))
+        .filter(resource_transfer::Column::SourceId.eq(source_id))
+        .order_by_desc(resource_transfer::Column::CreatedAt)
+        .all(db)
+        .await
+}
+
+/// Every transfer still queued or running, newest first.
+pub async fn find_active_resource_transfers(
+    db: &DatabaseConnection,
+) -> Result<Vec<resource_transfer::Model>, DbErr> {
+    resource_transfer::Entity::find()
+        .filter(resource_transfer::Column::Status.is_in(["queued", "running"]))
+        .order_by_desc(resource_transfer::Column::CreatedAt)
+        .all(db)
+        .await
+}
+
+/// The one transfer of a resource that is queued or running, if there is one.
+pub async fn find_active_resource_transfer_for(
+    db: &DatabaseConnection,
+    resource_type: &str,
+    source_id: &str,
+) -> Result<Option<resource_transfer::Model>, DbErr> {
+    resource_transfer::Entity::find()
+        .filter(resource_transfer::Column::ResourceType.eq(resource_type))
+        .filter(resource_transfer::Column::SourceId.eq(source_id))
+        .filter(resource_transfer::Column::Status.is_in(["queued", "running"]))
+        .one(db)
+        .await
+}
+
+/// Move a transfer to `phase`, stamping `updated_at`.
+#[instrument(skip(db), fields(transfer_id = %id, phase = %phase))]
+pub async fn set_resource_transfer_phase(
+    db: &DatabaseConnection,
+    id: &str,
+    phase: &str,
+) -> Result<(), DbErr> {
+    use sea_orm::sea_query::Expr;
+    resource_transfer::Entity::update_many()
+        .col_expr(resource_transfer::Column::Phase, Expr::value(phase.to_owned()))
+        .col_expr(resource_transfer::Column::UpdatedAt, Expr::current_timestamp().into())
+        .filter(resource_transfer::Column::TransferId.eq(id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Set a transfer's status and clear its error, stamping `updated_at`.
+#[instrument(skip(db), fields(transfer_id = %id, status = %status))]
+pub async fn set_resource_transfer_status(
+    db: &DatabaseConnection,
+    id: &str,
+    status: &str,
+) -> Result<(), DbErr> {
+    use sea_orm::sea_query::Expr;
+    resource_transfer::Entity::update_many()
+        .col_expr(resource_transfer::Column::Status, Expr::value(status.to_owned()))
+        .col_expr(resource_transfer::Column::Error, Expr::cust("NULL"))
+        .col_expr(resource_transfer::Column::UpdatedAt, Expr::current_timestamp().into())
+        .filter(resource_transfer::Column::TransferId.eq(id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Set a transfer's status and the reason it stopped, stamping `updated_at`.
+#[instrument(skip(db), fields(transfer_id = %id, status = %status))]
+pub async fn fail_resource_transfer(
+    db: &DatabaseConnection,
+    id: &str,
+    status: &str,
+    error: &str,
+) -> Result<(), DbErr> {
+    use sea_orm::sea_query::Expr;
+    resource_transfer::Entity::update_many()
+        .col_expr(resource_transfer::Column::Status, Expr::value(status.to_owned()))
+        .col_expr(resource_transfer::Column::Error, Expr::value(error.to_owned()))
+        .col_expr(resource_transfer::Column::UpdatedAt, Expr::current_timestamp().into())
+        .filter(resource_transfer::Column::TransferId.eq(id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Record what has been copied so far, stamping `updated_at`.
+pub async fn set_resource_transfer_copied_volumes(
+    db: &DatabaseConnection,
+    id: &str,
+    copied: &[oxploy_domain::transfer::CopiedVolumeRecord],
+) -> Result<(), DbErr> {
+    use sea_orm::sea_query::Expr;
+    let encoded = serde_json::to_value(copied).map_err(|e| DbErr::Json(e.to_string()))?;
+    resource_transfer::Entity::update_many()
+        .col_expr(resource_transfer::Column::CopiedVolumes, Expr::value(encoded))
+        .col_expr(resource_transfer::Column::UpdatedAt, Expr::current_timestamp().into())
+        .filter(resource_transfer::Column::TransferId.eq(id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+// ===========================================================================
+// Builds as a resource (P05.S13)
+// ===========================================================================
+
+/// The build with that id.
+#[instrument(skip(db), fields(build_id = %id))]
+pub async fn find_build_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<crate::db::entities::build::Model>, DbErr> {
+    crate::db::entities::build::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// Every build, by name; only those of `environment_id` when it is given.
+pub async fn find_builds(
+    db: &DatabaseConnection,
+    environment_id: Option<&str>,
+) -> Result<Vec<crate::db::entities::build::Model>, DbErr> {
+    use sea_orm::QueryOrder;
+
+    let mut query = crate::db::entities::build::Entity::find();
+    if let Some(environment_id) = environment_id {
+        query = query.filter(crate::db::entities::build::Column::EnvironmentId.eq(environment_id));
+    }
+    query.order_by_asc(crate::db::entities::build::Column::Name).all(db).await
+}
+
+/// How many applications follow the build, deploying its newest version.
+pub async fn count_build_followers(db: &DatabaseConnection, build_id: &str) -> Result<u64, DbErr> {
+    use sea_orm::PaginatorTrait;
+
+    crate::db::entities::application::Entity::find()
+        .filter(crate::db::entities::application::Column::BuildId.eq(build_id))
+        .count(db)
+        .await
+}
+
+// ===========================================================================
+// Builder (P05.S14, BLD-022)
+// ===========================================================================
+
+/// The builder with that id.
+#[instrument(skip(db), fields(builder_id = %id))]
+pub async fn find_builder_by_id(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<crate::db::entities::builder::Model>, DbErr> {
+    crate::db::entities::builder::Entity::find_by_id(id.to_owned()).one(db).await
+}
+
+/// Every builder, by name.
+pub async fn find_builders(
+    db: &DatabaseConnection,
+) -> Result<Vec<crate::db::entities::builder::Model>, DbErr> {
+    use sea_orm::QueryOrder;
+
+    crate::db::entities::builder::Entity::find()
+        .order_by_asc(crate::db::entities::builder::Column::Name)
+        .all(db)
+        .await
+}
+
+/// How many cloud instances the builder has that are not terminated.
+pub async fn count_live_cloud_instances(
+    db: &DatabaseConnection,
+    builder_id: &str,
+) -> Result<u64, DbErr> {
+    use sea_orm::PaginatorTrait;
+
+    crate::db::entities::cloud_builder_instance::Entity::find()
+        .filter(crate::db::entities::cloud_builder_instance::Column::BuilderId.eq(builder_id))
+        .filter(
+            crate::db::entities::cloud_builder_instance::Column::Status
+                .ne(crate::db::entities::enums::CloudInstanceStatus::Terminated),
+        )
+        .count(db)
+        .await
 }

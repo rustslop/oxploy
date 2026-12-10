@@ -5,7 +5,7 @@
 //! (`enc:` prefix via [`crate::crypto`]) and never returned in responses —
 //! responses mask credential values.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::crypto;
 use crate::error::ApiError;
@@ -17,16 +17,14 @@ use axum::{
     extract::{Path, Query, State},
 };
 use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 use oxploy_infra::db::entities::dns_provider as entity;
 use oxploy_infra::db::entities::enums::DnsProviderType;
 
-const CLOUDFLARE_API: &str = "https://api.cloudflare.com/client/v4";
-
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DnsProviderResponse {
     pub id: String,
     pub name: String,
@@ -67,6 +65,21 @@ impl From<entity::Model> for DnsProviderResponse {
             created_at: m.created_at,
         }
     }
+}
+
+/// The wire name of a provider type.
+pub(crate) fn provider_type_name(provider_type: DnsProviderType) -> String {
+    format!("{provider_type:?}").to_lowercase()
+}
+
+/// The key a provider's token is encrypted with. A token is never stored in
+/// the clear: without `OXPLOY_DATA_KEY` the write is refused.
+fn require_encryption(state: &AppState) -> Result<&Vec<u8>, ApiError> {
+    state.encryption_key.as_deref().ok_or_else(|| {
+        ApiError::Unavailable(
+            "OXPLOY_DATA_KEY is not set, so a DNS provider token cannot be stored encrypted".into(),
+        )
+    })
 }
 
 fn parse_provider_type(raw: &str) -> Result<DnsProviderType, ApiError> {
@@ -137,6 +150,7 @@ fn creds_map(config: &serde_json::Value) -> std::collections::HashMap<String, St
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateDnsProviderRequest {
     pub name: String,
     pub provider_type: String,
@@ -145,6 +159,15 @@ pub struct CreateDnsProviderRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/dns-providers",
+    operation_id = "dns_provider_create_dns_provider",
+    tag = "dns_provider",
+    request_body = CreateDnsProviderRequest,
+    responses((status = OK, body = DnsProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_dns_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -155,7 +178,7 @@ pub async fn create_dns_provider(
         return Err(ApiError::BadRequest("name is required".into()));
     }
     let provider_type = parse_provider_type(&body.provider_type)?;
-    let encrypted = encrypt_config(state.encryption_key.as_deref(), &body.config)?;
+    let encrypted = encrypt_config(Some(require_encryption(&state)?), &body.config)?;
 
     let id = ulid::Ulid::new().to_string();
     let model = entity::ActiveModel {
@@ -165,17 +188,28 @@ pub async fn create_dns_provider(
         config: Set(encrypted),
         organization_id: Set(body.organization_id),
         created_at: Set(chrono::Utc::now().to_rfc3339()),
+        zones_synced_at: Set(None),
     };
     let created = model.insert(&state.db).await?;
     Ok(Json(DnsProviderResponse::from(created)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListDnsProvidersQuery {
     pub organization_id: Option<String>,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/dns-providers",
+    operation_id = "dns_provider_list_dns_providers",
+    tag = "dns_provider",
+    params(ListDnsProvidersQuery),
+    responses((status = OK, body = Vec<DnsProviderResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_dns_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -191,6 +225,15 @@ pub async fn list_dns_providers(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/dns-providers/{id}",
+    operation_id = "dns_provider_get_dns_provider",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = DnsProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_dns_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -206,12 +249,23 @@ pub async fn get_dns_provider(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateDnsProviderRequest {
     pub name: Option<String>,
     pub config: Option<serde_json::Value>,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/dns-providers/{id}",
+    operation_id = "dns_provider_update_dns_provider",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    request_body = UpdateDnsProviderRequest,
+    responses((status = OK, body = DnsProviderResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_dns_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -232,7 +286,7 @@ pub async fn update_dns_provider(
         active.name = Set(name.trim().to_owned());
     }
     if let Some(config) = body.config {
-        active.config = Set(encrypt_config(state.encryption_key.as_deref(), &config)?);
+        active.config = Set(encrypt_config(Some(require_encryption(&state)?), &config)?);
     }
     let updated = active.update(&state.db).await?;
 
@@ -254,6 +308,15 @@ pub async fn update_dns_provider(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/dns-providers/{id}",
+    operation_id = "dns_provider_delete_dns_provider",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_dns_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -264,6 +327,31 @@ pub async fn delete_dns_provider(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
+    // Deleting the provider would take the rows that track its records, and
+    // leave the records themselves at the provider with nothing minding them.
+    let tracked =
+        super::managed_dns::tracked_record_count(&state.db, &existing.dns_provider_id).await?;
+    if tracked > 0 {
+        return Err(ApiError::Conflict(format!(
+            "this DNS provider manages {tracked} record(s); remove the domains that use them, or \
+             disable the Cloudflare Tunnels whose hostname they carry, first"
+        )));
+    }
+    // The token of the provider is what deletes a tunnel it made at
+    // Cloudflare (DNS-015): without it the tunnel would stay there for good.
+    let tunnels = oxploy_infra::db::entities::server::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::server::Column::CloudflareTunnelDnsProviderId
+                .eq(&existing.dns_provider_id),
+        )
+        .count(&state.db)
+        .await?;
+    if tunnels > 0 {
+        return Err(ApiError::Conflict(format!(
+            "a Cloudflare Tunnel made through this DNS provider is still at Cloudflare, on \
+             {tunnels} server(s); disable it on its server first"
+        )));
+    }
     entity::Entity::delete_by_id(existing.dns_provider_id).exec(&state.db).await?;
     let _ = proxy_sync::clear_dns_challenge(&state).await;
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -273,13 +361,19 @@ pub async fn delete_dns_provider(
 // Cloudflare API helpers
 // ---------------------------------------------------------------------------
 
-async fn cloudflare_get(path: &str, token: &str) -> Result<serde_json::Value, ApiError> {
+/// Asks the Cloudflare API, or the stand-in a test sets ([`AppState::dns_api_base`]), with the
+/// token of a provider.
+async fn cloudflare_get(
+    base: &str,
+    path: &str,
+    token: &str,
+) -> Result<serde_json::Value, ApiError> {
     let client = reqwest::Client::builder()
         .use_rustls_tls()
         .build()
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let resp = client
-        .get(format!("{CLOUDFLARE_API}{path}"))
+        .get(format!("{base}{path}"))
         .bearer_auth(token)
         .send()
         .await
@@ -299,7 +393,10 @@ async fn cloudflare_get(path: &str, token: &str) -> Result<serde_json::Value, Ap
     Ok(body)
 }
 
-fn require_cloudflare(provider: &entity::Model, key: Option<&Vec<u8>>) -> Result<String, ApiError> {
+pub(crate) fn require_cloudflare(
+    provider: &entity::Model,
+    key: Option<&Vec<u8>>,
+) -> Result<String, ApiError> {
     if !matches!(provider.provider_type, DnsProviderType::Cloudflare) {
         return Err(ApiError::BadRequest(format!(
             "provider type '{:?}' does not support the cloudflare API surface",
@@ -315,6 +412,15 @@ fn require_cloudflare(provider: &entity::Model, key: Option<&Vec<u8>>) -> Result
 
 /// Test that the provider credentials authenticate against the provider API.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/dns-providers/{id}/test-connection",
+    operation_id = "dns_provider_test_dns_provider_connection",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_dns_provider_connection(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -329,7 +435,7 @@ pub async fn test_dns_provider_connection(
     match provider.provider_type {
         DnsProviderType::Cloudflare => {
             let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
-            let body = cloudflare_get("/zones?per_page=1", &token).await?;
+            let body = cloudflare_get(&state.dns_api_base(), "/zones?per_page=1", &token).await?;
             let ok = body.pointer("/success").and_then(|s| s.as_bool()).unwrap_or(false);
             Ok(Json(serde_json::json!({ "ok": ok })))
         }
@@ -340,6 +446,15 @@ pub async fn test_dns_provider_connection(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/dns-providers/{id}/zones",
+    operation_id = "dns_provider_list_dns_zones",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_dns_zones(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -351,7 +466,7 @@ pub async fn list_dns_zones(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
     let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
-    let body = cloudflare_get("/zones?per_page=50", &token).await?;
+    let body = cloudflare_get(&state.dns_api_base(), "/zones?per_page=50", &token).await?;
     let zones: Vec<serde_json::Value> =
         body.pointer("/result").and_then(|r| r.as_array()).cloned().unwrap_or_default();
     let trimmed: Vec<serde_json::Value> = zones
@@ -362,12 +477,22 @@ pub async fn list_dns_zones(
 }
 
 /// Query for DNS record listing.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListRecordsQuery {
     pub zone_id: String,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/dns-providers/{id}/records",
+    operation_id = "dns_provider_list_dns_records",
+    tag = "dns_provider",
+    params(("id" = String, Path), ListRecordsQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_dns_records(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -380,7 +505,12 @@ pub async fn list_dns_records(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
     let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
-    let body = cloudflare_get(&format!("/zones/{}/dns_records", query.zone_id), &token).await?;
+    let body = cloudflare_get(
+        &state.dns_api_base(),
+        &format!("/zones/{}/dns_records", query.zone_id),
+        &token,
+    )
+    .await?;
     Ok(Json(
         serde_json::json!({ "records": body.pointer("/result").cloned().unwrap_or(serde_json::Value::Null) }),
     ))
@@ -389,6 +519,7 @@ pub async fn list_dns_records(
 /// Request body for creating a DNS record.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateRecordRequest {
     pub zone_id: String,
     #[serde(rename = "type")]
@@ -400,6 +531,16 @@ pub struct CreateRecordRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/dns-providers/{id}/records",
+    operation_id = "dns_provider_create_dns_record",
+    tag = "dns_provider",
+    params(("id" = String, Path)),
+    request_body = CreateRecordRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_dns_record(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -425,7 +566,7 @@ pub async fn create_dns_record(
         "proxied": body.proxied.unwrap_or(false),
     });
     let resp = client
-        .post(format!("{CLOUDFLARE_API}/zones/{}/dns_records", body.zone_id))
+        .post(format!("{}/zones/{}/dns_records", state.dns_api_base(), body.zone_id))
         .bearer_auth(token)
         .json(&payload)
         .send()
@@ -449,13 +590,23 @@ pub async fn create_dns_record(
 }
 
 /// Query for DNS record deletion.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct DeleteRecordQuery {
     pub zone_id: String,
     pub record_id: String,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/dns-providers/{id}/records",
+    operation_id = "dns_provider_delete_dns_record",
+    tag = "dns_provider",
+    params(("id" = String, Path), DeleteRecordQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_dns_record(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -474,7 +625,12 @@ pub async fn delete_dns_record(
         .build()
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let resp = client
-        .delete(format!("{CLOUDFLARE_API}/zones/{}/dns_records/{}", query.zone_id, query.record_id))
+        .delete(format!(
+            "{}/zones/{}/dns_records/{}",
+            state.dns_api_base(),
+            query.zone_id,
+            query.record_id
+        ))
         .bearer_auth(token)
         .send()
         .await
@@ -486,7 +642,6 @@ pub async fn delete_dns_record(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

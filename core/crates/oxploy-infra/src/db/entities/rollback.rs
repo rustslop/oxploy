@@ -1,6 +1,6 @@
 //! Maps to: dokploy/packages/server/src/db/schema/Rollback.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use sea_orm::entity::prelude::*;
 
@@ -26,6 +26,12 @@ pub enum Relation {
         to = "super::deployment::Column::DeploymentId"
     )]
     Deployment,
+}
+
+impl Related<super::deployment::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::Deployment.def()
+    }
 }
 
 impl ActiveModelBehavior for ActiveModel {}

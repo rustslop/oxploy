@@ -1,6 +1,6 @@
 //! Slack webhook notification sender.
 
-#![allow(clippy::unnecessary_literal_bound, clippy::format_push_string)]
+#![allow(clippy::unnecessary_literal_bound)]
 
 use crate::channels::NotificationSender;
 use crate::error::NotificationError;

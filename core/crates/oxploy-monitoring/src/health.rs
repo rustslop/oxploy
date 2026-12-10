@@ -65,11 +65,11 @@ fn extract_health_log_summary(health: &bollard::models::Health) -> String {
         && let Some(last) = logs.last()
     {
         let output = last.output.as_deref().unwrap_or("");
-        let exit_code = last.exit_code.map(|c| c.to_string()).unwrap_or_default();
+        let exit_code = last.exit_code.map_or_default(|c| c.to_string());
         return format!("exit={exit_code} {output}");
     }
 
-    let streak = health.failing_streak.map(|s| s.to_string()).unwrap_or_default();
+    let streak = health.failing_streak.map_or_default(|s| s.to_string());
     format!("failing_streak={streak}")
 }
 
@@ -127,7 +127,6 @@ pub fn check_host_health() -> MonitorResult<HealthStatus> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

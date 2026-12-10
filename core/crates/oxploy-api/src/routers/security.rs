@@ -1,6 +1,6 @@
 //! Basic-auth security entry endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+#![allow(missing_docs)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for security resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SecurityResponse {
     pub id: String,
     pub username: String,
@@ -39,7 +39,8 @@ impl From<oxploy_infra::db::entities::security::Model> for SecurityResponse {
 
 /// Scoping query for the security list (J-17, run 6): `application_id`
 /// scopes the list to one application; without it the behavior is unchanged.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListSecurityQuery {
     /// Scope to one application.
     pub application_id: Option<String>,
@@ -60,6 +61,15 @@ impl ListSecurityQuery {
 
 /// List security entries, optionally scoped by application.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/security",
+    operation_id = "security_list_security",
+    tag = "security",
+    params(ListSecurityQuery),
+    responses((status = OK, body = PaginatedResponse<SecurityResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_security(
     auth: AuthUser,
     Query(query): Query<ListSecurityQuery>,
@@ -88,6 +98,7 @@ pub async fn list_security(
 /// Request body for creating a security entry.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateSecurityRequest {
     #[garde(length(min = 1, max = 255))]
     pub username: String,
@@ -99,6 +110,15 @@ pub struct CreateSecurityRequest {
 
 /// Create a new security entry.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/security",
+    operation_id = "security_create_security",
+    tag = "security",
+    request_body = CreateSecurityRequest,
+    responses((status = OK, body = SecurityResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -106,6 +126,12 @@ pub async fn create_security(
 ) -> Result<Json<SecurityResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    proxy_sync::require_application_supported(
+        &state.db,
+        &body.application_id,
+        &[oxploy_proxy::ProxyFeature::BasicAuth],
+    )
+    .await?;
     let item = oxploy_infra::db::services::infra::create_security(
         &state.db,
         body.username,
@@ -122,6 +148,7 @@ pub async fn create_security(
 /// Request body for updating a security entry.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateSecurityRequest {
     #[garde(length(min = 1, max = 255))]
     pub username: Option<String>,
@@ -132,6 +159,16 @@ pub struct UpdateSecurityRequest {
 /// Update a security entry by ID and apply the change to the live proxy
 /// config (proxy-domains task 7).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/security/{id}",
+    operation_id = "security_update_security",
+    tag = "security",
+    params(("id" = String, Path)),
+    request_body = UpdateSecurityRequest,
+    responses((status = OK, body = SecurityResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -143,6 +180,13 @@ pub async fn update_security(
     let existing = oxploy_infra::db::services::infra::find_security_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("security {id} not found")))?;
+
+    proxy_sync::require_application_supported(
+        &state.db,
+        &existing.application_id,
+        &[oxploy_proxy::ProxyFeature::BasicAuth],
+    )
+    .await?;
 
     let mut active: oxploy_infra::db::entities::security::ActiveModel = existing.into();
     if let Some(username) = body.username {
@@ -160,6 +204,15 @@ pub async fn update_security(
 
 /// Get a security entry by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/security/{id}",
+    operation_id = "security_get_security",
+    tag = "security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = SecurityResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -174,6 +227,15 @@ pub async fn get_security(
 
 /// Delete a security entry by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/security/{id}",
+    operation_id = "security_delete_security",
+    tag = "security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_security(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -205,6 +267,15 @@ pub struct GenerateConfigResponse {
 /// Looks up the security entry by ID, fetches all sibling security entries
 /// for the same application, and produces a complete middleware config YAML.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/security/{id}/generate-config",
+    operation_id = "security_generate_security_config",
+    tag = "security",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn generate_security_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -237,7 +308,6 @@ pub async fn generate_security_config(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { router, push } from "svelte-spa-router";
-	import { LogOut, Moon, Sun, Monitor, User, ScrollText, X, Eye } from "lucide-svelte";
+	import { LogOut, Moon, Sun, Monitor, User, ScrollText, X, Eye, Search, RefreshCw } from "lucide-svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
 	import SearchCommand from "$lib/components/SearchCommand.svelte";
 	import SidebarNav from "$lib/components/shared/SidebarNav.svelte";
+	import MaturityLabel from "$lib/components/shared/MaturityLabel.svelte";
+	import { navItems } from "$lib/nav";
 	import {
 		SidebarProvider,
 		Sidebar,
@@ -37,7 +39,10 @@
 	import { Button } from "$lib/components/ui/button";
 	import { Badge } from "$lib/components/ui/badge";
 	import { getTheme, setTheme, resolvedTheme, type Theme } from "$lib/stores/theme.svelte";
-	import { usersApi, type User as UserType } from "$lib/api/client";
+	import { instanceSettingsApi, usersApi, type User as UserType } from "$lib/api/client";
+	import { useQuery } from "$lib/api/use-query.svelte";
+	import { branding } from "$lib/stores/branding.svelte";
+	import { openSearch } from "$lib/stores/search.svelte";
 
 	let { children }: { children: import("svelte").Snippet } = $props();
 
@@ -47,9 +52,16 @@
 	let userDisplayName = $derived(currentUser ? (currentUser.first_name || currentUser.email.split("@")[0]) : "...");
 	let userEmail = $derived(currentUser?.email ?? "...");
 
+	// The version the panel runs, in the footer: read once the user has arrived, since only an
+	// administrator may ask for it.
+	const version = useQuery(async () =>
+		currentUser?.is_admin ? (await instanceSettingsApi.version()).version : null,
+	);
+
 	async function fetchUser() {
 		try {
 			currentUser = await usersApi.me();
+			void version.refetch();
 		} catch {
 			// If fetch fails (e.g. not logged in), redirect to login
 			push("/");
@@ -60,45 +72,7 @@
 		fetchUser();
 	});
 
-	// ── Navigation ───────────────────────────────────────────────────────
-
-	const allNavItems = [
-		{ title: "Home", url: "/dashboard" },
-		{ title: "Overview", url: "/dashboard/overview" },
-		{ title: "Projects", url: "/dashboard/projects" },
-		{ title: "Deployments", url: "/dashboard/deployments" },
-		{ title: "Docker", url: "/dashboard/docker" },
-		{ title: "Monitoring", url: "/dashboard/monitoring" },
-		{ title: "Schedules", url: "/dashboard/schedules" },
-		{ title: "Swarm", url: "/dashboard/swarm" },
-		{ title: "Requests", url: "/dashboard/requests" },
-		{ title: "Traefik", url: "/dashboard/traefik" },
-		{ title: "Access Logs", url: "/dashboard/access-logs" },
-		{ title: "Web Server", url: "/dashboard/settings/server" },
-		{ title: "Profile", url: "/dashboard/settings/profile" },
-		// Round-6 vision/judge fix: these four existed in SidebarNav but not
-		// here, so title + breadcrumb fell back to "Home — Oxploy" on them.
-		{ title: "Two-Factor Auth", url: "/dashboard/settings/2fa" },
-		{ title: "Audit Logs", url: "/dashboard/settings/audit-logs" },
-		{ title: "Servers", url: "/dashboard/settings/servers" },
-		{ title: "Users", url: "/dashboard/settings/users" },
-		{ title: "SSH Keys", url: "/dashboard/settings/ssh-keys" },
-		{ title: "AI", url: "/dashboard/settings/ai" },
-		{ title: "Tags", url: "/dashboard/settings/tags" },
-		{ title: "Git Providers", url: "/dashboard/settings/git-providers" },
-		{ title: "Registry", url: "/dashboard/settings/registry" },
-		{ title: "S3 Destinations", url: "/dashboard/settings/destinations" },
-		{ title: "Certificates", url: "/dashboard/settings/certificates" },
-		{ title: "Cluster", url: "/dashboard/settings/cluster" },
-		{ title: "Notifications", url: "/dashboard/settings/notifications" },
-		{ title: "Sessions", url: "/dashboard/settings/sessions" },
-		{ title: "API Keys", url: "/dashboard/settings/api-keys" },
-		{ title: "Deployments", url: "/dashboard/settings/deployments" },
-		{ title: "DNS Providers", url: "/dashboard/settings/dns" },
-		{ title: "Secrets", url: "/dashboard/settings/secrets" },
-		{ title: "Networks", url: "/dashboard/settings/networks" },
-		{ title: "Redirects", url: "/dashboard/settings/redirects" },
-	];
+	// ── Page title and active feature ───────────────────────────────────
 
 	function findActiveLabel(path: string): string {
 		// Handle deep project routes
@@ -107,17 +81,18 @@
 			if (path.includes("/application/") || path.includes("/compose/")) {
 				return "Service Detail";
 			}
+			if (path.includes("/templates")) return "Templates";
 			return "Environment";
 		}
 
-		for (const item of allNavItems) {
+		for (const item of navItems) {
 			if (path === item.url) return item.title;
 		}
 
-		let bestMatch = allNavItems[0];
+		let bestMatch = navItems[0];
 		let bestLength = 0;
 
-		for (const item of allNavItems) {
+		for (const item of navItems) {
 			if (path.startsWith(item.url + "/") && item.url.length > bestLength) {
 				bestMatch = item;
 				bestLength = item.url.length;
@@ -131,13 +106,15 @@
 		push("/");
 	}
 
+	const activeFeature = $derived(navItems.find((item) => router.location === item.url)?.feature);
+
 	// J-54: keep the browser tab title in sync with the current dashboard
 	// page (previously stuck on the login title for the whole session).
 	// Unknown routes (the `*` fallback) surface as "Page Not Found" —
 	// matching the J-53 404 page they render.
 	function isKnownRoute(path: string): boolean {
 		if (path.includes("/project/") && path.includes("/environment/")) return true;
-		return allNavItems.some(
+		return navItems.some(
 			(item) => path === item.url || path.startsWith(item.url + "/"),
 		);
 	}
@@ -145,8 +122,8 @@
 	$effect(() => {
 		const path = router.location;
 		document.title = isKnownRoute(path)
-			? `${findActiveLabel(path)} — Oxploy`
-			: "Page Not Found — Oxploy";
+			? `${findActiveLabel(path)} — ${branding.name}`
+			: `Page Not Found — ${branding.name}`;
 	});
 
 	// ── Drawer Logs (WebSocket) ──────────────────────────────────────────
@@ -270,7 +247,7 @@
 							<Logo class="size-4" />
 						</div>
 						<div class="grid flex-1 text-left text-sm leading-tight">
-							<span class="truncate font-semibold">Oxploy</span>
+							<span class="truncate font-semibold">{branding.name}</span>
 							<span class="truncate text-xs text-muted-foreground">Deployment Platform</span>
 						</div>
 					</SidebarMenuButton>
@@ -326,11 +303,18 @@
 						</DropdownMenuContent>
 					</DropdownMenu>
 				</SidebarMenuItem>
-				<SidebarMenuItem>
-					<div class="px-3 text-xs text-muted-foreground text-center group-data-[collapsible=icon]:hidden">
-						Version 0.1.0
-					</div>
-				</SidebarMenuItem>
+				{#if currentUser?.is_admin}
+					<SidebarMenuItem>
+						<SidebarMenuButton
+							tooltipContent="Updates"
+							class="text-xs text-muted-foreground"
+							onclick={() => push("/dashboard/settings/updates")}
+						>
+							<RefreshCw />
+							<span>{version.data ? `Version ${version.data}` : "Updates"}</span>
+						</SidebarMenuButton>
+					</SidebarMenuItem>
+				{/if}
 			</SidebarMenu>
 		</SidebarFooter>
 
@@ -347,7 +331,7 @@
 		{/if}
 		<header class="flex h-16 shrink-0 items-center gap-2 transition-[width,height] ease-linear group-has-[[data-collapsible=icon]]/sidebar-wrapper:h-12">
 			<div class="flex items-center justify-between w-full px-4">
-				<div class="flex items-center gap-2">
+				<div class="flex min-w-0 items-center gap-2">
 					<SidebarTrigger class="-ml-1" />
 					<Separator orientation="vertical" class="mr-2 h-4" />
 					<Breadcrumb>
@@ -362,7 +346,7 @@
 									<BreadcrumbItem>
 										<BreadcrumbLink onclick={(e) => {
 											e.preventDefault();
-											const base = router.location.split("/application/")[0] || router.location.split("/compose/")[0] || router.location;
+											const base = router.location.split("/application/")[0] || router.location.split("/compose/")[0] || router.location.split("/templates")[0] || router.location;
 											push(base);
 										}}>
 											Environment
@@ -371,6 +355,10 @@
 									{#if router.location.includes("/application/") || router.location.includes("/compose/")}
 										<BreadcrumbItem>
 											<span class="text-muted-foreground">Service</span>
+										</BreadcrumbItem>
+									{:else if router.location.includes("/templates")}
+										<BreadcrumbItem>
+											<span class="text-muted-foreground">Templates</span>
 										</BreadcrumbItem>
 									{/if}
 								{/if}
@@ -383,8 +371,19 @@
 							{/if}
 						</BreadcrumbList>
 					</Breadcrumb>
+					<MaturityLabel feature={activeFeature} />
 				</div>
-				<div class="flex items-center gap-2">
+				<div class="flex shrink-0 items-center gap-2">
+					<Button
+						variant="outline"
+						class="gap-2 text-muted-foreground sm:w-56 sm:justify-start"
+						aria-label="Search"
+						onclick={openSearch}
+					>
+						<Search class="size-4" />
+						<span class="hidden sm:inline">Search…</span>
+						<kbd class="hidden sm:inline ml-auto pointer-events-none text-xs text-muted-foreground">Ctrl K</kbd>
+					</Button>
 					{#if drawerSubscriptions.size > 0}
 						<Button
 							variant="outline"

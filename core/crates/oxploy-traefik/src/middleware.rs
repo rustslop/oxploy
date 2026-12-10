@@ -2,7 +2,7 @@
 //!
 //! Generates Traefik dynamic configuration YAML for common middleware patterns:
 //! basic auth, rate limiting, redirects (HTTP->HTTPS, domain), IP whitelists,
-//! custom headers, and strip-prefix.  Each function produces a
+//! custom headers, strip-prefix and add-prefix.  Each function produces a
 //! [`TraefikDynamicConfig`] that can be written atomically via [`crate::writer::ConfigWriter`].
 //!
 //! Maps to: `dokploy/packages/server/src/utils/traefik/middleware.ts`
@@ -79,6 +79,13 @@ pub struct HeadersConfig {
 pub struct StripPrefixConfig {
     /// Path prefixes to strip from the request URL.
     pub prefixes: Vec<String>,
+}
+
+/// Add-prefix middleware configuration (PRX-022).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddPrefixConfig {
+    /// Path prefix to put in front of the request URL.
+    pub prefix: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -196,6 +203,16 @@ pub fn build_strip_prefix_middleware(config: &StripPrefixConfig) -> TraefikMiddl
     TraefikMiddleware::StripPrefix { prefixes: config.prefixes.clone() }
 }
 
+/// Generate an add-prefix [`TraefikMiddleware`], the other of the two path
+/// middlewares Dokploy's `createPathMiddlewares` builds. A route that strips
+/// a prefix adds one after the strip, never before.
+///
+/// Maps to: `dokploy createPathMiddlewares`
+#[must_use]
+pub fn build_add_prefix_middleware(config: &AddPrefixConfig) -> TraefikMiddleware {
+    TraefikMiddleware::AddPrefix { prefix: config.prefix.clone() }
+}
+
 /// Generate a redirect-scheme (HTTP->HTTPS) [`TraefikMiddleware`].
 #[must_use]
 pub fn build_redirect_scheme_middleware(permanent: bool) -> TraefikMiddleware {
@@ -252,7 +269,6 @@ pub fn build_redirect_regex_middleware(
 /// Maps to: `dokploy buildTraefikMiddlewares`
 #[instrument(skip(security_configs, redirect_configs), fields(app = %app_name))]
 // Complexity is inherent to the 1:1 port of Dokploy middleware generation (per-kind match ladder).
-#[allow(clippy::cognitive_complexity)]
 pub fn generate_app_middlewares(
     app_name: &str,
     security_configs: &[SecurityConfig],
@@ -302,7 +318,6 @@ pub fn generate_app_middlewares(
 /// to include.
 #[instrument(skip(rate_limit, ip_whitelist, headers, strip_prefix), fields(app = %app_name))]
 // Complexity is inherent to the 1:1 port of Dokploy middleware generation (per-kind match ladder).
-#[allow(clippy::cognitive_complexity)]
 pub fn generate_app_advanced_middlewares(
     app_name: &str,
     rate_limit: Option<&RateLimitConfig>,
@@ -456,7 +471,7 @@ pub fn config_to_yaml(config: &TraefikDynamicConfig) -> Result<String, TraefikEr
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -667,7 +682,7 @@ mod tests {
     #[test]
     fn middleware_refs_for_app_empty() {
         let refs = middleware_refs_for_app("myapp", false, &[], false, false, false, false);
-        assert!(refs.is_empty());
+        assert_eq!(refs, [] as [String; 0]);
     }
 
     #[test]

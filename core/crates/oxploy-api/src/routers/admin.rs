@@ -1,6 +1,6 @@
 //! Admin setup and management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::match_same_arms)]
+#![allow(missing_docs)]
 use crate::error::ApiError;
 use crate::state::AppState;
 use axum::{
@@ -64,6 +64,13 @@ pub(crate) async fn create_full_session(
     active_organization_id: Option<String>,
 ) -> Result<(String, chrono::NaiveDateTime), ApiError> {
     use oxploy_infra::db::entities::session;
+    // A service user owns keys and nothing else: it signs in by no method,
+    // so it never gets a session (IAM-034).
+    if oxploy_infra::db::services::groups::is_service_user(db, user_id).await? {
+        return Err(ApiError::Forbidden(
+            "a service user cannot sign in: use one of its API keys".to_owned(),
+        ));
+    }
     let token =
         oxploy_auth::generate_session_token().map_err(|e| ApiError::Internal(e.to_string()))?;
     let expires_at =
@@ -111,6 +118,7 @@ pub(crate) fn user_agent(headers: &HeaderMap) -> Option<String> {
 /// Request body for initial admin setup.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AdminSetupRequest {
     #[garde(email, length(min = 1, max = 255))]
     pub email: String,
@@ -118,52 +126,91 @@ pub struct AdminSetupRequest {
     pub password: String,
     #[garde(length(max = 100))]
     pub name: Option<String>,
+    /// The setup token the panel printed once when it first started (IAM-037).
+    /// Only its holder can create the first administrator.
+    #[serde(default)]
+    #[garde(length(min = 1, max = 128))]
+    pub setup_token: Option<String>,
+}
+
+/// What a first administrator is told who sent no setup token.
+pub(crate) const SETUP_TOKEN_REQUIRED: &str = "a setup token is required to create the first \
+     administrator: it was printed once when the panel first started, and `oxploy setup-token` \
+     prints a new one";
+
+/// An error of the setup module as the API answers it.
+pub(crate) fn setup_error(error: oxploy_infra::setup::SetupError) -> ApiError {
+    use oxploy_infra::setup::SetupError;
+    match error {
+        SetupError::Precondition(reason) => ApiError::Conflict(reason),
+        SetupError::InvalidSetupToken => ApiError::Forbidden(error.to_string()),
+        SetupError::Db(_) | SetupError::Token(_) => ApiError::Internal(error.to_string()),
+    }
 }
 
 /// Response for admin setup.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AdminSetupResponse {
     pub user_id: String,
     pub email: String,
     pub is_admin: bool,
 }
 
-/// Perform initial admin setup (create first admin user if none exist).
-#[instrument(skip_all)]
+/// Perform the initial admin setup: create the first admin user.
+///
+/// The panel is on its first run until it has an administrator, and only
+/// whoever holds the setup token it printed once can make the first one
+/// (IAM-037). The token is spent with the administrator.#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/setup",
+    operation_id = "admin_admin_setup",
+    tag = "admin",
+    request_body = AdminSetupRequest,
+    responses((status = OK, body = AdminSetupResponse)),
+)]
 pub async fn admin_setup(
     State(state): State<AppState>,
     Json(body): Json<AdminSetupRequest>,
 ) -> Result<Json<AdminSetupResponse>, ApiError> {
     body.validate()?;
-    // Check if any admin already exists
-    let existing_admins = auth_service::find_all_users(&state.db).await?;
-    let has_admin = existing_admins.iter().any(|u| u.role == "admin");
-
-    if has_admin {
+    if !oxploy_infra::setup::is_first_run(&state.db).await.map_err(setup_error)? {
         return Err(ApiError::Conflict(
             "An admin user already exists. Setup can only be performed once.".to_string(),
         ));
     }
+    let Some(token) = body.setup_token.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
+        return Err(ApiError::Forbidden(SETUP_TOKEN_REQUIRED.to_owned()));
+    };
 
-    // Hash the password
     let hash = hash_password(&body.password)?;
-
-    // Create the admin user
-    let user = auth_service::create_user(&state.db, body.email.clone(), true).await?;
-
-    // Create credentials account
-    auth_service::create_account(
+    let created = oxploy_infra::setup::create_admin_user(
         &state.db,
-        user.id.clone(),
-        "credentials".to_owned(),
-        ulid::Ulid::new().to_string(),
-        Some(hash),
+        body.email,
+        hash,
+        oxploy_infra::setup::DEFAULT_ORGANIZATION_NAME,
+        Some(token),
     )
-    .await?;
+    .await
+    .map_err(setup_error)?;
 
-    tracing::info!(user_id = %user.id, email = %body.email, "Admin user created via setup endpoint");
+    tracing::info!(user_id = %created.user_id, email = %created.email, "Admin user created via setup endpoint");
 
-    Ok(Json(AdminSetupResponse { user_id: user.id, email: body.email, is_admin: true }))
+    record_auth_audit(
+        &state.db,
+        Some(&created.organization_id),
+        Some(&created.user_id),
+        &created.email,
+        "admin",
+        "admin.setup",
+        "user",
+        Some(&created.user_id),
+        None,
+        None,
+    )
+    .await;
+
+    Ok(Json(AdminSetupResponse { user_id: created.user_id, email: created.email, is_admin: true }))
 }
 
 // ---------------------------------------------------------------------------
@@ -173,6 +220,7 @@ pub async fn admin_setup(
 /// Request body for banning a user.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct BanUserRequest {
     #[garde(length(min = 1, max = 512))]
     pub ban_reason: String,
@@ -183,6 +231,16 @@ pub struct BanUserRequest {
 
 /// Ban a user and revoke all their live sessions.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/users/{id}/ban",
+    operation_id = "admin_ban_user",
+    tag = "admin",
+    params(("id" = String, Path)),
+    request_body = BanUserRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn ban_user(
     auth: crate::extractors::AuthUser,
     State(state): State<AppState>,
@@ -242,6 +300,15 @@ pub async fn ban_user(
 
 /// Lift a ban from a user.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/users/{id}/unban",
+    operation_id = "admin_unban_user",
+    tag = "admin",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn unban_user(
     auth: crate::extractors::AuthUser,
     State(state): State<AppState>,
@@ -277,6 +344,66 @@ pub async fn unban_user(
 }
 
 // ---------------------------------------------------------------------------
+// Force password reset (IAM-027, P14.S03)
+// ---------------------------------------------------------------------------
+
+/// Force a user to reset their password on next login (admin-only).
+///
+/// Marks `force_password_reset = true` and revokes every live session for the
+/// target user. Once the user signs in again, every authenticated endpoint
+/// except password change and logout answers `403 Forbidden` until they set a
+/// new password.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/users/{id}/force-password-reset",
+    operation_id = "admin_force_password_reset",
+    tag = "admin",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn force_password_reset(
+    auth: crate::extractors::AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    let target = auth_service::find_user_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
+
+    use oxploy_infra::db::entities::user;
+    use sea_orm::TransactionTrait;
+    let txn = state.db.begin().await?;
+    let mut active: user::ActiveModel = target.into();
+    active.force_password_reset = Set(true);
+    active.update(&txn).await?;
+    auth_service::revoke_user_sessions(&txn, &id).await?;
+    txn.commit().await?;
+
+    record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "admin.force_password_reset",
+        "user",
+        Some(&id),
+        None,
+        None,
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "user_id": id,
+        "force_password_reset": true,
+    })))
+}
+
+// ---------------------------------------------------------------------------
 // Impersonation (auth-org plan task 8)
 // ---------------------------------------------------------------------------
 
@@ -286,6 +413,15 @@ pub async fn unban_user(
 /// The target must have `allowImpersonation` enabled; the admin's own
 /// session is untouched (the new cookie shadows it in the browser).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/users/{id}/impersonate",
+    operation_id = "admin_impersonate_user",
+    tag = "admin",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn impersonate_user(
     auth: crate::extractors::AuthUser,
     State(state): State<AppState>,
@@ -298,18 +434,17 @@ pub async fn impersonate_user(
     // non-impersonated session.
     if let Some(cookie_header) =
         headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok())
+        && let Some(current) = oxploy_auth::extract_session_token(cookie_header)
     {
-        if let Some(current) = oxploy_auth::extract_session_token(cookie_header) {
-            let session = auth_service::find_session_by_token(
-                &state.db,
-                &oxploy_auth::hash_session_token(current),
-            )
-            .await?;
-            if session.is_some_and(|s| s.impersonated_by.is_some()) {
-                return Err(ApiError::Forbidden(
-                    "cannot start an impersonation from an impersonated session".into(),
-                ));
-            }
+        let session = auth_service::find_session_by_token(
+            &state.db,
+            &oxploy_auth::hash_session_token(current),
+        )
+        .await?;
+        if session.is_some_and(|s| s.impersonated_by.is_some()) {
+            return Err(ApiError::Forbidden(
+                "cannot start an impersonation from an impersonated session".into(),
+            ));
         }
     }
 
@@ -362,6 +497,13 @@ pub async fn impersonate_user(
 /// original session was shadowed by the impersonation cookie, so the admin
 /// signs in again afterwards.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/impersonation/stop",
+    operation_id = "admin_stop_impersonation",
+    tag = "admin",
+    responses((status = OK, body = Object)),
+)]
 pub async fn stop_impersonation(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -407,7 +549,6 @@ pub async fn stop_impersonation(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -444,6 +585,7 @@ mod tests {
             email: "admin@example.com".into(),
             password: "longpassword123".into(),
             name: Some("Admin".into()),
+            setup_token: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -454,6 +596,7 @@ mod tests {
             email: "not-an-email".into(),
             password: "longpassword123".into(),
             name: None,
+            setup_token: None,
         };
         assert!(req.validate().is_err());
     }
@@ -464,6 +607,7 @@ mod tests {
             email: "admin@example.com".into(),
             password: "short".into(),
             name: None,
+            setup_token: None,
         };
         assert!(req.validate().is_err());
     }
@@ -474,6 +618,7 @@ mod tests {
             email: String::new(),
             password: "longpassword123".into(),
             name: None,
+            setup_token: None,
         };
         assert!(req.validate().is_err());
     }

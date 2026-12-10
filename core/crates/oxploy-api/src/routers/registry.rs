@@ -1,6 +1,6 @@
 //! Registry management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::crypto;
 use crate::error::ApiError;
@@ -11,12 +11,15 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
+use bollard::auth::DockerCredentials;
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::{application, registry};
+use oxploy_jobs::deploy::{RegistryAuth, auth_for_image};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RegistryResponse {
     pub id: String,
     pub registry_name: String,
@@ -43,7 +46,8 @@ impl From<oxploy_infra::db::entities::registry::Model> for RegistryResponse {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListRegistryQuery {
     pub organization_id: Option<String>,
     #[serde(default)]
@@ -53,6 +57,15 @@ pub struct ListRegistryQuery {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/registry",
+    operation_id = "registry_list_registries",
+    tag = "registry",
+    params(ListRegistryQuery),
+    responses((status = OK, body = PaginatedResponse<RegistryResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_registries(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -82,6 +95,15 @@ pub async fn list_registries(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/registry/{id}",
+    operation_id = "registry_get_registry",
+    tag = "registry",
+    params(("id" = String, Path)),
+    responses((status = OK, body = RegistryResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_registry(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -96,6 +118,7 @@ pub async fn get_registry(
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateRegistryRequest {
     #[garde(length(min = 1, max = 100))]
     pub registry_name: String,
@@ -114,6 +137,15 @@ pub struct CreateRegistryRequest {
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/registry",
+    operation_id = "registry_create_registry",
+    tag = "registry",
+    request_body = CreateRegistryRequest,
+    responses((status = OK, body = RegistryResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_registry(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -134,6 +166,7 @@ pub async fn create_registry(
     let reg = oxploy_infra::db::services::infra::create_registry(
         &state.db,
         body.registry_name,
+        body.image_prefix.and_then(crate::routers::proxy_sync::non_empty),
         body.username,
         enc_password,
         body.registry_url,
@@ -145,6 +178,15 @@ pub async fn create_registry(
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/registry/{id}",
+    operation_id = "registry_delete_registry",
+    tag = "registry",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_registry(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -161,6 +203,7 @@ pub async fn delete_registry(
 /// Request body for updating a registry.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateRegistryRequest {
     #[garde(length(min = 1, max = 100))]
     pub registry_name: Option<String>,
@@ -176,6 +219,16 @@ pub struct UpdateRegistryRequest {
 
 /// Update a registry by ID (proxy-domains task 8).
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/registry/{id}",
+    operation_id = "registry_update_registry",
+    tag = "registry",
+    params(("id" = String, Path)),
+    request_body = UpdateRegistryRequest,
+    responses((status = OK, body = RegistryResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_registry(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -212,78 +265,331 @@ pub async fn update_registry(
     Ok(Json(RegistryResponse::from(updated)))
 }
 
-/// Test a registry's credentials with `docker login --password-stdin`
-/// (local daemon; proxy-domains task 8). The password is piped via stdin —
-/// never argv, env, or logs.
+/// Query parameters for testing a registry connection on a specific server.
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct TestRegistryConnectionQuery {
+    /// Target server ID to run `docker login` on (defaults to local host).
+    pub server_id: Option<String>,
+}
+
+/// Test a registry's credentials with `docker login --password-stdin`.
+///
+/// Runs on the local host by default or on a remote server via SSH when
+/// `server_id` is supplied. The password is piped via stdin — never argv,
+/// env, or logs.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/registry/{id}/test-connection",
+    operation_id = "registry_test_registry_connection",
+    tag = "registry",
+    params(("id" = String, Path), TestRegistryConnectionQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn test_registry_connection(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<TestRegistryConnectionQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Registry)?;
     let reg = oxploy_infra::db::services::infra::find_registry_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("registry {id} not found")))?;
 
-    // Strip scheme for the docker CLI host argument.
-    let host = reg
-        .registry_url
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/')
-        .to_owned();
-    if host.is_empty() {
+    if oxploy_infra::docker::registry_auth::normalize_registry_address(&reg.registry_url).is_empty()
+    {
         return Err(ApiError::BadRequest("registry url is empty".into()));
     }
 
-    let config_dir =
-        tempfile::tempdir().map_err(|e| ApiError::Internal(format!("tempdir: {e}")))?;
+    // J-20: decrypt the stored password (legacy plaintext passes
+    // through unchanged) — never write ciphertext to `docker login`.
+    let password = crypto::decrypt_value(state.encryption_key.as_deref(), &reg.password)
+        .map_err(|e| ApiError::Internal(format!("password decryption failed: {e}")))?;
 
-    let mut cmd = state.docker.cli_command();
-    cmd.args([
-        "--config",
-        config_dir.path().to_str().unwrap_or_default(),
-        "login",
-        "--password-stdin",
-        "--username",
-        &reg.username,
-        &host,
-    ]);
-    cmd.stdin(std::process::Stdio::piped());
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-    let mut child =
-        cmd.spawn().map_err(|e| ApiError::Internal(format!("docker login spawn failed: {e}")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt as _;
-        // J-20: decrypt the stored password (legacy plaintext passes
-        // through unchanged) — never write ciphertext to `docker login`.
-        let password = crypto::decrypt_value(state.encryption_key.as_deref(), &reg.password)
-            .map_err(|e| ApiError::Internal(format!("password decryption failed: {e}")))?;
-        let _ = stdin.write_all(password.as_bytes()).await;
-        // stdin dropped here closes the pipe.
+    let server_ctx =
+        oxploy_infra::server::ServerContext::resolve(&state.db, query.server_id.as_deref())
+            .await
+            .map_err(|e| ApiError::Upstream(format!("failed to connect to server: {e}")))?;
+
+    let login_res = server_ctx.docker_login(&reg.registry_url, &reg.username, &password).await;
+    match login_res {
+        Ok(session) => {
+            server_ctx.docker_logout(session).await;
+            server_ctx.close().await;
+            Ok(Json(serde_json::json!({ "ok": true })))
+        }
+        Err(e) => {
+            server_ctx.close().await;
+            Err(ApiError::Upstream(e.to_string()))
+        }
     }
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|e| ApiError::Internal(format!("docker login failed: {e}")))?;
+}
 
-    // Best-effort logout to avoid leaving state in the throwaway config dir.
-    let mut logout = state.docker.cli_command();
-    logout.args(["--config", config_dir.path().to_str().unwrap_or_default(), "logout", &host]);
-    let _ = logout.output().await;
+/// Request body for the registries attached to a server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct AttachServerRegistriesRequest {
+    /// The registries to attach. The ones attached before that are not
+    /// named here go.
+    pub registry_ids: Vec<String>,
+}
 
-    if !output.status.success() {
-        // stderr from docker login contains no credentials.
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(ApiError::Upstream(stderr.trim().to_owned()));
+/// The registries attached to a server, as the API sends them: without
+/// their passwords.
+async fn attached(state: &AppState, server_id: &str) -> Result<Vec<RegistryResponse>, ApiError> {
+    Ok(oxploy_infra::db::services::infra::find_registries_of_server(&state.db, server_id)
+        .await?
+        .into_iter()
+        .map(RegistryResponse::from)
+        .collect())
+}
+
+/// List the registries attached to a server (SRV-023): a deploy on the
+/// server logs into each of them.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/servers/{id}/registries",
+    operation_id = "registry_server_registries",
+    tag = "registry",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<RegistryResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn server_registries(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+) -> Result<Json<Vec<RegistryResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Server)?;
+    Ok(Json(attached(&state, &server_id).await?))
+}
+
+/// Attach exactly the registries named to a server (SRV-023).
+///
+/// A deploy on the server runs `docker login` for each registry attached to
+/// it, so an image of a private registry pulls there without the
+/// application naming the registry.
+#[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/servers/{id}/registries",
+    operation_id = "registry_attach_server_registries",
+    tag = "registry",
+    params(("id" = String, Path)),
+    request_body = AttachServerRegistriesRequest,
+    responses((status = OK, body = Vec<RegistryResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn attach_server_registries(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+    Json(body): Json<AttachServerRegistriesRequest>,
+) -> Result<Json<Vec<RegistryResponse>>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Server)?;
+    let mut registry_ids: Vec<String> =
+        body.registry_ids.into_iter().filter(|id| !id.is_empty()).collect();
+    registry_ids.sort();
+    registry_ids.dedup();
+    if oxploy_infra::db::services::core::find_server_by_id(&state.db, &server_id).await?.is_none() {
+        return Err(ApiError::NotFound(format!("server {server_id} not found")));
     }
-    Ok(Json(serde_json::json!({ "ok": true })))
+    for id in &registry_ids {
+        if oxploy_infra::db::services::infra::find_registry_by_id(&state.db, id).await?.is_none() {
+            return Err(ApiError::NotFound(format!("registry {id} not found")));
+        }
+    }
+    oxploy_infra::db::services::infra::replace_server_registries(
+        &state.db,
+        &server_id,
+        &registry_ids,
+    )
+    .await?;
+    Ok(Json(attached(&state, &server_id).await?))
+}
+
+// ---------------------------------------------------------------------------
+// The credentials a Swarm service update hands the nodes (DCK-022)
+// ---------------------------------------------------------------------------
+
+/// The image of a Swarm service, where its spec names one.
+fn image_of(service: &bollard::models::Service) -> Option<&str> {
+    service.spec.as_ref()?.task_template.as_ref()?.container_spec.as_ref()?.image.as_deref()
+}
+
+/// The name of a service, falling back to its id.
+fn service_name_of(service: &bollard::models::Service) -> String {
+    service
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.name.clone())
+        .or_else(|| service.id.clone())
+        .unwrap_or_default()
+}
+
+/// A registry of the panel with its password, read with the key of the API.
+fn registry_auth(state: &AppState, registry: &registry::Model) -> Result<RegistryAuth, ApiError> {
+    let password = crypto::decrypt_value(state.encryption_key.as_deref(), &registry.password)
+        .map_err(|e| {
+            ApiError::Internal(format!(
+                "failed to decrypt the password of registry {}: {e}",
+                registry.registry_name
+            ))
+        })?;
+    Ok(RegistryAuth::new(registry.registry_url.clone(), registry.username.clone(), password)
+        .with_image_prefix(registry.image_prefix.clone()))
+}
+
+/// The registries attached to the server `server_id`, as a deploy on it
+/// logs into them (SRV-023). The panel host has none.
+async fn attached_registries(
+    state: &AppState,
+    server_id: Option<&str>,
+) -> Result<Vec<RegistryAuth>, ApiError> {
+    let Some(id) = server_id.filter(|id| !id.is_empty() && *id != "local") else {
+        return Ok(Vec::new());
+    };
+    oxploy_infra::db::services::infra::find_registries_of_server(&state.db, id)
+        .await?
+        .iter()
+        .map(|registry| registry_auth(state, registry))
+        .collect()
+}
+
+/// The registry an application names, as a deploy of it logs into: the one
+/// its build pushes to, else its own, else the username and the password
+/// kept on the application for a `docker` source. A registry that is gone
+/// gives none, as it does on a deploy.
+async fn application_registry(
+    state: &AppState,
+    app: &application::Model,
+) -> Result<Option<RegistryAuth>, ApiError> {
+    let named = app
+        .build_registry_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .or_else(|| app.registry_id.as_deref().filter(|id| !id.is_empty()));
+    if let Some(id) = named {
+        if let Some(registry) =
+            oxploy_infra::db::services::infra::find_registry_by_id(&state.db, id).await?
+        {
+            return registry_auth(state, &registry).map(Some);
+        }
+        tracing::warn!(
+            application = %app.app_name,
+            registry_id = %id,
+            "registry not found, its services are updated without its credentials"
+        );
+        return Ok(None);
+    }
+    let (Some(username), Some(stored)) = (
+        app.username.as_deref().filter(|u| !u.is_empty()),
+        app.password.as_deref().filter(|p| !p.is_empty()),
+    ) else {
+        return Ok(None);
+    };
+    let password = crypto::decrypt_value(state.encryption_key.as_deref(), stored).map_err(|e| {
+        ApiError::Internal(format!(
+            "failed to decrypt the registry password of application {}: {e}",
+            app.app_name
+        ))
+    })?;
+    let registry_url = app
+        .registry_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .unwrap_or("https://index.docker.io/v1/");
+    Ok(Some(RegistryAuth::new(registry_url.to_owned(), username.to_owned(), password)))
+}
+
+/// The registry credentials the nodes of a server pull an image with, as a
+/// deploy on it finds them (SRV-023): the registry the application names,
+/// else one attached to the server.
+#[derive(Debug, Default)]
+pub(crate) struct PullCredentials {
+    application: Option<RegistryAuth>,
+    attached: Vec<RegistryAuth>,
+}
+
+impl PullCredentials {
+    /// For the services of `application` on the server `server_id`, which
+    /// names no remote server for the panel host.
+    pub(crate) async fn of_application(
+        state: &AppState,
+        server_id: Option<&str>,
+        app: &application::Model,
+    ) -> Result<Self, ApiError> {
+        Ok(Self {
+            application: application_registry(state, app).await?,
+            attached: attached_registries(state, server_id).await?,
+        })
+    }
+
+    /// For the services of no application of Oxploy on the server
+    /// `server_id`: the registries attached to it alone.
+    pub(crate) async fn of_server(
+        state: &AppState,
+        server_id: Option<&str>,
+    ) -> Result<Self, ApiError> {
+        Ok(Self { application: None, attached: attached_registries(state, server_id).await? })
+    }
+
+    /// For each of `services`, by name: those of the application of Oxploy a
+    /// service runs for, as its name is `oxploy-{app_name}`, else the
+    /// registries attached to the server alone.
+    pub(crate) async fn of_services(
+        state: &AppState,
+        server_id: Option<&str>,
+        services: &[bollard::models::Service],
+    ) -> Result<std::collections::HashMap<String, Self>, ApiError> {
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        let attached = attached_registries(state, server_id).await?;
+        let mut of = std::collections::HashMap::with_capacity(services.len());
+        for service in services {
+            let name = service_name_of(service);
+            if of.contains_key(&name) {
+                continue;
+            }
+            let application = match name.strip_prefix("oxploy-") {
+                Some(app_name) => application::Entity::find()
+                    .filter(application::Column::AppName.eq(app_name))
+                    .one(&state.db)
+                    .await
+                    .map_err(|e| {
+                        ApiError::Internal(format!("failed to look up application {app_name}: {e}"))
+                    })?,
+                None => None,
+            };
+            let application = match application {
+                Some(app) => application_registry(state, &app).await?,
+                None => None,
+            };
+            of.insert(name, Self { application, attached: attached.clone() });
+        }
+        Ok(of)
+    }
+
+    /// The credentials to pull the image of `service` with, picked as a
+    /// deploy picks them with `auth_for_image`: `None` where the service
+    /// names no image or no registry of the panel serves one it names.
+    pub(crate) fn of_service(
+        &self,
+        service: &bollard::models::Service,
+    ) -> Option<DockerCredentials> {
+        let image = image_of(service)?;
+        auth_for_image(self.application.as_ref(), &self.attached, image)
+            .filter(|ra| ra.is_valid())
+            .map(RegistryAuth::to_auth_config)
+    }
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

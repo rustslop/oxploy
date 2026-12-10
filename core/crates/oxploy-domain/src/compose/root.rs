@@ -2,8 +2,6 @@
 //!
 //! Top-level compose randomization: parse, apply suffix, serialize.
 
-#![allow(clippy::borrow_deref_ref, clippy::needless_raw_string_hashes)]
-
 use crate::compose::randomize::generate_random_suffix;
 use crate::compose::{ComposeSpecification, apply_suffix, parse_compose, serialize_compose};
 use tracing::instrument;
@@ -56,7 +54,7 @@ pub fn randomize_spec_with_suffix(spec: &mut ComposeSpecification, suffix: &str)
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::compose::parse_compose;
@@ -90,7 +88,7 @@ networks:
     }
 
     #[test]
-    fn randomize_compose_preserves_dokploy_network() {
+    fn randomize_compose_preserves_default_network() {
         let yaml = r#"
 services:
   web:

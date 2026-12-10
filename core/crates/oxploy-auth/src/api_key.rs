@@ -120,7 +120,6 @@ pub fn hash_api_key(key: &str) -> String {
 ///
 /// This function does not return errors under normal conditions.
 /// The `Result` return type is kept for forward compatibility.
-#[allow(clippy::missing_errors_doc)]
 pub fn verify_api_key(key: &str, hash: &str) -> Result<bool, AuthError> {
     let computed_hash = hash_api_key(key);
 
@@ -247,7 +246,7 @@ impl RateLimitState {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

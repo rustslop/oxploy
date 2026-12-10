@@ -6,6 +6,12 @@
 #   ONLY="dokploy coolify" scripts/sync_refs.sh   limit to some projects (the plan check needs all six)
 #
 # Reference code is read, never run. Nothing here executes code from those repos.
+#
+# Clones are blobless (--filter=blob:none): full commit and tree history, but
+# file blobs are fetched only for the commits we check out. ref/ is ~540 MB
+# instead of ~1.4 GB, so CI can cache it between runs. The working tree at the
+# pinned commit is complete and readable offline; only `git log -p`/`git show`
+# of other commits fetches blobs on demand.
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p ref
@@ -17,7 +23,9 @@ while read -r name url branch pin; do
   case " ${ONLY:-$name} " in *" $name "*) ;; *) continue ;; esac
   if [ ! -d "ref/$name/.git" ]; then
     echo "clone  $name"
-    git clone --quiet "$url" "ref/$name"
+    # --no-checkout: never fetch the default branch's blobs, only the pinned
+    # tree's, at the checkout below.
+    git clone --quiet --filter=blob:none --no-checkout "$url" "ref/$name"
   else
     git -C "ref/$name" fetch --quiet origin "$branch"
   fi

@@ -4,10 +4,13 @@
 	import { wrap } from "svelte-spa-router/wrap";
 	import type { AsyncSvelteComponent } from "svelte-spa-router/wrap";
 	import { QueryClient, QueryClientProvider } from "@tanstack/svelte-query";
+	import { onMount } from "svelte";
 
 	import DashboardLayout from "./lib/layouts/DashboardLayout.svelte";
 	import RouteLoading from "./lib/components/shared/RouteLoading.svelte";
 	import RouteError from "./lib/components/shared/RouteError.svelte";
+	import StepUpPrompt from "./lib/components/shared/StepUpPrompt.svelte";
+	import { branding } from "./lib/stores/branding.svelte";
 
 	// Pages are lazy-loaded via dynamic import() so each route gets its own chunk
 	// (route-level code splitting); `wrap` is svelte-spa-router's typed helper
@@ -46,23 +49,19 @@
 		"/dashboard/project/:projectId/environment/:envId/compose/:serviceId": lazy(() =>
 			import("./lib/pages/project/ComposeDetail.svelte"),
 		),
-		"/dashboard/project/:projectId/environment/:envId/postgres/:serviceId": lazy(() =>
+		// Every database engine: the page reads the engine from the path (P17.S05). It stands
+		// after the application and the compose routes, which the router tries first.
+		"/dashboard/project/:projectId/environment/:envId/:engine/:serviceId": lazy(() =>
 			import("./lib/pages/project/DatabaseDetail.svelte"),
 		),
-		"/dashboard/project/:projectId/environment/:envId/mysql/:serviceId": lazy(() =>
-			import("./lib/pages/project/DatabaseDetail.svelte"),
+		"/dashboard/project/:projectId/environment/:envId/templates": lazy(() =>
+		import("./lib/pages/project/Templates.svelte"),
 		),
-		"/dashboard/project/:projectId/environment/:envId/mariadb/:serviceId": lazy(() =>
-			import("./lib/pages/project/DatabaseDetail.svelte"),
+		"/dashboard/project/:projectId/environment/:envId/builds": lazy(() =>
+			import("./lib/pages/project/Builds.svelte"),
 		),
-		"/dashboard/project/:projectId/environment/:envId/mongo/:serviceId": lazy(() =>
-			import("./lib/pages/project/DatabaseDetail.svelte"),
-		),
-		"/dashboard/project/:projectId/environment/:envId/redis/:serviceId": lazy(() =>
-			import("./lib/pages/project/DatabaseDetail.svelte"),
-		),
-		"/dashboard/project/:projectId/environment/:envId/libsql/:serviceId": lazy(() =>
-			import("./lib/pages/project/DatabaseDetail.svelte"),
+		"/dashboard/project/:projectId/dependencies": lazy(() =>
+			import("./lib/pages/project/Dependencies.svelte"),
 		),
 		"/dashboard/project/:projectId/environment/:envId": lazy(() =>
 			import("./lib/pages/project/Environment.svelte"),
@@ -76,9 +75,19 @@
 		"/dashboard/requests": lazy(() => import("./lib/pages/Requests.svelte")),
 		"/dashboard/traefik": lazy(() => import("./lib/pages/Traefik.svelte")),
 		"/dashboard/settings/server": lazy(() => import("./lib/pages/settings/WebServer.svelte")),
+		"/dashboard/settings/proxy": lazy(() => import("./lib/pages/settings/Proxy.svelte")),
+		"/dashboard/settings/log-drains": lazy(() =>
+			import("./lib/pages/settings/LogDrains.svelte"),
+		),
+		"/dashboard/settings/telemetry": lazy(() =>
+			import("./lib/pages/settings/Telemetry.svelte"),
+		),
 		"/dashboard/settings/profile": lazy(() => import("./lib/pages/settings/Profile.svelte")),
 		"/dashboard/settings/servers": lazy(() => import("./lib/pages/settings/Servers.svelte")),
 		"/dashboard/settings/users": lazy(() => import("./lib/pages/settings/Users.svelte")),
+		"/dashboard/settings/authentication": lazy(() =>
+			import("./lib/pages/settings/Authentication.svelte"),
+		),
 		"/dashboard/settings/ssh-keys": lazy(() => import("./lib/pages/settings/SSHKeys.svelte")),
 		"/dashboard/settings/ai": lazy(() => import("./lib/pages/settings/AI.svelte")),
 		"/dashboard/settings/tags": lazy(() => import("./lib/pages/settings/Tags.svelte")),
@@ -105,13 +114,27 @@
 		),
 		"/dashboard/settings/dns": lazy(() => import("./lib/pages/settings/Dns.svelte")),
 		"/dashboard/settings/secrets": lazy(() => import("./lib/pages/settings/Secrets.svelte")),
+		"/dashboard/settings/variables": lazy(() =>
+			import("./lib/pages/settings/SharedVariables.svelte"),
+		),
 		"/dashboard/settings/networks": lazy(() => import("./lib/pages/settings/Networks.svelte")),
 		"/dashboard/settings/redirects": lazy(() => import("./lib/pages/settings/Redirects.svelte")),
+		"/dashboard/settings/instance": lazy(() => import("./lib/pages/settings/Instance.svelte")),
+		"/dashboard/settings/updates": lazy(() => import("./lib/pages/settings/Updates.svelte")),
+		"/dashboard/settings/groups": lazy(() => import("./lib/pages/settings/Groups.svelte")),
+		"/dashboard/settings/terminals": lazy(() => import("./lib/pages/settings/Terminals.svelte")),
+		"/dashboard/settings/branding": lazy(() =>
+			import("./lib/pages/settings/Branding.svelte"),
+		),
 		"/accept-invitation": lazy(() => import("./lib/pages/AcceptInvitation.svelte")),
+		// Where `oxploy login` sends the person to approve or deny a sign-in of the CLI (IAM-036).
+		"/cli-login": lazy(() => import("./lib/pages/CliLogin.svelte")),
 		// J-53: unknown routes render a real 404 page (not Login inside the
 		// dashboard chrome when signed in).
 		"*": lazy(() => import("./lib/pages/NotFound.svelte")),
 	};
+
+	onMount(() => void branding.load());
 
 	const isDashboard = $derived(router.location.startsWith("/dashboard"));
 </script>
@@ -125,5 +148,6 @@
 		{:else}
 			<Router {routes} />
 		{/if}
+		<StepUpPrompt />
 	</div>
 </QueryClientProvider>

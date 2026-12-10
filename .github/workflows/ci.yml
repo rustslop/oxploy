@@ -1,0 +1,468 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Database tests go unrun where there is no database; a CI run must fail instead.
+  OXPLOY_TEST_REQUIRE_DATABASE: 1
+
+jobs:
+  check:
+    name: fmt + clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          components: clippy, rustfmt
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+
+      - name: Check formatting
+        working-directory: core
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        working-directory: core
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unused dependencies, the ones cargo's own lint cannot see
+        run: python3 scripts/unused_dependencies.py
+
+      - name: No unqueued tokio::spawn in API routers (P02.S03)
+        run: python3 scripts/check_router_spawns.py
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ubuntu-latest ships a running Docker daemon, so tests that talk to
+      # /var/run/docker.sock run unmodified here.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+
+      - name: Run tests
+        working-directory: core
+        run: cargo test --workspace
+
+  # P01: `just e2e` on every pull request. Each scenario brings up its own
+  # throwaway Docker-in-Docker host, so this job needs only the runner's
+  # Docker daemon and its Compose plugin (core/crates/oxploy-e2e/README.md).
+  # A scenario for a feature that is not built yet prints IGNORED with the
+  # step that enables it, and does not fail the job.
+  e2e:
+    name: end to end (just e2e)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+
+      - name: Run the end-to-end scenarios
+        run: just e2e
+
+  # P01.S05: the browser suite on every pull request. `bunx playwright test`
+  # starts the E2E stack itself, through `just e2e --stack`: the same
+  # throwaway Docker-in-Docker host as the scenarios, held up for the specs
+  # and removed when they are done. So this job needs only the runner's
+  # Docker daemon. The builds and the images come before the clock starts,
+  # and the specs get five minutes: a slower run fails the step.
+  browser:
+    name: browser tests (playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+
+      - name: Cache bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('admin/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      # The browser build follows the Playwright version, which is in the lockfile.
+      - name: Cache Playwright's browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('admin/bun.lock') }}
+
+      - name: Install dependencies
+        working-directory: admin
+        run: bun install --frozen-lockfile
+
+      - name: Install Chromium
+        working-directory: admin
+        run: bunx playwright install --with-deps chromium
+
+      # What `just e2e --stack` would otherwise build inside the five minutes.
+      - name: Build the server under test and the runner
+        working-directory: core
+        run: cargo build -p oxploy-cli -p oxploy-e2e
+
+      # The images the stack starts, as core/crates/oxploy-e2e/README.md lists
+      # them. The runner pulls what it lacks; here that is not the specs' time.
+      - name: Pull the images of the E2E stack
+        run: docker pull docker:29-dind && docker pull postgres:16-alpine && docker pull chrislusf/seaweedfs:latest
+
+      - name: Run the browser suite
+        working-directory: admin
+        timeout-minutes: 5
+        run: bunx playwright test
+
+      # The stack removes itself when the suite lets go of it, before this
+      # step. The loop only covers a teardown that is still running; one that
+      # never finishes is reported and fails the job.
+      - name: The stack is gone
+        run: |
+          for _ in $(seq 1 30); do
+            left=$(docker ps -aq --filter label=oxploy-e2e.run | wc -l)
+            [ "$left" = 0 ] && break
+            sleep 2
+          done
+          if [ "$left" != 0 ]; then
+            echo "the E2E stack left containers behind:"
+            docker ps -a --filter label=oxploy-e2e.run
+            exit 1
+          fi
+
+      - name: Upload the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: admin/playwright-report
+          retention-days: 7
+
+  # REP-023: the `cloud` feature once carried 27 compile errors because
+  # nothing ever built it. P00.S11 kept it exercised; IAM-025 (P14.S02)
+  # removed the gate everywhere but Stripe billing and renamed the remnant
+  # `billing`. This job keeps that last gate exercised in every PR (P19.S01
+  # deletes or builds it).
+  billing:
+    name: billing feature
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          components: clippy, rustfmt
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+
+      # Feature-independent (rustfmt ignores cfgs), but kept so this job is a
+      # complete mirror of check + test under the feature.
+      - name: Check formatting
+        working-directory: core
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (billing)
+        working-directory: core
+        run: cargo clippy --workspace --all-targets --features billing -- -D warnings
+
+      - name: Run tests (billing)
+        working-directory: core
+        run: cargo test --workspace --features billing
+
+  # The TypeScript types of the admin and the Rust client of the CLI come from the OpenAPI
+  # document the panel builds (P16.S02, P16.S07): `just gen-api` prints them from the code,
+  # and the committed files have to be what it prints. That needs the panel built, so this
+  # job builds it; the Rust client is printed through rustfmt, so the toolchain carries it.
+  admin:
+    name: admin check + test + build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          components: rustfmt
+
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+
+      - name: Cache bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('admin/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        working-directory: admin
+        run: bun install --frozen-lockfile
+
+      # Supply-chain gate for the frontend (P18.S02, REL-002). Fails on any
+      # advisory except the three below, each with a written reason, matching
+      # the posture of core/deny.toml:
+      #   GHSA-gcqx-w48m-w2h4 — deepmerge 4.3.1 is the latest release; the
+      #     prototype-poisoning fix has no published version. It only runs at
+      #     build time in @sveltejs/vite-plugin-svelte, on our own config.
+      #   GHSA-pfhg-q3qv-9q6r, GHSA-27mw-82g8-phjj — fixed only in
+      #     @sveltejs/kit 3; the shadcn-svelte chain (bits-ui, formsnap,
+      #     runed) accepts kit 2.x only. Both are server-side SvelteKit code
+      #     paths; the admin is a static SPA that never executes them.
+      - name: Audit dependencies for advisories
+        working-directory: admin
+        run: bun audit --ignore GHSA-gcqx-w48m-w2h4 --ignore GHSA-pfhg-q3qv-9q6r --ignore GHSA-27mw-82g8-phjj
+
+      # P18.S02 acceptance: prove the gate is real by failing it on a
+      # known-vulnerable fixture dependency.
+      - name: Prove bun audit fails on a vulnerable dependency
+        run: scripts/audit_fixture_check.sh bun
+
+      # P16.S02, P16.S07: the types the admin is checked against and the Rust client the
+      # CLI is built on, printed from the OpenAPI document. A committed file that differs
+      # is out of date, and fails here.
+      - name: Generate the clients from the OpenAPI document
+        run: just gen-api
+
+      - name: The committed clients are up to date
+        run: git diff --exit-code admin/src/lib/api/generated.ts core/crates/oxploy-cli/src/client/generated.rs
+
+      - name: Type-check (svelte-check)
+        working-directory: admin
+        run: bun run check
+
+      - name: Unit tests (vitest)
+        working-directory: admin
+        run: bun run test
+
+      - name: Build (vite)
+        working-directory: admin
+        run: bun run build
+
+  lint:
+    name: deny + audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Install cargo-deny and cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Check bans, licenses, sources (core/deny.toml)
+        working-directory: core
+        run: cargo deny check
+
+      - name: Audit dependencies for advisories (RustSec DB)
+        working-directory: core
+        run: cargo audit
+
+      # P18.S02 acceptance: prove the two gates above are real by failing
+      # them on a known-vulnerable fixture dependency (time 0.1.45,
+      # RUSTSEC-2020-0071).
+      - name: Prove deny and audit fail on a vulnerable dependency
+        run: scripts/audit_fixture_check.sh rust
+
+  plan:
+    name: plan check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ref/ is large (Temps especially). sync_refs.sh clones blobless, so the
+      # cache stays a few hundred MB, well under the 10 GB actions/cache limit.
+      # The key changes whenever the pinned commits in scripts/sync_refs.sh
+      # change; a stale restore is still correct because sync re-checks out the
+      # pins. The cache saves after a successful sync.
+      - name: Cache reference repos (ref/)
+        uses: actions/cache@v4
+        with:
+          path: ref
+          key: refs-${{ hashFiles('scripts/sync_refs.sh') }}
+          restore-keys: |
+            refs-
+
+      - name: Sync reference repos to their pinned commits
+        run: scripts/sync_refs.sh
+
+      - name: Validate plan docs (chain, links, reference coverage)
+        run: python3 scripts/check_plan.py

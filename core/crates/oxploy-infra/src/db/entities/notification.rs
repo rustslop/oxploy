@@ -1,6 +1,6 @@
 //! Maps to: dokploy/packages/server/src/db/schema/Notification.ts
 
-#![allow(missing_docs, clippy::derive_partial_eq_without_eq)]
+#![allow(missing_docs)]
 
 use sea_orm::entity::prelude::*;
 
@@ -17,10 +17,65 @@ pub struct Model {
     pub app_build_error: bool,
     pub database_backup: bool,
     pub volume_backup: bool,
-    pub dokploy_restart: bool,
-    pub dokploy_backup: bool,
+    pub server_restart: bool,
+    pub server_backup: bool,
     pub docker_cleanup: bool,
     pub server_threshold: bool,
+    /// A resource's live status changed (RUN-032, NTF-009).
+    pub container_status_changed: bool,
+    /// A resource was stopped because it reached the restart limit (RUN-033,
+    /// NTF-010).
+    pub restart_limit_reached: bool,
+    /// A newer image exists for an application that checks for one (APP-020,
+    /// NTF-027). Off until a channel turns it on.
+    pub image_update_available: bool,
+    /// The proxy of a server runs an older version than the recommended one
+    /// (PRX-011). Off until a channel turns it on.
+    pub proxy_outdated: bool,
+    /// The proxy of a server stopped answering and the watchdog restarted it,
+    /// or Docker restarted it on its own (PRX-019). Off until a channel turns
+    /// it on.
+    pub proxy_down: bool,
+    /// A server has package updates waiting (SRV-010). Off until a channel
+    /// turns it on.
+    #[sea_orm(column_name = "serverUpdatesPending")]
+    pub server_updates_pending: bool,
+    /// Making a server at a cloud provider failed, and the server stays
+    /// there until it is deleted (CLD-007). Off until a channel turns it on.
+    #[sea_orm(column_name = "cloudProvisionFailed")]
+    pub cloud_provision_failed: bool,
+    /// The health monitor restarted an application that kept failing, or
+    /// stopped restarting it at its limit (OBS-023). Off until a channel
+    /// turns it on.
+    #[sea_orm(column_name = "appUnhealthy")]
+    pub app_unhealthy: bool,
+    /// A backup failed, or a schedule made none in time (NTF-011). Off until
+    /// a channel turns it on.
+    pub backup_failed: bool,
+    /// A server stopped answering its check, and answers again (NTF-012).
+    /// Off until a channel turns it on.
+    pub server_unreachable: bool,
+    /// The disk of a server is fuller than its threshold (NTF-013). Off
+    /// until a channel turns it on.
+    pub high_disk_usage: bool,
+    /// A certificate of the proxy runs out in less than 14 days (NTF-016).
+    /// Off until a channel turns it on.
+    pub certificate_expiring: bool,
+    /// An API token runs out in less than 7 days (NTF-017). Off until a
+    /// channel turns it on.
+    pub api_token_expiring: bool,
+    /// A scheduled task finished, well or badly (NTF-018). Off until a
+    /// channel turns it on.
+    pub scheduled_task: bool,
+    /// Docker Swarm has unhealthy nodes or degraded services (NTF-028). Off
+    /// until a channel turns it on.
+    pub swarm_unhealthy: bool,
+    /// A server agent or component version differs from the panel (NTF-028).
+    /// Off until a channel turns it on.
+    pub version_mismatch: bool,
+    /// Scheduled weekly summary digest (NTF-030). Off until a channel turns it
+    /// on.
+    pub weekly_digest: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

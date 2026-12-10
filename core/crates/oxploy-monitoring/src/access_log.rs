@@ -5,6 +5,9 @@
 //!
 //! Parses Traefik JSON-formatted access logs into structured entries and
 //! provides summary statistics for the monitoring system.
+//!
+//! The access log of Caddy (OBS-030) gives the same entries, each read as the
+//! traffic analytics read it ([`crate::traffic::TrafficEvent`]).
 
 use serde::Serialize;
 
@@ -201,6 +204,57 @@ pub fn parse_access_logs(content: &str) -> Vec<AccessLogEntry> {
     content.lines().filter_map(parse_access_log_line).collect()
 }
 
+/// Parse a single line of the access log of Caddy (OBS-030), which is JSON
+/// too, under names of its own.
+///
+/// The line is read as the traffic analytics read it
+/// ([`crate::traffic::TrafficEvent::from_caddy_line`]), so the pages and the
+/// counts tell of the same request; the method is read besides, and what a
+/// Traefik entry has no counterpart of here, the service, the router and the
+/// entry point, is left out. The path is as rows keep it, without its query.
+/// `None` for a line that is not one.
+pub fn parse_caddy_access_log_line(line: &str) -> Option<AccessLogEntry> {
+    let event = crate::traffic::TrafficEvent::from_caddy_line(line)?;
+    let method = serde_json::from_str::<serde_json::Value>(line.trim())
+        .ok()?
+        .get("request")
+        .and_then(|request| request.get("method"))
+        .and_then(serde_json::Value::as_str)
+        .map_or_else(|| "GET".to_owned(), str::to_owned);
+    Some(caddy_entry(event, &method))
+}
+
+/// The entry of a request as [`crate::traffic::TrafficEvent::from_caddy_line`]
+/// read it from the access log of Caddy.
+fn caddy_entry(event: crate::traffic::TrafficEvent, method: &str) -> AccessLogEntry {
+    let address = event.client_ip.map_or_default(|ip| ip.to_string());
+    AccessLogEntry {
+        client_ip: address.clone(),
+        client_host: address,
+        request_path: event.path,
+        request_method: method.to_owned(),
+        request_host: event.host,
+        status_code: event.status,
+        bytes_sent: u64::try_from(event.bytes_out).unwrap_or(0),
+        duration_ms: u64::try_from(event.duration_ms).unwrap_or(0),
+        timestamp: event.at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        service_name: None,
+        router_name: None,
+        entry_point: None,
+        downstream_content_type: None,
+        request_content_type: None,
+        origin_status: None,
+        origin_duration_ns: None,
+        retry_attempts: 0,
+    }
+}
+
+/// Parse the lines of the access log of Caddy and return the parsed entries,
+/// as [`parse_access_logs`] does Traefik's.
+pub fn parse_caddy_access_logs(content: &str) -> Vec<AccessLogEntry> {
+    content.lines().filter_map(parse_caddy_access_log_line).collect()
+}
+
 #[allow(clippy::cast_precision_loss)]
 /// Compute summary statistics from a slice of access log entries.
 ///
@@ -258,12 +312,12 @@ pub fn access_log_summary(entries: &[AccessLogEntry]) -> AccessLogSummary {
 
     let mut top_paths: Vec<PathCount> =
         path_counts.into_iter().map(|(path, count)| PathCount { path, count }).collect();
-    top_paths.sort_by(|a, b| b.count.cmp(&a.count));
+    top_paths.sort_by_key(|a| std::cmp::Reverse(a.count));
     top_paths.truncate(TOP_N);
 
     let mut top_hosts: Vec<HostCount> =
         host_counts.into_iter().map(|(host, count)| HostCount { host, count }).collect();
-    top_hosts.sort_by(|a, b| b.count.cmp(&a.count));
+    top_hosts.sort_by_key(|a| std::cmp::Reverse(a.count));
     top_hosts.truncate(TOP_N);
 
     AccessLogSummary {
@@ -437,7 +491,7 @@ pub fn paginate_entries(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::float_cmp)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

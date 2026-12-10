@@ -1,15 +1,13 @@
-//! Microsoft Teams webhook sender using the connector MessageCard format
-//! (notifications-git task 7).
+//! Microsoft Teams Workflows webhook sender using Adaptive Card v1.4 (NTF-024).
 //!
-//! Maps to: dokploy/packages/server/src/utils/notifications/teams.ts
-//!
-//! Teams Office 365 connectors expect a MessageCard with sections + facts;
-//! posting the generic envelope renders as a bare JSON dump.
+//! Microsoft retired Office 365 Connector `MessageCard` webhooks in favor of
+//! Teams Workflows incoming webhooks, which require an Adaptive Card attachment
+//! (`contentType: "application/vnd.microsoft.card.adaptive"`).
 
 use crate::error::NotificationError;
-use crate::types::NotificationMessage;
+use crate::types::{NotificationMessage, Severity};
 
-/// Sends notifications to Microsoft Teams via an Office 365 connector.
+/// Sends notifications to Microsoft Teams via a Workflows incoming webhook.
 #[derive(Debug)]
 pub struct TeamsSender {
     client: reqwest::Client,
@@ -26,11 +24,75 @@ impl TeamsSender {
         client: reqwest::Client,
         webhook_url: impl Into<String>,
     ) -> Result<Self, NotificationError> {
-        let webhook_url = webhook_url.into();
+        let webhook_url = webhook_url.into().trim().to_owned();
         if webhook_url.is_empty() {
             return Err(NotificationError::config("teams", "webhook URL is required"));
         }
         Ok(Self { client, webhook_url })
+    }
+
+    /// Build the Microsoft Teams Workflows Adaptive Card v1.4 webhook payload
+    /// for `message`.
+    #[must_use]
+    pub fn build_payload(message: &NotificationMessage) -> serde_json::Value {
+        let title_color = match message.severity {
+            Severity::Info => "Accent",
+            Severity::Warn => "Warning",
+            Severity::Error => "Attention",
+        };
+
+        let mut body = vec![serde_json::json!({
+            "type": "TextBlock",
+            "text": format!("{} {}", message.severity.emoji(), message.title),
+            "size": "Medium",
+            "weight": "Bolder",
+            "color": title_color,
+            "wrap": true,
+        })];
+
+        if !message.body.is_empty() {
+            body.push(serde_json::json!({
+                "type": "TextBlock",
+                "text": message.body,
+                "wrap": true,
+            }));
+        }
+
+        if !message.fields.is_empty() {
+            let facts: Vec<serde_json::Value> = message
+                .fields
+                .iter()
+                .map(|(k, v)| serde_json::json!({ "title": k, "value": v }))
+                .collect();
+            body.push(serde_json::json!({
+                "type": "FactSet",
+                "facts": facts,
+            }));
+        }
+
+        let mut card = serde_json::json!({
+            "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+            "type": "AdaptiveCard",
+            "version": "1.4",
+            "body": body,
+        });
+
+        if let Some(url) = message.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            card["actions"] = serde_json::json!([{
+                "type": "Action.OpenUrl",
+                "title": "View Details",
+                "url": url,
+            }]);
+        }
+
+        serde_json::json!({
+            "type": "message",
+            "attachments": [{
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "contentUrl": serde_json::Value::Null,
+                "content": card,
+            }],
+        })
     }
 }
 
@@ -41,34 +103,7 @@ impl super::NotificationSender for TeamsSender {
     }
 
     async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
-        let facts: Vec<serde_json::Value> = message
-            .fields
-            .iter()
-            .map(|(k, v)| serde_json::json!({ "name": k, "value": v }))
-            .collect();
-
-        let payload = serde_json::json!({
-            "@type": "MessageCard",
-            "@context": "https://schema.org/extensions",
-            "summary": message.title,
-            "themeColor": match message.severity {
-                crate::types::Severity::Info => "3498DB",
-                crate::types::Severity::Warn => "F39C12",
-                crate::types::Severity::Error => "E74C3C",
-            },
-            "sections": [{
-                "activityTitle": format!("{} {}", message.severity.emoji(), message.title),
-                "text": message.body,
-                "facts": facts,
-                "markdown": true,
-            }],
-            "potentialAction": message.url.as_deref().map_or_else(
-                || serde_json::json!([]),
-                |u| serde_json::json!([
-                    { "@type": "OpenUri", "name": "Open", "targets": [{ "os": "default", "uri": u }] }
-                ]),
-            ),
-        });
+        let payload = Self::build_payload(message);
 
         let resp = self
             .client
@@ -89,7 +124,7 @@ impl super::NotificationSender for TeamsSender {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::channels::NotificationSender as _;
 

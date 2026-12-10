@@ -1,6 +1,6 @@
 //! Project management endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for project resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ProjectResponse {
     pub id: String,
     pub name: String,
@@ -46,7 +46,8 @@ impl From<oxploy_infra::db::entities::project::Model> for ProjectResponse {
 /// `organization_id` now scopes the list to one organization (the FE
 /// Projects view) instead of always returning all rows. Without the filter
 /// the behavior is unchanged.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ListProjectsQuery {
     /// Scope to one organization.
     pub organization_id: Option<String>,
@@ -67,6 +68,15 @@ impl ListProjectsQuery {
 
 /// List projects, optionally filtered by organization, with pagination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects",
+    operation_id = "project_list_projects",
+    tag = "project",
+    params(ListProjectsQuery),
+    responses((status = OK, body = PaginatedResponse<ProjectResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_projects(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -74,19 +84,30 @@ pub async fn list_projects(
 ) -> Result<Json<PaginatedResponse<ProjectResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Project)?;
     let params = query.pagination();
-    let projects =
-        if let Some(org_id) = query.organization_id {
-            oxploy_infra::db::entities::project::Entity::find()
-                .filter(oxploy_infra::db::entities::project::Column::OrganizationId.eq(org_id))
-                .all(&state.db)
-                .await?
-        } else {
-            oxploy_infra::db::services::infra::paginate::<
-            oxploy_infra::db::entities::project::Entity,
-        >(&state.db, params.page as u64, params.limit())
+    let effective_org = match (auth.organization_id(), query.organization_id) {
+        (Some(caller_org), Some(req_org)) if caller_org != req_org => {
+            return Ok(Json(PaginatedResponse::from_slice(Vec::new(), &params, 0)));
+        }
+        (Some(caller_org), _) => Some(caller_org),
+        (None, req_org) => req_org,
+    };
+    let projects: Vec<_> = if let Some(org_id) = effective_org {
+        oxploy_infra::db::entities::project::Entity::find()
+            .filter(oxploy_infra::db::entities::project::Column::OrganizationId.eq(org_id))
+            .all(&state.db)
+            .await?
+    } else {
+        oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::project::Entity>(
+            &state.db,
+            params.page as u64,
+            params.limit(),
+        )
         .await?
         .data
-        };
+    }
+    .into_iter()
+    .filter(|p| auth.can_access_project(&p.project_id))
+    .collect();
     let total = projects.len();
     let items: Vec<ProjectResponse> = projects.into_iter().map(ProjectResponse::from).collect();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -95,6 +116,7 @@ pub async fn list_projects(
 /// Request body for creating a project.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct CreateProjectRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: String,
@@ -106,6 +128,15 @@ pub struct CreateProjectRequest {
 
 /// Create a new project.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/projects",
+    operation_id = "project_create_project",
+    tag = "project",
+    request_body = CreateProjectRequest,
+    responses((status = OK, body = ProjectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn create_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -149,6 +180,15 @@ pub async fn create_project(
 
 /// Get a project by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/{id}",
+    operation_id = "project_get_project",
+    tag = "project",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ProjectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -158,12 +198,17 @@ pub async fn get_project(
     let project = oxploy_infra::db::services::core::find_project_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("project {id} not found")))?;
+    auth.require_org_match(&project.organization_id, &format!("project {id}"))?;
+    if !auth.can_access_project(&project.project_id) {
+        return Err(ApiError::NotFound(format!("project {id} not found")));
+    }
     Ok(Json(ProjectResponse::from(project)))
 }
 
 /// Request body for updating a project.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateProjectRequest {
     #[garde(length(min = 1, max = 100))]
     pub name: Option<String>,
@@ -173,6 +218,16 @@ pub struct UpdateProjectRequest {
 
 /// Update a project by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/projects/{id}",
+    operation_id = "project_update_project",
+    tag = "project",
+    params(("id" = String, Path)),
+    request_body = UpdateProjectRequest,
+    responses((status = OK, body = ProjectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -181,6 +236,13 @@ pub async fn update_project(
 ) -> Result<Json<ProjectResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Project)?;
     body.validate()?;
+    let existing = oxploy_infra::db::services::core::find_project_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("project {id} not found")))?;
+    auth.require_org_match(&existing.organization_id, &format!("project {id}"))?;
+    if !auth.can_access_project(&existing.project_id) {
+        return Err(ApiError::NotFound(format!("project {id} not found")));
+    }
     let project = oxploy_infra::db::services::core::update_project(
         &state.db,
         &id,
@@ -193,12 +255,28 @@ pub async fn update_project(
 
 /// Delete a project by ID.
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/projects/{id}",
+    operation_id = "project_delete_project",
+    tag = "project",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_project(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Project)?;
+    let existing = oxploy_infra::db::services::core::find_project_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("project {id} not found")))?;
+    auth.require_org_match(&existing.organization_id, &format!("project {id}"))?;
+    if !auth.can_access_project(&existing.project_id) {
+        return Err(ApiError::NotFound(format!("project {id} not found")));
+    }
     let res = oxploy_infra::db::services::core::delete_project(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("project {id} not found")));
@@ -209,6 +287,7 @@ pub async fn delete_project(
 /// Request body for duplicating a project.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DuplicateProjectRequest {
     /// Name for the new (duplicated) project.
     #[garde(length(min = 1, max = 100))]
@@ -225,6 +304,16 @@ pub struct DuplicateProjectRequest {
 /// and (optionally) description as the source. A default "production"
 /// environment is created for the new project.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/projects/{id}/duplicate",
+    operation_id = "project_duplicate_project",
+    tag = "project",
+    params(("id" = String, Path)),
+    request_body = DuplicateProjectRequest,
+    responses((status = OK, body = ProjectResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn duplicate_project(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -255,13 +344,23 @@ pub async fn duplicate_project(
 // ---------------------------------------------------------------------------
 
 /// Query for project search.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct SearchProjectsQuery {
     pub q: String,
 }
 
 /// Search projects by name substring (case-insensitive).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/search",
+    operation_id = "project_search_projects",
+    tag = "project",
+    params(SearchProjectsQuery),
+    responses((status = OK, body = Vec<ProjectResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn search_projects(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -281,7 +380,7 @@ pub async fn search_projects(
 }
 
 /// Aggregate counts for the project home dashboard.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ProjectHomeStats {
     pub applications: u64,
     pub composes: u64,
@@ -293,6 +392,15 @@ pub struct ProjectHomeStats {
 /// Home stats for a project: applications, composes, domains, mounts, and
 /// environments (proxy-domains task 14; upstream `project.ts homeStats`).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/{id}/home-stats",
+    operation_id = "project_project_home_stats",
+    tag = "project",
+    params(("id" = String, Path)),
+    responses((status = OK, body = ProjectHomeStats)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn project_home_stats(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -353,7 +461,7 @@ pub async fn project_home_stats(
 }
 
 /// Onboarding status for the current user.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct OnboardingStatus {
     pub completed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -362,6 +470,14 @@ pub struct OnboardingStatus {
 
 /// Get the current user's onboarding status (proxy-domains task 14).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/onboarding/status",
+    operation_id = "project_get_onboarding_status",
+    tag = "project",
+    responses((status = OK, body = OnboardingStatus)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_onboarding_status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -379,6 +495,14 @@ pub async fn get_onboarding_status(
 
 /// Mark onboarding complete for the current user.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/projects/onboarding/complete",
+    operation_id = "project_complete_onboarding",
+    tag = "project",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn complete_onboarding(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -398,6 +522,14 @@ pub async fn complete_onboarding(
 /// List projects the current user can see (all projects of their
 /// organizations — organization scoping narrows this in auth-org).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/projects/all-for-permissions",
+    operation_id = "project_list_projects_for_permissions",
+    tag = "project",
+    responses((status = OK, body = Vec<ProjectResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_projects_for_permissions(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -409,7 +541,6 @@ pub async fn list_projects_for_permissions(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

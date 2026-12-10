@@ -2,32 +2,100 @@
 #![warn(missing_docs)]
 #![deny(unsafe_code)]
 
+pub mod acme;
+pub mod app_health;
 pub mod backup;
+pub mod backup_safety;
 pub mod build;
+pub mod build_resource;
+pub mod cancel;
+pub mod catchup;
 pub mod cleanup;
+pub mod cloud_builder;
+pub mod cloud_provision;
 pub mod compose_builder;
+pub mod compose_magic;
 pub mod concurrency;
+pub mod db_deploy;
+pub mod db_import;
+pub mod db_tls;
+pub mod dependencies;
 pub mod deploy;
+mod deploy_hooks;
+pub mod digest;
+pub mod dns_check;
+pub mod git_token;
+pub mod github_app;
+mod instance;
 pub mod job;
-pub mod layer;
 pub mod monitoring;
+pub mod preset;
+pub mod proxy_ops;
+pub mod proxy_reconcile;
+pub mod proxy_routes;
+pub mod proxy_watchdog;
+pub mod queue;
+pub mod reconcile;
+pub mod recovery;
+pub mod redact;
 pub mod restore;
+pub mod restore_plan;
+pub mod rollback;
+pub mod schedule_history;
 pub mod scheduler;
 pub mod secrets;
+pub mod server_health;
+pub mod server_patching;
+pub mod server_transfer;
+pub mod tasks;
+pub mod timezone;
+pub mod token_expiry;
+pub mod traffic;
+pub mod transfer;
+mod vault;
+pub mod wal_archive;
+pub mod worker;
 
 /// Fire-and-forget notification fan-out for job completion events
 /// (notifications-git task 1).
 ///
 /// Job outcomes must never fail because a notification channel is down —
-/// errors are logged and swallowed.
+/// errors are logged and swallowed. The work is done by
+/// [`oxploy_notifications::fanout::notify`], which any crate that depends on
+/// the notifications crate can call the same way.
 pub async fn notify_event(
     db: &sea_orm::DatabaseConnection,
     event: oxploy_notifications::NotificationEvent,
     message: oxploy_notifications::NotificationMessage,
 ) {
-    if let Err(e) = oxploy_notifications::fanout::dispatch_event(db, event, &message).await {
-        tracing::warn!(event = event.as_str(), error = %e, "notification fan-out failed");
-    }
+    oxploy_notifications::fanout::notify(db, event, message).await;
+}
+
+/// Fire-and-forget persistent throttled alert dispatch for state-based checks
+/// (NTF-019, NTF-020).
+///
+/// Sends on transition from `ok` to `firing` and when the condition persists
+/// past `policy.realert_interval` (default 6 hours). Deployment and backup
+/// results bypass throttling. Never fails the caller.
+pub async fn notify_firing(
+    db: &sea_orm::DatabaseConnection,
+    key: &oxploy_notifications::AlertKey,
+    message: oxploy_notifications::NotificationMessage,
+    policy: oxploy_notifications::ThrottlePolicy,
+) -> Option<oxploy_notifications::ThrottleOutcome> {
+    oxploy_notifications::throttle::notify_firing(db, key, message, policy).await
+}
+
+/// Fire-and-forget recovery dispatch for state-based checks (NTF-020).
+///
+/// Sends one recovery message when `key` transitions from `firing` to `ok` in
+/// Postgres, and nothing when `key` is not firing. Never fails the caller.
+pub async fn notify_recovery(
+    db: &sea_orm::DatabaseConnection,
+    key: &oxploy_notifications::AlertKey,
+    recovery_message: oxploy_notifications::NotificationMessage,
+) -> Option<oxploy_notifications::ThrottleOutcome> {
+    oxploy_notifications::throttle::notify_recovery(db, key, recovery_message).await
 }
 
 /// Job execution error type.
@@ -78,20 +146,13 @@ pub enum JobError {
         id: String,
     },
 
-    /// Advisory lock not available (another deployment in progress).
-    #[error(
-        "advisory lock not available for server {server_id}: deployment for {app_name} already in progress"
-    )]
-    LockNotAvailable {
-        /// The server ID.
-        server_id: String,
-        /// The application name.
-        app_name: String,
-    },
-
     /// Build type is not yet supported.
     #[error("unsupported build type: {0}")]
     UnsupportedBuildType(String),
+
+    /// The job was asked to stop, and its handler stopped it.
+    #[error("cancelled while running")]
+    Cancelled,
 
     /// Generic error.
     #[error("{0}")]
@@ -143,17 +204,6 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("application"));
         assert!(msg.contains("app_123"));
-    }
-
-    #[test]
-    fn job_error_display_lock_not_available() {
-        let err = JobError::LockNotAvailable {
-            server_id: "srv_1".to_string(),
-            app_name: "my-app".to_string(),
-        };
-        let msg = err.to_string();
-        assert!(msg.contains("srv_1"));
-        assert!(msg.contains("my-app"));
     }
 
     #[test]

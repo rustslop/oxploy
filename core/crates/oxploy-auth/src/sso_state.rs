@@ -71,7 +71,6 @@ pub fn sign_state(payload: &SsoStatePayload) -> String {
 /// # Errors
 ///
 /// - [`AuthError::InvalidToken`] if the signature, encoding, or expiry fails.
-#[allow(clippy::missing_errors_doc)]
 pub fn verify_state(token: &str, provider: &str) -> Result<SsoStatePayload, AuthError> {
     let (body, sig) = token.split_once('.').ok_or(AuthError::InvalidToken)?;
     let sig_bytes = URL_SAFE_NO_PAD.decode(sig).map_err(|_| AuthError::InvalidToken)?;
@@ -93,7 +92,7 @@ pub fn verify_state(token: &str, provider: &str) -> Result<SsoStatePayload, Auth
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

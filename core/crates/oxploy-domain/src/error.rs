@@ -20,6 +20,39 @@ pub enum DomainError {
         name: String,
     },
 
+    /// A reference to a secret of a vault provider is not
+    /// `${{vault.provider/name}}` (P15.S05).
+    #[error("not a reference to a secret: {reference}; write ${{{{vault.provider/name}}}}")]
+    InvalidVaultReference {
+        /// The reference as it was written.
+        reference: String,
+    },
+
+    /// The value of a secret a reference names was not read before the
+    /// environment was resolved (P15.S05).
+    #[error("the secret of a vault provider was not read: {reference}")]
+    VaultSecretUnresolved {
+        /// The reference as it is written, without `vault.`.
+        reference: String,
+    },
+
+    /// A reference `[[NAME]]` names no instance variable (P15.S06, ENV-011).
+    #[error(
+        "[[{name}]] is not an instance variable: define it among the instance variables or remove the reference"
+    )]
+    UnknownInstanceVariable {
+        /// The name as it was written between the brackets.
+        name: String,
+    },
+
+    /// A reference `[[NAME]]` names an instance variable that has no value
+    /// (P15.S06, ENV-011).
+    #[error("the instance variable {name} has no value, so it cannot be put in a deployment")]
+    EmptyInstanceVariable {
+        /// The name as it was written between the brackets.
+        name: String,
+    },
+
     /// An invalid ULID was encountered.
     #[error("invalid ULID: {0}")]
     InvalidUlid(String),
@@ -93,7 +126,6 @@ pub enum DomainError {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::path::PathBuf;

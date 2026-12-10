@@ -20,7 +20,6 @@
 		Hammer,
 		Copy,
 		Link,
-		Shield,
 		Terminal,
 		HardDrive,
 		Radio,
@@ -68,19 +67,28 @@
 	import SourceProviderForm from "$lib/components/SourceProviderForm.svelte";
 	import DeploymentLogs from "$lib/components/DeploymentLogs.svelte";
 	import TerminalComponent from "$lib/components/Terminal.svelte";
+	import MaturityLabel from "$lib/components/shared/MaturityLabel.svelte";
+	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
+	import SettingsForm from "$lib/components/shared/SettingsForm.svelte";
+	import DomainDnsNote from "$lib/components/shared/DomainDnsNote.svelte";
+	import EnvVars from "$lib/components/shared/EnvVars.svelte";
 	import { previewDeploymentApi, rollbackApi, volumeBackupApi, type PreviewDeployment, type Rollback, type VolumeBackup } from "$lib/api/client";
 	import {
 		applicationsApi,
-		parseEnvLines,
+		buildsApi,
 		deploymentsApi,
 		destinationsApi,
 		domainsApi,
+		environmentsApi,
 		mountsApi,
 		portsApi,
+		registryApi,
 		schedulesApi,
 		securityApi,
-		usersApi,
+		serversApi,
 		type Application,
+		type UpdateApplicationRequest,
+		type TransferSummary,
 		type AppMonitoringSample,
 		type Deployment,
 		type Domain,
@@ -88,7 +96,6 @@
 		type Port,
 		type Schedule,
 		type SecurityRule,
-		type User,
 	} from "$lib/api/client";
 
 	let { params }: { params: { projectId: string; envId: string; serviceId: string } } = $props();
@@ -102,43 +109,68 @@
 	let showDeleteDomain = $state(false);
 	let domainToDelete = $state<Domain | null>(null);
 
-	// Build type selector — `value` matches the lowercase form the API
-	// returns (`format!("{:?}")` of the entity enum), `send` is the string
-	// the API's parse_build_type accepts (heroku/paketo differ in both
-	// directions, so neither can round-trip verbatim).
+	// `value` is the lowercase form the API returns for a build type
+	// (`format!("{:?}")` of the entity enum), which it accepts back as it is.
 	const buildTypeOptions = [
-		{ label: "Dockerfile", value: "dockerfile", send: "dockerfile" },
-		{ label: "Nixpacks", value: "nixpacks", send: "nixpacks" },
-		{ label: "Static", value: "static", send: "static" },
-		{ label: "Railpack", value: "railpack", send: "railpack" },
-		{ label: "Heroku", value: "herokubuildpacks", send: "heroku_buildpacks" },
-		{ label: "Paketo", value: "paketobuildpacks", send: "paketo_buildpacks" },
+		{ label: "Dockerfile", value: "dockerfile" },
+		{ label: "Nixpacks", value: "nixpacks" },
+		{ label: "Static", value: "static" },
+		{ label: "Railpack", value: "railpack" },
+		{ label: "Heroku", value: "herokubuildpacks" },
+		{ label: "Paketo", value: "paketobuildpacks" },
 	] as const;
 
-	// Domain form state
-	let newDomainHost = $state("");
-	let newDomainPort = $state(80);
-	let newDomainPath = $state("/");
-	let newDomainHttps = $state(false);
-	let newDomainCertType = $state("none");
+	const tabClass =
+		"inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow";
+	const tabContentClass =
+		"mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
-	// Env vars editor state
-	let envVarKey = $state("");
-	let envVarValue = $state("");
-	let envVars = $state<Record<string, string>>({});
+	// Domain form state. A number field holds `null` while its input is empty.
+	type NewDomain = {
+		host: string;
+		port: number | null;
+		path: string;
+		https: boolean;
+		certificate_type: string;
+		forward_auth_enabled: boolean;
+	};
+	const emptyDomain: NewDomain = {
+		host: "",
+		port: 80,
+		path: "/",
+		https: false,
+		certificate_type: "none",
+		forward_auth_enabled: false,
+	};
+	let newDomain = $state<NewDomain>({ ...emptyDomain });
+	const newDomainFields: Field<NewDomain>[] = [
+		{ kind: "text", name: "host", label: "Host", required: true, placeholder: "example.com" },
+		{ kind: "number", name: "port", label: "Port", min: 1, max: 65535 },
+		{ kind: "text", name: "path", label: "Path", placeholder: "/" },
+		{ kind: "toggle", name: "https", label: "HTTPS" },
+		{
+			kind: "select",
+			name: "certificate_type",
+			label: "Certificate",
+			options: [
+				{ value: "none", label: "None" },
+				{ value: "letsencrypt", label: "Let's Encrypt" },
+				{ value: "custom", label: "An uploaded certificate, or a named resolver" },
+			],
+		},
+		{
+			kind: "toggle",
+			name: "forward_auth_enabled",
+			label: "Forward auth: the auth service of the server asks every request to sign in",
+			help: "The auth service is deployed on the Proxy page; the API refuses the domain while there is none.",
+		},
+	];
+	// The last domain the form stored, with what the API answered about its DNS.
+	let addedDomain = $state<Domain | null>(null);
 
-	// Saved variables load once per application. Without this, the tab opens
-	// empty, and saving replaces everything with only what was typed.
-	// Build secrets are still not returned by the API.
-	$effect(() => {
-		const id = serviceId;
-		applicationsApi
-			.getEnvironment(id)
-			.then(({ env }) => {
-				if (id === serviceId) envVars = parseEnvLines(env);
-			})
-			.catch((e) => console.error("Failed to load environment variables", e));
-	});
+	// Environment: the variables are one table of their own (`EnvVars.svelte`), which reads them
+	// from the API when the page opens, so a change touches the one it names.
+	const onEnvWritten = () => appQuery.refetch();
 
 	// Build secrets editor state
 	let secretKey = $state("");
@@ -162,23 +194,6 @@
 	let newSecurityUsername = $state("");
 	let newSecurityPassword = $state("");
 
-	// Resources state (J-16: limits travel the wire as strings)
-	let memoryLimit = $state("");
-	let cpuLimit = $state("");
-	let restartPolicy = $state("none");
-	let healthCheckPath = $state("");
-	let privileged = $state(false);
-	let resourcesInitialized = $state(false);
-
-	// Initialize resources from app data
-	$effect(() => {
-		if (app && !resourcesInitialized) {
-			memoryLimit = app.memory_limit ?? "";
-			cpuLimit = app.cpu_limit ?? "";
-			resourcesInitialized = true;
-		}
-	});
-
 	const appQuery = useQuery(() => applicationsApi.get(serviceId));
 	const deploymentsQuery = useQuery(() => deploymentsApi.listByApp(serviceId));
 	const domainsQuery = useQuery(() => domainsApi.listByApp(serviceId));
@@ -186,14 +201,19 @@
 	const portsQuery = useQuery(() => portsApi.list(serviceId));
 	const securityQuery = useQuery(() => securityApi.list(serviceId));
 	const previewQuery = useQuery(() => previewDeploymentApi.listByApp(serviceId));
-	const rollbacksQuery = useQuery(() => rollbackApi.list());
-	const currentUserQuery = useQuery(() => usersApi.me());
+	const rollbacksQuery = useQuery(() => rollbackApi.listByApp(serviceId));
 	// plan task 13 — per-app monitoring samples + linked schedules
 	const monitoringQuery = useQuery(() => applicationsApi.monitoring(serviceId), 30_000);
 	const allSchedulesQuery = useQuery(() => schedulesApi.list());
 	const appSchedules = $derived(
 		(allSchedulesQuery.data ?? []).filter((s: Schedule) => s.service_id === serviceId),
 	);
+	// What the settings forms offer a choice of: servers, registries, builds of this
+	// environment, and the environments a clone or a move can go to.
+	const serversQuery = useQuery(() => serversApi.list());
+	const registriesQuery = useQuery(() => registryApi.list());
+	const buildsQuery = useQuery(() => buildsApi.listByEnv(envId));
+	const environmentsQuery = useQuery(() => environmentsApi.list(projectId));
 
 	let scheduleName = $state("");
 	let scheduleCron = $state("");
@@ -255,8 +275,6 @@
 	const mounts = $derived((mountsQuery.data as Mount[] | null) || []);
 	const ports = $derived((portsQuery.data as Port[] | null) || []);
 	const securityRules = $derived((securityQuery.data as SecurityRule[] | null) || []);
-	const currentUser = $derived(currentUserQuery.data as User | null);
-	const canEdit = $derived(currentUser?.is_admin === true);
 
 	const deployMut = useMutation(
 		(_v: void) => applicationsApi.deploy(serviceId),
@@ -298,11 +316,6 @@
 		},
 	);
 
-	const updateBuildTypeMut = useMutation(
-		(buildType: string) => applicationsApi.update(serviceId, { build_type: buildType }),
-		{ onSuccess: () => appQuery.refetch() },
-	);
-
 	const deleteMut = useMutation(
 		(_v: void) => applicationsApi.delete(serviceId),
 		{
@@ -310,11 +323,6 @@
 				push(`/dashboard/project/${projectId}/environment/${envId}`);
 			},
 		},
-	);
-
-	const saveEnvMut = useMutation(
-		(_v: void) => applicationsApi.saveEnvironment(serviceId, envVars),
-		{ onSuccess: () => appQuery.refetch() },
 	);
 
 	const saveSecretsMut = useMutation(
@@ -325,21 +333,20 @@
 	const addDomainMut = useMutation(
 		(_v: void) =>
 			domainsApi.create({
-				host: newDomainHost,
-				port: newDomainPort,
-				path: newDomainPath || "/",
-				https: newDomainHttps,
+				host: newDomain.host.trim(),
+				port: newDomain.port ?? 80,
+				path: newDomain.path.trim() || "/",
+				https: newDomain.https,
+				certificate_type: newDomain.certificate_type,
+				forward_auth_enabled: newDomain.forward_auth_enabled,
 				application_id: serviceId,
 			}),
 		{
-			onSuccess: () => {
+			// The form stays open: its answer says how the DNS of the host stands.
+			onSuccess: (domain) => {
+				addedDomain = domain;
+				newDomain = { ...emptyDomain };
 				domainsQuery.refetch();
-				showAddDomain = false;
-				newDomainHost = "";
-				newDomainPort = 80;
-				newDomainPath = "/";
-				newDomainHttps = false;
-				newDomainCertType = "none";
 			},
 		},
 	);
@@ -427,22 +434,1000 @@
 		{ onSuccess: () => securityQuery.refetch() },
 	);
 
-	const saveResourcesMut = useMutation(
-		(_v: void) =>
-			applicationsApi.update(serviceId, {
-				// J-16: UpdateApplicationRequest carries limits as Option<String>
-				// — strings on the wire, never numbers. Empty = unlimited (null
-				// leaves any stored value untouched BE-side).
-				memory_limit: memoryLimit.trim() || null,
-				cpu_limit: cpuLimit.trim() || null,
-				// restart_policy / health_check_path / privileged are not sent:
-				// no backing columns exist (defer R-client-partial) — the
-				// controls below are disabled until columns land.
-			}),
+	// ── Settings sections ──────────────────────────────────────────────
+	// Each section is one form over the application: its values are read from the
+	// application as the API answers it, and written back with one PATCH. A field
+	// carries the name the request gives it, so the reason of a refusal shows under it.
+
+	/** Sends the settings of one section, and answers with the application as it is stored. */
+	function saveSettings(body: UpdateApplicationRequest): Promise<Application> {
+		return applicationsApi.update(serviceId, body);
+	}
+
+	/** A JSON field as a code box shows it: the JSON as it is stored, or the text when the API stored a string. */
+	function jsonText(value: unknown): string {
+		if (value === null || value === undefined) return "";
+		return typeof value === "string" ? value : JSON.stringify(value, null, 2);
+	}
+
+	/**
+	 * The text of a code box as a field that is not a Swarm one is sent: the JSON it holds, or
+	 * else the text, which those fields take in a form of their own (`KEY=VALUE` lines for
+	 * labels, a comma-separated list for aliases and device ids). A Swarm field is sent as its
+	 * text, which the API reads as JSON.
+	 */
+	function jsonOrText(text: string): unknown {
+		try {
+			return JSON.parse(text);
+		} catch {
+			return text;
+		}
+	}
+
+	const serverOptions = $derived((serversQuery.data ?? []).map((server) => ({ value: server.id, label: server.name })));
+	const registryOptions = $derived(
+		(registriesQuery.data ?? []).map((registry) => ({ value: registry.id, label: registry.registry_name })),
+	);
+	const buildOptions = $derived((buildsQuery.data ?? []).map((build) => ({ value: build.id, label: build.name })));
+	const environmentOptions = $derived(
+		(environmentsQuery.data ?? []).map((environment) => ({ value: environment.id ?? "", label: environment.name ?? "" })),
+	);
+
+	// ── Source ──
+	type SourceValues = {
+		repo_url: string;
+		branch: string;
+		git_commit_sha: string;
+		git_lfs_enabled: boolean;
+		git_shallow_clone_enabled: boolean;
+		docker_image: string;
+		registry_url: string;
+	};
+
+	const sourceFields: Field<SourceValues>[] = [
+		{
+			kind: "text",
+			name: "repo_url",
+			label: "Repository",
+			placeholder: "https://github.com/owner/repository.git",
+			help: "Empty for a Docker source.",
+		},
+		{ kind: "text", name: "branch", label: "Branch", placeholder: "main" },
+		{
+			kind: "text",
+			name: "git_commit_sha",
+			label: "Pinned commit",
+			help: "4 to 64 hex digits. Each deploy builds this commit until the pin is cleared.",
+		},
+		{ kind: "toggle", name: "git_lfs_enabled", label: "Clone Git LFS files" },
+		{ kind: "toggle", name: "git_shallow_clone_enabled", label: "Shallow clone" },
+		{
+			kind: "text",
+			name: "docker_image",
+			label: "Docker image",
+			placeholder: "nginx:alpine",
+			help: "The image a Docker source runs, instead of building one.",
+		},
+		{ kind: "text", name: "registry_url", label: "Registry URL", placeholder: "registry.example.com" },
+	];
+
+	function readSource(a: Application): SourceValues {
+		return {
+			repo_url: a.repo_url ?? "",
+			branch: a.branch ?? "",
+			git_commit_sha: a.git_commit_sha ?? "",
+			git_lfs_enabled: a.git_lfs_enabled,
+			git_shallow_clone_enabled: a.git_shallow_clone_enabled,
+			docker_image: a.docker_image ?? "",
+			registry_url: a.registry_url ?? "",
+		};
+	}
+
+	function writeSource(v: SourceValues): Promise<Application> {
+		return saveSettings({
+			repo_url: v.repo_url,
+			branch: v.branch,
+			git_commit_sha: v.git_commit_sha || null,
+			git_lfs_enabled: v.git_lfs_enabled,
+			git_shallow_clone_enabled: v.git_shallow_clone_enabled,
+			docker_image: v.docker_image,
+			registry_url: v.registry_url,
+		});
+	}
+
+	// ── Builders ──
+	type BuilderValues = {
+		build_type: string;
+		build_server_id: string;
+		build_registry_id: string;
+		build_id: string;
+	};
+
+	const builderFields = $derived<Field<BuilderValues>[]>([
+		{
+			kind: "select",
+			name: "build_type",
+			label: "Build type",
+			options: buildTypeOptions.map((bt) => ({ value: bt.value, label: bt.label })),
+			help: "How the image is built. A change applies at the next deploy.",
+		},
+		{
+			kind: "select",
+			name: "build_server_id",
+			label: "Build server",
+			options: serverOptions,
+			placeholder: "The application's server",
+			help: "Where the image is built. Another server than the application's needs a build registry.",
+		},
+		{
+			kind: "select",
+			name: "build_registry_id",
+			label: "Build registry",
+			options: registryOptions,
+			placeholder: "None",
+			help: "The registry a built image is pushed to, so the application's server can pull it.",
+		},
+		{
+			kind: "select",
+			name: "build_id",
+			label: "Build followed",
+			options: buildOptions,
+			placeholder: "None: build from the source",
+			help: "A build whose newest version every deploy takes, building nothing.",
+		},
+	]);
+
+	function readBuilder(a: Application): BuilderValues {
+		return {
+			build_type: a.build_type ?? "",
+			build_server_id: a.build_server_id ?? "",
+			build_registry_id: a.build_registry_id ?? "",
+			build_id: a.build_id ?? "",
+		};
+	}
+
+	function writeBuilder(v: BuilderValues): Promise<Application> {
+		return saveSettings({
+			build_type: v.build_type,
+			build_server_id: v.build_server_id,
+			build_registry_id: v.build_registry_id,
+			build_id: v.build_id || null,
+		});
+	}
+
+	// ── Build options ──
+	type BuildOptionValues = {
+		dockerfile_content: string;
+		install_command: string;
+		build_command: string;
+		start_command: string;
+		static_image: string;
+		custom_nginx_configuration: string;
+		include_source_commit_in_build: boolean;
+		inject_build_args_to_dockerfile: boolean;
+		is_debug_enabled: boolean;
+	};
+
+	const buildOptionFields: Field<BuildOptionValues>[] = [
+		{
+			kind: "code",
+			name: "dockerfile_content",
+			label: "Dockerfile",
+			placeholder: "FROM node:22",
+			help: "An inline Dockerfile is built from a temporary directory, with no Git checkout.",
+		},
+		{
+			kind: "text",
+			name: "install_command",
+			label: "Install command",
+			help: "Replaces the install command Nixpacks or Railpack detected.",
+		},
+		{
+			kind: "text",
+			name: "build_command",
+			label: "Build command",
+			help: "Replaces the build command Nixpacks or Railpack detected.",
+		},
+		{
+			kind: "text",
+			name: "start_command",
+			label: "Start command",
+			help: "Replaces the start command Nixpacks or Railpack detected.",
+		},
+		{
+			kind: "text",
+			name: "static_image",
+			label: "Static image",
+			placeholder: "nginx:alpine",
+			help: "The image that serves the files of a static build: nginx, Apache (httpd) or Caddy.",
+		},
+		{
+			kind: "code",
+			name: "custom_nginx_configuration",
+			label: "nginx configuration",
+			help: "For a static build on nginx. A configuration nginx rejects fails the deploy with its output.",
+		},
+		{ kind: "toggle", name: "include_source_commit_in_build", label: "Include the source commit in the build" },
+		{ kind: "toggle", name: "inject_build_args_to_dockerfile", label: "Add the build args to the Dockerfile" },
+		{ kind: "toggle", name: "is_debug_enabled", label: "Verbose build output" },
+	];
+
+	function readBuildOptions(a: Application): BuildOptionValues {
+		return {
+			dockerfile_content: a.dockerfile_content ?? "",
+			install_command: a.install_command ?? "",
+			build_command: a.build_command ?? "",
+			start_command: a.start_command ?? "",
+			static_image: a.static_image ?? "",
+			custom_nginx_configuration: a.custom_nginx_configuration ?? "",
+			include_source_commit_in_build: a.include_source_commit_in_build,
+			inject_build_args_to_dockerfile: a.inject_build_args_to_dockerfile,
+			is_debug_enabled: a.is_debug_enabled,
+		};
+	}
+
+	function writeBuildOptions(v: BuildOptionValues): Promise<Application> {
+		return saveSettings({
+			dockerfile_content: v.dockerfile_content || null,
+			install_command: v.install_command || null,
+			build_command: v.build_command || null,
+			start_command: v.start_command || null,
+			static_image: v.static_image || null,
+			custom_nginx_configuration: v.custom_nginx_configuration || null,
+			include_source_commit_in_build: v.include_source_commit_in_build,
+			inject_build_args_to_dockerfile: v.inject_build_args_to_dockerfile,
+			is_debug_enabled: v.is_debug_enabled,
+		});
+	}
+
+	// ── Limits ──
+	type LimitValues = {
+		cpu_limit: string;
+		cpu_reservation: string;
+		memory_limit: string;
+		memory_reservation: string;
+		limits_memory_swap: string;
+		limits_memory_swappiness: number | null;
+		limits_cpuset: string;
+		limits_cpu_shares: number | null;
+	};
+
+	const limitFields: Field<LimitValues>[] = [
+		{
+			kind: "text",
+			name: "cpu_limit",
+			label: "CPU limit (cores)",
+			placeholder: "0.5",
+			help: "Cores as a decimal, such as 0.5 or 2. Empty is no limit.",
+		},
+		{
+			kind: "text",
+			name: "cpu_reservation",
+			label: "CPU reservation (cores)",
+			placeholder: "0.25",
+			help: "Cores reserved for the container. Empty is none.",
+		},
+		{
+			kind: "text",
+			name: "memory_limit",
+			label: "Memory limit (MB)",
+			placeholder: "512",
+			help: "Megabytes, or a number with b, k, m, g or t, such as 512m. Empty is no limit.",
+		},
+		{
+			kind: "text",
+			name: "memory_reservation",
+			label: "Memory reservation (MB)",
+			placeholder: "256",
+			help: "Megabytes Docker tries to keep free for the container. Empty is none.",
+		},
+		{
+			kind: "text",
+			name: "limits_memory_swap",
+			label: "Memory and swap",
+			placeholder: "1g",
+			help: "A number with a unit; -1 is unlimited. Empty is none. Not on Docker Swarm.",
+		},
+		{
+			kind: "number",
+			name: "limits_memory_swappiness",
+			label: "Memory swappiness",
+			min: 0,
+			max: 100,
+			help: "0 to 100. Empty is Docker's default. Not on Docker Swarm.",
+		},
+		{
+			kind: "text",
+			name: "limits_cpuset",
+			label: "CPU set",
+			placeholder: "0-2,7",
+			help: "The CPUs the container may run on. Empty is all of them. Not on Docker Swarm.",
+		},
+		{
+			kind: "number",
+			name: "limits_cpu_shares",
+			label: "CPU shares",
+			min: 2,
+			max: 262144,
+			help: "Its weight against other containers. Empty is Docker's default. Not on Docker Swarm.",
+		},
+	];
+
+	function readLimits(a: Application): LimitValues {
+		return {
+			cpu_limit: a.cpu_limit ?? "",
+			cpu_reservation: a.cpu_reservation ?? "",
+			memory_limit: a.memory_limit ?? "",
+			memory_reservation: a.memory_reservation ?? "",
+			limits_memory_swap: a.limits_memory_swap ?? "",
+			limits_memory_swappiness: a.limits_memory_swappiness ?? null,
+			limits_cpuset: a.limits_cpuset ?? "",
+			limits_cpu_shares: a.limits_cpu_shares ?? null,
+		};
+	}
+
+	// A blank string clears a limit on the API: `null` would leave the stored value as it is.
+	function writeLimits(v: LimitValues): Promise<Application> {
+		return saveSettings({
+			cpu_limit: v.cpu_limit,
+			cpu_reservation: v.cpu_reservation,
+			memory_limit: v.memory_limit,
+			memory_reservation: v.memory_reservation,
+			limits_memory_swap: v.limits_memory_swap,
+			limits_memory_swappiness: v.limits_memory_swappiness,
+			limits_cpuset: v.limits_cpuset,
+			limits_cpu_shares: v.limits_cpu_shares,
+		});
+	}
+
+	// ── Container options ──
+	type ContainerOptionValues = {
+		custom_docker_run_options: string;
+		custom_labels: string;
+		custom_network_aliases: string;
+		container_runtime: string;
+		is_consistent_container_name_enabled: boolean;
+		custom_container_name: string;
+	};
+
+	const containerOptionFields: Field<ContainerOptionValues>[] = [
+		{
+			kind: "code",
+			name: "custom_docker_run_options",
+			label: "Docker run options",
+			placeholder: "--add-host=api.example.com=10.0.0.1",
+			help: "Only options on the allow-list are accepted. --privileged needs the instance setting that allows it.",
+		},
+		{
+			kind: "code",
+			name: "custom_labels",
+			label: "Custom labels",
+			placeholder: '{"team": "payments"}',
+			help: "A JSON object, or KEY=VALUE lines. com.oxploy.* is reserved.",
+		},
+		{
+			kind: "code",
+			name: "custom_network_aliases",
+			label: "Network aliases",
+			placeholder: '["api", "payments-api"]',
+			help: "Other names the application answers to on its network: a JSON array, or a comma-separated list.",
+		},
+		{
+			kind: "text",
+			name: "container_runtime",
+			label: "Container runtime",
+			placeholder: "sysbox",
+			help: "A runtime installed on the server, such as sysbox for systemd in a container.",
+		},
+		{
+			kind: "toggle",
+			name: "is_consistent_container_name_enabled",
+			label: "Keep one container name",
+			help: "The container keeps the same name after every deploy. Not on Docker Swarm.",
+		},
+		{ kind: "text", name: "custom_container_name", label: "Container name", placeholder: "my-app" },
+	];
+
+	function readContainerOptions(a: Application): ContainerOptionValues {
+		return {
+			custom_docker_run_options: a.custom_docker_run_options ?? "",
+			custom_labels: jsonText(a.custom_labels),
+			custom_network_aliases: jsonText(a.custom_network_aliases),
+			container_runtime: a.container_runtime ?? "",
+			is_consistent_container_name_enabled: a.is_consistent_container_name_enabled,
+			custom_container_name: a.custom_container_name ?? "",
+		};
+	}
+
+	function writeContainerOptions(v: ContainerOptionValues): Promise<Application> {
+		return saveSettings({
+			custom_docker_run_options: v.custom_docker_run_options,
+			custom_labels: jsonOrText(v.custom_labels),
+			custom_network_aliases: jsonOrText(v.custom_network_aliases),
+			container_runtime: v.container_runtime || null,
+			is_consistent_container_name_enabled: v.is_consistent_container_name_enabled,
+			custom_container_name: v.custom_container_name || null,
+		});
+	}
+
+	// ── GPU ──
+	type GpuValues = {
+		gpu_enabled: boolean;
+		gpu_driver: string;
+		gpu_count: string;
+		gpu_device_ids: string;
+		gpu_options: string;
+	};
+
+	const gpuFields: Field<GpuValues>[] = [
+		{ kind: "toggle", name: "gpu_enabled", label: "Give the container GPU access" },
+		{
+			kind: "text",
+			name: "gpu_driver",
+			label: "GPU driver",
+			placeholder: "nvidia",
+			help: "Docker Swarm takes nvidia alone.",
+		},
+		{
+			kind: "text",
+			name: "gpu_count",
+			label: "Number of GPUs",
+			placeholder: "1",
+			help: "A number. Docker Swarm takes no all.",
+		},
+		{
+			kind: "code",
+			name: "gpu_device_ids",
+			label: "GPU device IDs",
+			placeholder: '["GPU-0e1f8ad5"]',
+			help: "A JSON array, or a comma-separated list.",
+		},
+		{
+			kind: "code",
+			name: "gpu_options",
+			label: "GPU options",
+			placeholder: "key=value, key=value",
+			help: "Not on Docker Swarm.",
+		},
+	];
+
+	function readGpu(a: Application): GpuValues {
+		return {
+			gpu_enabled: a.gpu_enabled,
+			gpu_driver: a.gpu_driver ?? "",
+			gpu_count: a.gpu_count ?? "",
+			gpu_device_ids: jsonText(a.gpu_device_ids),
+			gpu_options: a.gpu_options ?? "",
+		};
+	}
+
+	function writeGpu(v: GpuValues): Promise<Application> {
+		return saveSettings({
+			gpu_enabled: v.gpu_enabled,
+			gpu_driver: v.gpu_driver || null,
+			gpu_count: v.gpu_count || null,
+			gpu_device_ids: jsonOrText(v.gpu_device_ids),
+			gpu_options: v.gpu_options || null,
+		});
+	}
+
+	// ── Health check ──
+	type HealthCheckValues = {
+		health_check_enabled: boolean;
+		health_check_type: string;
+		health_check_command: string;
+		health_check_method: string;
+		health_check_scheme: string;
+		health_check_host: string;
+		health_check_port: number | null;
+		health_check_path: string;
+		health_check_return_code: number | null;
+		health_check_response_text: string;
+		health_check_interval: number | null;
+		health_check_timeout: number | null;
+		health_check_retries: number | null;
+		health_check_start_period: number | null;
+	};
+
+	const healthCheckFields: Field<HealthCheckValues>[] = [
+		{ kind: "toggle", name: "health_check_enabled", label: "Enable the container health check" },
+		{
+			kind: "select",
+			name: "health_check_type",
+			label: "Type",
+			options: [
+				{ value: "http", label: "HTTP request" },
+				{ value: "cmd", label: "Command" },
+			],
+		},
+		{ kind: "text", name: "health_check_path", label: "Path", placeholder: "/health" },
+		{
+			kind: "select",
+			name: "health_check_method",
+			label: "Method",
+			options: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].map((method) => ({
+				value: method,
+				label: method,
+			})),
+		},
+		{
+			kind: "select",
+			name: "health_check_scheme",
+			label: "Scheme",
+			options: [
+				{ value: "http", label: "HTTP" },
+				{ value: "https", label: "HTTPS" },
+			],
+		},
+		{ kind: "text", name: "health_check_host", label: "Host", placeholder: "localhost" },
+		{
+			kind: "number",
+			name: "health_check_port",
+			label: "Port",
+			min: 1,
+			max: 65535,
+			help: "Empty leaves the port as it is. Once one is set, the API keeps it.",
+		},
+		{
+			kind: "number",
+			name: "health_check_return_code",
+			label: "Status code that means healthy",
+			min: 100,
+			max: 599,
+			placeholder: "200",
+		},
+		{
+			kind: "text",
+			name: "health_check_response_text",
+			label: "Text the response must contain",
+			placeholder: "ok",
+		},
+		{
+			kind: "code",
+			name: "health_check_command",
+			label: "Command",
+			placeholder: "curl -f http://localhost/health",
+			help: "For a command check: it exits 0 while the application is healthy.",
+		},
+		{ kind: "number", name: "health_check_interval", label: "Interval (seconds)", min: 1, max: 3600 },
+		{ kind: "number", name: "health_check_timeout", label: "Timeout (seconds)", min: 1, max: 3600 },
+		{ kind: "number", name: "health_check_retries", label: "Retries", min: 1, max: 100 },
+		{ kind: "number", name: "health_check_start_period", label: "Start period (seconds)", min: 0, max: 3600 },
+	];
+
+	function readHealthCheck(a: Application): HealthCheckValues {
+		return {
+			health_check_enabled: a.health_check_enabled,
+			health_check_type: a.health_check_type ?? "http",
+			health_check_command: a.health_check_command ?? "",
+			health_check_method: a.health_check_method ?? "GET",
+			health_check_scheme: a.health_check_scheme ?? "http",
+			health_check_host: a.health_check_host ?? "",
+			health_check_port: a.health_check_port ?? null,
+			health_check_path: a.health_check_path ?? "/",
+			health_check_return_code: a.health_check_return_code ?? null,
+			health_check_response_text: a.health_check_response_text ?? "",
+			health_check_interval: a.health_check_interval ?? null,
+			health_check_timeout: a.health_check_timeout ?? null,
+			health_check_retries: a.health_check_retries ?? null,
+			health_check_start_period: a.health_check_start_period ?? null,
+		};
+	}
+
+	// A number the API takes as `Option` keeps its stored value when the request names none, so
+	// an empty port, code or timing changes nothing.
+	function kept(value: number | null): number | undefined {
+		return value === null ? undefined : value;
+	}
+
+	function writeHealthCheck(v: HealthCheckValues): Promise<Application> {
+		return saveSettings({
+			health_check_enabled: v.health_check_enabled,
+			health_check_type: v.health_check_type,
+			health_check_command: v.health_check_command,
+			health_check_method: v.health_check_method,
+			health_check_scheme: v.health_check_scheme,
+			health_check_host: v.health_check_host,
+			health_check_path: v.health_check_path,
+			health_check_response_text: v.health_check_response_text,
+			health_check_port: kept(v.health_check_port),
+			health_check_return_code: kept(v.health_check_return_code),
+			health_check_interval: kept(v.health_check_interval),
+			health_check_timeout: kept(v.health_check_timeout),
+			health_check_retries: kept(v.health_check_retries),
+			health_check_start_period: kept(v.health_check_start_period),
+		});
+	}
+
+	// ── Swarm ──
+	type SwarmValues = {
+		replicas: number | null;
+		stop_grace_period_swarm: number | null;
+		restart_policy_swarm: string;
+		placement_swarm: string;
+		mode_swarm: string;
+		labels_swarm: string;
+		network_swarm: string;
+		update_config_swarm: string;
+		rollback_config_swarm: string;
+		health_check_swarm: string;
+		ulimits_swarm: string;
+		endpoint_spec_swarm: string;
+	};
+
+	const swarmJsonHelp = "JSON, with durations in nanoseconds. Empty clears the setting.";
+
+	const swarmFields: Field<SwarmValues>[] = [
+		{
+			kind: "number",
+			name: "replicas",
+			label: "Replicas",
+			min: 0,
+			help: "How many tasks run. 0 stops the service.",
+		},
+		{
+			kind: "number",
+			name: "stop_grace_period_swarm",
+			label: "Stop grace period (nanoseconds)",
+			min: 0,
+			help: "How long a task is given to exit before it is killed. Once set, the API keeps it.",
+		},
+		{
+			kind: "code",
+			name: "restart_policy_swarm",
+			label: "Restart policy",
+			placeholder: '{"Condition": "on-failure", "Delay": 5000000000, "MaxAttempts": 3}',
+			help: swarmJsonHelp,
+		},
+		{
+			kind: "code",
+			name: "placement_swarm",
+			label: "Placement",
+			placeholder: '{"Constraints": ["node.role == worker"], "MaxReplicas": 1}',
+			help: swarmJsonHelp,
+		},
+		{
+			kind: "code",
+			name: "mode_swarm",
+			label: "Mode",
+			placeholder: '{"replicated": {"Replicas": 2}}',
+			help: swarmJsonHelp,
+		},
+		{
+			kind: "code",
+			name: "labels_swarm",
+			label: "Service labels",
+			placeholder: '{"team": "payments"}',
+			help: swarmJsonHelp,
+		},
+		{
+			kind: "code",
+			name: "network_swarm",
+			label: "Networks",
+			placeholder: '[{"Target": "backend", "Aliases": ["api"]}]',
+			help: swarmJsonHelp,
+		},
+		{
+			kind: "code",
+			name: "update_config_swarm",
+			label: "Update config",
+			placeholder: '{"Parallelism": 1, "FailureAction": "pause"}',
+			help: swarmJsonHelp,
+		},
+		{
+			kind: "code",
+			name: "rollback_config_swarm",
+			label: "Rollback config",
+			placeholder: '{"Parallelism": 1, "FailureAction": "pause"}',
+			help: swarmJsonHelp,
+		},
+		{
+			kind: "code",
+			name: "health_check_swarm",
+			label: "Health check",
+			placeholder: '{"Test": ["CMD-SHELL", "curl -f http://localhost/"], "Interval": 10000000000, "Timeout": 5000000000, "Retries": 3}',
+			help: swarmJsonHelp,
+		},
+		{
+			kind: "code",
+			name: "ulimits_swarm",
+			label: "Ulimits",
+			placeholder: '[{"Name": "nofile", "Soft": 1024, "Hard": 2048}]',
+			help: swarmJsonHelp,
+		},
+		{
+			kind: "code",
+			name: "endpoint_spec_swarm",
+			label: "Endpoint spec",
+			placeholder: '{"Mode": "vip"}',
+			help: swarmJsonHelp,
+		},
+	];
+
+	function readSwarm(a: Application): SwarmValues {
+		return {
+			replicas: a.replicas ?? null,
+			stop_grace_period_swarm: a.stop_grace_period_swarm ?? null,
+			restart_policy_swarm: jsonText(a.restart_policy_swarm),
+			placement_swarm: jsonText(a.placement_swarm),
+			mode_swarm: jsonText(a.mode_swarm),
+			labels_swarm: jsonText(a.labels_swarm),
+			network_swarm: jsonText(a.network_swarm),
+			update_config_swarm: jsonText(a.update_config_swarm),
+			rollback_config_swarm: jsonText(a.rollback_config_swarm),
+			health_check_swarm: jsonText(a.health_check_swarm),
+			ulimits_swarm: jsonText(a.ulimits_swarm),
+			endpoint_spec_swarm: jsonText(a.endpoint_spec_swarm),
+		};
+	}
+
+	// A Swarm JSON field goes as the text of its box: the API reads it as JSON, and refuses it
+	// under its own name when it is malformed or breaks the service schema.
+	function writeSwarm(v: SwarmValues): Promise<Application> {
+		return saveSettings({
+			replicas: v.replicas ?? undefined,
+			stop_grace_period_swarm: v.stop_grace_period_swarm ?? undefined,
+			restart_policy_swarm: v.restart_policy_swarm,
+			placement_swarm: v.placement_swarm,
+			mode_swarm: v.mode_swarm,
+			labels_swarm: v.labels_swarm,
+			network_swarm: v.network_swarm,
+			update_config_swarm: v.update_config_swarm,
+			rollback_config_swarm: v.rollback_config_swarm,
+			health_check_swarm: v.health_check_swarm,
+			ulimits_swarm: v.ulimits_swarm,
+			endpoint_spec_swarm: v.endpoint_spec_swarm,
+		});
+	}
+
+	// ── Hooks ──
+	type HookValues = {
+		pre_deploy_command: string;
+		pre_deploy_container: string;
+		post_deploy_command: string;
+		post_deploy_container: string;
+	};
+
+	const containerHelp =
+		"A running container of the application, by its name or the start of it. Empty picks the application's own.";
+
+	const hookFields: Field<HookValues>[] = [
+		{
+			kind: "text",
+			name: "pre_deploy_command",
+			label: "Pre-deploy command",
+			placeholder: "php artisan migrate --force",
+			help: "Runs before the new version starts. A failure stops the deploy.",
+		},
+		{ kind: "text", name: "pre_deploy_container", label: "Pre-deploy container", help: containerHelp },
+		{
+			kind: "text",
+			name: "post_deploy_command",
+			label: "Post-deploy command",
+			help: "Runs once the new version is up. A failure marks the deploy failed and leaves the new version live.",
+		},
+		{ kind: "text", name: "post_deploy_container", label: "Post-deploy container", help: containerHelp },
+	];
+
+	function readHooks(a: Application): HookValues {
+		return {
+			pre_deploy_command: a.pre_deploy_command ?? "",
+			pre_deploy_container: a.pre_deploy_container ?? "",
+			post_deploy_command: a.post_deploy_command ?? "",
+			post_deploy_container: a.post_deploy_container ?? "",
+		};
+	}
+
+	function writeHooks(v: HookValues): Promise<Application> {
+		return saveSettings(v);
+	}
+
+	// ── Previews ──
+	type PreviewValues = {
+		is_preview_deployments_active: boolean;
+		preview_limit: number | null;
+		preview_require_collaborator_permissions: boolean;
+		is_pr_deployments_public_enabled: boolean;
+		preview_url_template: string;
+	};
+
+	const previewFields: Field<PreviewValues>[] = [
+		{ kind: "toggle", name: "is_preview_deployments_active", label: "Deploy pull requests as previews" },
+		{
+			kind: "number",
+			name: "preview_limit",
+			label: "Previews to keep",
+			min: 0,
+			help: "How many previews the application keeps. Empty is no limit; 0 keeps none.",
+		},
+		{
+			kind: "toggle",
+			name: "preview_require_collaborator_permissions",
+			label: "Build a fork's pull request for collaborators of the repository alone",
+		},
+		{ kind: "toggle", name: "is_pr_deployments_public_enabled", label: "Build pull requests from anyone's fork" },
+		{
+			kind: "text",
+			name: "preview_url_template",
+			label: "URL template",
+			placeholder: "{{pr_id}}.{{domain}}",
+			help: "The address of a preview, with {{pr_id}} and {{domain}}. Empty is the default template.",
+		},
+	];
+
+	function readPreview(a: Application): PreviewValues {
+		return {
+			is_preview_deployments_active: a.preview.enabled,
+			preview_limit: a.preview.limit ?? null,
+			preview_require_collaborator_permissions: a.preview.require_collaborator_permissions,
+			is_pr_deployments_public_enabled: a.preview.public_pull_requests,
+			preview_url_template: a.preview.url_template,
+		};
+	}
+
+	function writePreview(v: PreviewValues): Promise<Application> {
+		return saveSettings({ ...v, preview_url_template: v.preview_url_template || null });
+	}
+
+	const redeployPreviewMut = useMutation(
+		(previewId: string) => previewDeploymentApi.redeploy(serviceId, previewId),
 		{
 			onSuccess: () => {
+				previewQuery.refetch();
+				deploymentsQuery.refetch();
+			},
+		},
+	);
+
+	// ── Rollback ──
+	type RollbackValues = {
+		rollback_active: boolean;
+		rollback_registry_id: string;
+	};
+
+	const rollbackFields = $derived<Field<RollbackValues>[]>([
+		{
+			kind: "toggle",
+			name: "rollback_active",
+			label: "Keep a rollback snapshot of every deploy",
+			help: "Each successful deploy records its image and its configuration, so the list below can restore it with no rebuild.",
+		},
+		{
+			kind: "select",
+			name: "rollback_registry_id",
+			label: "Rollback registry",
+			options: registryOptions,
+			placeholder: "None",
+			help: "Where the snapshot images are pushed, so a pruning run cannot remove them.",
+		},
+	]);
+
+	function readRollback(a: Application): RollbackValues {
+		return { rollback_active: a.rollback_active, rollback_registry_id: a.rollback_registry_id ?? "" };
+	}
+
+	function writeRollback(v: RollbackValues): Promise<Application> {
+		return saveSettings({ rollback_active: v.rollback_active, rollback_registry_id: v.rollback_registry_id || null });
+	}
+
+	// ── Clone and move ──
+	type CloneValues = {
+		name: string;
+		app_name: string;
+		target_environment_id: string;
+		target_server_id: string;
+		copy_volume_data: boolean;
+	};
+
+	let cloneValues = $state<CloneValues>({
+		name: "",
+		app_name: "",
+		target_environment_id: "",
+		target_server_id: "",
+		copy_volume_data: false,
+	});
+
+	const cloneFields = $derived<Field<CloneValues>[]>([
+		{ kind: "text", name: "name", label: "Name", placeholder: `${app?.name ?? ""} (copy)` },
+		{ kind: "text", name: "app_name", label: "App name", placeholder: "Derived from the original" },
+		{ kind: "select", name: "target_environment_id", label: "Environment", options: environmentOptions, placeholder: "Same as the original" },
+		{ kind: "select", name: "target_server_id", label: "Server", options: serverOptions, placeholder: "Same as the original" },
+		{
+			kind: "toggle",
+			name: "copy_volume_data",
+			label: "Copy volume data",
+			help: "Streams the volumes to the copy in a background job.",
+		},
+	]);
+
+	// An empty field is left out of the request, which then keeps the original's value: an
+	// empty server would select the local host.
+	const cloneMut = useMutation(
+		(v: CloneValues) =>
+			applicationsApi.clone(serviceId, {
+				...(v.name.trim() ? { name: v.name.trim() } : {}),
+				...(v.app_name.trim() ? { app_name: v.app_name.trim() } : {}),
+				...(v.target_environment_id ? { target_environment_id: v.target_environment_id } : {}),
+				...(v.target_server_id ? { target_server_id: v.target_server_id } : {}),
+				copy_volume_data: v.copy_volume_data,
+			}),
+		{
+			onSuccess: (copy) =>
+				push(`/dashboard/project/${projectId}/environment/${copy.environment_id}/application/${copy.id}`),
+		},
+	);
+
+	type MoveValues = { target_environment_id: string };
+
+	let moveValues = $state<MoveValues>({ target_environment_id: "" });
+
+	const moveFields = $derived<Field<MoveValues>[]>([
+		{
+			kind: "select",
+			name: "target_environment_id",
+			label: "Environment",
+			options: environmentOptions.filter((environment) => environment.value !== envId),
+			placeholder: "Choose an environment",
+			required: true,
+		},
+	]);
+
+	const moveMut = useMutation(
+		(v: MoveValues) => applicationsApi.move(serviceId, v.target_environment_id),
+		{
+			onSuccess: (moved) =>
+				push(`/dashboard/project/${projectId}/environment/${moved.environment_id}/application/${moved.id}`),
+		},
+	);
+
+	type MoveServerValues = {
+		target_server_id: string;
+		copy_volume_data: boolean;
+		remove_source_data: boolean;
+	};
+
+	let moveServerValues = $state<MoveServerValues>({
+		target_server_id: "",
+		copy_volume_data: true,
+		remove_source_data: false,
+	});
+
+	const moveServerFields = $derived<Field<MoveServerValues>[]>([
+		{
+			kind: "select",
+			name: "target_server_id",
+			label: "Server",
+			options: [{ value: "local", label: "The server Oxploy runs on" }, ...serverOptions],
+			placeholder: "Choose a server",
+			required: true,
+		},
+		{
+			kind: "toggle",
+			name: "copy_volume_data",
+			label: "Copy volumes and bind mounts",
+			help: "Streams them to the target over SSH before the switch.",
+		},
+		{
+			kind: "toggle",
+			name: "remove_source_data",
+			label: "Delete the volumes on the source server after the check",
+			help: "Removes the named volumes of the source once the copy is verified. Off keeps them.",
+		},
+	]);
+
+	let lastTransfer = $state<TransferSummary | null>(null);
+
+	const moveServerMut = useMutation(
+		(v: MoveServerValues) =>
+			applicationsApi.moveServer(serviceId, {
+				target_server_id: v.target_server_id,
+				copy_volume_data: v.copy_volume_data,
+				remove_source_data: v.remove_source_data,
+			}),
+		{
+			onSuccess: (transfer) => {
+				lastTransfer = transfer;
 				appQuery.refetch();
-				resourcesInitialized = false;
 			},
 		},
 	);
@@ -499,20 +1484,6 @@
 				? "Custom"
 				: "None";
 		return { protocol, protocolVariant, certLabel };
-	}
-
-	function addEnvVar() {
-		if (envVarKey.trim()) {
-			envVars = { ...envVars, [envVarKey.trim()]: envVarValue };
-			envVarKey = "";
-			envVarValue = "";
-		}
-	}
-
-	function removeEnvVar(key: string) {
-		const next = { ...envVars };
-		delete next[key];
-		envVars = next;
 	}
 
 	function addSecret() {
@@ -665,23 +1636,28 @@
 	<!-- Tabs -->
 	<TabsPrimitive.Root value={activeTab} onValueChange={(v: string) => activeTab = v}>
 		<TabsPrimitive.List class="inline-flex h-9 items-center justify-center rounded-lg bg-muted p-1 text-muted-foreground">
-			<TabsPrimitive.Trigger value="general" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">General</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="domains" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Domains</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="environment" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Environment</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="secrets" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Secrets</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="mounts" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Mounts</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="ports" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Ports</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="security" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Security</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="resources" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Resources</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="deployments" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Deployments</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="preview" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Preview</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="rollbacks" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Rollbacks</TabsPrimitive.Trigger>
-				<TabsPrimitive.Trigger value="volume-backups" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Vol. Backups</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="monitoring" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Monitoring</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="schedules" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Schedules</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="logs"  class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Logs</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="terminal" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Terminal</TabsPrimitive.Trigger>
-			<TabsPrimitive.Trigger value="advanced" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Advanced</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="general" class={tabClass}>General</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="source" class={tabClass}>Source</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="build" class={tabClass}>Build</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="domains" class={tabClass}>Domains</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="environment" class={tabClass}>Environment</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="secrets" class={tabClass}>Secrets</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="mounts" class={tabClass}>Mounts</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="ports" class={tabClass}>Ports</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="security" class={tabClass}>Security</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="resources" class={tabClass}>Resources</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="health-check" class={tabClass}>Health Check</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="swarm" class={tabClass}>Swarm</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="hooks" class={tabClass}>Hooks</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="deployments" class={tabClass}>Deployments</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="preview" class={tabClass}>Preview</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="rollbacks" class={tabClass}>Rollbacks</TabsPrimitive.Trigger>
+				<TabsPrimitive.Trigger value="volume-backups" class={tabClass}>Vol. Backups</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="monitoring" class={tabClass}>Monitoring</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="schedules" class={tabClass}>Schedules</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="logs" class={tabClass}>Logs</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="terminal" class={tabClass}>Terminal</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="advanced" class={tabClass}>Advanced</TabsPrimitive.Trigger>
 		</TabsPrimitive.List>
 
 		<!-- General Tab -->
@@ -704,34 +1680,11 @@
 							</div>
 						</div>
 						<div class="flex justify-between text-sm items-center">
-							<span class="text-muted-foreground">Build Type</span>
-							{#if canEdit}
-								<div class="flex items-center gap-2">
-									<select
-										class="h-8 text-xs rounded-md border border-input bg-background px-2"
-										value={buildTypeOptions.find((o) => o.value === app?.build_type)?.send ?? "nixpacks"}
-										onchange={(e) => {
-											const val = (e.target as HTMLSelectElement).value;
-											updateBuildTypeMut.mutate(val);
-										}}
-									>
-										{#each buildTypeOptions as bt}
-											<option value={bt.send} selected={app?.build_type === bt.value}>{bt.label}</option>
-										{/each}
-									</select>
-									{#if updateBuildTypeMut.isPending}
-										<span class="text-xs text-muted-foreground">Saving...</span>
-									{/if}
-									{#if updateBuildTypeMut.isSuccess}
-										<span class="text-xs text-emerald-600">Saved</span>
-									{/if}
-									{#if updateBuildTypeMut.isError}
-										<span class="text-xs text-red-500" title={updateBuildTypeMut.error ?? ""}>Failed</span>
-									{/if}
-								</div>
-							{:else}
-								<Badge variant="secondary">{buildTypeOptions.find((o) => o.value === app?.build_type)?.label ?? app?.build_type ?? "-"}</Badge>
-							{/if}
+							<span class="text-muted-foreground flex items-center gap-2">
+								Build Type
+								<MaturityLabel feature="builds" compact />
+							</span>
+							<Badge variant="secondary">{buildTypeOptions.find((o) => o.value === app?.build_type)?.label ?? app?.build_type ?? "-"}</Badge>
 						</div>
 						<div class="flex justify-between text-sm">
 							<span class="text-muted-foreground">Source Type</span>
@@ -760,6 +1713,64 @@
 		</TabsPrimitive.Content>
 
 
+		<!-- Source Tab -->
+		<TabsPrimitive.Content value="source" class={tabContentClass}>
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Source</CardTitle>
+					<CardDescription class="text-sm text-muted-foreground">
+						What a deploy pulls. The source type is {app?.source_type || "unknown"}; an account of a Git provider is picked on the General tab.
+					</CardDescription>
+				</CardHeader>
+				<CardContent>
+					<SettingsForm
+						fields={sourceFields}
+						resource={app}
+						read={readSource}
+						write={writeSource}
+						submitLabel="Save Source"
+					/>
+				</CardContent>
+			</Card>
+		</TabsPrimitive.Content>
+
+		<!-- Build Tab -->
+		<TabsPrimitive.Content value="build" class={tabContentClass}>
+			<div class="flex flex-col gap-6">
+				<Card>
+					<CardHeader>
+						<CardTitle class="text-base">Builder</CardTitle>
+						<CardDescription class="text-sm text-muted-foreground">How, where and from what the image is built.</CardDescription>
+						<MaturityLabel feature="builds" />
+					</CardHeader>
+					<CardContent>
+						<SettingsForm
+							fields={builderFields}
+							resource={app}
+							read={readBuilder}
+							write={writeBuilder}
+							submitLabel="Save Builder"
+						/>
+					</CardContent>
+				</Card>
+
+				<Card>
+					<CardHeader>
+						<CardTitle class="text-base">Build Options</CardTitle>
+					</CardHeader>
+					<CardContent>
+						<SettingsForm
+							fields={buildOptionFields}
+							resource={app}
+							read={readBuildOptions}
+							write={writeBuildOptions}
+							submitLabel="Save Build Options"
+						/>
+					</CardContent>
+				</Card>
+			</div>
+		</TabsPrimitive.Content>
+
 		<!-- Domains Tab -->
 		<TabsPrimitive.Content value="domains" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
 			<Card>
@@ -770,13 +1781,17 @@
 					</div>
 					<Button
 						size="sm"
-						onclick={() => (showAddDomain = true)}
+						onclick={() => {
+							addedDomain = null;
+							showAddDomain = true;
+						}}
 					>
 						<Plus class="mr-1 size-3" />
 						Add Domain
 					</Button>
 				</CardHeader>
-				<CardContent>
+				<CardContent class="flex flex-col gap-3">
+					<DomainDnsNote domain={addedDomain} />
 					{#if domains.length === 0}
 						<div class="flex flex-col items-center justify-center py-12 text-center">
 							<Globe class="size-10 text-muted-foreground mb-3" />
@@ -829,64 +1844,14 @@
 		<!-- Environment Tab -->
 		<TabsPrimitive.Content value="environment" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
 			<Card>
-				<CardHeader class="flex flex-row items-center justify-between">
+				<CardHeader>
 					<CardTitle class="text-base">Environment Variables</CardTitle>
-					<Button
-						size="sm"
-						onclick={() => saveEnvMut.mutate()}
-						disabled={saveEnvMut.isPending}
-					>
-						<Save class="mr-2 size-4" />
-						{saveEnvMut.isPending ? "Saving..." : "Save"}
-					</Button>
 				</CardHeader>
 				<CardContent>
-					<div class="flex flex-col gap-3">
-						{#each Object.entries(envVars) as [key, value] (key)}
-							<div class="flex items-center gap-2">
-								<input value="{key}" class="flex-1 font-mono text-sm h-9 w-full rounded-md border border-input bg-transparent px-3 py-1" disabled />
-								<input value="{value}" class="flex-1 font-mono text-sm h-9 w-full rounded-md border border-input bg-transparent px-3 py-1" disabled />
-								<Button
-									variant="ghost"
-									size="icon"
-									class="size-8"
-									onclick={() => removeEnvVar(key)}
-								>
-									<X class="size-4" />
-								</Button>
-							</div>
-						{/each}
-						<div class="flex items-center gap-2 pt-3 border-t">
-							<Input
-								placeholder="KEY"
-								class="flex-1 font-mono text-sm"
-								bind:value={envVarKey}
-							/>
-							<Input
-								placeholder="value"
-								class="flex-1 font-mono text-sm"
-								bind:value={envVarValue}
-							/>
-							<Button
-								variant="outline"
-								size="icon"
-								class="size-8"
-								onclick={addEnvVar}
-								disabled={!envVarKey.trim()}
-							>
-								<Plus class="size-4" />
-							</Button>
-						</div>
-					</div>
-					{#if Object.keys(envVars).length === 0}
-						<p class="text-sm text-muted-foreground text-center py-8">
-							No environment variables configured.
-						</p>
-					{/if}
+					<EnvVars scope="applications" id={serviceId} onwritten={onEnvWritten} />
 				</CardContent>
 			</Card>
 		</TabsPrimitive.Content>
-
 
 		<!-- Secrets Tab -->
 		<TabsPrimitive.Content value="secrets" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
@@ -1129,110 +2094,120 @@
 
 
 			<!-- Resources Tab -->
-			<TabsPrimitive.Content value="resources" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+			<TabsPrimitive.Content value="resources" class={tabContentClass}>
+				<div class="flex flex-col gap-6">
+				<div class="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
+					Redeploy the application for a change here to take effect.
+				</div>
+
 				<Card>
 					<CardHeader>
-						<CardTitle class="text-base">Resources</CardTitle>
-						<CardDescription class="text-sm text-muted-foreground">Configure CPU, memory, restart policy, health checks, and container capabilities.</CardDescription>
+						<CardTitle class="text-base">Limits</CardTitle>
+						<MaturityLabel feature="resource-limits" />
 					</CardHeader>
-					<CardContent class="space-y-6">
-						<div class="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
-							Remember to redeploy the application after changing resources for the changes to take effect.
-						</div>
-
-						<div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-							<div class="space-y-2">
-								<div class="flex items-center gap-2">
-									<Label for="memory-limit" class="text-sm font-medium">Memory Limit</Label>
-									<span class="text-xs text-muted-foreground">(MB)</span>
-								</div>
-								<Input
-									id="memory-limit"
-									type="text"
-									inputmode="decimal"
-									placeholder="512"
-									bind:value={memoryLimit}
-								/>
-								<p class="text-xs text-muted-foreground">Memory limit in megabytes. Leave empty for unlimited.</p>
-							</div>
-
-							<div class="space-y-2">
-								<div class="flex items-center gap-2">
-									<Label for="cpu-limit" class="text-sm font-medium">CPU Limit</Label>
-									<span class="text-xs text-muted-foreground">(cores)</span>
-								</div>
-								<Input
-									id="cpu-limit"
-									type="text"
-									inputmode="decimal"
-									placeholder="1.0"
-									bind:value={cpuLimit}
-								/>
-								<p class="text-xs text-muted-foreground">CPU limit in cores (e.g. "0.5"). Leave empty for unlimited.</p>
-							</div>
-
-							<div class="space-y-2">
-								<Label class="text-sm font-medium">Restart Policy</Label>
-								<select
-									disabled
-									title="Not yet supported — no backing column"
-									class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-									value={restartPolicy}
-									onchange={(e) => restartPolicy = (e.target as HTMLSelectElement).value}
-								>
-									<option value="">Select restart policy</option>
-									<option value="none" selected={restartPolicy === "none"}>No restart</option>
-									<option value="on-failure" selected={restartPolicy === "on-failure"}>On failure</option>
-									<option value="always" selected={restartPolicy === "always"}>Always</option>
-									<option value="unless-stopped" selected={restartPolicy === "unless-stopped"}>Unless stopped</option>
-								</select>
-								<p class="text-xs text-muted-foreground">Controls when the container is restarted after exiting. (Not yet supported.)</p>
-							</div>
-
-							<div class="space-y-2">
-								<Label for="health-check-path" class="text-sm font-medium">Health Check Path</Label>
-								<Input
-									id="health-check-path"
-									placeholder="/health"
-									disabled
-									title="Not yet supported — no backing column"
-									bind:value={healthCheckPath}
-								/>
-								<p class="text-xs text-muted-foreground">HTTP path for health checks (e.g., /health, /api/healthz). (Not yet supported.)</p>
-							</div>
-						</div>
-
-						<div class="flex items-center justify-between rounded-lg border p-4">
-							<div class="space-y-0.5">
-								<Label for="privileged-toggle" class="text-sm font-medium">Privileged Mode</Label>
-								<p class="text-xs text-muted-foreground">Give the container full access to the host system. This is a security risk and should only be enabled when necessary.</p>
-							</div>
-							<button
-								id="privileged-toggle"
-								type="button"
-								role="switch"
-								disabled
-								title="Not yet supported — no backing column"
-								aria-checked={privileged}
-								class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 {privileged ? 'bg-primary' : 'bg-input'}"
-								onclick={() => (privileged = !privileged)}
-							>
-								<span class="pointer-events-none block size-4 rounded-full bg-background shadow-lg ring-0 transition-transform {privileged ? 'translate-x-4' : 'translate-x-0'}"></span>
-							</button>
-						</div>
-
-						<div class="flex justify-end">
-							<Button
-								onclick={() => saveResourcesMut.mutate()}
-								disabled={saveResourcesMut.isPending}
-							>
-								<Save class="mr-2 size-4" />
-								{saveResourcesMut.isPending ? "Saving..." : "Save Resources"}
-							</Button>
-						</div>
+					<CardContent>
+						<SettingsForm
+							fields={limitFields}
+							resource={app}
+							read={readLimits}
+							write={writeLimits}
+							submitLabel="Save Limits"
+						/>
 					</CardContent>
 				</Card>
+
+				<Card>
+					<CardHeader>
+						<CardTitle class="text-base">Container Options</CardTitle>
+					</CardHeader>
+					<CardContent>
+						<SettingsForm
+							fields={containerOptionFields}
+							resource={app}
+							read={readContainerOptions}
+							write={writeContainerOptions}
+							submitLabel="Save Container Options"
+						/>
+					</CardContent>
+				</Card>
+
+				<Card>
+					<CardHeader>
+						<CardTitle class="text-base">GPU</CardTitle>
+					</CardHeader>
+					<CardContent>
+						<SettingsForm
+							fields={gpuFields}
+							resource={app}
+							read={readGpu}
+							write={writeGpu}
+							submitLabel="Save GPU"
+						/>
+					</CardContent>
+				</Card>
+				</div>
 			</TabsPrimitive.Content>
+
+		<!-- Health Check Tab -->
+		<TabsPrimitive.Content value="health-check" class={tabContentClass}>
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Health Check</CardTitle>
+					<CardDescription class="text-sm text-muted-foreground">
+						How the container is probed: over HTTP, or with a command.
+					</CardDescription>
+				</CardHeader>
+				<CardContent>
+					<SettingsForm
+						fields={healthCheckFields}
+						resource={app}
+						read={readHealthCheck}
+						write={writeHealthCheck}
+						submitLabel="Save Health Check"
+					/>
+				</CardContent>
+			</Card>
+		</TabsPrimitive.Content>
+
+		<!-- Swarm Tab -->
+		<TabsPrimitive.Content value="swarm" class={tabContentClass}>
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Swarm Settings</CardTitle>
+					<CardDescription class="text-sm text-muted-foreground">
+						For an application on a Docker Swarm server. The API checks each JSON field against the service it describes.
+					</CardDescription>
+				</CardHeader>
+				<CardContent>
+					<SettingsForm
+						fields={swarmFields}
+						resource={app}
+						read={readSwarm}
+						write={writeSwarm}
+						submitLabel="Save Swarm Settings"
+					/>
+				</CardContent>
+			</Card>
+		</TabsPrimitive.Content>
+
+		<!-- Hooks Tab -->
+		<TabsPrimitive.Content value="hooks" class={tabContentClass}>
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Deploy Commands</CardTitle>
+				</CardHeader>
+				<CardContent>
+					<SettingsForm
+						fields={hookFields}
+						resource={app}
+						read={readHooks}
+						write={writeHooks}
+						submitLabel="Save Commands"
+					/>
+				</CardContent>
+			</Card>
+		</TabsPrimitive.Content>
+
 		<!-- Deployments Tab -->
 		<TabsPrimitive.Content value="deployments" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
 			<Card>
@@ -1280,60 +2255,109 @@
 		</TabsPrimitive.Content>
 
 		<!-- Preview Deployments Tab -->
-		<TabsPrimitive.Content value="preview" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
-			<Card>
-				<CardHeader>
-					<CardTitle class="text-base">Preview Deployments</CardTitle>
-				</CardHeader>
-				<CardContent>
-					{#if previews.length === 0}
-						<p class="text-sm text-muted-foreground text-center py-8">
-							No preview deployments. Preview deployments are created automatically from pull requests.
-						</p>
-					{:else}
-						<div class="space-y-3">
-							{#each previews as preview (preview.id)}
-								<div class="flex items-center justify-between rounded-lg border p-4">
-									<div>
-										<p class="text-sm font-medium">
-											{#if preview.pull_request_url}
-												<a href={preview.pull_request_url} target="_blank" rel="noopener" class="text-blue-600 hover:underline">
+		<TabsPrimitive.Content value="preview" class={tabContentClass}>
+			<div class="flex flex-col gap-6">
+				<Card>
+					<CardHeader>
+						<CardTitle class="text-base">Preview Settings</CardTitle>
+						<MaturityLabel feature="preview-deployments" />
+					</CardHeader>
+					<CardContent>
+						<SettingsForm
+							fields={previewFields}
+							resource={app}
+							read={readPreview}
+							write={writePreview}
+							submitLabel="Save Preview Settings"
+						/>
+					</CardContent>
+				</Card>
+
+				<Card>
+					<CardHeader>
+						<CardTitle class="text-base">Preview Deployments</CardTitle>
+					</CardHeader>
+					<CardContent>
+						{#if previews.length === 0}
+							<p class="text-sm text-muted-foreground text-center py-8">
+								No preview deployments. Preview deployments are created automatically from pull requests.
+							</p>
+						{:else}
+							<div class="space-y-3">
+								{#each previews as preview (preview.id)}
+									<div class="flex items-center justify-between rounded-lg border p-4">
+										<div>
+											<p class="text-sm font-medium">
+												{#if preview.pull_request_url}
+													<a href={preview.pull_request_url} target="_blank" rel="noopener" class="text-blue-600 hover:underline">
+														PR #{preview.pull_request_number}: {preview.pull_request_title}
+													</a>
+												{:else}
 													PR #{preview.pull_request_number}: {preview.pull_request_title}
-												</a>
-											{:else}
-												PR #{preview.pull_request_number}: {preview.pull_request_title}
-											{/if}
-										</p>
-										<p class="text-xs text-muted-foreground">
-											Branch: {preview.branch} · {formatDate(preview.created_at)}
-										</p>
+												{/if}
+											</p>
+											<p class="text-xs text-muted-foreground">
+												Branch: {preview.branch} · {formatDate(preview.created_at)}
+											</p>
+										</div>
+										<div class="flex items-center gap-2">
+											<Badge variant="secondary">{preview.status}</Badge>
+											<Button
+												variant="outline"
+												size="sm"
+												onclick={() => redeployPreviewMut.mutate(preview.id)}
+												disabled={redeployPreviewMut.isPending}
+											>
+												<RefreshCw class="mr-1 size-3" />
+												Redeploy
+											</Button>
+											<Button variant="ghost" size="sm" onclick={() => deletePreviewMut.mutate(preview.id)}>
+												<Trash2 class="size-4" />
+											</Button>
+										</div>
 									</div>
-									<div class="flex items-center gap-2">
-										<Badge variant="secondary">{preview.status}</Badge>
-										<Button variant="ghost" size="sm" onclick={() => deletePreviewMut.mutate(preview.id)}>
-											<Trash2 class="size-4" />
-										</Button>
-									</div>
-								</div>
-							{/each}
-						</div>
-					{/if}
-				</CardContent>
-			</Card>
+								{/each}
+							</div>
+						{/if}
+						{#if redeployPreviewMut.isError}
+							<p role="alert" class="mt-3 text-sm text-destructive">{redeployPreviewMut.error}</p>
+						{/if}
+					</CardContent>
+				</Card>
+			</div>
 		</TabsPrimitive.Content>
 
 		<!-- Rollbacks Tab -->
-		<TabsPrimitive.Content value="rollbacks" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
-			<Card>
-				<CardHeader>
-					<CardTitle class="text-base">Rollbacks</CardTitle>
-				</CardHeader>
-				<CardContent>
-					{#if rollbacks.length === 0}
-						<p class="text-sm text-muted-foreground text-center py-8">
-							No rollbacks available. Rollbacks are created automatically with each deployment.
-						</p>
-					{:else}
+		<TabsPrimitive.Content value="rollbacks" class={tabContentClass}>
+			<div class="flex flex-col gap-6">
+				<Card>
+					<CardHeader>
+						<CardTitle class="text-base">Rollback Settings</CardTitle>
+					</CardHeader>
+					<CardContent>
+						<SettingsForm
+							fields={rollbackFields}
+							resource={app}
+							read={readRollback}
+							write={writeRollback}
+							submitLabel="Save Rollback Settings"
+						/>
+					</CardContent>
+				</Card>
+
+				<Card>
+					<CardHeader>
+						<CardTitle class="text-base">Rollbacks</CardTitle>
+						<CardDescription class="text-sm text-muted-foreground">
+							The snapshots of this application. Restoring one redeploys its image with no rebuild.
+						</CardDescription>
+					</CardHeader>
+					<CardContent>
+						{#if rollbacks.length === 0}
+							<p class="text-sm text-muted-foreground text-center py-8">
+								No rollbacks yet. A deploy of an application that keeps snapshots makes one.
+							</p>
+						{:else}
 						<div class="space-y-3">
 							{#each rollbacks as rb (rb.id)}
 								<div class="flex items-center justify-between rounded-lg border p-4">
@@ -1365,8 +2389,12 @@
 							{/each}
 						</div>
 					{/if}
+					{#if restoreRollbackMut.isError}
+						<p role="alert" class="mt-3 text-sm text-destructive">{restoreRollbackMut.error}</p>
+					{/if}
 				</CardContent>
 			</Card>
+			</div>
 		</TabsPrimitive.Content>
 
 		<!-- Volume Backups Tab -->
@@ -1577,12 +2605,77 @@
 				<p class="text-sm text-muted-foreground">No server assigned. Assign a server to enable terminal access.</p>
 			{/if}
 		</TabsPrimitive.Content>
-		<TabsPrimitive.Content value="advanced" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
-			<div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-				<Card>
-					<CardHeader>
-						<CardTitle class="text-base">Service Details</CardTitle>
-					</CardHeader>
+	<TabsPrimitive.Content value="advanced" class={tabContentClass}>
+		<div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Clone</CardTitle>
+					<CardDescription class="text-sm text-muted-foreground">
+						A copy of the application: its configuration and its mounts, with no domain.
+					</CardDescription>
+				</CardHeader>
+				<CardContent>
+					<ResourceForm
+						fields={cloneFields}
+						values={cloneValues}
+						submitLabel="Clone Application"
+						pendingLabel="Cloning…"
+						pending={cloneMut.isPending}
+						error={cloneMut.error}
+						fieldErrors={cloneMut.fields}
+						onsubmit={(values) => cloneMut.mutate(values)}
+					/>
+				</CardContent>
+			</Card>
+
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Move to Another Environment</CardTitle>
+				</CardHeader>
+				<CardContent>
+					<ResourceForm
+						fields={moveFields}
+						values={moveValues}
+						submitLabel="Move"
+						pendingLabel="Moving…"
+						pending={moveMut.isPending}
+						error={moveMut.error}
+						fieldErrors={moveMut.fields}
+						onsubmit={(values) => moveMut.mutate(values)}
+					/>
+				</CardContent>
+			</Card>
+
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Move to Another Server</CardTitle>
+					<CardDescription class="text-sm text-muted-foreground">
+						Queues a job that moves the application's data to the server, then switches it over.
+					</CardDescription>
+				</CardHeader>
+				<CardContent>
+					<ResourceForm
+						fields={moveServerFields}
+						values={moveServerValues}
+						submitLabel="Move"
+						pendingLabel="Queuing…"
+						pending={moveServerMut.isPending}
+						error={moveServerMut.error}
+						fieldErrors={moveServerMut.fields}
+						onsubmit={(values) => moveServerMut.mutate(values)}
+					/>
+					{#if lastTransfer}
+						<p role="status" class="mt-3 text-sm text-muted-foreground">
+							Transfer {lastTransfer.id}: {lastTransfer.status}, {lastTransfer.phase}
+						</p>
+					{/if}
+				</CardContent>
+			</Card>
+
+			<Card>
+				<CardHeader>
+					<CardTitle class="text-base">Service Details</CardTitle>
+				</CardHeader>
 					<CardContent class="space-y-3">
 						<div class="flex justify-between text-sm">
 							<span class="text-muted-foreground">ID</span>
@@ -1646,7 +2739,7 @@
 </Dialog>
 
 <!-- Add Domain Dialog -->
-<Dialog open={showAddDomain} onOpenChange={(v) => showAddDomain = v}>
+<Dialog open={showAddDomain} onOpenChange={(v) => (showAddDomain = v)}>
 	<DialogContent class="sm:max-w-md">
 		<DialogHeader>
 			<DialogTitle>Add Domain</DialogTitle>
@@ -1654,67 +2747,18 @@
 				Add a custom domain to access this application.
 			</DialogDescription>
 		</DialogHeader>
-		<div class="space-y-4 py-2">
-			<div class="space-y-2">
-				<Label for="domain-host">Host</Label>
-				<Input
-					id="domain-host"
-					placeholder="example.com"
-					bind:value={newDomainHost}
-				/>
-			</div>
-			<div class="grid grid-cols-2 gap-4">
-				<div class="space-y-2">
-					<Label for="domain-port">Port</Label>
-					<Input
-						id="domain-port"
-						type="number"
-						placeholder="80"
-						bind:value={newDomainPort}
-					/>
-				</div>
-				<div class="space-y-2">
-					<Label for="domain-path">Path</Label>
-					<Input
-						id="domain-path"
-						placeholder="/"
-						bind:value={newDomainPath}
-					/>
-				</div>
-			</div>
-			<div class="flex items-center justify-between">
-				<Label for="domain-https">HTTPS</Label>
-				<Button
-					id="domain-https"
-					variant={newDomainHttps ? "default" : "outline"}
-					size="sm"
-					onclick={() => (newDomainHttps = !newDomainHttps)}
-				>
-					<Shield class="mr-1 size-3" />
-					{newDomainHttps ? "Enabled" : "Disabled"}
-				</Button>
-			</div>
-			<div class="space-y-2">
-				<Label>Certificate Type</Label>
-				<select
-					class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-					bind:value={newDomainCertType}
-				>
-					<option value="none">None</option>
-					<option value="letsencrypt">Let's Encrypt</option>
-					<option value="custom">Custom</option>
-				</select>
-			</div>
-		</div>
-		<DialogFooter>
-			<Button variant="outline" onclick={() => (showAddDomain = false)}>Cancel</Button>
-			<Button
-				onclick={() => addDomainMut.mutate()}
-				disabled={addDomainMut.isPending || !newDomainHost.trim()}
-			>
-				{addDomainMut.isPending ? "Adding..." : "Add Domain"}
-			</Button>
-		</DialogFooter>
+		<ResourceForm
+			fields={newDomainFields}
+			bind:values={newDomain}
+			submitLabel="Add Domain"
+			pendingLabel="Adding…"
+			pending={addDomainMut.isPending}
+			error={addDomainMut.error}
+			fieldErrors={addDomainMut.fields}
+			onsubmit={() => addDomainMut.mutate()}
+			oncancel={() => (showAddDomain = false)}
+		/>
+		<DomainDnsNote domain={addedDomain} />
 	</DialogContent>
 </Dialog>
 

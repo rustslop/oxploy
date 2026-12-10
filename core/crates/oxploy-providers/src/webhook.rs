@@ -1,8 +1,8 @@
 //! Shared webhook types and parsing utilities.
 
-#![allow(clippy::missing_errors_doc, clippy::redundant_closure)]
-
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 
 use crate::error::ProviderError;
 
@@ -102,6 +102,168 @@ pub(crate) fn header_value_str(headers: &reqwest::header::HeaderMap, key: &str) 
 }
 
 // ---------------------------------------------------------------------------
+// Shared-secret signatures (P10.S04, GIT-014 and GIT-021)
+// ---------------------------------------------------------------------------
+
+/// The hash a webhook signature is an HMAC of the body with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureHash {
+    /// HMAC-SHA1, as Bitbucket writes it (`sha1=`).
+    Sha1,
+    /// HMAC-SHA256, as GitHub, Gitea, Bitbucket and Soft Serve write it.
+    Sha256,
+}
+
+impl SignatureHash {
+    /// The hash a `sha1=` or `sha256=` prefix names, as Bitbucket writes in
+    /// `X-Hub-Signature`. `None` for any other method.
+    #[must_use]
+    pub fn from_method(method: &str) -> Option<Self> {
+        match method {
+            "sha1" => Some(Self::Sha1),
+            "sha256" => Some(Self::Sha256),
+            _ => None,
+        }
+    }
+
+    /// The signature of `body` under `secret`, as hex: what a host sends, so
+    /// a test or a client can sign a delivery. `None` when the hash takes no
+    /// key of this length, which no hash here does.
+    #[must_use]
+    pub fn sign(self, secret: &str, body: &[u8]) -> Option<String> {
+        match self.mac(secret)? {
+            SignatureMac::Sha1(mut mac) => {
+                mac.update(body);
+                Some(hex::encode(mac.finalize().into_bytes()))
+            }
+            SignatureMac::Sha256(mut mac) => {
+                mac.update(body);
+                Some(hex::encode(mac.finalize().into_bytes()))
+            }
+        }
+    }
+
+    /// An HMAC under `secret` with this hash, ready for the body.
+    fn mac(self, secret: &str) -> Option<SignatureMac> {
+        match self {
+            Self::Sha1 => {
+                Hmac::<sha1::Sha1>::new_from_slice(secret.as_bytes()).ok().map(SignatureMac::Sha1)
+            }
+            Self::Sha256 => {
+                Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok().map(SignatureMac::Sha256)
+            }
+        }
+    }
+}
+
+/// An HMAC under a secret, with one of the two hashes.
+enum SignatureMac {
+    /// HMAC-SHA1.
+    Sha1(Hmac<sha1::Sha1>),
+    /// HMAC-SHA256.
+    Sha256(Hmac<Sha256>),
+}
+
+/// Whether `signature` is the HMAC of `body` under `secret` with `hash`.
+///
+/// `signature` is the hex digest, written with or without the `<method>=`
+/// prefix: GitHub, Bitbucket and Soft Serve send `sha256=<hex>`, Gitea sends
+/// the hex alone. The comparison is made on the digest's bytes in constant
+/// time.
+#[must_use]
+pub fn hmac_signature_matches(
+    signature: &str,
+    secret: &str,
+    body: &[u8],
+    hash: SignatureHash,
+) -> bool {
+    let hex = signature.trim();
+    let hex = hex
+        .split_once('=')
+        .filter(|(method, _)| SignatureHash::from_method(method) == Some(hash))
+        .map_or(hex, |(_, digest)| digest)
+        .trim();
+    let Some(expected) = hex::decode(hex).ok().filter(|bytes| !bytes.is_empty()) else {
+        return false;
+    };
+    match hash.mac(secret) {
+        Some(SignatureMac::Sha1(mut mac)) => {
+            mac.update(body);
+            mac.verify_slice(&expected).is_ok()
+        }
+        Some(SignatureMac::Sha256(mut mac)) => {
+            mac.update(body);
+            mac.verify_slice(&expected).is_ok()
+        }
+        None => false,
+    }
+}
+
+/// Whether two secrets are equal, in time that does not depend on where they
+/// differ: for a host that sends its secret whole, as GitLab does in
+/// `X-Gitlab-Token`.
+#[must_use]
+pub fn secret_matches(sent: &str, secret: &str) -> bool {
+    let difference = u8::from(sent.len() != secret.len())
+        | sent.bytes().zip(secret.bytes()).fold(0, |difference, (a, b)| difference | (a ^ b));
+    difference == 0
+}
+
+/// An image a registry webhook says was pushed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryPush {
+    /// The image without its tag, as the registry names it (`user/repo` for
+    /// Docker Hub, `registry.example.com/project/repo` elsewhere).
+    pub image: String,
+    /// The tag pushed.
+    pub tag: String,
+}
+
+/// The image and tag a registry webhook payload names (GIT-017).
+///
+/// Three shapes are read. Docker Hub sends `repository.repo_name` and
+/// `push_data.tag`. Harbor sends `type: PUSH_ARTIFACT` with
+/// `event_data.repository.repo_full_name` and the tag in
+/// `event_data.resources[].tag`. Any other registry is read through two
+/// top-level strings, `repository` (or `image`) and `tag`. A payload of none
+/// of these names nothing.
+#[must_use]
+pub fn registry_push(payload: &serde_json::Value) -> Option<RegistryPush> {
+    let string_at = |keys: &[&str]| {
+        keys.iter()
+            .try_fold(payload, |value, key| value.get(key))
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    if let (Some(image), Some(tag)) =
+        (string_at(&["repository", "repo_name"]), string_at(&["push_data", "tag"]))
+    {
+        return Some(RegistryPush { image, tag });
+    }
+    if payload.get("type").and_then(|t| t.as_str()) == Some("PUSH_ARTIFACT")
+        && let (Some(image), Some(tag)) = (
+            string_at(&["event_data", "repository", "repo_full_name"]),
+            payload
+                .get("event_data")
+                .and_then(|e| e.get("resources"))
+                .and_then(|r| r.as_array())
+                .and_then(|resources| resources.first())
+                .and_then(|resource| resource.get("tag"))
+                .and_then(|tag| tag.as_str())
+                .map(str::trim)
+                .filter(|tag| !tag.is_empty())
+                .map(str::to_owned),
+        )
+    {
+        return Some(RegistryPush { image, tag });
+    }
+    let image = string_at(&["repository"]).or_else(|| string_at(&["image"]));
+    image.zip(string_at(&["tag"])).map(|(image, tag)| RegistryPush { image, tag })
+}
+
+// ---------------------------------------------------------------------------
 // Push payload extraction helpers (notifications-git tasks 2–3)
 // ---------------------------------------------------------------------------
 
@@ -114,8 +276,8 @@ pub const SKIP_CI_KEYWORDS: [&str; 7] = [
     "[no ci]",
     "[skip actions]",
     "[actions skip]",
-    "[skip dokploy]",
-    "[dokploy skip]",
+    "[skip oxploy]",
+    "[oxploy skip]",
 ];
 
 /// Returns `true` when a commit message requests the deploy to be skipped.
@@ -142,7 +304,7 @@ pub fn push_changed_files(provider: GitProvider, payload: &serde_json::Value) ->
             .get("push")
             .and_then(|p| p.get("changes"))
             .and_then(|c| c.as_array())
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(|change| {
                         change
@@ -159,33 +321,49 @@ pub fn push_changed_files(provider: GitProvider, payload: &serde_json::Value) ->
                     })
                     .flatten()
                     .collect()
-            })
-            .unwrap_or_default();
+            });
     }
 
     // GitHub / GitLab / Gitea share the commits[].{added,modified,removed} shape.
-    payload
-        .get("commits")
-        .and_then(|c| c.as_array())
-        .map(|commits| {
-            commits
-                .iter()
-                .flat_map(|commit| {
-                    ["added", "modified", "removed"].into_iter().flat_map(|key| {
-                        commit
-                            .get(key)
-                            .and_then(|v| v.as_array())
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|f| f.as_str().map(str::to_owned))
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default()
+    payload.get("commits").and_then(|c| c.as_array()).map_or_default(|commits| {
+        commits
+            .iter()
+            .flat_map(|commit| {
+                ["added", "modified", "removed"].into_iter().flat_map(|key| {
+                    commit.get(key).and_then(|v| v.as_array()).map_or_default(|arr| {
+                        arr.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect::<Vec<_>>()
                     })
                 })
-                .collect()
-        })
-        .unwrap_or_default()
+            })
+            .collect()
+    })
+}
+
+/// Whether a GitHub `pull_request` payload is for a pull request whose head
+/// is another repository than its base: one from a fork.
+///
+/// The ids of the two repositories decide. A payload without them is read
+/// through the `fork` flag of the head repository, then through the two names;
+/// and a head the payload names no repository of counts as a fork.
+#[must_use]
+pub fn github_pull_request_from_fork(payload: &serde_json::Value) -> bool {
+    let pr = payload.get("pull_request").unwrap_or(payload);
+    let at = |keys: &[&str]| keys.iter().try_fold(pr, |value, key| value.get(key));
+    let head_id = at(&["head", "repo", "id"]).and_then(|v| v.as_i64());
+    let base_id = at(&["base", "repo", "id"])
+        .or_else(|| payload.get("repository").and_then(|r| r.get("id")))
+        .and_then(|v| v.as_i64());
+    if let (Some(head_id), Some(base_id)) = (head_id, base_id) {
+        return head_id != base_id;
+    }
+    if at(&["head", "repo", "fork"]).and_then(|v| v.as_bool()) == Some(true) {
+        return true;
+    }
+    let name = |keys: &[&str]| at(keys).and_then(|v| v.as_str()).map(str::to_ascii_lowercase);
+    match (name(&["head", "repo", "full_name"]), name(&["base", "repo", "full_name"])) {
+        (Some(head), Some(base)) => head != base,
+        _ => true,
+    }
 }
 
 /// Extract the head commit message from a push webhook payload.
@@ -221,7 +399,7 @@ pub fn push_commit_message(provider: GitProvider, payload: &serde_json::Value) -
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -329,8 +507,8 @@ mod tests {
     fn skip_keywords_detected_case_insensitive() {
         assert!(has_skip_keyword("feat: thing [skip ci]"));
         assert!(has_skip_keyword("mixing [CI SKIP] case"));
-        assert!(has_skip_keyword("[skip dokploy]"));
-        assert!(has_skip_keyword("no deploy please\n[dokploy skip]"));
+        assert!(has_skip_keyword("[skip oxploy]"));
+        assert!(has_skip_keyword("no deploy please\n[oxploy skip]"));
         assert!(!has_skip_keyword("normal commit"));
         assert!(!has_skip_keyword(""));
     }
@@ -350,7 +528,7 @@ mod tests {
     #[test]
     fn changed_files_empty_when_no_commits() {
         let files = push_changed_files(GitProvider::Gitlab, &serde_json::json!({}));
-        assert!(files.is_empty());
+        assert_eq!(files, [] as [String; 0]);
     }
 
     #[test]

@@ -4,8 +4,6 @@
 //! Reads template TOML files from a configurable directory and exposes
 //! list, detail, preview, and deploy endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc, clippy::items_after_statements)]
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -62,7 +60,7 @@ fn sanitize_template_name(file_name: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// Summary of a template shown in list views.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TemplateSummary {
     /// Template identifier (filename stem, e.g. `"plausible-analytics"`).
     pub name: String,
@@ -79,7 +77,7 @@ pub struct TemplateSummary {
 }
 
 /// Full detail of a single template.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TemplateDetail {
     /// Template identifier.
     pub name: String,
@@ -106,7 +104,7 @@ pub struct TemplateDetail {
 }
 
 /// Definition of a single template variable.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TemplateVariableDef {
     /// Default value for the variable.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,6 +127,7 @@ pub struct TemplateVariableDef {
 /// Request body for deploying a template.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct DeployTemplateBody {
     /// Target project ID.
     pub project_id: String,
@@ -142,6 +141,7 @@ pub struct DeployTemplateBody {
 /// Request body for previewing a template.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct PreviewTemplateBody {
     /// Variable overrides keyed by variable name.
     #[serde(default)]
@@ -158,6 +158,14 @@ pub struct PreviewTemplateBody {
 
 /// List all available templates from the templates directory.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/templates",
+    operation_id = "templates_list_templates",
+    tag = "templates",
+    responses((status = OK, body = Vec<TemplateSummary>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_templates(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -234,6 +242,15 @@ pub async fn list_templates(
 
 /// Get the full details of a single template by name.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/templates/{name}",
+    operation_id = "templates_get_template",
+    tag = "templates",
+    params(("name" = String, Path)),
+    responses((status = OK, body = TemplateDetail)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -318,47 +335,44 @@ fn parse_variable_definitions(raw: &serde_json::Value) -> HashMap<String, Templa
     // Also check "config.env" for object-style env definitions
     let config_env = raw.get("config").and_then(|c| c.get("env")).filter(|v| v.is_object());
 
-    if let Some(vars) = vars {
-        if let Some(obj) = vars.as_object() {
-            for (key, value) in obj {
-                match value {
-                    serde_json::Value::String(default) => {
-                        defs.insert(
-                            key.clone(),
-                            TemplateVariableDef {
-                                default: Some(default.clone()),
-                                label: None,
-                                description: None,
-                                required: false,
-                            },
-                        );
-                    }
-                    serde_json::Value::Object(map) => {
-                        let def = TemplateVariableDef {
-                            default: map.get("default").and_then(|v| v.as_str()).map(String::from),
-                            label: map.get("label").and_then(|v| v.as_str()).map(String::from),
-                            description: map
-                                .get("description")
-                                .and_then(|v| v.as_str())
-                                .map(String::from),
-                            required: map
-                                .get("required")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false),
-                        };
-                        defs.insert(key.clone(), def);
-                    }
-                    _ => {
-                        defs.insert(
-                            key.clone(),
-                            TemplateVariableDef {
-                                default: None,
-                                label: None,
-                                description: None,
-                                required: false,
-                            },
-                        );
-                    }
+    if let Some(vars) = vars
+        && let Some(obj) = vars.as_object()
+    {
+        for (key, value) in obj {
+            match value {
+                serde_json::Value::String(default) => {
+                    defs.insert(
+                        key.clone(),
+                        TemplateVariableDef {
+                            default: Some(default.clone()),
+                            label: None,
+                            description: None,
+                            required: false,
+                        },
+                    );
+                }
+                serde_json::Value::Object(map) => {
+                    let def = TemplateVariableDef {
+                        default: map.get("default").and_then(|v| v.as_str()).map(String::from),
+                        label: map.get("label").and_then(|v| v.as_str()).map(String::from),
+                        description: map
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .map(String::from),
+                        required: map.get("required").and_then(|v| v.as_bool()).unwrap_or(false),
+                    };
+                    defs.insert(key.clone(), def);
+                }
+                _ => {
+                    defs.insert(
+                        key.clone(),
+                        TemplateVariableDef {
+                            default: None,
+                            label: None,
+                            description: None,
+                            required: false,
+                        },
+                    );
                 }
             }
         }
@@ -388,6 +402,16 @@ fn parse_variable_definitions(raw: &serde_json::Value) -> HashMap<String, Templa
 
 /// Preview the compose/config that a template would generate without deploying.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/templates/{name}/preview",
+    operation_id = "templates_preview_template",
+    tag = "templates",
+    params(("name" = String, Path)),
+    request_body = PreviewTemplateBody,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn preview_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -507,23 +531,21 @@ fn build_complete_template(
     }
 
     // Parse domains from config
-    let domains: Vec<oxploy_templates::processors::DomainConfig> = raw
-        .get("config")
-        .and_then(|c| c.get("domains"))
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    Some(oxploy_templates::processors::DomainConfig {
-                        service_name: item.get("serviceName")?.as_str()?.to_owned(),
-                        port: u16::try_from(item.get("port")?.as_u64()?).ok()?,
-                        path: item.get("path").and_then(|v| v.as_str()).map(String::from),
-                        host: item.get("host").and_then(|v| v.as_str()).map(String::from),
+    let domains: Vec<oxploy_templates::processors::DomainConfig> =
+        raw.get("config").and_then(|c| c.get("domains")).and_then(|v| v.as_array()).map_or_default(
+            |arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        Some(oxploy_templates::processors::DomainConfig {
+                            service_name: item.get("serviceName")?.as_str()?.to_owned(),
+                            port: u16::try_from(item.get("port")?.as_u64()?).ok()?,
+                            path: item.get("path").and_then(|v| v.as_str()).map(String::from),
+                            host: item.get("host").and_then(|v| v.as_str()).map(String::from),
+                        })
                     })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+                    .collect()
+            },
+        );
 
     // Parse env from config
     let env = raw
@@ -567,7 +589,7 @@ fn build_complete_template(
 // ---------------------------------------------------------------------------
 
 /// Response from template deployment.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DeployTemplateResponse {
     /// The ID of the created application.
     pub application_id: String,
@@ -581,6 +603,16 @@ pub struct DeployTemplateResponse {
 
 /// Deploy a template as a new application (compose-based).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/templates/{name}/deploy",
+    operation_id = "templates_deploy_template",
+    tag = "templates",
+    params(("name" = String, Path)),
+    request_body = DeployTemplateBody,
+    responses((status = OK, body = DeployTemplateResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn deploy_template(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -661,13 +693,16 @@ pub async fn deploy_template(
         generate_compose_from_processed(&name, &processed)
     };
 
-    // Create the compose service in the database
+    // Create the compose service in the database. It holds the file Oxploy
+    // made from the template, so it is `raw` and its deploy deploys that file
+    // (CMP-030).
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         name.clone(),
         name.clone(),
         environment_id,
         compose_content,
+        oxploy_infra::db::entities::enums::SourceTypeCompose::Raw,
     )
     .await?;
 
@@ -768,7 +803,6 @@ fn generate_compose_from_processed(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

@@ -102,8 +102,8 @@ describe("notificationsApi event flags", () => {
 			app_build_error: true,
 			database_backup: false,
 			volume_backup: false,
-			dokploy_restart: false,
-			dokploy_backup: false,
+			server_restart: false,
+			server_backup: false,
 			docker_cleanup: false,
 			server_threshold: true,
 			created_at: "now",
@@ -117,8 +117,8 @@ describe("notificationsApi event flags", () => {
 		expect(item.app_build_error).toBe(true);
 		expect(item.database_backup).toBe(false);
 		expect(item.volume_backup).toBe(false);
-		expect(item.dokploy_restart).toBe(false);
-		expect(item.dokploy_backup).toBe(false);
+		expect(item.server_restart).toBe(false);
+		expect(item.server_backup).toBe(false);
 		expect(item.docker_cleanup).toBe(false);
 		expect(item.server_threshold).toBe(true);
 	});
@@ -128,7 +128,7 @@ describe("notificationsApi event flags", () => {
 			okJson({
 				id: "n1", name: "prod", notification_type: "slack",
 				app_deploy: true, app_build_error: false, database_backup: true,
-				volume_backup: false, dokploy_restart: false, dokploy_backup: true,
+				volume_backup: false, server_restart: false, server_backup: true,
 				docker_cleanup: false, server_threshold: true, created_at: "now",
 			}),
 		);
@@ -138,8 +138,8 @@ describe("notificationsApi event flags", () => {
 			app_build_error: false,
 			database_backup: true,
 			volume_backup: false,
-			dokploy_restart: false,
-			dokploy_backup: true,
+			server_restart: false,
+			server_backup: true,
 			docker_cleanup: false,
 			server_threshold: true,
 		};

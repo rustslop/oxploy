@@ -1,16 +1,26 @@
 //! Platform settings endpoints.
 
-#![allow(missing_docs, clippy::missing_errors_doc)]
+#![allow(missing_docs)]
 use std::collections::HashMap;
 
 use crate::error::{ApiError, traefik_required_error};
 use crate::extractors::AuthUser;
+use crate::routers::docker::ServerQuery;
 use crate::state::AppState;
 use axum::{
     Json,
     extract::{Query, State},
 };
 use garde::Validate;
+use oxploy_domain::managed_dns::ManagedDns;
+use oxploy_infra::db::entities::server_traffic;
+use oxploy_jobs::proxy_routes::{access_log_on as site_logs_on, proxy_type_for_server};
+use oxploy_jobs::traffic::{
+    AccessLogChange, LOCAL_SERVER, access_log_on, has_access_log, reload_proxy, set_access_log,
+    set_site_logs, traefik_config_path,
+};
+use oxploy_monitoring::traffic::IpMode;
+use oxploy_proxy::ProxyType;
 use sea_orm::{ConnectionTrait, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -24,6 +34,43 @@ pub struct SettingsResponse {
     pub lets_encrypt_email: Option<String>,
     pub enable_docker_cleanup: bool,
     pub traefik_dashboard: Option<bool>,
+    /// Instance timezone (IANA name) used by cron and display; defaults to
+    /// UTC when unset (PLT-019).
+    pub instance_timezone: String,
+    /// Explicit admin opt-in allowing privileged custom Docker run options such
+    /// as `--privileged`, `--device`, host namespaces, or dangerous capabilities
+    /// (RUN-026).
+    pub allow_privileged_container_options: bool,
+    /// Restarts a resource may make on its own before the status poller stops
+    /// it and tells the channels. `0` never stops it (RUN-033).
+    pub max_restart_count: i32,
+    /// Largest archive an application upload accepts, in MiB (SRC-006).
+    pub max_upload_size_mb: i32,
+    /// Number of rollback snapshots retained per application (APP-008).
+    pub rollback_retention_count: i32,
+    /// Nothing deploys to the host Oxploy itself runs on while this is on: an
+    /// application, a compose or a database whose server is the local host is
+    /// refused, and what is there already keeps running (SRV-024).
+    pub remote_servers_only: bool,
+    /// Whether public self-registration is enabled (IAM-026). When false, the
+    /// first admin can still register and invitations still succeed.
+    pub is_registration_enabled: bool,
+    /// Whether WebAuthn passkeys are enabled instance-wide (IAM-021).
+    pub is_passkey_enabled: bool,
+    /// Optional list of IP addresses or CIDR ranges allowed to authenticate
+    /// with API tokens (IAM-029). Empty means all addresses are allowed.
+    pub api_allowed_ips: Vec<String>,
+    /// Why the proxy does not route the panel as these settings have it, when
+    /// its routes could not be written again. Left out when they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// What became of the DNS record of the panel's host at the DNS provider
+    /// whose zone covers it, when a request named `host` or `server_ip`
+    /// (DOM-022, DNS-010): made, brought to the new address, used, left alone,
+    /// or not made and why. Left out when the panel has no host, when no zone
+    /// covers it, and on `GET /settings`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_dns: Option<ManagedDns>,
 }
 
 /// Request body for updating platform settings.
@@ -40,7 +87,7 @@ pub struct UpdateSettingsRequest {
     pub traefik_dashboard: Option<bool>,
     #[garde(skip)]
     pub server_ip: Option<String>,
-    #[garde(url)]
+    #[garde(skip)]
     pub host: Option<String>,
     #[garde(skip)]
     pub https: Option<bool>,
@@ -48,15 +95,62 @@ pub struct UpdateSettingsRequest {
     pub lets_encrypt_email: Option<String>,
     #[garde(skip)]
     pub enable_docker_cleanup: Option<bool>,
+    /// IANA timezone name used by cron and display; validated against the
+    /// IANA database so an invalid name is rejected, never stored (PLT-019).
+    #[garde(skip)]
+    pub instance_timezone: Option<String>,
+    /// Explicit admin opt-in allowing privileged custom Docker run options such
+    /// as `--privileged` (RUN-026).
+    #[garde(skip)]
+    #[serde(alias = "allow_privileged_containers")]
+    pub allow_privileged_container_options: Option<bool>,
+    /// Restarts a resource may make on its own before the poller stops it
+    /// (RUN-033). Negative is a 422; `0` turns the limit off.
+    #[garde(skip)]
+    pub max_restart_count: Option<i32>,
+    /// Largest archive an application upload accepts, in MiB; `1` to
+    /// `oxploy_infra::upload::MAX_UPLOAD_SIZE_MB_CAP` (SRC-006).
+    #[garde(skip)]
+    pub max_upload_size_mb: Option<i32>,
+    /// Number of rollback snapshots retained per application; `1` to
+    /// `oxploy_domain::rollback::MAX_ROLLBACK_RETENTION_COUNT` (APP-008).
+    #[garde(skip)]
+    pub rollback_retention_count: Option<i32>,
+    /// Refuse every deploy to the local host while on (SRV-024).
+    #[garde(skip)]
+    pub remote_servers_only: Option<bool>,
+    /// Toggle public self-registration (IAM-026).
+    #[garde(skip)]
+    pub is_registration_enabled: Option<bool>,
+    /// Toggle WebAuthn passkeys instance-wide (IAM-021).
+    #[garde(skip)]
+    pub is_passkey_enabled: Option<bool>,
+    /// Replace the API token IP allow-list (IAM-029). Each entry must be an
+    /// IPv4/IPv6 address or CIDR range; an empty list clears the restriction.
+    #[garde(skip)]
+    pub api_allowed_ips: Option<Vec<String>>,
+}
+
+/// Extract stored `api_allowed_ips` JSON column as `Vec<String>`.
+fn parse_stored_api_allowed_ips(saved: Option<&serde_json::Value>) -> Vec<String> {
+    saved.and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok()).unwrap_or_default()
 }
 
 /// Get platform settings.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings",
+    operation_id = "settings_get_settings",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_settings(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<SettingsResponse>, ApiError> {
-    auth.require_admin()?;
+    auth.require_admin_read()?;
 
     let model = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await
@@ -70,6 +164,17 @@ pub async fn get_settings(
             lets_encrypt_email: m.lets_encrypt_email,
             enable_docker_cleanup: m.enable_docker_cleanup,
             traefik_dashboard: Some(m.traefik_dashboard),
+            instance_timezone: effective_instance_timezone(m.instance_timezone.as_deref()),
+            allow_privileged_container_options: m.allow_privileged_container_options,
+            max_restart_count: m.max_restart_count,
+            max_upload_size_mb: m.max_upload_size_mb,
+            rollback_retention_count: m.rollback_retention_count,
+            remote_servers_only: m.remote_servers_only,
+            is_registration_enabled: m.is_registration_enabled,
+            is_passkey_enabled: m.is_passkey_enabled,
+            api_allowed_ips: parse_stored_api_allowed_ips(m.api_allowed_ips.as_ref()),
+            error: None,
+            managed_dns: None,
         })),
         None => Ok(Json(SettingsResponse {
             server_ip: None,
@@ -78,12 +183,42 @@ pub async fn get_settings(
             lets_encrypt_email: None,
             enable_docker_cleanup: false,
             traefik_dashboard: None,
+            instance_timezone: oxploy_jobs::timezone::DEFAULT_INSTANCE_TIMEZONE.to_owned(),
+            allow_privileged_container_options: false,
+            max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
+            max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
+            rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
+            remote_servers_only: false,
+            is_registration_enabled: true,
+            is_passkey_enabled: true,
+            api_allowed_ips: Vec::new(),
+            error: None,
+            managed_dns: None,
         })),
     }
 }
 
+/// Effective instance timezone name for responses: the stored value, or the
+/// UTC default when the column is NULL/blank (PLT-019).
+fn effective_instance_timezone(stored: Option<&str>) -> String {
+    stored
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(oxploy_jobs::timezone::DEFAULT_INSTANCE_TIMEZONE)
+        .to_owned()
+}
+
 /// Update platform settings.
 #[instrument(skip_all)]
+#[utoipa::path(
+    patch,
+    path = "/settings",
+    operation_id = "settings_update_settings",
+    tag = "settings",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_settings(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -93,18 +228,117 @@ pub async fn update_settings(
 
     body.validate()?;
 
-    let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?
-        .ok_or_else(|| {
-            ApiError::NotFound("platform settings not found (initialize first)".into())
-        })?;
+    // Validate the timezone before touching the row: an invalid name must be
+    // a 422, never a stored value the scheduler silently ignores (PLT-019).
+    let instance_timezone = body
+        .instance_timezone
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            oxploy_jobs::timezone::parse_timezone(name).map(|_| name.to_owned()).map_err(|reason| {
+                ApiError::Validation {
+                    fields: std::iter::once(("instance_timezone".to_owned(), vec![reason]))
+                        .into_iter()
+                        .collect(),
+                }
+            })
+        })
+        .transpose()?;
 
-    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
+    if body.max_restart_count.is_some_and(|limit| limit < 0) {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "max_restart_count".to_owned(),
+                vec!["must be 0 or more; 0 turns the restart limit off".to_owned()],
+            ))
+            .collect(),
+        });
+    }
+
+    if body
+        .max_upload_size_mb
+        .is_some_and(|size| !(1..=oxploy_infra::upload::MAX_UPLOAD_SIZE_MB_CAP).contains(&size))
+    {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "max_upload_size_mb".to_owned(),
+                vec![format!(
+                    "must be between 1 and {} MiB",
+                    oxploy_infra::upload::MAX_UPLOAD_SIZE_MB_CAP
+                )],
+            ))
+            .collect(),
+        });
+    }
+
+    if body.rollback_retention_count.is_some_and(|count| {
+        !(1..=oxploy_domain::rollback::MAX_ROLLBACK_RETENTION_COUNT).contains(&count)
+    }) {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "rollback_retention_count".to_owned(),
+                vec![format!(
+                    "must be between 1 and {}",
+                    oxploy_domain::rollback::MAX_ROLLBACK_RETENTION_COUNT
+                )],
+            ))
+            .collect(),
+        });
+    }
+
+    let validated_api_allowed_ips = body
+        .api_allowed_ips
+        .as_deref()
+        .map(|entries| {
+            oxploy_domain::permissions::validate_ip_allowlist(entries).map_err(|reason| {
+                ApiError::Validation {
+                    fields: std::iter::once(("api_allowed_ips".to_owned(), vec![reason])).collect(),
+                }
+            })
+        })
+        .transpose()?;
+
+    let panel_host = match body.host.as_deref() {
+        Some(raw) => Some(super::panel_domain::checked_host(raw)?),
+        None => None,
+    };
+    let panel_changed = panel_host.is_some() || body.https.is_some() || body.server_ip.is_some();
+
+    // Upsert: a fresh instance has no settings row yet, but an admin must be
+    // able to save settings without waiting for another flow to create it
+    // (same singleton handling as toggle_dashboard).
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let serving = oxploy_jobs::proxy_routes::panel_serving_of(existing.as_ref());
+    if panel_changed {
+        super::panel_domain::require_caddy_certificate(
+            &state.db,
+            body.https.unwrap_or(serving.https),
+            serving.certificate_type,
+            serving.certificate_id.as_deref(),
+            "https",
+            "name one with certificate_id in POST /settings/panel-domain, or serve the panel over plain HTTP (https false)",
+        )
+        .await?;
+    }
+    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => oxploy_infra::db::entities::web_server_settings::ActiveModel {
+            id: Set("default".to_owned()),
+            ..Default::default()
+        },
+    };
+    let server_ip_named = body.server_ip.is_some();
     if let Some(server_ip) = body.server_ip {
         active.server_ip = Set(Some(server_ip));
     }
-    if let Some(host) = body.host {
-        active.host = Set(Some(host));
+    if let Some(host) = panel_host.as_deref() {
+        active.host = Set(Some(host.to_owned()));
+        active.panel_domains = Set(Some(serde_json::json!(
+            super::panel_domain::addresses_with_host(serving.addresses, host)
+        )));
     }
     if let Some(https) = body.https {
         active.https = Set(https);
@@ -118,9 +352,79 @@ pub async fn update_settings(
     if let Some(traefik_dashboard) = body.traefik_dashboard {
         active.traefik_dashboard = Set(traefik_dashboard);
     }
+    let timezone_in_request = instance_timezone.is_some();
+    let cleanup_in_request = body.enable_docker_cleanup.is_some();
+    if let Some(instance_timezone) = instance_timezone {
+        active.instance_timezone = Set(Some(instance_timezone));
+    }
+    if let Some(allow_privileged) = body.allow_privileged_container_options {
+        active.allow_privileged_container_options = Set(allow_privileged);
+    }
+    if let Some(max_restart_count) = body.max_restart_count {
+        active.max_restart_count = Set(max_restart_count);
+    }
+    if let Some(max_upload_size_mb) = body.max_upload_size_mb {
+        active.max_upload_size_mb = Set(max_upload_size_mb);
+    }
+    if let Some(rollback_retention_count) = body.rollback_retention_count {
+        active.rollback_retention_count = Set(rollback_retention_count);
+    }
+    if let Some(remote_servers_only) = body.remote_servers_only {
+        active.remote_servers_only = Set(remote_servers_only);
+    }
+    if let Some(is_registration_enabled) = body.is_registration_enabled {
+        active.is_registration_enabled = Set(is_registration_enabled);
+    }
+    if let Some(is_passkey_enabled) = body.is_passkey_enabled {
+        active.is_passkey_enabled = Set(is_passkey_enabled);
+    }
+    if let Some(allowed_ips) = validated_api_allowed_ips {
+        active.api_allowed_ips =
+            Set(if allowed_ips.is_empty() { None } else { Some(serde_json::json!(allowed_ips)) });
+    }
 
-    let updated =
-        oxploy_infra::db::services::core::update_web_server_settings(&state.db, active).await?;
+    let updated = if creating {
+        use sea_orm::ActiveModelTrait;
+        active.insert(&state.db).await?
+    } else {
+        oxploy_infra::db::services::core::update_web_server_settings(&state.db, active).await?
+    };
+
+    // A zone just persisted must reach the live crons in this same request:
+    // schedule responses resolve the new zone per request, so leaving the
+    // crons on the old registration would diverge displayed and actual fire
+    // times until the 15-minute DST watchdog sweeps (final audit fix). The
+    // cleanup flag is saved here too, and the same pass retires or registers
+    // the `cleanup:{server}` crons as it now stands, so a cleanup turned off
+    // does not fire once more before the next sweep (JOB-028).
+    if timezone_in_request || cleanup_in_request {
+        notify_scheduler_refresh(&state).await;
+    }
+
+    // The record is seen to once the row is written, so that it points at the
+    // address the request just stored, and before the routes are, which make
+    // the proxy ask for a certificate for the host (DOM-022). A request naming
+    // `server_ip` alone has a record Oxploy made for the host the panel has
+    // brought to the new address (DNS-010). As for a saved domain, the outcome
+    // is reported and never fails the request.
+    let managed_dns = match (panel_host.is_some() || server_ip_named, updated.host.as_deref()) {
+        (true, Some(host)) => super::managed_dns::ensure_panel_record(&state, host).await,
+        _ => None,
+    };
+    let error = if panel_changed {
+        super::panel_domain::sync_panel_routes(&state)
+            .await
+            .err()
+            .map(|e| super::panel_domain::reason(&e))
+    } else {
+        None
+    };
+
+    // The records of the saved domains on the local host follow the address
+    // too (DNS-011), once the panel's routes are written again.
+    if server_ip_named {
+        super::managed_dns::follow_server_address(&state, None).await;
+    }
 
     Ok(Json(SettingsResponse {
         server_ip: updated.server_ip,
@@ -129,45 +433,380 @@ pub async fn update_settings(
         lets_encrypt_email: updated.lets_encrypt_email,
         enable_docker_cleanup: updated.enable_docker_cleanup,
         traefik_dashboard: Some(updated.traefik_dashboard),
+        instance_timezone: effective_instance_timezone(updated.instance_timezone.as_deref()),
+        allow_privileged_container_options: updated.allow_privileged_container_options,
+        max_restart_count: updated.max_restart_count,
+        max_upload_size_mb: updated.max_upload_size_mb,
+        rollback_retention_count: updated.rollback_retention_count,
+        remote_servers_only: updated.remote_servers_only,
+        is_registration_enabled: updated.is_registration_enabled,
+        is_passkey_enabled: updated.is_passkey_enabled,
+        api_allowed_ips: parse_stored_api_allowed_ips(updated.api_allowed_ips.as_ref()),
+        error,
+        managed_dns,
     }))
 }
 
+/// Request body for configuring the API token IP allow-list (IAM-029).
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct ApiIpAllowlistRequest {
+    /// IPv4/IPv6 addresses or CIDR ranges allowed to authenticate with API
+    /// tokens. An empty list disables the IP restriction.
+    #[garde(skip)]
+    pub allowed_ips: Vec<String>,
+}
+
+/// Get the configured API token IP allow-list (admin read, IAM-029).
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/api-ip-allowlist",
+    operation_id = "settings_get_api_ip_allowlist",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn get_api_ip_allowlist(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin_read()?;
+    let allowed = oxploy_infra::db::services::core::load_api_allowed_ips(&state.db).await?;
+    Ok(Json(serde_json::json!({
+        "allowed_ips": allowed,
+        "api_allowed_ips": allowed,
+    })))
+}
+
+/// Replace the API token IP allow-list (admin-only, IAM-029).
+///
+/// Validates every IP/CIDR entry before saving. An empty list clears the
+/// restriction. If an operator locks out API clients with a bad list, the CLI
+/// recovery command `oxploy clear-api-ip-allowlist` clears it directly in
+/// Postgres.
+#[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/settings/api-ip-allowlist",
+    operation_id = "settings_set_api_ip_allowlist",
+    tag = "settings",
+    request_body = ApiIpAllowlistRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn set_api_ip_allowlist(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<ApiIpAllowlistRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    let validated =
+        oxploy_domain::permissions::validate_ip_allowlist(&body.allowed_ips).map_err(|reason| {
+            ApiError::Validation {
+                fields: std::iter::once(("allowed_ips".to_owned(), vec![reason])).collect(),
+            }
+        })?;
+
+    use oxploy_infra::db::entities::web_server_settings;
+    use sea_orm::ActiveModelTrait;
+
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let mut active: web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => {
+            web_server_settings::ActiveModel { id: Set("default".to_owned()), ..Default::default() }
+        }
+    };
+    active.api_allowed_ips =
+        Set(if validated.is_empty() { None } else { Some(serde_json::json!(validated)) });
+    active.updated_at = Set(chrono::Utc::now().naive_utc());
+    if creating {
+        active.insert(&state.db).await?;
+    } else {
+        active.update(&state.db).await?;
+    }
+
+    let detail = validated.join(",");
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "settings.api_ip_allowlist",
+        "settings",
+        Some("default"),
+        None,
+        Some(&detail),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "allowed_ips": validated,
+        "api_allowed_ips": validated,
+    })))
+}
+
+/// Request body for toggling public registration (IAM-026).
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct RegistrationToggleRequest {
+    #[garde(skip)]
+    pub enabled: bool,
+}
+
+/// Whether public self-registration is currently enabled (defaults to `true`
+/// when no settings row exists yet).
+pub(crate) async fn is_registration_enabled(
+    db: &sea_orm::DatabaseConnection,
+) -> Result<bool, ApiError> {
+    let settings =
+        oxploy_infra::db::services::core::find_web_server_settings(db, "default").await?;
+    Ok(settings.is_none_or(|s| s.is_registration_enabled))
+}
+
+/// Get the current public registration setting (admin-only).
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/registration",
+    operation_id = "settings_get_registration_settings",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn get_registration_settings(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin_read()?;
+    let enabled = is_registration_enabled(&state.db).await?;
+    Ok(Json(serde_json::json!({
+        "enabled": enabled,
+        "is_registration_enabled": enabled,
+    })))
+}
+
+/// Toggle public self-registration (admin-only, IAM-026).
+///
+/// When disabled, `POST /auth/register` returns `403 Forbidden` for public
+/// signups while first-admin registration (`user_count == 0`) and valid
+/// invitations still succeed.
+#[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/settings/registration",
+    operation_id = "settings_set_registration_settings",
+    tag = "settings",
+    request_body = RegistrationToggleRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn set_registration_settings(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<RegistrationToggleRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    use oxploy_infra::db::entities::web_server_settings;
+    use sea_orm::ActiveModelTrait;
+
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let mut active: web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => {
+            web_server_settings::ActiveModel { id: Set("default".to_owned()), ..Default::default() }
+        }
+    };
+    active.is_registration_enabled = Set(body.enabled);
+    if creating {
+        active.insert(&state.db).await?;
+    } else {
+        active.update(&state.db).await?;
+    }
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "settings.registration_enabled",
+        "settings",
+        Some("default"),
+        None,
+        Some(if body.enabled { "true" } else { "false" }),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "enabled": body.enabled,
+        "is_registration_enabled": body.enabled,
+    })))
+}
+
+/// Request body for toggling WebAuthn passkeys instance-wide (IAM-021).
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct PasskeyToggleRequest {
+    #[garde(skip)]
+    pub enabled: bool,
+}
+
+/// Return whether WebAuthn passkeys are currently enabled (defaults to `true`
+/// when no settings row exists yet).
+pub(crate) async fn is_passkey_enabled(db: &sea_orm::DatabaseConnection) -> Result<bool, ApiError> {
+    let settings =
+        oxploy_infra::db::services::core::find_web_server_settings(db, "default").await?;
+    Ok(settings.is_none_or(|s| s.is_passkey_enabled))
+}
+
+/// Get the current instance-wide passkey toggle (admin-only, IAM-021).
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/passkeys",
+    operation_id = "settings_get_passkey_settings",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn get_passkey_settings(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin_read()?;
+    let enabled = is_passkey_enabled(&state.db).await?;
+    Ok(Json(serde_json::json!({
+        "enabled": enabled,
+        "is_passkey_enabled": enabled,
+    })))
+}
+
+/// Toggle WebAuthn passkeys instance-wide (admin-only, IAM-021).
+#[instrument(skip_all)]
+#[utoipa::path(
+    put,
+    path = "/settings/passkeys",
+    operation_id = "settings_set_passkey_settings",
+    tag = "settings",
+    request_body = PasskeyToggleRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn set_passkey_settings(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<PasskeyToggleRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    use oxploy_infra::db::entities::web_server_settings;
+    use sea_orm::ActiveModelTrait;
+
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let mut active: web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => {
+            web_server_settings::ActiveModel { id: Set("default".to_owned()), ..Default::default() }
+        }
+    };
+    active.is_passkey_enabled = Set(body.enabled);
+    if creating {
+        active.insert(&state.db).await?;
+    } else {
+        active.update(&state.db).await?;
+    }
+
+    crate::routers::admin::record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "settings.passkey_enabled",
+        "settings",
+        Some("default"),
+        None,
+        Some(if body.enabled { "true" } else { "false" }),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "enabled": body.enabled,
+        "is_passkey_enabled": body.enabled,
+    })))
+}
+
+/// Converge the live crons on the settings just saved (see
+/// [`update_settings`] and [`update_docker_cleanup`]): one pass of the sweep
+/// the DST watchdog runs, which re-registers the tz-aware crons under a zone
+/// just saved and retires or registers the `cleanup:{server}` crons as the
+/// cleanup flag now stands.
+///
+/// Mirrors the schedule CRUD's notify helpers: the settings row is already
+/// saved, so a failed refresh only costs the old registration until the DST
+/// watchdog's next sweep — it must never fail the request.
+async fn notify_scheduler_refresh(state: &AppState) {
+    if let Some(ref scheduler) = state.scheduler
+        && let Err(e) = scheduler.refresh_tz_aware_crons().await
+    {
+        tracing::warn!(
+            error = %e,
+            "failed to converge the live crons on the saved settings — the DST watchdog will \
+             retry"
+        );
+    }
+}
+
 /// Response listing supported build types.
-#[derive(Debug, Serialize)]
+///
+/// `unsupported` is always empty: every build type has a builder. It stays in
+/// the response for the clients that read it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BuildTypesResponse {
     pub supported: Vec<String>,
     pub unsupported: Vec<String>,
 }
 
-/// List supported and unsupported build types.
+/// List the build types that have a builder.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/build-types",
+    operation_id = "settings_list_build_types",
+    tag = "settings",
+    responses((status = OK, body = BuildTypesResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn list_build_types(auth: AuthUser) -> Result<Json<BuildTypesResponse>, ApiError> {
     use oxploy_domain::permissions::{Action, ResourceType};
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    use oxploy_domain::types::BuildType;
 
-    let all_types = [
-        BuildType::Dockerfile,
-        BuildType::Nixpacks,
-        BuildType::Static,
-        BuildType::Railpack,
-        BuildType::HerokuBuildpacks,
-        BuildType::PaketoBuildpacks,
-    ];
+    let supported = oxploy_jobs::build::supported_build_types()
+        .iter()
+        .map(|build_type| format!("{build_type:?}"))
+        .collect();
 
-    let mut supported = Vec::new();
-    let mut unsupported = Vec::new();
-
-    for bt in &all_types {
-        let name = format!("{bt:?}");
-        if oxploy_jobs::build::is_build_type_supported(bt) {
-            supported.push(name);
-        } else {
-            unsupported.push(name);
-        }
-    }
-
-    Ok(Json(BuildTypesResponse { supported, unsupported }))
+    Ok(Json(BuildTypesResponse { supported, unsupported: Vec::new() }))
 }
 
 // ---------------------------------------------------------------------------
@@ -176,12 +815,25 @@ pub async fn list_build_types(auth: AuthUser) -> Result<Json<BuildTypesResponse>
 
 /// Reload the Traefik container.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/reload-traefik",
+    operation_id = "settings_reload_traefik",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn reload_traefik(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    state.docker.restart_container("traefik", None).await.map_err(traefik_required_error)?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let restart_res = ctx.docker().restart_container(managed_proxy_container_name(), None).await;
+    ctx.close().await;
+    restart_res.map_err(traefik_required_error)?;
     Ok(Json(serde_json::json!({
         "status": "ok",
         "message": "Traefik reloaded"
@@ -191,6 +843,7 @@ pub async fn reload_traefik(
 /// Request body for toggling the Traefik dashboard.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ToggleDashboardRequest {
     pub enabled: bool,
 }
@@ -202,6 +855,15 @@ pub struct ToggleDashboardRequest {
 /// so a restart can actually flip it, then applies by restarting the Traefik
 /// container (best-effort — absent Traefik must not lose the setting).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/toggle-dashboard",
+    operation_id = "settings_toggle_dashboard",
+    tag = "settings",
+    request_body = ToggleDashboardRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn toggle_dashboard(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -247,8 +909,18 @@ pub async fn toggle_dashboard(
     }
     // Restart the container so the static config is re-read. Best-effort —
     // if Traefik is not installed the persisted preference still stands.
-    if let Err(e) = state.docker.restart_container("traefik", None).await {
-        tracing::warn!(error = %e, "dashboard saved but Traefik restart failed");
+    match state.resolve_server(None).await {
+        Ok(ctx) => {
+            if let Err(e) =
+                ctx.docker().restart_container(managed_proxy_container_name(), None).await
+            {
+                tracing::warn!(error = %e, "dashboard saved but Traefik restart failed");
+            }
+            ctx.close().await;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "dashboard saved but local server resolution failed");
+        }
     }
 
     Ok(Json(serde_json::json!({
@@ -303,6 +975,14 @@ pub fn set_dashboard_flag(path: &std::path::Path, enabled: bool) -> Result<(), A
 
 /// Read the main Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-config",
+    operation_id = "settings_read_traefik_config",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -327,6 +1007,15 @@ pub struct UpdateTraefikConfigRequest {
 
 /// Update the main Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/traefik-config",
+    operation_id = "settings_update_traefik_config",
+    tag = "settings",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -343,6 +1032,14 @@ pub async fn update_traefik_config(
 
 /// Read the oxploy-specific Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/webserver-traefik-config",
+    operation_id = "settings_read_webserver_traefik_config",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_webserver_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -361,6 +1058,15 @@ pub async fn read_webserver_traefik_config(
 
 /// Update the oxploy-specific Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/webserver-traefik-config",
+    operation_id = "settings_update_webserver_traefik_config",
+    tag = "settings",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_webserver_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -377,6 +1083,14 @@ pub async fn update_webserver_traefik_config(
 
 /// Read the middleware Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/middleware-traefik-config",
+    operation_id = "settings_read_middleware_traefik_config",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_middleware_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -394,6 +1108,15 @@ pub async fn read_middleware_traefik_config(
 
 /// Update the middleware Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/middleware-traefik-config",
+    operation_id = "settings_update_middleware_traefik_config",
+    tag = "settings",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_middleware_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -420,30 +1143,51 @@ fn managed_proxy_container_name() -> &'static str {
 /// saved edits round-trip; the live container's env is only consulted when
 /// the file does not exist yet (first run on an existing install).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-env",
+    operation_id = "settings_read_traefik_env",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_traefik_env(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
-
-    let env_file = traefik_env_file_path(&state.config.data_dir);
-    if env_file.exists() {
-        let lines = crate::routers::proxy_sync::read_env_file_lines(&env_file);
-        return Ok(Json(serde_json::json!({ "env": lines })));
+    auth.require_admin_read()?;
+    if auth.token_scopes().is_some_and(|s| !s.allows_env_read()) {
+        return Err(ApiError::Forbidden(
+            "API token scope does not allow reading environment variables".into(),
+        ));
     }
 
-    let inspect = state
-        .docker
-        .inspect_container(managed_proxy_container_name())
-        .await
-        .map_err(traefik_required_error)?;
-    let env_vars = inspect.config.and_then(|c| c.env).unwrap_or_default();
-    Ok(Json(serde_json::json!({ "env": env_vars })))
+    let sensitive = auth.can_read_sensitive();
+    let env_file = traefik_env_file_path(&state.config.data_dir);
+    let env_vars = if env_file.exists() {
+        crate::routers::proxy_sync::read_env_file_lines(&env_file)
+    } else {
+        let ctx = state.resolve_server(None).await?;
+        let inspect_res = ctx.docker().inspect_container(managed_proxy_container_name()).await;
+        ctx.close().await;
+        let inspect = inspect_res.map_err(traefik_required_error)?;
+        inspect.config.and_then(|c| c.env).unwrap_or_default()
+    };
+
+    if sensitive {
+        Ok(Json(serde_json::json!({ "env": env_vars })))
+    } else {
+        Ok(Json(serde_json::json!({
+            "env": oxploy_domain::permissions::mask_env_lines(&env_vars),
+            "masked": true,
+        })))
+    }
 }
 
 /// Request body for writing Traefik environment variables.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct WriteTraefikEnvRequest {
     pub env: HashMap<String, String>,
 }
@@ -466,6 +1210,15 @@ fn traefik_env_file_path(data_dir: &str) -> std::path::PathBuf {
 /// values reach the Traefik process immediately. Without the container the
 /// save stands and applies at container creation.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/traefik-env",
+    operation_id = "settings_write_traefik_env",
+    tag = "settings",
+    request_body = WriteTraefikEnvRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn write_traefik_env(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -515,19 +1268,26 @@ pub async fn write_traefik_env(
     // stands even if the recreation fails. The recreated container's env is
     // merged from BOTH files (traefik.env + dns-challenge.env, credentials
     // winning) so an env save never drops the DNS-01 credentials.
-    let applied = match state.docker.inspect_container(managed_proxy_container_name()).await {
-        Ok(_) => {
-            let merged =
-                crate::routers::proxy_sync::merged_proxy_process_env(&state.config.data_dir);
-            match crate::routers::proxy_sync::recreate_traefik_container(&state, merged).await {
-                Ok(()) => true,
-                Err(e) => {
-                    tracing::warn!(error = ?e, "traefik.env saved but container recreation failed");
-                    false
-                }
-            }
+    let container_exists = match state.resolve_server(None).await {
+        Ok(ctx) => {
+            let exists =
+                ctx.docker().inspect_container(managed_proxy_container_name()).await.is_ok();
+            ctx.close().await;
+            exists
         }
         Err(_) => false,
+    };
+    let applied = if container_exists {
+        let merged = crate::routers::proxy_sync::merged_proxy_process_env(&state.config.data_dir);
+        match crate::routers::proxy_sync::recreate_traefik_container(&state, merged).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(error = ?e, "traefik.env saved but container recreation failed");
+                false
+            }
+        }
+    } else {
+        false
     };
 
     Ok(Json(serde_json::json!({
@@ -543,12 +1303,25 @@ pub async fn write_traefik_env(
 
 /// Check if the Traefik dashboard port (8080) is enabled.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-dashboard-port",
+    operation_id = "settings_have_traefik_dashboard_port_enabled",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn have_traefik_dashboard_port_enabled(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    match state.docker.inspect_container("traefik").await {
+    let Ok(ctx) = state.resolve_server(None).await else {
+        return Ok(Json(serde_json::json!({ "enabled": false })));
+    };
+    let inspect_res = ctx.docker().inspect_container(managed_proxy_container_name()).await;
+    ctx.close().await;
+    match inspect_res {
         Ok(inspect) => {
             let enabled = inspect
                 .host_config
@@ -561,7 +1334,8 @@ pub async fn have_traefik_dashboard_port_enabled(
 }
 
 /// Query parameters for reading a specific Traefik file.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct ReadTraefikFileQuery {
     pub path: String,
 }
@@ -602,6 +1376,15 @@ fn resolve_traefik_file(
 
 /// Read a specific Traefik configuration file.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-file",
+    operation_id = "settings_read_traefik_file",
+    tag = "settings",
+    params(ReadTraefikFileQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_traefik_file(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -621,6 +1404,7 @@ pub async fn read_traefik_file(
 /// Request body for updating a specific Traefik file.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateTraefikFileRequest {
     pub path: String,
     pub content: String,
@@ -629,6 +1413,15 @@ pub struct UpdateTraefikFileRequest {
 /// Write a specific Traefik configuration file (path-aware, DIV-17 — the
 /// static `traefik.yml` is writable too, same resolution rules as the read).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/traefik-file",
+    operation_id = "settings_update_traefik_file",
+    tag = "settings",
+    request_body = UpdateTraefikFileRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_traefik_file(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -653,6 +1446,15 @@ pub async fn update_traefik_file(
 /// (the boot self-heal would regenerate a default, silently dropping every
 /// customization).
 #[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/settings/traefik-file",
+    operation_id = "settings_delete_traefik_file",
+    tag = "settings",
+    params(ReadTraefikFileQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn delete_traefik_file(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -676,6 +1478,14 @@ pub async fn delete_traefik_file(
 
 /// List the contents of the Traefik configuration directory.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-directories",
+    operation_id = "settings_read_directories",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_directories(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -683,16 +1493,16 @@ pub async fn read_directories(
     auth.require_admin()?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let mut files = Vec::new();
-    if traefik_dir.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(&traefik_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-                files.push(serde_json::json!({
-                    "name": name,
-                    "is_directory": is_dir
-                }));
-            }
+    if traefik_dir.is_dir()
+        && let Ok(entries) = std::fs::read_dir(&traefik_dir)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            files.push(serde_json::json!({
+                "name": name,
+                "is_directory": is_dir
+            }));
         }
     }
     Ok(Json(serde_json::json!({ "files": files })))
@@ -704,6 +1514,14 @@ pub async fn read_directories(
 
 /// Get enterprise feature status.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/enterprise",
+    operation_id = "settings_get_enterprise_status",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_enterprise_status(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -732,7 +1550,15 @@ pub async fn get_enterprise_status(
 
 /// Get the current Oxploy version.
 #[instrument(skip_all)]
-pub async fn get_dokploy_version(
+#[utoipa::path(
+    get,
+    path = "/settings/version",
+    operation_id = "settings_get_oxploy_version",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn get_oxploy_version(
     auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -742,38 +1568,19 @@ pub async fn get_dokploy_version(
     })))
 }
 
-/// Check for available Oxploy updates.
-#[instrument(skip_all)]
-pub async fn get_update_data(
-    auth: AuthUser,
-    State(_state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
-    Ok(Json(serde_json::json!({
-        "currentVersion": env!("CARGO_PKG_VERSION"),
-        "updateAvailable": false
-    })))
-}
-
-/// Initiate a server update.
-#[instrument(skip_all)]
-pub async fn update_server(
-    auth: AuthUser,
-    State(_state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "message": "Update check initiated"
-    })))
-}
-
 // ---------------------------------------------------------------------------
 // Health check endpoints
 // ---------------------------------------------------------------------------
 
 /// Health check — no authentication required. Verifies database connectivity.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/health",
+    operation_id = "settings_health_check",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+)]
 pub async fn health_check(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -800,13 +1607,30 @@ pub async fn health_check(
 
 /// Check infrastructure health (Docker daemon).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/infrastructure-health",
+    operation_id = "settings_check_infrastructure_health",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn check_infrastructure_health(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    match state.docker.ping().await {
-        Ok(_) => Ok(Json(serde_json::json!({ "docker": "ok" }))),
+    match state.resolve_server(server.server_id.as_deref()).await {
+        Ok(ctx) => {
+            let ping_res = ctx.docker().ping().await;
+            ctx.close().await;
+            match ping_res {
+                Ok(_) => Ok(Json(serde_json::json!({ "docker": "ok" }))),
+                Err(e) => Ok(Json(serde_json::json!({ "docker": format!("error: {e}") }))),
+            }
+        }
         Err(e) => Ok(Json(serde_json::json!({ "docker": format!("error: {e}") }))),
     }
 }
@@ -823,66 +1647,64 @@ pub struct SetupGpuRequest {
 }
 
 /// Initiate GPU setup for a server.
+///
+/// Intended contract: provision GPU passthrough on the target server.
+/// Nothing behind this exists — the old body computed a container config
+/// in-process (a pure function) and discarded it while answering `ok`.
+/// `GET /settings/gpu/status` does the real host probe; per-app GPU
+/// allocation lands with RUN-029. Answering `ok` without touching any
+/// container, host or database would be a fake success, so this says `501`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/gpu/setup",
+    operation_id = "settings_setup_gpu",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn setup_gpu(
     auth: AuthUser,
     State(_state): State<AppState>,
-    Json(body): Json<SetupGpuRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
 
-    #[cfg(feature = "cloud")]
-    {
-        let _ = body.server_id;
-        let config = oxploy_infra::gpu::setup_gpu_passthrough(1);
-        Ok(Json(serde_json::json!({
-            "status": "ok",
-            "message": "GPU passthrough configured",
-            "runtime": config.runtime
-        })))
-    }
-    #[cfg(not(feature = "cloud"))]
-    {
-        let _ = body.server_id;
-        Ok(Json(serde_json::json!({
-            "status": "ok",
-            "message": "GPU setup requires cloud feature"
-        })))
-    }
+    Err(ApiError::NotImplemented(
+        "GPU setup is not implemented: no server-side passthrough provisioning exists yet (RUN-029); \
+         GET /settings/gpu/status reports the host's real GPU state"
+            .into(),
+    ))
 }
 
 /// Check GPU availability and driver status.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/gpu/status",
+    operation_id = "settings_check_gpu_status",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn check_gpu_status(
     auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
 
-    #[cfg(feature = "cloud")]
-    {
-        match oxploy_infra::gpu::gpu_info().await {
-            Ok(info) => Ok(Json(serde_json::json!({
-                "gpu_available": info.available,
-                "model": info.model_name,
-                "driver": info.driver_version,
-                "cuda": info.cuda_version,
-                "memory_bytes": info.total_memory_bytes,
-                "gpu_count": info.gpu_count
-            }))),
-            Err(e) => Ok(Json(serde_json::json!({
-                "gpu_available": false,
-                "error": e.to_string()
-            }))),
-        }
-    }
-    #[cfg(not(feature = "cloud"))]
-    {
-        Ok(Json(serde_json::json!({
+    match oxploy_infra::gpu::gpu_info().await {
+        Ok(info) => Ok(Json(serde_json::json!({
+            "gpu_available": info.available,
+            "model": info.model_name,
+            "driver": info.driver_version,
+            "cuda": info.cuda_version,
+            "memory_bytes": info.total_memory_bytes,
+            "gpu_count": info.gpu_count
+        }))),
+        Err(e) => Ok(Json(serde_json::json!({
             "gpu_available": false,
-            "driver": null,
-            "runtime": null
-        })))
+            "error": e.to_string()
+        }))),
     }
 }
 
@@ -893,11 +1715,13 @@ pub async fn check_gpu_status(
 /// Request body for updating Traefik ports.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateTraefikPortsRequest {
     pub ports: Vec<u32>,
 }
 
-/// Update the Traefik exposed ports (DIV-22 — was a no-op stub).
+/// Update the Traefik exposed ports (DIV-22 — this used to silently do
+/// nothing).
 ///
 /// Persists the host-side entry ports to `{data_dir}/traefik/ports.env`
 /// (0600, atomic — same contract as traefik.env) and, when the managed
@@ -906,6 +1730,15 @@ pub struct UpdateTraefikPortsRequest {
 /// entry (default 80), the second the HTTPS entry (default 443); extra
 /// entries beyond the first two are ignored (upstream parity: two entries).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/traefik-ports",
+    operation_id = "settings_update_traefik_ports",
+    tag = "settings",
+    request_body = UpdateTraefikPortsRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_traefik_ports(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -948,19 +1781,26 @@ OXPLOY_HTTPS_PORT={https_port}
 
     // Apply step: only when the managed proxy container exists — best-effort
     // like the env path; the persisted file applies at the next recreation.
-    let applied = match state.docker.inspect_container(managed_proxy_container_name()).await {
-        Ok(_) => {
-            let merged =
-                crate::routers::proxy_sync::merged_proxy_process_env(&state.config.data_dir);
-            match crate::routers::proxy_sync::recreate_traefik_container(&state, merged).await {
-                Ok(()) => true,
-                Err(e) => {
-                    tracing::warn!(error = ?e, "ports saved but container recreation failed");
-                    false
-                }
-            }
+    let container_exists = match state.resolve_server(None).await {
+        Ok(ctx) => {
+            let exists =
+                ctx.docker().inspect_container(managed_proxy_container_name()).await.is_ok();
+            ctx.close().await;
+            exists
         }
         Err(_) => false,
+    };
+    let applied = if container_exists {
+        let merged = crate::routers::proxy_sync::merged_proxy_process_env(&state.config.data_dir);
+        match crate::routers::proxy_sync::recreate_traefik_container(&state, merged).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(error = ?e, "ports saved but container recreation failed");
+                false
+            }
+        }
+    } else {
+        false
     };
 
     Ok(Json(serde_json::json!({
@@ -975,34 +1815,67 @@ OXPLOY_HTTPS_PORT={https_port}
     })))
 }
 
-/// Get the currently configured Traefik ports.
+/// Get the host ports the proxy answers on: those bound in front of the HTTP
+/// and HTTPS entrypoints of its container, else the saved pair (DIV-22), else
+/// the ports of the entrypoints themselves (PRX-028).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/traefik-ports",
+    operation_id = "settings_get_traefik_ports",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_traefik_ports(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let mut ports = vec![80, 443];
-    if let Ok(inspect) = state.docker.inspect_container("traefik").await {
-        if let Some(hc) = &inspect.host_config {
-            if let Some(pb) = &hc.port_bindings {
-                ports = pb
-                    .keys()
-                    .filter_map(|k| k.split('/').next().and_then(|p| p.parse::<u32>().ok()))
-                    .collect();
-                if ports.is_empty() {
-                    ports = vec![80, 443];
-                }
-            }
+    let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
+    let entry = oxploy_traefik::setup::EntryPointPorts::read(&traefik_dir);
+    let inspect = match state.resolve_server(None).await {
+        Ok(ctx) => {
+            let res = ctx.docker().inspect_container(managed_proxy_container_name()).await;
+            ctx.close().await;
+            res.ok()
         }
-    } else if let Some((http_port, https_port)) =
-        crate::routers::proxy_sync::persisted_proxy_ports(&state.config.data_dir)
-    {
-        // No container yet (DIV-22): report the persisted preference instead
-        // of the default, so the editor round-trips before first creation.
-        ports = vec![u32::from(http_port), u32::from(https_port)];
-    }
-    Ok(Json(serde_json::json!({ "ports": ports })))
+        Err(_) => None,
+    };
+    let published = inspect
+        .as_ref()
+        .and_then(|inspect| inspect.host_config.as_ref())
+        .and_then(|hc| hc.port_bindings.as_ref())
+        .and_then(|bindings| published_entry_ports(bindings, entry));
+    // No container is bound on the entrypoints yet: the saved pair round-trips
+    // through the editor until one is (DIV-22).
+    let (http_port, https_port) = published
+        .or_else(|| crate::routers::proxy_sync::persisted_proxy_ports(&state.config.data_dir))
+        .unwrap_or((entry.web, entry.websecure));
+    Ok(Json(serde_json::json!({
+        "ports": [u32::from(http_port), u32::from(https_port)],
+    })))
+}
+
+/// The host ports bound in front of the `web` and `websecure` entrypoints of
+/// a container. Docker keys the bindings by container port, so a container
+/// bound in front of other ports, as one made before they moved, gives
+/// `None`.
+fn published_entry_ports(
+    bindings: &bollard::service::PortMap,
+    entry: oxploy_traefik::setup::EntryPointPorts,
+) -> Option<(u16, u16)> {
+    let host_port = |container_port: u16| -> Option<u16> {
+        bindings
+            .get(format!("{container_port}/tcp").as_str())?
+            .as_ref()?
+            .first()?
+            .host_port
+            .as_deref()?
+            .parse::<u16>()
+            .ok()
+    };
+    Some((host_port(entry.web)?, host_port(entry.websecure)?))
 }
 
 // ---------------------------------------------------------------------------
@@ -1011,6 +1884,13 @@ pub async fn get_traefik_ports(
 
 /// Check if this instance is running in the cloud. No auth required.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/cloud",
+    operation_id = "settings_is_cloud",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+)]
 pub async fn is_cloud(State(_state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(serde_json::json!({ "isCloud": false })))
 }
@@ -1021,6 +1901,14 @@ pub async fn is_cloud(State(_state): State<AppState>) -> Result<Json<serde_json:
 /// Self-hosted builds report the compile-time package version; a packaged
 /// deployment channel overrides this via env.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/release-tag",
+    operation_id = "settings_get_release_tag",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_release_tag(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -1031,27 +1919,37 @@ pub async fn get_release_tag(
     Ok(Json(serde_json::json!({ "releaseTag": tag })))
 }
 
-/// List the cloud instance's egress IPs (upstream `getCloudIps`,
+/// List the instance's egress IPs (upstream `getCloudIps`,
 /// settings.ts:1096 — servers-monitoring task 14).
 ///
-/// Cloud-gated (cfg(feature = "cloud") per master plan §10; no cloud build
-/// exists yet): on self-hosted instances the list is empty, with the env
-/// override as the escape hatch for cloud-packaged builds.
+/// No cloud build exists: on self-hosted instances the list is empty, with
+/// the env override as the escape hatch for packaged deployments. The
+/// handler was never feature-gated — only this comment mentioned the old
+/// cloud plan.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/cloud-ips",
+    operation_id = "settings_get_cloud_ips",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_cloud_ips(
     auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let ips: Vec<String> = std::env::var("OXPLOY_CLOUD_IPS")
-        .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
-        .unwrap_or_default();
+    let ips: Vec<String> = std::env::var("OXPLOY_CLOUD_IPS").map_or_default(|v| {
+        v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+    });
     Ok(Json(serde_json::json!({ "ips": ips })))
 }
 
 /// Request body for the global builds-concurrency limit.
 #[derive(Debug, Deserialize, garde::Validate)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateGlobalBuildsConcurrencyRequest {
     #[garde(range(min = 1, max = 64))]
     pub builds_concurrency: i32,
@@ -1063,6 +1961,14 @@ pub struct UpdateGlobalBuildsConcurrencyRequest {
 /// prefill the real value instead of defaulting and clobbering it. Same auth
 /// level as the setter (admin-only).
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/builds-concurrency",
+    operation_id = "settings_get_builds_concurrency",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_builds_concurrency(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1086,9 +1992,18 @@ pub async fn get_builds_concurrency(
 
 /// Update the global builds-concurrency limit (servers-monitoring task 6).
 ///
-/// Stored on `webServerSettings.buildsConcurrency` and enforced by
-/// `oxploy_jobs::concurrency::enforce_builds_concurrency`.
+/// Stored on `web_server_settings.buildsConcurrency` and used as the global
+/// default at claim time by `oxploy_jobs::queue::claim`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/builds-concurrency",
+    operation_id = "settings_update_builds_concurrency",
+    tag = "settings",
+    request_body = UpdateGlobalBuildsConcurrencyRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_builds_concurrency(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1126,53 +2041,434 @@ pub async fn update_builds_concurrency(
     })))
 }
 
-/// Check if access request logging is enabled.
+/// Request body for the global deployment queue length limit.
+#[derive(Debug, Deserialize, garde::Validate)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct UpdateGlobalDeploymentQueueLimitRequest {
+    #[garde(range(min = 1, max = 10_000))]
+    pub deployment_queue_limit: i32,
+}
+
+/// Get the global deployment queue length limit (JOB-005).
 #[instrument(skip_all)]
-pub async fn have_activate_requests(
+#[utoipa::path(
+    get,
+    path = "/settings/deployment-queue-limit",
+    operation_id = "settings_get_deployment_queue_limit",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn get_deployment_queue_limit(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let access_log_path = std::path::Path::new(&state.config.data_dir)
-        .join("traefik")
-        .join("dynamic")
-        .join("access.log");
-    let enabled = access_log_path.exists();
-    Ok(Json(serde_json::json!({ "enabled": enabled })))
+
+    let limit = oxploy_jobs::concurrency::effective_queue_limit(&state.db, None)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load settings: {e}")))?;
+    Ok(Json(serde_json::json!({
+        "deployment_queue_limit": limit,
+    })))
+}
+
+/// Update the global deployment queue length limit (JOB-005).
+///
+/// Stored on `web_server_settings.deployment_queue_limit` and used as the
+/// global default by `oxploy_jobs::queue::enqueue`.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/deployment-queue-limit",
+    operation_id = "settings_update_deployment_queue_limit",
+    tag = "settings",
+    request_body = UpdateGlobalDeploymentQueueLimitRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn update_deployment_queue_limit(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<UpdateGlobalDeploymentQueueLimitRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_admin()?;
+    body.validate()?;
+
+    use oxploy_infra::db::entities::web_server_settings;
+    use oxploy_infra::db::services::core::find_web_server_settings;
+    use sea_orm::ActiveModelTrait;
+    let existing = find_web_server_settings(&state.db, "default")
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to load settings: {e}")))?;
+
+    let updated = if let Some(row) = existing {
+        let mut active: web_server_settings::ActiveModel = row.into();
+        active.deployment_queue_limit = sea_orm::Set(body.deployment_queue_limit);
+        active.update(&state.db).await
+    } else {
+        let active = web_server_settings::ActiveModel {
+            id: sea_orm::Set("default".to_owned()),
+            deployment_queue_limit: sea_orm::Set(body.deployment_queue_limit),
+            ..Default::default()
+        };
+        active.insert(&state.db).await
+    }
+    .map_err(|e| ApiError::Internal(format!("failed to persist deployment queue limit: {e}")))?;
+
+    Ok(Json(serde_json::json!({
+        "deployment_queue_limit": updated.deployment_queue_limit,
+    })))
+}
+
+/// Update the global deployment queue length limit with `PATCH` (JOB-005).
+///
+/// The update of `POST /settings/deployment-queue-limit`, under the other
+/// method the route takes.
+#[utoipa::path(
+    patch,
+    path = "/settings/deployment-queue-limit",
+    operation_id = "settings_patch_deployment_queue_limit",
+    tag = "settings",
+    request_body = UpdateGlobalDeploymentQueueLimitRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn patch_deployment_queue_limit(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<UpdateGlobalDeploymentQueueLimitRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    update_deployment_queue_limit(auth, State(state), Json(body)).await
+}
+
+/// What the switch of the access log of the proxy on the host of the panel
+/// answers: `GET /settings/requests/active` and `POST /settings/requests/toggle`
+/// (OBS-026, OBS-030).
+#[derive(Debug, Serialize)]
+pub struct AccessLogSwitchResponse {
+    /// Whether the proxy on the host of the panel writes the log
+    /// `GET /monitoring/access-logs` reads: Traefik where its configuration
+    /// has an `accessLog` block, by this switch, by the traffic analytics of
+    /// the host, or by the admin; Caddy where its sites are written with
+    /// their `log` directive, by this switch or by the traffic analytics of
+    /// the host.
+    pub enabled: bool,
+    /// The proxy the host routes through; the switch is for Traefik and
+    /// Caddy, and `none` has no configuration of Oxploy's.
+    pub proxy_type: ProxyType,
+    /// Whether this switch is on, which turning the traffic analytics of the
+    /// host off leaves the log in for.
+    pub request_log_on: bool,
+    /// What became of the access log in the configuration of the proxy of the
+    /// host: the `accessLog` block of `traefik.yml` under Traefik, the `log`
+    /// directive of the sites under Caddy; `GET` leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<AccessLogChange>,
+    /// Whether Traefik was started again to read its configuration; `GET`
+    /// leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy_restarted: Option<bool>,
+    /// What did not go as asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// What a request did, or why the log is as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// The traffic settings saved for the host the panel runs on, where any are.
+async fn local_traffic(state: &AppState) -> Result<Option<server_traffic::Model>, ApiError> {
+    use sea_orm::EntityTrait;
+    Ok(server_traffic::Entity::find_by_id(LOCAL_SERVER.to_owned()).one(&state.db).await?)
+}
+
+/// The `422` for a host the switch cannot configure (D-08): one that routes
+/// through none.
+fn refuse_no_proxy() -> ApiError {
+    ApiError::Validation {
+        fields: HashMap::from([(
+            "enabled".to_owned(),
+            vec![
+                "this host routes through none: Oxploy writes no configuration of a proxy here, so there is no access log of its to turn on or off"
+                    .to_owned(),
+            ],
+        )]),
+    }
+}
+
+/// `GET /settings/requests/active`: whether the proxy on the host of the
+/// panel writes an access log.
+///
+/// Traefik does where its configuration has an `accessLog` block, whoever put
+/// it there. Caddy does where its sites are written with their `log`
+/// directive, which is what is saved for the host, as every site is written
+/// from it.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/requests/active",
+    operation_id = "settings_have_activate_requests",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn have_activate_requests(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<AccessLogSwitchResponse>, ApiError> {
+    auth.require_admin()?;
+    let proxy_type = proxy_type_for_server(&state.db, None).await;
+    let saved = local_traffic(&state).await?;
+    let config = traefik_config_path(&state.config.data_dir);
+    let enabled = match proxy_type {
+        ProxyType::Traefik => match tokio::fs::read(&config).await {
+            Ok(bytes) => has_access_log(&config, &bytes)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(oxploy_infra::error::InfraError::Io(e).into()),
+        },
+        ProxyType::Caddy => site_logs_on(&state.db, None).await,
+        ProxyType::None => false,
+    };
+    let message = (proxy_type == ProxyType::None).then(|| {
+        "this host routes through none: Oxploy writes no configuration of a proxy here, so there is no access log"
+            .to_owned()
+    });
+    Ok(Json(AccessLogSwitchResponse {
+        enabled,
+        proxy_type,
+        request_log_on: saved.as_ref().is_some_and(|saved| saved.request_log_on),
+        change: None,
+        proxy_restarted: None,
+        warning: None,
+        message,
+    }))
 }
 
 /// Request body for toggling request logging.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct ToggleRequestsRequest {
     pub enabled: bool,
 }
 
-/// Enable or disable access request logging.
-#[instrument(skip_all)]
+/// `POST /settings/requests/toggle`: turn the access log of the proxy on the
+/// host of the panel on or off.
+///
+/// Traefik gets the `accessLog` block into `traefik.yml` as
+/// `PUT /servers/{id}/traffic` puts it ([`oxploy_jobs::traffic::set_access_log`]),
+/// and is started again to read it. Caddy logs site by site (OBS-030), so
+/// every site file is written again with its `log` directive or without it
+/// ([`set_site_logs`]), and Caddy is asked to read them again; where it
+/// refuses them, they are written back as they were and the switch is not
+/// changed.
+///
+/// Turning the log off takes out a block Oxploy wrote, never one the admin
+/// configured, and is refused with `409` while the traffic analytics of this
+/// host count it; turning them off leaves the log in where this switch is on.
+///
+/// On a host that routes through Caddy the sites alone are written, which say
+/// nothing of `traefik.yml` (OBS-037): `access_log_added` keeps what was
+/// saved, and where the switch is turned off and a block of Oxploy's is in
+/// that file, it is taken out as it is under Traefik, since nothing keeps the
+/// log in from then on; no Traefik runs there to be started again. Where it
+/// cannot be taken out, the switch is off all the same and `warning` says so.
+#[instrument(skip_all, fields(enabled = body.enabled))]
+#[utoipa::path(
+    post,
+    path = "/settings/requests/toggle",
+    operation_id = "settings_toggle_requests",
+    tag = "settings",
+    request_body = ToggleRequestsRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn toggle_requests(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<ToggleRequestsRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
-    let access_log_dir =
-        std::path::Path::new(&state.config.data_dir).join("traefik").join("dynamic");
+) -> Result<Json<AccessLogSwitchResponse>, ApiError> {
+    use sea_orm::{EntityTrait, sea_query::OnConflict};
 
-    if body.enabled {
-        let _ = std::fs::create_dir_all(&access_log_dir);
-        // Create the access log file if it doesn't exist
-        let log_path = access_log_dir.join("access.log");
-        if !log_path.exists() {
-            let _ = std::fs::File::create(&log_path);
-        }
-    } else {
-        // Remove the access log file to signal disabled state
-        let log_path = access_log_dir.join("access.log");
-        let _ = std::fs::remove_file(&log_path);
+    auth.require_admin()?;
+    let proxy_type = proxy_type_for_server(&state.db, None).await;
+    if proxy_type == ProxyType::None {
+        return Err(refuse_no_proxy());
+    }
+    let saved = local_traffic(&state).await?;
+    let was_added = saved.as_ref().is_some_and(|saved| saved.access_log_added);
+    let analytics_on = saved.as_ref().is_some_and(|saved| saved.enabled);
+    if !body.enabled && analytics_on {
+        return Err(ApiError::Conflict(
+            "the traffic analytics of this host count the access log: turn them off first (PUT /servers/local/traffic with enabled false), which takes the log out where this switch is not on"
+                .to_owned(),
+        ));
     }
 
-    Ok(Json(serde_json::json!({ "status": "ok", "enabled": body.enabled })))
+    let ctx = state.resolve_server(None).await.map_err(|e| {
+        ApiError::Upstream(format!("the host of the panel could not be reached: {e}"))
+    })?;
+    let said = |e: oxploy_infra::error::InfraError| {
+        ApiError::Upstream(format!(
+            "the access log of {proxy_type} could not be turned {} on the host of the panel: {e}",
+            if body.enabled { "on" } else { "off" }
+        ))
+    };
+    // What the log is: for Caddy what the saved settings say, as every site
+    // is written from them; for Traefik what its configuration says.
+    let was_on = if proxy_type == ProxyType::Caddy {
+        site_logs_on(&state.db, None).await
+    } else {
+        access_log_on(&ctx, &state.config.data_dir).await.map_err(said)?
+    };
+    let written = if proxy_type == ProxyType::Caddy {
+        // Every site file is written again as a whole, so where the log is
+        // as asked already nothing is written, and Caddy is not asked to read
+        // again.
+        if was_on == body.enabled {
+            Ok(AccessLogChange::Unchanged)
+        } else {
+            set_site_logs(&state.db, &ctx, &state.config.data_dir, body.enabled).await
+        }
+    } else {
+        set_access_log(&state.db, &ctx, proxy_type, &state.config.data_dir, body.enabled, was_added)
+            .await
+    };
+    let restart = match &written {
+        Ok(AccessLogChange::Unchanged) => Ok(false),
+        _ => reload_proxy(&ctx, proxy_type).await,
+    };
+    // Caddy keeps serving what it read when it refuses a file, but would
+    // read the refused one when it next starts: the sites are written back
+    // as they were, and the switch is not changed.
+    if let (Ok(_), Err(e)) = (&written, &restart)
+        && proxy_type == ProxyType::Caddy
+    {
+        let restored = set_site_logs(&state.db, &ctx, &state.config.data_dir, was_on).await;
+        ctx.close().await;
+        return Err(ApiError::Upstream(match restored {
+            Ok(_) => format!(
+                "Caddy did not take its site files again, so they were written back as they were and the access log was not turned {}: {e}",
+                if body.enabled { "on" } else { "off" }
+            ),
+            Err(restored) => format!(
+                "Caddy did not take its site files again ({e}), and they could not be written back as they were either: {restored}"
+            ),
+        }));
+    }
+    // On a host that routes through Caddy only the sites were written, which
+    // say nothing of `traefik.yml`: the flag keeps what was saved. Where the
+    // switch is turned off and a block of Oxploy's is in that file, it is
+    // taken out as the toggle does under Traefik, since nothing keeps the log
+    // in from then on (OBS-037); no Traefik runs there to be started again.
+    let mut added_by_oxploy = was_added;
+    let mut block_warning = None;
+    if proxy_type == ProxyType::Caddy && !body.enabled && was_added {
+        let still_in = |e: oxploy_infra::error::InfraError| {
+            format!(
+                "the switch is off, but the `accessLog` block Oxploy wrote could not be taken out of traefik.yml, so a Traefik started on the host of the panel writes a log nothing counts: {e}"
+            )
+        };
+        match access_log_on(&ctx, &state.config.data_dir).await {
+            // No `traefik.yml` on the host, or one without a block.
+            Ok(false) => added_by_oxploy = false,
+            Ok(true) => {
+                match set_access_log(
+                    &state.db,
+                    &ctx,
+                    ProxyType::Traefik,
+                    &state.config.data_dir,
+                    false,
+                    true,
+                )
+                .await
+                {
+                    Ok(_) => added_by_oxploy = false,
+                    Err(e) => block_warning = Some(still_in(e)),
+                }
+            }
+            Err(e) => block_warning = Some(still_in(e)),
+        }
+    }
+    ctx.close().await;
+    let change = written.map_err(said)?;
+    if proxy_type != ProxyType::Caddy {
+        added_by_oxploy = match change {
+            AccessLogChange::Added => true,
+            AccessLogChange::Removed => false,
+            AccessLogChange::Unchanged => was_added,
+        };
+    }
+
+    server_traffic::Entity::insert(server_traffic::ActiveModel {
+        server_id: Set(LOCAL_SERVER.to_owned()),
+        enabled: Set(false),
+        ip_mode: Set(IpMode::default().as_str().to_owned()),
+        log_offset: Set(0),
+        access_log_added: Set(added_by_oxploy),
+        request_log_on: Set(body.enabled),
+        collected_at: Set(None),
+        ..Default::default()
+    })
+    .on_conflict(
+        OnConflict::columns([server_traffic::Column::ServerId])
+            .update_columns([
+                server_traffic::Column::AccessLogAdded,
+                server_traffic::Column::RequestLogOn,
+            ])
+            .to_owned(),
+    )
+    .exec(&state.db)
+    .await?;
+
+    let enabled = match change {
+        AccessLogChange::Added => true,
+        AccessLogChange::Removed => false,
+        AccessLogChange::Unchanged => body.enabled || was_on,
+    };
+    let (proxy_restarted, warning) = match restart {
+        Ok(restarted) => (restarted, block_warning),
+        Err(e) => (
+            false,
+            Some(format!(
+                "the configuration is saved, but Traefik could not be started again, so it reads it when it next starts: {e}"
+            )),
+        ),
+    };
+    let name = if proxy_type == ProxyType::Caddy { "Caddy" } else { "Traefik" };
+    let (turned_on, on_in_config) = if proxy_type == ProxyType::Caddy {
+        (
+            "The access log of Caddy is on: its site files were written again with the log directive and Caddy read them again, so a request to an application shows in GET /monitoring/access-logs",
+            "The access log of Caddy is on in its site files, which Caddy reads when it next starts",
+        )
+    } else {
+        (
+            "The access log of Traefik is on: Traefik was started again and writes it, so a request to an application shows in GET /monitoring/access-logs",
+            "The access log of Traefik is on in traefik.yml, which Traefik writes from its next start",
+        )
+    };
+    let message = Some(match (body.enabled, change, proxy_restarted) {
+        (true, AccessLogChange::Added, true) => turned_on.to_owned(),
+        (true, AccessLogChange::Added, false) => on_in_config.to_owned(),
+        (true, _, _) => format!("The access log of {name} was on already"),
+        (false, AccessLogChange::Removed, _) => format!("The access log of {name} is off"),
+        (false, _, _) if was_on => {
+            "The access log is still on: the accessLog block of traefik.yml is one the admin configured, which Oxploy leaves as it is"
+                .to_owned()
+        }
+        (false, _, _) => format!("The access log of {name} was off already"),
+    });
+    Ok(Json(AccessLogSwitchResponse {
+        enabled,
+        proxy_type,
+        request_log_on: body.enabled,
+        change: Some(change),
+        proxy_restarted: Some(proxy_restarted),
+        warning,
+        message,
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,7 +2476,8 @@ pub async fn toggle_requests(
 // ---------------------------------------------------------------------------
 
 /// Query parameters for paginated stats/logs queries.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct StatsPaginationQuery {
     pub page: Option<u64>,
     pub per_page: Option<u64>,
@@ -1188,6 +2485,15 @@ pub struct StatsPaginationQuery {
 
 /// Read access request logs with pagination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/stats-logs",
+    operation_id = "settings_read_stats_logs",
+    tag = "settings",
+    params(StatsPaginationQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_stats_logs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1197,14 +2503,7 @@ pub async fn read_stats_logs(
     let page = query.page.unwrap_or(1);
     let per_page = query.per_page.unwrap_or(50);
 
-    let access_log_path = std::path::Path::new(&state.config.data_dir)
-        .join("traefik")
-        .join("dynamic")
-        .join("access.log");
-
-    let content: String = tokio::fs::read_to_string(&access_log_path).await.unwrap_or_default();
-
-    let entries = oxploy_monitoring::access_log::parse_access_logs(&content);
+    let entries = super::monitoring::access_log_entries(&state).await?;
     let total = entries.len();
     let offset = ((page - 1) * per_page) as usize;
     let page_entries: Vec<_> = entries.into_iter().skip(offset).take(per_page as usize).collect();
@@ -1222,6 +2521,15 @@ pub async fn read_stats_logs(
 
 /// Read monitoring stats with pagination.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/stats",
+    operation_id = "settings_read_stats",
+    tag = "settings",
+    params(StatsPaginationQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn read_stats(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1238,12 +2546,12 @@ pub async fn read_stats(
     let mut all_samples: Vec<serde_json::Value> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(storage.base_dir()) {
         for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                if let Some(app_name) = entry.file_name().to_str() {
-                    let samples = storage.load(app_name);
-                    for sample in samples {
-                        all_samples.push(serde_json::to_value(&sample).unwrap_or_default());
-                    }
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && let Some(app_name) = entry.file_name().to_str()
+            {
+                let samples = storage.load(app_name);
+                for sample in samples {
+                    all_samples.push(serde_json::to_value(&sample).unwrap_or_default());
                 }
             }
         }
@@ -1265,12 +2573,22 @@ pub async fn read_stats(
 /// Request body for updating the log cleanup cron schedule.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateLogCleanupRequest {
     pub cron_expression: String,
 }
 
 /// Update the log cleanup cron schedule.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/log-cleanup",
+    operation_id = "settings_update_log_cleanup",
+    tag = "settings",
+    request_body = UpdateLogCleanupRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_log_cleanup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1291,6 +2609,14 @@ pub async fn update_log_cleanup(
 
 /// Get the current log cleanup cron status.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/log-cleanup",
+    operation_id = "settings_get_log_cleanup_status",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_log_cleanup_status(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1306,16 +2632,25 @@ pub async fn get_log_cleanup_status(
     })))
 }
 
-/// Generate the OpenAPI document.
+/// The OpenAPI document of the API: the same one as `GET /api/openapi.json` and
+/// `oxploy openapi`, for an administrator.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/openapi",
+    operation_id = "settings_get_open_api_document",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_open_api_document(
     auth: AuthUser,
     State(_state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    Ok(Json(serde_json::json!({
-        "message": "OpenAPI generation not yet available"
-    })))
+    let document = crate::docs::openapi_json()
+        .map_err(|e| ApiError::Internal(format!("the OpenAPI document does not serialize: {e}")))?;
+    Ok(Json(document))
 }
 
 // ---------------------------------------------------------------------------
@@ -1324,100 +2659,171 @@ pub async fn get_open_api_document(
 
 /// Reload the Oxploy server container.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/reload-server",
+    operation_id = "settings_reload_server",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn reload_server(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     // Restart the oxploy container (Docker service or standalone container).
-    let _ = state.docker.restart_container("oxploy", None).await;
+    if let Ok(ctx) = state.resolve_server(None).await {
+        let _ = ctx.docker().restart_container("oxploy", None).await;
+        ctx.close().await;
+    }
     Ok(Json(serde_json::json!({"status": "ok", "message": "Server reload initiated"})))
 }
 
-/// Remove unused Docker images.
+/// Remove unused Docker images while preserving retained rollback images.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-unused-images",
+    operation_id = "settings_clean_unused_images",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_unused_images(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let result = state
-        .docker
-        .prune_images()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to prune images: {e}")))?;
-    let removed = result.space_reclaimed.unwrap_or(0);
-    Ok(Json(serde_json::json!({"status": "ok", "space_reclaimed_bytes": removed})))
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let prune_res =
+        oxploy_jobs::cleanup::prune_unused_images_preserving_rollbacks(&state.db, ctx.docker())
+            .await;
+    ctx.close().await;
+    let result =
+        prune_res.map_err(|e| ApiError::Upstream(format!("Failed to prune images: {e}")))?;
+    Ok(Json(serde_json::json!({
+        "status": "ok",
+        "images_removed": result.images_removed,
+        "space_reclaimed_bytes": result.space_reclaimed_bytes
+    })))
 }
 
 /// Remove unused Docker volumes.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-unused-volumes",
+    operation_id = "settings_clean_unused_volumes",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_unused_volumes(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let result = state
-        .docker
-        .prune_volumes()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to prune volumes: {e}")))?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let prune_res = ctx.docker().prune_volumes().await;
+    ctx.close().await;
+    let result =
+        prune_res.map_err(|e| ApiError::Upstream(format!("Failed to prune volumes: {e}")))?;
     let reclaimed = result.space_reclaimed.unwrap_or(0);
     Ok(Json(serde_json::json!({"status": "ok", "space_reclaimed_bytes": reclaimed})))
 }
 
 /// Remove stopped Docker containers.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-stopped-containers",
+    operation_id = "settings_clean_stopped_containers",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_stopped_containers(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let result = state
-        .docker
-        .prune_containers()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to prune containers: {e}")))?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let prune_res = ctx.docker().prune_containers().await;
+    ctx.close().await;
+    let result =
+        prune_res.map_err(|e| ApiError::Upstream(format!("Failed to prune containers: {e}")))?;
     let reclaimed = result.space_reclaimed.unwrap_or(0);
     Ok(Json(serde_json::json!({"status": "ok", "space_reclaimed_bytes": reclaimed})))
 }
 
 /// Clean the Docker builder cache.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-docker-builder",
+    operation_id = "settings_clean_docker_builder",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_docker_builder(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let result = state
-        .docker
-        .prune_build_cache()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("Failed to prune build cache: {e}")))?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let prune_res = ctx.docker().prune_build_cache().await;
+    ctx.close().await;
+    let result =
+        prune_res.map_err(|e| ApiError::Upstream(format!("Failed to prune build cache: {e}")))?;
     let reclaimed = result.space_reclaimed.unwrap_or(0);
     Ok(Json(serde_json::json!({"status": "ok", "space_reclaimed_bytes": reclaimed})))
 }
 
 /// Full Docker system prune.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-docker-prune",
+    operation_id = "settings_clean_docker_prune",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_docker_prune(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut total_reclaimed: i64 = 0;
-    if let Ok(r) = state.docker.prune_images().await {
+    if let Ok(r) =
+        oxploy_jobs::cleanup::prune_unused_images_preserving_rollbacks(&state.db, ctx.docker())
+            .await
+    {
+        total_reclaimed += r.space_reclaimed_bytes;
+    }
+    if let Ok(r) = ctx.docker().prune_containers().await {
         total_reclaimed += r.space_reclaimed.unwrap_or(0);
     }
-    if let Ok(r) = state.docker.prune_containers().await {
+    if let Ok(r) = ctx.docker().prune_volumes().await {
         total_reclaimed += r.space_reclaimed.unwrap_or(0);
     }
-    if let Ok(r) = state.docker.prune_volumes().await {
+    if let Ok(r) = ctx.docker().prune_build_cache().await {
         total_reclaimed += r.space_reclaimed.unwrap_or(0);
     }
-    if let Ok(r) = state.docker.prune_build_cache().await {
-        total_reclaimed += r.space_reclaimed.unwrap_or(0);
-    }
+    ctx.close().await;
     Ok(Json(serde_json::json!({
         "status": "ok",
         "space_reclaimed_bytes": total_reclaimed
@@ -1426,25 +2832,35 @@ pub async fn clean_docker_prune(
 
 /// Run all cleanup operations.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-all",
+    operation_id = "settings_clean_all",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_all(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut results = serde_json::Map::new();
 
-    match state.docker.prune_images().await {
+    match oxploy_jobs::cleanup::prune_unused_images_preserving_rollbacks(&state.db, ctx.docker())
+        .await
+    {
         Ok(r) => {
-            results.insert(
-                "images_reclaimed".into(),
-                serde_json::json!(r.space_reclaimed.unwrap_or(0)),
-            );
+            results.insert("images_reclaimed".into(), serde_json::json!(r.space_reclaimed_bytes));
         }
         Err(e) => {
             results.insert("images_error".into(), serde_json::json!(e.to_string()));
         }
     }
-    match state.docker.prune_containers().await {
+    match ctx.docker().prune_containers().await {
         Ok(r) => {
             results.insert(
                 "containers_reclaimed".into(),
@@ -1455,7 +2871,7 @@ pub async fn clean_all(
             results.insert("containers_error".into(), serde_json::json!(e.to_string()));
         }
     }
-    match state.docker.prune_volumes().await {
+    match ctx.docker().prune_volumes().await {
         Ok(r) => {
             results.insert(
                 "volumes_reclaimed".into(),
@@ -1466,7 +2882,7 @@ pub async fn clean_all(
             results.insert("volumes_error".into(), serde_json::json!(e.to_string()));
         }
     }
-    match state.docker.prune_build_cache().await {
+    match ctx.docker().prune_build_cache().await {
         Ok(r) => {
             results.insert(
                 "build_cache_reclaimed".into(),
@@ -1477,6 +2893,7 @@ pub async fn clean_all(
             results.insert("build_cache_error".into(), serde_json::json!(e.to_string()));
         }
     }
+    ctx.close().await;
 
     // Clean monitoring data.
     let monitoring_dir = std::path::Path::new(&state.config.data_dir).join("monitoring");
@@ -1485,6 +2902,15 @@ pub async fn clean_all(
         let _ = std::fs::create_dir_all(&monitoring_dir);
         results.insert("monitoring_cleaned".into(), serde_json::json!(true));
     }
+    // The readings of the containers are monitoring data too (OBS-009).
+    match state.container_history.clear() {
+        Ok(()) => {
+            results.insert("monitoring_history_cleaned".into(), serde_json::json!(true));
+        }
+        Err(e) => {
+            results.insert("monitoring_history_error".into(), serde_json::json!(e.to_string()));
+        }
+    }
 
     results.insert("status".into(), serde_json::json!("ok"));
     Ok(Json(serde_json::Value::Object(results)))
@@ -1492,6 +2918,14 @@ pub async fn clean_all(
 
 /// Delete all monitoring data.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-monitoring",
+    operation_id = "settings_clean_monitoring",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_monitoring(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1502,38 +2936,60 @@ pub async fn clean_monitoring(
         let _ = std::fs::remove_dir_all(&monitoring_dir);
         let _ = std::fs::create_dir_all(&monitoring_dir);
     }
+    // The readings of the containers are monitoring data too (OBS-009).
+    state.container_history.clear().map_err(|e| {
+        ApiError::Internal(format!("the history of the containers could not be cleaned: {e}"))
+    })?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Monitoring data cleaned"})))
 }
 
-/// Clear all pending deployment jobs.
+/// Cancel every deployment job that is still queued, on every server. One a
+/// worker is running is left alone.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-deployment-queue",
+    operation_id = "settings_clean_all_deployment_queue",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_all_deployment_queue(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let cancelled = oxploy_infra::db::services::core::cancel_stale_running_deployments(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to clear deployment queue: {e}")))?;
+    let queue = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter::default());
+    let cancelled = oxploy_jobs::queue::cancel_queued(&state.db, queue).await?.len();
     Ok(Json(serde_json::json!({
         "status": "ok",
         "cancelled": cancelled,
-        "message": format!("Cancelled {cancelled} stale deployments")
+        "message": format!("Cancelled {cancelled} queued deployments")
     })))
 }
 
 /// Get Docker disk usage statistics.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/docker-disk-usage",
+    operation_id = "settings_get_docker_disk_usage",
+    tag = "settings",
+    params(ServerQuery),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_docker_disk_usage(
     auth: AuthUser,
+    Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let info = state
-        .docker
-        .inspect_system()
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to inspect system: {e}")))?;
+    let ctx = state.resolve_server(server.server_id.as_deref()).await?;
+    let info_res = ctx.docker().inspect_system().await;
+    ctx.close().await;
+    let info =
+        info_res.map_err(|e| ApiError::Internal(format!("Failed to inspect system: {e}")))?;
     let json = serde_json::to_value(&info)
         .map_err(|e| ApiError::Internal(format!("Failed to serialize: {e}")))?;
     Ok(Json(json))
@@ -1542,11 +2998,26 @@ pub async fn get_docker_disk_usage(
 /// Update Docker cleanup cron setting.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateCleanupRequest {
     pub enabled: bool,
 }
 
+/// Save the cleanup flag and converge the `cleanup:{server}` crons on it.
+///
+/// The crons are converged in this same request: left to the DST watchdog, a
+/// cleanup turned off at 23:45 still fired at 23:50 and one turned on was
+/// registered only by the next sweep, up to 15 minutes later (JOB-028).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/update-docker-cleanup",
+    operation_id = "settings_update_docker_cleanup",
+    tag = "settings",
+    request_body = UpdateCleanupRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_docker_cleanup(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1563,17 +3034,28 @@ pub async fn update_docker_cleanup(
         .update(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
+    notify_scheduler_refresh(&state).await;
     Ok(Json(serde_json::json!({"status": "ok", "enabled": body.enabled})))
 }
 
 /// Save the global SSH private key.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SaveSshKeyRequest {
     pub private_key: String,
 }
 
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/save-ssh-key",
+    operation_id = "settings_save_ssh_private_key",
+    tag = "settings",
+    request_body = SaveSshKeyRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn save_ssh_private_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1595,6 +3077,14 @@ pub async fn save_ssh_private_key(
 
 /// Remove the global SSH private key.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/clean-ssh-key",
+    operation_id = "settings_clean_ssh_private_key",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn clean_ssh_private_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1613,50 +3103,104 @@ pub async fn clean_ssh_private_key(
     Ok(Json(serde_json::json!({"status": "ok"})))
 }
 
-/// Assign domain to the server (host, LE email, HTTPS).
+/// Assign domain to the server (host, LE email, HTTPS, certificate type).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct AssignDomainRequest {
     pub host: String,
     pub lets_encrypt_email: Option<String>,
+    /// `letsencrypt`, `none` or `custom`: what an address of the panel is
+    /// served with over HTTPS (DOM-020). Stored with the domain; `none`
+    /// names no certificate, so the panel is served over plain HTTP.
     pub certificate_type: Option<String>,
+    /// The uploaded certificate an address of the panel is served with over
+    /// HTTPS, by the id of its row (DOM-021). It goes with certificate type
+    /// `custom`, which Caddy serves only to a site that names one.
+    pub certificate_id: Option<String>,
     pub https: Option<bool>,
 }
 
+/// `POST /settings/assign-domain`: move the panel to a domain (DOM-014).
+///
+/// This is the path [`super::panel_domain::set_panel_domain`] takes (DOM-017):
+/// the proxy routes the panel there and at the addresses it answered at
+/// before, and a DNS provider whose zone covers the host gets its record. The
+/// certificate type and the uploaded certificate the request names are stored
+/// and served (DOM-020, DOM-021).
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/assign-domain",
+    operation_id = "settings_assign_domain_server",
+    tag = "settings",
+    request_body = AssignDomainRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn assign_domain_server(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<AssignDomainRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?
-        .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
-    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
-    active.host = Set(Some(body.host));
-    if let Some(email) = body.lets_encrypt_email {
+    let moved = super::panel_domain::move_panel_domain(
+        &state,
+        super::panel_domain::MovePanelDomainRequest {
+            host: body.host,
+            https: body.https,
+            certificate_type: body.certificate_type,
+            certificate_id: body.certificate_id,
+            create_dns_record: true,
+        },
+    )
+    .await?;
+    if let Some(email) = body.lets_encrypt_email
+        && let Some(settings) =
+            oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?
+    {
+        let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel =
+            settings.into();
         active.lets_encrypt_email = Set(Some(email));
+        use sea_orm::ActiveModelTrait;
+        active
+            .update(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
     }
-    if let Some(https) = body.https {
-        active.https = Set(https);
+    let mut answer = serde_json::to_value(&moved)
+        .map_err(|e| ApiError::Internal(format!("failed to serialize the answer: {e}")))?;
+    if let Some(object) = answer.as_object_mut() {
+        object.insert("status".to_owned(), serde_json::Value::String("ok".to_owned()));
     }
-    use sea_orm::ActiveModelTrait;
-    active
-        .update(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
-    Ok(Json(serde_json::json!({"status": "ok"})))
+    Ok(Json(answer))
 }
 
 /// Update the server IP address.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct UpdateServerIpRequest {
     pub server_ip: String,
 }
 
+/// Store the server's address and write the panel's routes again from it.
+///
+/// The answer says in `error` when the proxy could not be made to read them,
+/// and in `managed_dns` what became of the record Oxploy tracks for the host
+/// of the panel, which follows the new address (DNS-010). The records of the
+/// saved domains on the local host follow it too (DNS-011), outside the
+/// request when there are many, and are logged and not answered.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/settings/server-ip",
+    operation_id = "settings_update_server_ip",
+    tag = "settings",
+    request_body = UpdateServerIpRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn update_server_ip(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1669,15 +3213,51 @@ pub async fn update_server_ip(
     let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
     active.server_ip = Set(Some(body.server_ip));
     use sea_orm::ActiveModelTrait;
-    active
+    let updated = active
         .update(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
-    Ok(Json(serde_json::json!({"status": "ok"})))
+    // The record is seen to once the row is written and before the routes
+    // are, as in `update_settings`.
+    let managed_dns = match updated.host.as_deref() {
+        Some(host) => super::managed_dns::ensure_panel_record(&state, host).await,
+        None => None,
+    };
+    let error = super::panel_domain::sync_panel_routes(&state)
+        .await
+        .err()
+        .map(|e| super::panel_domain::reason(&e));
+    // The records of the saved domains on the local host follow the address
+    // too (DNS-011), as in `update_settings`.
+    super::managed_dns::follow_server_address(&state, None).await;
+    let mut answer = serde_json::json!({"status": "ok"});
+    if let Some(error) = error
+        && let Some(object) = answer.as_object_mut()
+    {
+        object.insert("error".to_owned(), serde_json::Value::String(error));
+    }
+    if let Some(managed_dns) = managed_dns
+        && let Some(object) = answer.as_object_mut()
+    {
+        object.insert(
+            "managed_dns".to_owned(),
+            serde_json::to_value(managed_dns)
+                .map_err(|e| ApiError::Internal(format!("failed to serialize the answer: {e}")))?,
+        );
+    }
+    Ok(Json(answer))
 }
 
 /// Get the configured server IP address.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/settings/server-ip",
+    operation_id = "settings_get_server_ip",
+    tag = "settings",
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn get_server_ip(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1690,7 +3270,6 @@ pub async fn get_server_ip(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -1747,7 +3326,7 @@ mod tests {
     fn test_update_traefik_ports_request_empty() {
         let json = r#"{"ports": []}"#;
         let req: UpdateTraefikPortsRequest = serde_json::from_str(json).unwrap();
-        assert!(req.ports.is_empty());
+        assert_eq!(req.ports, [] as [u32; 0]);
     }
 
     #[test]
@@ -1790,6 +3369,17 @@ mod tests {
             lets_encrypt_email: Some("admin@example.com".to_string()),
             enable_docker_cleanup: true,
             traefik_dashboard: Some(true),
+            instance_timezone: "Asia/Tokyo".to_string(),
+            allow_privileged_container_options: false,
+            max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
+            max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
+            rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
+            remote_servers_only: false,
+            is_registration_enabled: true,
+            is_passkey_enabled: true,
+            api_allowed_ips: Vec::new(),
+            error: None,
+            managed_dns: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["server_ip"], "192.168.1.1");
@@ -1797,6 +3387,7 @@ mod tests {
         assert_eq!(json["https"], true);
         assert_eq!(json["lets_encrypt_email"], "admin@example.com");
         assert_eq!(json["enable_docker_cleanup"], true);
+        assert_eq!(json["instance_timezone"], "Asia/Tokyo");
     }
 
     #[test]
@@ -1808,6 +3399,17 @@ mod tests {
             lets_encrypt_email: None,
             enable_docker_cleanup: false,
             traefik_dashboard: None,
+            instance_timezone: "UTC".to_string(),
+            allow_privileged_container_options: false,
+            max_restart_count: oxploy_domain::status::DEFAULT_MAX_RESTART_COUNT,
+            max_upload_size_mb: oxploy_infra::upload::DEFAULT_MAX_UPLOAD_SIZE_MB,
+            rollback_retention_count: oxploy_domain::rollback::DEFAULT_ROLLBACK_RETENTION_COUNT,
+            remote_servers_only: false,
+            is_registration_enabled: true,
+            is_passkey_enabled: true,
+            api_allowed_ips: Vec::new(),
+            error: None,
+            managed_dns: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
         assert!(json["server_ip"].is_null());
@@ -1817,10 +3419,10 @@ mod tests {
 
     #[test]
     fn test_update_settings_request_deserialize() {
-        let json = r#"{"server_ip":"10.0.0.1","host":"https://oxploy.test","https":true}"#;
+        let json = r#"{"server_ip":"10.0.0.1","host":"oxploy.test","https":true}"#;
         let req: UpdateSettingsRequest = serde_json::from_str(json).unwrap();
         assert_eq!(req.server_ip, Some("10.0.0.1".to_string()));
-        assert_eq!(req.host, Some("https://oxploy.test".to_string()));
+        assert_eq!(req.host, Some("oxploy.test".to_string()));
         assert_eq!(req.https, Some(true));
         assert!(req.lets_encrypt_email.is_none());
     }

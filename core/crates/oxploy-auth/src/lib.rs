@@ -5,18 +5,24 @@
 pub mod api_key;
 pub mod banning;
 pub mod challenge;
+pub mod cli_login;
 pub mod cookie;
 pub mod encryption;
 pub mod error;
 pub mod impersonation;
 pub mod lockout;
 pub mod oauth;
+pub mod passkey;
 pub mod password;
 pub mod rbac;
 pub mod recovery;
 pub mod reset;
+pub mod saml;
 pub mod session;
+pub mod setup_token;
+pub mod signing;
 pub mod sso_state;
+pub mod step_up;
 pub mod totp;
 pub mod verification;
 pub mod ws_auth;
@@ -37,6 +43,7 @@ pub use encryption::{decrypt, encrypt, generate_key, parse_key};
 pub use error::AuthError;
 pub use impersonation::{is_impersonated, require_not_impersonated};
 pub use lockout::AccountLockout;
+pub use oxploy_domain::permissions::{TokenScope, TokenScopes};
 pub use password::{hash_password, verify_password};
 pub use rbac::{
     AuthContext, MemberRole, ScopedResource, require_admin, require_all_permissions,
@@ -49,6 +56,7 @@ pub use session::{
     InMemorySessionStore, Session, SessionStore, generate_session_token, hash_session_token,
     validate_session, verify_session_token,
 };
+pub use signing::{SigningKey, verify_signature};
 pub use sso_state::{SsoStatePayload, sign_state, verify_state};
 pub use totp::{
     generate_otpauth_url, generate_qr_code, generate_secret, verify_totp, verify_totp_at,

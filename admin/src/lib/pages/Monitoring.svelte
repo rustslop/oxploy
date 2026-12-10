@@ -6,10 +6,17 @@
 		Clock,
 		Box,
 		RefreshCw,
+		Server,
 	} from "lucide-svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card, CardContent, CardHeader, CardTitle } from "$lib/components/ui/card";
-	import { monitoringApi, type HostStats } from "$lib/api/client";
+	import {
+		monitoringApi,
+		type ContainerHistory,
+		type ContainerHistoryList,
+		type Fleet,
+		type HostStats,
+	} from "$lib/api/client";
 	import { useQuery } from "$lib/api/use-query.svelte";
 
 	// J-36: local Line wrapper — keeps Chart.js option callbacks out of
@@ -75,11 +82,96 @@
 
 	// ── Container stats ─────────────────────────────────────────────────
 	//
-	// R-n6: the backend has NO GET /monitoring/containers route
-	// (routers/mod.rs registers only /monitoring/host, alert-thresholds,
-	// test-alert, access-logs) and the per-container stats producer is a
-	// deferred USER-DECISION. The phantom polling call was removed — the
-	// section renders an explanatory empty-state until that decision lands.
+	// The fleet (OBS-010) and the history of a container (OBS-009) are plain
+	// tables: the fleet is read every 30 seconds, and the readings of a
+	// container when one is picked.
+
+	const fleet = useQuery<Fleet>(() => monitoringApi.fleet(), 30_000);
+
+	let historyServer = $state("local");
+	let historyContainer = $state("");
+	let historyList = $state<ContainerHistoryList | null>(null);
+	let history = $state<ContainerHistory | null>(null);
+	let historyError = $state<string | null>(null);
+	let listError = $state<string | null>(null);
+	let historyRequest = 0;
+	let listRequest = 0;
+
+	// The servers the pick lists: those of the fleet, the local host first.
+	const serverOptions = $derived(
+		(fleet.data?.servers ?? []).map((server) => ({
+			id: server.server_id,
+			name: server.name,
+		})),
+	);
+
+	// The latest readings the table shows, newest first: a day of readings
+	// is no table to scroll.
+	const SHOWN_POINTS = 60;
+	const shownPoints = $derived(
+		history ? history.history.points.slice(-SHOWN_POINTS).reverse() : [],
+	);
+
+	// Whether the container picked is one the server keeps. It is picked by
+	// id, and stays picked by name where a container of that name is back.
+	function keptContainer(list: ContainerHistoryList | null, picked: string): boolean {
+		return (
+			list?.containers.some((series) => series.id === picked || series.name === picked) ??
+			false
+		);
+	}
+
+	async function loadHistory() {
+		const request = ++historyRequest;
+		const server = historyServer;
+		const container = historyContainer;
+		try {
+			const loaded = await monitoringApi.containerPoints(server, container);
+			if (request !== historyRequest) return;
+			history = loaded;
+			historyError = null;
+		} catch (e) {
+			if (request !== historyRequest) return;
+			history = null;
+			historyError = e instanceof Error ? e.message : "Failed to fetch container history";
+		}
+	}
+
+	async function loadHistoryList() {
+		const request = ++listRequest;
+		const server = historyServer;
+		try {
+			const loaded = await monitoringApi.containerHistory(server);
+			if (request !== listRequest) return;
+			historyList = loaded;
+			if (!keptContainer(loaded, historyContainer)) {
+				historyContainer = loaded.containers[0]?.id ?? "";
+			}
+		} catch (e) {
+			if (request !== listRequest) return;
+			historyList = null;
+			historyContainer = "";
+			listError = e instanceof Error ? e.message : "Failed to fetch containers";
+		}
+	}
+
+	// The containers of the server picked, whenever it changes.
+	$effect(() => {
+		void historyServer;
+		void loadHistoryList();
+	});
+
+	// The readings of the container picked, once the list of its server, or
+	// the pick, changes; none while the list is another server's.
+	$effect(() => {
+		void historyServer;
+		if (!keptContainer(historyList, historyContainer)) {
+			history = null;
+			historyError = null;
+			return;
+		}
+		void loadHistory();
+	});
 
 	// ── Derived chart data ────────────────────────────────────────────────
 
@@ -391,6 +483,35 @@
 		if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
 		return `${Math.round(mb)} MB`;
 	}
+
+	function formatBytes(bytes: number | null | undefined): string {
+		if (bytes === null || bytes === undefined) return "—";
+		const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+		let value = bytes;
+		let unit = 0;
+		while (value >= 1024 && unit < units.length - 1) {
+			value /= 1024;
+			unit += 1;
+		}
+		return `${unit > 0 && value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+	}
+
+	// A value the backend does not have is a dash, not a zero.
+	function formatPercent(value: number | null | undefined): string {
+		return value === null || value === undefined ? "—" : `${value.toFixed(1)}%`;
+	}
+
+	function formatClock(millis: number): string {
+		return new Date(millis).toLocaleTimeString([], {
+			hour: "2-digit",
+			minute: "2-digit",
+			second: "2-digit",
+		});
+	}
+
+	function formatPair(used: number | null | undefined, total: number | null | undefined): string {
+		return `${formatBytes(used)} / ${formatBytes(total)}`;
+	}
 </script>
 
 <div class="w-full">
@@ -578,19 +699,134 @@
 				</div>
 			{/if}
 
-			<!-- Container stats — R-n6: no per-container producer exists yet
-			     (deferred USER-DECISION); explanatory empty-state, not an error. -->
+			<!-- Fleet (OBS-010): a server a row, the reporting ones in the totals. -->
 			<div class="rounded-xl border">
 				<div class="flex items-center gap-2 px-5 py-4 border-b">
+					<Server class="size-4 text-muted-foreground" />
+					<span class="text-sm font-semibold">Fleet</span>
+				</div>
+				{#if fleet.error}
+					<p class="px-5 py-8 text-center text-sm text-muted-foreground">{fleet.error}</p>
+				{:else if !fleet.data}
+					<p class="px-5 py-8 text-center text-sm text-muted-foreground">Loading the fleet…</p>
+				{:else}
+					<div class="overflow-x-auto">
+						<table class="w-full text-sm">
+							<thead>
+								<tr class="border-b bg-muted/50 text-muted-foreground">
+									<th class="text-left px-5 py-3 font-medium">Server</th>
+									<th class="text-right px-3 py-3 font-medium">CPU</th>
+									<th class="text-right px-3 py-3 font-medium">Memory</th>
+									<th class="text-right px-3 py-3 font-medium">Disk</th>
+									<th class="text-right px-3 py-3 font-medium">Load (1 min)</th>
+									<th class="text-right px-5 py-3 font-medium">Containers</th>
+								</tr>
+							</thead>
+							<tbody class="divide-y">
+								{#each fleet.data.servers as server (server.server_id)}
+									<tr>
+										<td class="px-5 py-3">
+											<div class="font-medium">{server.name}</div>
+											<div class="text-xs text-muted-foreground">{server.server_id}</div>
+											{#if server.message}
+												<div class="text-xs text-muted-foreground">{server.message}</div>
+											{/if}
+										</td>
+										<td class="px-3 py-3 text-right">{formatPercent(server.cpu_percent)}</td>
+										<td class="px-3 py-3 text-right">{formatPair(server.memory_used_bytes, server.memory_total_bytes)}</td>
+										<td class="px-3 py-3 text-right">{formatPercent(server.disk_percent)}</td>
+										<td class="px-3 py-3 text-right">{server.load_1 == null ? "—" : server.load_1.toFixed(2)}</td>
+										<td class="px-5 py-3 text-right">{server.containers ?? "—"}</td>
+									</tr>
+								{/each}
+								<tr class="font-medium">
+									<td class="px-5 py-3">
+										Fleet
+										<span class="text-xs font-normal text-muted-foreground">
+											{fleet.data.totals.servers_reporting} of {fleet.data.totals.servers} servers reporting
+										</span>
+									</td>
+									<td class="px-3 py-3 text-right">{formatPercent(fleet.data.totals.cpu_avg_percent)}</td>
+									<td class="px-3 py-3 text-right">{formatPair(fleet.data.totals.memory_used_bytes, fleet.data.totals.memory_total_bytes)}</td>
+									<td class="px-3 py-3 text-right">{formatPercent(fleet.data.totals.disk_percent)}</td>
+									<td class="px-3 py-3 text-right">—</td>
+									<td class="px-5 py-3 text-right">{fleet.data.totals.containers}</td>
+								</tr>
+							</tbody>
+						</table>
+					</div>
+				{/if}
+			</div>
+
+			<!-- Container Stats (OBS-009): the readings the panel keeps of one container. -->
+			<div class="rounded-xl border">
+				<div class="flex flex-wrap items-center gap-3 px-5 py-4 border-b">
 					<Box class="size-4 text-muted-foreground" />
 					<span class="text-sm font-semibold">Container Stats</span>
+					<label class="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+						Server
+						<select
+							class="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
+							bind:value={historyServer}
+						>
+							{#each serverOptions as option (option.id)}
+								<option value={option.id}>{option.name}</option>
+							{/each}
+						</select>
+					</label>
+					<label class="flex items-center gap-2 text-xs text-muted-foreground">
+						Container
+						<select
+							class="h-8 max-w-64 rounded-md border border-input bg-transparent px-2 text-sm"
+							bind:value={historyContainer}
+						>
+							{#each historyList?.containers ?? [] as series (series.id)}
+								<option value={series.id}>{series.name} ({series.id})</option>
+							{/each}
+						</select>
+					</label>
 				</div>
-				<div class="flex flex-col items-center justify-center gap-1 py-12 text-center">
-					<p class="text-sm text-muted-foreground">Per-container stats are not available yet.</p>
-					<p class="text-xs text-muted-foreground/80">
-						Host CPU, memory, disk and network charts above are live.
+				{#if listError ?? historyError}
+					<p class="px-5 py-8 text-center text-sm text-muted-foreground">{listError ?? historyError}</p>
+				{:else if !historyList}
+					<p class="px-5 py-8 text-center text-sm text-muted-foreground">Loading the containers…</p>
+				{:else if !historyContainer}
+					<p class="px-5 py-8 text-center text-sm text-muted-foreground">
+						{historyList.message ?? "Pick a container."}
 					</p>
-				</div>
+				{:else if history}
+					<div class="overflow-x-auto">
+						<table class="w-full text-sm">
+							<caption class="px-5 py-3 text-left text-xs text-muted-foreground">
+								{history.history.name}: the latest {shownPoints.length} of {history.history.points.length} readings kept
+							</caption>
+							<thead>
+								<tr class="border-b bg-muted/50 text-muted-foreground">
+									<th class="text-left px-5 py-3 font-medium">Time</th>
+									<th class="text-right px-3 py-3 font-medium">CPU</th>
+									<th class="text-right px-3 py-3 font-medium">Memory</th>
+									<th class="text-right px-3 py-3 font-medium">Memory limit</th>
+									<th class="text-right px-3 py-3 font-medium">Network in</th>
+									<th class="text-right px-5 py-3 font-medium">Network out</th>
+								</tr>
+							</thead>
+							<tbody class="divide-y">
+								{#each shownPoints as point (point.timestamp)}
+									<tr>
+										<td class="px-5 py-2">{formatClock(point.timestamp)}</td>
+										<td class="px-3 py-2 text-right">{point.cpu_percent.toFixed(1)}%</td>
+										<td class="px-3 py-2 text-right">{formatBytes(point.memory_bytes)}</td>
+										<td class="px-3 py-2 text-right">{formatBytes(point.memory_limit_bytes)}</td>
+										<td class="px-3 py-2 text-right">{formatBytes(point.network_rx_bytes)}</td>
+										<td class="px-5 py-2 text-right">{formatBytes(point.network_tx_bytes)}</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				{:else}
+					<p class="px-5 py-8 text-center text-sm text-muted-foreground">Loading the readings…</p>
+				{/if}
 			</div>
 
 		</div>

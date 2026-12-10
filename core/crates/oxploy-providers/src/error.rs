@@ -1,7 +1,5 @@
 //! Error types for the providers layer.
 
-#![allow(clippy::redundant_closure)]
-
 /// Errors that can occur when interacting with external providers.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -71,6 +69,24 @@ pub enum ProviderError {
         /// Reason for the verification failure.
         reason: String,
     },
+
+    /// What was asked for is there, but is too large to be read back.
+    #[error("too large to read from {provider}: {resource}")]
+    TooLarge {
+        /// The provider queried.
+        provider: String,
+        /// The file that is too large, and why nothing of it came back.
+        resource: String,
+    },
+
+    /// What was asked for is there, but is not a text file.
+    #[error("not a text file in {provider}: {resource}")]
+    NotText {
+        /// The provider queried.
+        provider: String,
+        /// The file that is not text.
+        resource: String,
+    },
 }
 
 /// Helper to wrap a reqwest error into a [`ProviderError`].
@@ -83,7 +99,7 @@ pub fn reqwest_to_provider_error(provider: &str, err: reqwest::Error) -> Provide
         if code == 404 {
             return ProviderError::NotFound {
                 provider: provider.to_owned(),
-                resource: err.url().map(|u| u.to_string()).unwrap_or_default(),
+                resource: err.url().map_or_default(|u| u.to_string()),
             };
         }
         if code == 429 {

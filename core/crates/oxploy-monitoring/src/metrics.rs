@@ -3,10 +3,13 @@
 //! Maps to: dokploy/server/utils/monitoring.ts — Docker container and host metrics.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use bollard::models::ContainerStatsResponse;
 use bollard::query_parameters::{ListContainersOptionsBuilder, StatsOptionsBuilder};
 use futures::StreamExt;
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::{Level, instrument, span};
 
 use crate::MonitorResult;
@@ -47,10 +50,8 @@ pub struct HostMetrics {
     pub uptime_secs: u64,
 }
 
-/// Collect metrics for all running containers.
-///
-/// Lists all containers with status "running", then fetches one-shot stats
-/// for each via the Docker stats API.
+/// Collect metrics for all running containers, one after another through
+/// [`collect_one`], which takes Docker about a second a container.
 #[instrument(skip(docker), fields(container_count))]
 pub async fn collect_all(docker: &bollard::Docker) -> Vec<ContainerMetrics> {
     let span = span!(Level::INFO, "collect_all_metrics");
@@ -89,14 +90,15 @@ pub async fn collect_all(docker: &bollard::Docker) -> Vec<ContainerMetrics> {
     metrics
 }
 
-/// Collect metrics for a single container using a one-shot stats request.
+/// Collect metrics for a single container from two samples Docker takes
+/// about a second apart. `cpu_percent` is the CPU in use between them, and
+/// `0.0` where Docker gives no earlier sample to measure against.
 #[instrument(skip(docker), fields(container_id))]
 pub async fn collect_one(docker: &bollard::Docker, container_id: &str) -> Option<ContainerMetrics> {
-    let stats_opts = StatsOptionsBuilder::default().stream(false).one_shot(true).build();
+    let stats_opts = StatsOptionsBuilder::default().stream(false).build();
 
     let mut stats_stream = docker.stats(container_id, Some(stats_opts));
 
-    // Take the first (and only, since one-shot) message from the stream.
     let stats_response = stats_stream.next().await?.ok()?;
 
     parse_stats(&stats_response)
@@ -123,10 +125,6 @@ fn parse_stats(stats: &ContainerStatsResponse) -> Option<ContainerMetrics> {
     })
 }
 
-/// Calculate CPU usage percentage from stats.
-///
-/// Uses the delta between `cpu_stats` and `precpu_stats` when available,
-/// otherwise falls back to a single-sample approximation.
 #[allow(clippy::cast_precision_loss)]
 fn calculate_cpu_percent(stats: &ContainerStatsResponse) -> f64 {
     let Some(cpu) = &stats.cpu_stats else {
@@ -135,28 +133,22 @@ fn calculate_cpu_percent(stats: &ContainerStatsResponse) -> f64 {
     let Some(cpu_usage) = &cpu.cpu_usage else {
         return 0.0;
     };
+    let Some(precpu) = &stats.precpu_stats else {
+        return 0.0;
+    };
 
     let total_usage = cpu_usage.total_usage.unwrap_or(0) as f64;
     let system_usage = cpu.system_cpu_usage.unwrap_or(0) as f64;
-    #[allow(clippy::cast_precision_loss)]
     let online_cpus = f64::from(cpu.online_cpus.unwrap_or(1));
 
-    // Check for precpu stats to compute a proper delta.
-    if let Some(precpu) = &stats.precpu_stats {
-        let pre_total = precpu.cpu_usage.as_ref().and_then(|u| u.total_usage).unwrap_or(0) as f64;
-        let pre_system = precpu.system_cpu_usage.unwrap_or(0) as f64;
+    let pre_total = precpu.cpu_usage.as_ref().and_then(|u| u.total_usage).unwrap_or(0) as f64;
+    let pre_system = precpu.system_cpu_usage.unwrap_or(0) as f64;
 
-        let cpu_delta = total_usage - pre_total;
-        let system_delta = system_usage - pre_system;
+    let cpu_delta = total_usage - pre_total;
+    let system_delta = system_usage - pre_system;
 
-        if system_delta > 0.0 && cpu_delta > 0.0 {
-            return (cpu_delta / system_delta) * online_cpus * 100.0;
-        }
-    }
-
-    // Fallback: single-sample approximation.
-    if system_usage > 0.0 {
-        return (total_usage / system_usage) * online_cpus * 100.0;
+    if system_delta > 0.0 && cpu_delta > 0.0 {
+        return (cpu_delta / system_delta) * online_cpus * 100.0;
     }
 
     0.0
@@ -191,45 +183,119 @@ fn aggregate_network(stats: &ContainerStatsResponse) -> (u64, u64) {
     })
 }
 
-/// Collect host-level system metrics using `sysinfo`.
+/// The host the panel runs on, as one `sysinfo::System` kept between its
+/// readings (OBS-024).
+///
+/// A `System` built for one reading answers the average since boot: with no
+/// earlier sample to subtract, sysinfo divides the work of the whole uptime
+/// by the whole uptime. Every reading after the first is the work between
+/// the sample before and the one taken now, and sysinfo takes no new sample
+/// unless more than [`sysinfo::MINIMUM_CPU_UPDATE_INTERVAL`] has passed since
+/// the last. So one is kept, as the `Sampler` of the agent keeps one, and a
+/// reading that comes sooner waits for the rest of the interval.
+pub struct HostSampler {
+    sys: sysinfo::System,
+    /// When the sample `sys` holds was taken.
+    sampled_at: Instant,
+}
+
+impl Default for HostSampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for HostSampler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostSampler")
+            .field("sampled_ago_ms", &self.sampled_at.elapsed().as_millis())
+            .finish()
+    }
+}
+
+impl HostSampler {
+    /// A sampler that has taken its first sample now, which the first
+    /// reading is measured from.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut sys = sysinfo::System::new();
+        sys.refresh_cpu_usage();
+        Self { sys, sampled_at: Instant::now() }
+    }
+
+    /// Read the host.
+    ///
+    /// `cpu_percent` is the CPU in use between the sample before and one
+    /// taken now. Where less than [`sysinfo::MINIMUM_CPU_UPDATE_INTERVAL`]
+    /// has passed since that sample, this waits for the rest of it.
+    #[instrument]
+    pub async fn read(&mut self) -> HostMetrics {
+        let cpu_percent = self.cpu_usage().await;
+        self.sys.refresh_memory();
+
+        let disks = sysinfo::Disks::new_with_refreshed_list();
+        let (disk_total_bytes, disk_used_bytes) =
+            disks.list().iter().fold((0u64, 0u64), |(total, used), disk| {
+                let t = disk.total_space();
+                let a = disk.available_space();
+                (total + t, used + t.saturating_sub(a))
+            });
+
+        HostMetrics {
+            cpu_percent,
+            memory_total_bytes: self.sys.total_memory(),
+            memory_used_bytes: self.sys.used_memory(),
+            disk_total_bytes,
+            disk_used_bytes,
+            uptime_secs: sysinfo::System::uptime(),
+        }
+    }
+
+    /// The CPU in use, in percent, from a sample taken now and the one before.
+    async fn cpu_usage(&mut self) -> f64 {
+        // sysinfo takes a sample only once more than the interval has passed
+        // since the last one, and a reading that comes sooner than that gets
+        // the reading before.
+        while self.sampled_at.elapsed() <= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL {
+            let left =
+                sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.saturating_sub(self.sampled_at.elapsed());
+            tokio::time::sleep(left + Duration::from_millis(1)).await;
+        }
+        self.sys.refresh_cpu_usage();
+        self.sampled_at = Instant::now();
+        f64::from(self.sys.global_cpu_usage())
+    }
+}
+
+/// The one [`HostSampler`] of the panel. `GET /monitoring/host`, the
+/// threshold check and the fleet all read it, each from the sample the last
+/// of them took.
+///
+/// A reader holds the mutex until it has taken its sample, so that the next
+/// one measures from that sample. A reader dropped while it waits changes
+/// nothing: the sample it would have measured from stays for the next one.
+static HOST: OnceLock<AsyncMutex<HostSampler>> = OnceLock::new();
+
+/// The sampler of the host the panel runs on: one for the whole process.
+#[must_use]
+pub fn host_sampler() -> &'static AsyncMutex<HostSampler> {
+    HOST.get_or_init(|| AsyncMutex::new(HostSampler::new()))
+}
+
+/// Collect host-level system metrics from the [`HostSampler`] of the panel,
+/// whose CPU usage is read from two samples and not averaged since boot.
 ///
 /// # Errors
 ///
 /// This function currently never fails, but returns a `MonitorResult` for
 /// forward compatibility with future sysinfo integration that might fail.
 #[instrument]
-pub fn collect_host() -> MonitorResult<HostMetrics> {
-    let mut sys = sysinfo::System::new();
-    sys.refresh_cpu_usage();
-    sys.refresh_memory();
-
-    let cpu_percent = f64::from(sys.global_cpu_usage());
-
-    let memory_total_bytes = sys.total_memory();
-    let memory_used_bytes = sys.used_memory();
-
-    let disks = sysinfo::Disks::new_with_refreshed_list();
-    let (disk_total_bytes, disk_used_bytes) =
-        disks.list().iter().fold((0u64, 0u64), |(total, used), disk| {
-            let t = disk.total_space();
-            let a = disk.available_space();
-            (total + t, used + t.saturating_sub(a))
-        });
-
-    let uptime_secs = sysinfo::System::uptime();
-
-    Ok(HostMetrics {
-        cpu_percent,
-        memory_total_bytes,
-        memory_used_bytes,
-        disk_total_bytes,
-        disk_used_bytes,
-        uptime_secs,
-    })
+pub async fn collect_host() -> MonitorResult<HostMetrics> {
+    Ok(host_sampler().lock().await.read().await)
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use bollard::models::{
@@ -293,8 +359,7 @@ mod tests {
         };
 
         let cpu = calculate_cpu_percent(&stats);
-        // (500M / 2000M) * 4 * 100 = 100.0
-        assert!((cpu - 100.0).abs() < 0.01);
+        assert_eq!(cpu, 0.0);
     }
 
     #[test]
@@ -334,12 +399,12 @@ mod tests {
         assert_eq!(limit, 2_000_000_000);
     }
 
-    #[test]
-    fn test_collect_host_returns_struct() {
-        let result = collect_host();
+    #[tokio::test]
+    async fn test_collect_host_returns_struct() {
+        let result = collect_host().await;
         assert!(result.is_ok());
         let host = result.unwrap();
         // Just verify the struct is populated; exact values depend on host.
-        assert!(!format!("{host:?}").is_empty());
+        assert_ne!(format!("{host:?}"), "");
     }
 }

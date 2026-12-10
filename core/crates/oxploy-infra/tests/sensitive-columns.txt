@@ -15,9 +15,7 @@
 #   unconfirmed not read yet: the note says what to read
 #
 # Paths are under core/crates.
-
 # Read: what each holds was read in the code that writes or opens it.
-
 account.access_token	public	never written with a value: the only write sets NULL (oxploy-infra/src/db/services/auth.rs:471); the OAuth token is used transiently (routers/auth.rs:1352)
 account.access_token_expires_at	public	when a token ends, not the token
 account.confirmationToken	hashed	a SHA-256 hash of the token is stored: routers/auth.rs:990 (oxploy-auth/src/verification.rs:104)
@@ -108,18 +106,17 @@ two_factor.secret	encrypted	sealed with the data key before it is stored: router
 user.force_password_reset	public	a flag
 verification.value	hashed	a SHA-256 hash of the code is stored: routers/user.rs:892 and :907
 web_server_settings.ssh_private_key	encrypted	sealed with the data key before it is stored: routers/settings.rs:3072 (crypto::encrypt_value); no code reads the column back today (only the save/clean endpoints name it), so a future reader opens it with crypto::decrypt_value, which passes legacy plaintext through
-
 # Read, but a real secret is stored in the clear: left unconfirmed as a security
 # finding for the orchestrator (no written exception was found in code or docs).
-application.password	unconfirmed	SECURITY FINDING: a Docker registry password is stored unsealed: routers/application.rs:5251 writes body.password as it is; it is read raw at oxploy-jobs/src/deploy.rs:3073
-email.password	unconfirmed	SECURITY FINDING: an SMTP password is stored unsealed: oxploy-infra/src/db/services/infra.rs:2780 and :2806 write it as it is; it is read raw at oxploy-notifications/src/fanout.rs:268
-gitea.access_token	unconfirmed	SECURITY FINDING: the OAuth access token is stored unsealed: oxploy-jobs/src/git_token.rs:288 writes what the provider gave (the store at :264)
-gitea.refresh_token	unconfirmed	SECURITY FINDING: the OAuth refresh token is stored unsealed: oxploy-jobs/src/git_token.rs:289 writes what the provider gave (the store at :264)
-gitlab.access_token	unconfirmed	SECURITY FINDING: the OAuth access token is stored unsealed: oxploy-jobs/src/git_token.rs:276 writes what the provider gave (the store at :264)
-gitlab.refresh_token	unconfirmed	SECURITY FINDING: the OAuth refresh token is stored unsealed: oxploy-jobs/src/git_token.rs:277 writes what the provider gave (the store at :264)
-gotify.app_token	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:2862 and :2884 write the request value unsealed
-ntfy.access_token	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:2904 and :2926 write the request value unsealed
-pushover.api_token	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:3067 and :3091 write the request value unsealed
-pushover.user_key	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:3066 and :3090 write the request value unsealed
-resend.api_key	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:2823 and :2843 write the request value unsealed
-telegram.bot_token	unconfirmed	SECURITY FINDING: stored as it is: oxploy-infra/src/db/services/infra.rs:2701 and :2723 write the request value unsealed
+application.password	encrypted	sealed with the data key before it is stored: routers/application.rs:5258; opened with decrypt_stored at oxploy-jobs/src/deploy.rs:3076 and with decrypt_value at routers/registry.rs:496
+email.password	encrypted	sealed with the data key before it is stored: routers/notification.rs:1750 and :2314 (seal_credential at :32); opened with secrets::open at oxploy-notifications/src/fanout.rs:273
+gitea.access_token	encrypted	sealed with the data key in the one store before it is written: oxploy-jobs/src/git_token.rs:339 (seal_token at :102); opened where read at :184 (Row::state at :175)
+gitea.refresh_token	encrypted	sealed with the data key in the one store before it is written: oxploy-jobs/src/git_token.rs:339 (seal_token at :102); opened where read at :184 (Row::state at :175) and in the refresh-token lookup at :841
+gitlab.access_token	encrypted	sealed with the data key in the one store before it is written: oxploy-jobs/src/git_token.rs:339 (seal_token at :102); opened where read at :184 (Row::state at :175)
+gitlab.refresh_token	encrypted	sealed with the data key in the one store before it is written: oxploy-jobs/src/git_token.rs:339 (seal_token at :102); opened where read at :184 (Row::state at :175) and in the refresh-token lookup at :841
+gotify.app_token	encrypted	sealed with the data key before it is stored: routers/notification.rs:1850 and :2398 (seal_credential at :32); opened with secrets::open at oxploy-notifications/src/fanout.rs:306
+ntfy.access_token	encrypted	sealed with the data key before it is stored: routers/notification.rs:1900 and :2440 (seal_credential_option at :41); opened with secrets::open_option at oxploy-notifications/src/fanout.rs:323
+pushover.api_token	encrypted	sealed with the data key before it is stored: routers/notification.rs:2128 and :2625 (seal_credential at :32); opened with secrets::open at oxploy-notifications/src/fanout.rs:388
+pushover.user_key	encrypted	sealed with the data key before it is stored: routers/notification.rs:2127 and :2624 (seal_credential at :32); opened with secrets::open at oxploy-notifications/src/fanout.rs:387
+resend.api_key	encrypted	sealed with the data key before it is stored: routers/notification.rs:1801 and :2357 (seal_credential at :32); opened with secrets::open at oxploy-notifications/src/fanout.rs:291
+telegram.bot_token	encrypted	sealed with the data key before it is stored: routers/notification.rs:1652 and :2267 (seal_credential at :32); opened with secrets::open at oxploy-notifications/src/fanout.rs:233

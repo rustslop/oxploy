@@ -1607,7 +1607,12 @@ async fn send_password_reset_email(
             smtp_port: u16::try_from(config.smtp_port)
                 .map_err(|_| "smtp port out of range 0-65535".to_string())?,
             username: config.username,
-            password: config.password,
+            // Sealed at rest (P15.S03); a row stored before reads as it is.
+            password: crate::crypto::decrypt_value(
+                state.encryption_key.as_deref(),
+                &config.password,
+            )
+            .map_err(|e| format!("email password: {e}"))?,
             from_address: config.from_address,
             to_addresses: vec![to.to_owned()],
         },
@@ -1656,7 +1661,12 @@ async fn send_verification_email_helper(
             smtp_port: u16::try_from(config.smtp_port)
                 .map_err(|_| "smtp port out of range 0-65535".to_string())?,
             username: config.username,
-            password: config.password,
+            // Sealed at rest (P15.S03); a row stored before reads as it is.
+            password: crate::crypto::decrypt_value(
+                state.encryption_key.as_deref(),
+                &config.password,
+            )
+            .map_err(|e| format!("email password: {e}"))?,
             from_address: config.from_address,
             to_addresses: vec![to.to_owned()],
         },

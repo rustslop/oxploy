@@ -28,7 +28,11 @@
 //! function is given: the one the API keeps in its state, or, where none is
 //! given, the one the process runs with (`OXPLOY_DATA_KEY`), as a worker
 //! does. A secret stored before those routes, in the clear, reads back as it
-//! is.
+//! is. The account's own access and refresh tokens are sealed here, in the
+//! one store ([`Row::store`]), with that same key, and opened where they are
+//! read ([`Row::state`]): with no key configured they are stored as they
+//! are, and a token stored before this, in the clear, reads back as it is
+//! (P15.S03).
 //!
 //! A Bitbucket account has no token to refresh: its API token, or its app
 //! password, is read as it is stored by [`bitbucket_clone_credentials`], for
@@ -46,6 +50,7 @@ use std::sync::{Mutex, PoisonError};
 use tracing::{instrument, warn};
 
 /// The data key the secret of an account's OAuth application is read back
+/// with, and the account's access and refresh tokens are sealed and opened
 /// with ([`data_key`](crate::secrets)).
 pub type SecretKey<'a> = Option<&'a [u8]>;
 
@@ -81,6 +86,46 @@ impl TokenHost {
 /// What a column holds, when it holds something.
 fn stored(value: &Option<String>) -> Option<&str> {
     value.as_deref().filter(|value| !value.is_empty())
+}
+
+/// Seal a token for its column under `key`, as the secret of the account's
+/// OAuth application is opened in [`Row::application`]: with the key the
+/// caller is given, or, where none is given, the one the process runs with
+/// (`OXPLOY_DATA_KEY`). With no key configured the token is stored as it is,
+/// and an empty token stays empty, so that it still reads as no token
+/// (P15.S03).
+///
+/// # Errors
+///
+/// Returns the underlying [`oxploy_auth::AuthError`] when the key cannot
+/// seal the value. The error holds no token.
+fn seal_token(key: SecretKey<'_>, value: &str) -> Result<String, oxploy_auth::AuthError> {
+    if value.is_empty() {
+        return Ok(value.to_owned());
+    }
+    match key {
+        Some(key) => {
+            let ciphertext = oxploy_auth::encrypt(key, value)?;
+            Ok(format!("enc:{ciphertext}"))
+        }
+        None => crate::secrets::encrypt_stored(value),
+    }
+}
+
+/// Open a token read from its column under `key`, as [`seal_token`] seals
+/// it. A token stored before those columns were sealed, in the clear, reads
+/// back as it is.
+///
+/// # Errors
+///
+/// Returns the underlying [`oxploy_auth::AuthError`] when a sealed token
+/// cannot be opened with `key`, or where none is given, with the process
+/// key. The error holds no token.
+fn open_token(key: SecretKey<'_>, value: &str) -> Result<String, oxploy_auth::AuthError> {
+    key.map_or_else(
+        || crate::secrets::decrypt_stored(value),
+        |key| crate::secrets::decrypt_stored_with(key, value),
+    )
 }
 
 /// A row of `gitlab` or of `gitea`.
@@ -119,26 +164,39 @@ impl Row {
         }
     }
 
-    fn state(&self) -> TokenState {
-        match self {
-            Self::Gitlab(row) => TokenState {
-                access_token: row.access_token.clone(),
-                refresh_token: row.refresh_token.clone(),
-                expires_at: row.expires_at.map(i64::from),
-            },
-            Self::Gitea(row) => TokenState {
-                access_token: row.access_token.clone(),
-                refresh_token: row.refresh_token.clone(),
-                expires_at: row.expires_at.map(i64::from),
-            },
-        }
+    /// The tokens of the row, opened under `key` (P15.S03): what a use or a
+    /// refresh is handed, and what the store after that refresh seals back
+    /// where the host gave no new refresh token of its own — opened once, so
+    /// the store seals it once and never twice.
+    ///
+    /// # Errors
+    ///
+    /// [`TokenError::Store`] when a sealed token cannot be opened.
+    fn state(&self, key: SecretKey<'_>) -> Result<TokenState, TokenError> {
+        let not_read = || TokenError::Store { provider: self.host().name() };
+        let (access_token, refresh_token, expires_at) = match self {
+            Self::Gitlab(row) => (&row.access_token, &row.refresh_token, row.expires_at),
+            Self::Gitea(row) => (&row.access_token, &row.refresh_token, row.expires_at),
+        };
+        let open = |value: &Option<String>| -> Result<Option<String>, TokenError> {
+            value.as_deref().map(|value| open_token(key, value)).transpose().map_err(|_| not_read())
+        };
+        Ok(TokenState {
+            access_token: open(access_token)?,
+            refresh_token: open(refresh_token)?,
+            expires_at: expires_at.map(i64::from),
+        })
     }
 
     /// Whether the account holds neither token, as a `PATCH` that changes its
-    /// instance or its OAuth application leaves it.
+    /// instance or its OAuth application leaves it. Asked of the columns as
+    /// they stand: a sealed token is a token there too.
     fn holds_no_token(&self) -> bool {
-        let state = self.state();
-        stored(&state.access_token).is_none() && stored(&state.refresh_token).is_none()
+        let (access_token, refresh_token) = match self {
+            Self::Gitlab(row) => (&row.access_token, &row.refresh_token),
+            Self::Gitea(row) => (&row.access_token, &row.refresh_token),
+        };
+        stored(access_token).is_none() && stored(refresh_token).is_none()
     }
 
     /// Where the host is asked for its tokens: through the internal URL
@@ -260,21 +318,31 @@ impl Row {
     /// as a code is exchanged by ([`Row::still_same_instance_and_application`]),
     /// or that row where it is still what it was read as, as a refresh is
     /// stored by ([`Row::still_as_read`]). The answer says how many were
-    /// written.
+    /// written. Both tokens are sealed here, the one place they are written
+    /// (P15.S03): `token` and `refresh_token` are the values in the clear —
+    /// the ones of [`Row::state`] among them, opened there — so what lands
+    /// is sealed exactly once.
     async fn store(
         &self,
         db: &DatabaseConnection,
+        key: SecretKey<'_>,
         token: &OAuthToken,
         refresh_token: &str,
         expires_at: Option<i32>,
         rows: SimpleExpr,
     ) -> Result<UpdateResult, sea_orm::DbErr> {
+        let seal = |value: &str| {
+            seal_token(key, value)
+                .map_err(|error| sea_orm::DbErr::Custom(format!("cannot seal a token: {error}")))
+        };
+        let access_token = seal(&token.access_token)?;
+        let refresh_token = seal(refresh_token)?;
         match self {
             Self::Gitlab(_) => {
                 gitlab::Entity::update_many()
                     .set(gitlab::ActiveModel {
-                        access_token: Set(Some(token.access_token.clone())),
-                        refresh_token: Set(Some(refresh_token.to_owned())),
+                        access_token: Set(Some(access_token)),
+                        refresh_token: Set(Some(refresh_token)),
                         expires_at: Set(expires_at),
                         ..Default::default()
                     })
@@ -285,8 +353,8 @@ impl Row {
             Self::Gitea(row) => {
                 gitea::Entity::update_many()
                     .set(gitea::ActiveModel {
-                        access_token: Set(Some(token.access_token.clone())),
-                        refresh_token: Set(Some(refresh_token.to_owned())),
+                        access_token: Set(Some(access_token)),
+                        refresh_token: Set(Some(refresh_token)),
                         expires_at: Set(expires_at),
                         scopes: Set(token.scope.clone().or_else(|| row.scopes.clone())),
                         last_authenticated_at: Set(oxploy_providers::token_refresh::now_secs()
@@ -364,7 +432,7 @@ impl TokenAccount for StoredAccount<'_> {
 
     async fn load(&self) -> Result<TokenState, TokenError> {
         let row = self.row().await?;
-        let state = row.state();
+        let state = row.state(self.key)?;
         *self.row_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(row);
         Ok(state)
     }
@@ -388,12 +456,14 @@ impl TokenAccount for StoredAccount<'_> {
     async fn store(&self, token: &OAuthToken, expires_at: Option<i64>) -> Result<(), TokenError> {
         let not_stored = || TokenError::Store { provider: self.host.name() };
         let row = self.row_as_read()?;
-        let state = row.state();
+        // Opened here, so the refresh token the host gave none of is sealed
+        // once by the store below, as the new access token is (P15.S03).
+        let state = row.state(self.key)?;
         let refresh_token =
             token.refresh_token.as_deref().or(state.refresh_token.as_deref()).unwrap_or("");
         let expires_at = expires_at.and_then(|at| at.try_into().ok());
         let written = row
-            .store(self.db, token, refresh_token, expires_at, row.still_as_read())
+            .store(self.db, self.key, token, refresh_token, expires_at, row.still_as_read())
             .await
             .map_err(|_| not_stored())?
             .rows_affected;
@@ -558,7 +628,8 @@ async fn use_token(
 /// gives none the provider is marked broken and the members are told once.
 ///
 /// `key` is the data key the secret of the account's OAuth application is
-/// read back with; [`None`] reads it with the one the process runs with.
+/// read back with, and its access and refresh tokens are sealed and opened
+/// with; [`None`] uses the one the process runs with for both.
 ///
 /// Where the broken mark cannot be taken off the provider once the tokens
 /// are stored, the refresh is answered all the same, the failure is logged,
@@ -620,7 +691,8 @@ pub async fn refresh_now(
 /// refreshed ones.
 ///
 /// `key` is the data key the secret of the account's OAuth application is
-/// read back with; [`None`] reads it with the one the process runs with.
+/// read back with, and its access and refresh tokens are sealed and opened
+/// with; [`None`] uses the one the process runs with for both.
 ///
 /// Where the broken mark cannot be taken off the provider once the tokens
 /// are stored, the exchange is answered all the same, the failure is logged,
@@ -678,12 +750,15 @@ pub async fn exchange_code(
     let expires_at = token
         .expires_in
         .map(|secs| oxploy_providers::token_refresh::now_secs().saturating_add(secs));
-    let state = row.state();
+    // Opened here, so a refresh token kept from before is sealed once by
+    // the store below, as the exchanged tokens are (P15.S03).
+    let state = row.state(key)?;
     let refresh_token =
         token.refresh_token.as_deref().or(state.refresh_token.as_deref()).unwrap_or("");
     let written = row
         .store(
             db,
+            key,
             &token,
             refresh_token,
             expires_at.and_then(|at| at.try_into().ok()),
@@ -719,33 +794,52 @@ pub async fn exchange_code(
 }
 
 /// The account whose stored refresh token is `refresh_token`, when there is
-/// one: the account a refresh asked for by hand is for.
+/// one: the account a refresh asked for by hand is for. `key` is as for
+/// [`access_token`].
+///
+/// The stored tokens are sealed (P15.S03), so no column value equals the
+/// token sent: each account's refresh token is opened under `key` and
+/// compared in the clear, a token stored before the sealing included. The
+/// accounts of a host are few, as [`oauth_accounts`] already reads them all.
 ///
 /// # Errors
 ///
-/// [`TokenError::Store`] when the accounts could not be read.
+/// [`TokenError::Store`] when the accounts could not be read, or a sealed
+/// refresh token cannot be opened.
 #[instrument(skip_all, fields(host = host.name()))]
 pub async fn account_of_refresh_token(
     db: &DatabaseConnection,
+    key: SecretKey<'_>,
     host: TokenHost,
     refresh_token: &str,
 ) -> Result<Option<String>, TokenError> {
     let not_stored = TokenError::Store { provider: host.name() };
-    let found = match host {
+    let accounts: Vec<(String, Option<String>)> = match host {
         TokenHost::Gitlab => gitlab::Entity::find()
-            .filter(gitlab::Column::RefreshToken.eq(refresh_token))
-            .one(db)
+            .all(db)
             .await
-            .map_err(|_| not_stored)?
-            .map(|row| row.gitlab_id),
+            .map_err(|_| not_stored.clone())?
+            .into_iter()
+            .map(|row| (row.gitlab_id, row.refresh_token))
+            .collect(),
         TokenHost::Gitea => gitea::Entity::find()
-            .filter(gitea::Column::RefreshToken.eq(refresh_token))
-            .one(db)
+            .all(db)
             .await
-            .map_err(|_| not_stored)?
-            .map(|row| row.gitea_id),
+            .map_err(|_| not_stored.clone())?
+            .into_iter()
+            .map(|row| (row.gitea_id, row.refresh_token))
+            .collect(),
     };
-    Ok(found)
+    for (account_id, stored_token) in accounts {
+        let Some(stored_token) = stored(&stored_token) else {
+            continue;
+        };
+        let opened = open_token(key, stored_token).map_err(|_| not_stored.clone())?;
+        if opened == refresh_token {
+            return Ok(Some(account_id));
+        }
+    }
+    Ok(None)
 }
 
 /// The accounts of a host that have an OAuth application: an application id

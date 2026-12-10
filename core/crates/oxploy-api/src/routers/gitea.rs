@@ -414,17 +414,21 @@ pub async fn refresh_token(
 ) -> Result<Json<GiteaTokenResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::GitProvider)?;
 
-    let account_id =
-        git_token::account_of_refresh_token(&state.db, TokenHost::Gitea, &body.refresh_token)
-            .await
-            .map_err(git_provider::token_error)?
-            .ok_or_else(|| {
-                ApiError::NotFound(
-                "No Gitea provider stores this refresh token: an earlier refresh replaced it, or \
+    let account_id = git_token::account_of_refresh_token(
+        &state.db,
+        git_provider::data_key(&state),
+        TokenHost::Gitea,
+        &body.refresh_token,
+    )
+    .await
+    .map_err(git_provider::token_error)?
+    .ok_or_else(|| {
+        ApiError::NotFound(
+            "No Gitea provider stores this refresh token: an earlier refresh replaced it, or \
                  it belongs to none"
-                    .to_owned(),
-            )
-            })?;
+                .to_owned(),
+        )
+    })?;
     match git_token::refresh_now(
         &state.db,
         git_provider::data_key(&state),

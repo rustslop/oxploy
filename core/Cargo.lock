@@ -4912,6 +4912,7 @@ dependencies = [
  "croner",
  "lettre",
  "minijinja",
+ "oxploy-auth",
  "oxploy-infra",
  "reqwest",
  "sea-orm",

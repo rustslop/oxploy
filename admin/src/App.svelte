@@ -67,6 +67,12 @@
 		"/dashboard/traefik": lazy(() => import("./lib/pages/Traefik.svelte")),
 		"/dashboard/settings/server": lazy(() => import("./lib/pages/settings/WebServer.svelte")),
 		"/dashboard/settings/proxy": lazy(() => import("./lib/pages/settings/Proxy.svelte")),
+		"/dashboard/settings/log-drains": lazy(() =>
+			import("./lib/pages/settings/LogDrains.svelte"),
+		),
+		"/dashboard/settings/telemetry": lazy(() =>
+			import("./lib/pages/settings/Telemetry.svelte"),
+		),
 		"/dashboard/settings/profile": lazy(() => import("./lib/pages/settings/Profile.svelte")),
 		"/dashboard/settings/servers": lazy(() => import("./lib/pages/settings/Servers.svelte")),
 		"/dashboard/settings/users": lazy(() => import("./lib/pages/settings/Users.svelte")),

@@ -43,7 +43,7 @@ impl MigrationTrait for Migration {
                         ForeignKey::create()
                             .name("fk_ci_token_application")
                             .from(CiToken::Table, CiToken::ApplicationId)
-                            .to(Application::Table, Application::ApplicationId)
+                            .to(Alias::new("application"), Alias::new("applicationId"))
                             .on_delete(ForeignKeyAction::Cascade),
                     )
                     .to_owned(),
@@ -79,10 +79,4 @@ enum CiToken {
     LastUsedAt,
     ExpiresAt,
     RevokedAt,
-}
-
-#[derive(DeriveIden)]
-enum Application {
-    Table,
-    ApplicationId,
 }

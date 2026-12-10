@@ -1757,7 +1757,7 @@ fn parse_www_redirect(raw: &str) -> Result<WwwRedirect, ApiError> {
 
 /// The added path prefix as it is stored (P09.S03): trimmed and without a
 /// trailing slash, `None` for none. It is a path like a domain's, and it
-/// cannot hold a brace, which Caddy would read as a placeholder.
+/// cannot hold a brace, which Caddy would read as template syntax.
 fn validated_add_path_prefix(raw: &str) -> Result<Option<String>, ApiError> {
     let prefix = raw.trim().trim_end_matches('/').to_owned();
     if prefix.is_empty() {

@@ -38,7 +38,8 @@ async fn deploy_fresh(
         .map(|answer| answer.id),
     )?;
     let response = api.deploy_database(DatabaseKind::Postgres, &id, DATABASE_DEPLOY).await?;
-    env.eq("managed Postgres deploys", &response.code(), &200);
+    // A database deploy is long work: 202 with the job, not 200.
+    env.is("managed Postgres deploys", matches!(response.code(), 200 | 202), || response.problem());
     // The database takes a while to be really up the first time.
     let ready = env.wait_for(40, Duration::from_secs(3), || pg_ready(env, NAME)).await;
     env.is("the database takes a connection and answers a query", ready, || {

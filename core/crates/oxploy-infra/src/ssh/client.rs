@@ -309,7 +309,10 @@ impl SshClient {
                 ChannelMsg::ExitStatus { exit_status } => {
                     exit_code = exit_status as i32;
                 }
-                ChannelMsg::Eof => break,
+                // EOF says no more data is coming; the exit status is a
+                // separate message and can still be on its way, so reading
+                // goes on until the channel closes (a `None` above).
+                ChannelMsg::Eof | ChannelMsg::Close => {}
                 _ => {}
             }
         }

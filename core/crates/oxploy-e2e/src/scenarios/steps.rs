@@ -620,6 +620,70 @@ pub async fn deploy_database(
     Ok(id)
 }
 
+/// Generate an ed25519 key pair with `ssh-keygen` on the runner host, in the
+/// run's work directory, and return its private and public halves. Two-node
+/// scenarios need a key whose private half the scenario itself knows, to store
+/// through `POST /ssh-keys` as an operator with a key of their own would.
+///
+/// # Errors
+///
+/// When `ssh-keygen` cannot be run or fails, or a half cannot be read.
+pub async fn make_keypair(env: &Env) -> Result<(String, String), Failure> {
+    let path = env.work_dir().join("owned-key");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(env.work_dir().join("owned-key.pub"));
+    let output = tokio::process::Command::new("ssh-keygen")
+        .arg("-t")
+        .arg("ed25519")
+        .arg("-N")
+        .arg("")
+        .arg("-f")
+        .arg(&path)
+        .arg("-q")
+        .output()
+        .await
+        .map_err(|error| Failure::new(format!("ssh-keygen could not be run: {error}")))?;
+    if !output.status.success() {
+        return Err(Failure::new(format!(
+            "ssh-keygen failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let private = std::fs::read_to_string(&path).map_err(|error| {
+        Failure::new(format!("the generated private key could not be read: {error}"))
+    })?;
+    let public =
+        std::fs::read_to_string(env.work_dir().join("owned-key.pub")).map_err(|error| {
+            Failure::new(format!("the generated public key could not be read: {error}"))
+        })?;
+    Ok((private, public.trim().to_owned()))
+}
+
+/// Put a public key into node B's `authorized_keys`, as an operator does on a
+/// new server: through one `exec`, in an environment variable, never on a
+/// command line.
+///
+/// # Errors
+///
+/// When there is no node B, or the key cannot be installed there.
+pub async fn authorize_key_on_b(env: &Env, public: &str) -> Result<(), Failure> {
+    const INSTALL: &str = "printf '%s\\n' \"$OXPLOY_E2E_PUBLIC_KEY\" >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys";
+    let container = env.remote_container().ok_or_else(|| {
+        Failure::new("node B was not started; register the scenario with Scenario::two_nodes")
+    })?;
+    let installed = env
+        .host_exec(&container, &[format!("OXPLOY_E2E_PUBLIC_KEY={public}")], &["sh", "-c", INSTALL])
+        .await?;
+    if installed.succeeded() {
+        Ok(())
+    } else {
+        Err(Failure::new(format!(
+            "the public key is not on node B ({container}): exit {:?}: {}",
+            installed.exit_code,
+            installed.output().trim_end()
+        )))
+    }
+}
 /// Whether the S3 server answers yet.
 pub async fn s3_answers(http: &reqwest::Client, s3: &str) -> bool {
     http.get(format!("{s3}/")).timeout(Duration::from_secs(2)).send().await.is_ok()

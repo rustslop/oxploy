@@ -2319,3 +2319,136 @@ async fn github_manifest_deleted_provider_stores_nothing() {
             .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
 }
+
+/// P10.S17 (GIT-033): repo_url of an application and a compose whose
+/// github account is on GitHub Enterprise Server stands on that host,
+/// on github.com with no account or one on GitHub's own.
+#[tokio::test]
+async fn repo_url_host_ghes_and_github_com() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    insert_provider(&state.db, "gp-ghes-s17", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-ghes-s17".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(1717)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("17".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-ghes-s17".to_owned()),
+        github_url: Set("https://ghe.example.com/api/v3".to_owned()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    insert_provider(&state.db, "gp-own-s17", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-own-s17".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(1718)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("18".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-own-s17".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let configure_github = |state: &AppState, app_id: String, github_id: Option<&'static str>| {
+        let state = state.clone();
+        async move {
+            update_app(&state, &app_id, |a| {
+                use oxploy_infra::db::entities::enums::SourceType;
+                a.source_type = Set(SourceType::Github);
+                a.owner = Set(Some("acme".to_owned()));
+                a.repository = Set(Some("api".to_owned()));
+                a.branch = Set(Some("main".to_owned()));
+                a.github_id = Set(github_id.map(str::to_owned));
+            })
+            .await;
+        }
+    };
+
+    let ghes_app = make_project_env_app(&state, "p10-ghes-app").await;
+    configure_github(&state, ghes_app.clone(), Some("gh-ghes-s17")).await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{ghes_app}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://ghe.example.com/acme/api", "{value}");
+
+    let noacct_app = make_project_env_app(&state, "p10-noacct-app").await;
+    configure_github(&state, noacct_app.clone(), None).await;
+    let own_app = make_project_env_app(&state, "p10-own-app").await;
+    configure_github(&state, own_app.clone(), Some("gh-own-s17")).await;
+    for (app_id, expected) in
+        [(&noacct_app, "https://github.com/acme/api"), (&own_app, "https://github.com/acme/api")]
+    {
+        let (status, value, _) =
+            send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["repo_url"], expected, "{value}");
+    }
+
+    // The list answers the same host.
+    let (status, value, _) = send(&state, MAKER_TOKEN, "GET", "/applications", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let rows = value["data"].as_array().expect("applications data");
+    let ghes_row = rows.iter().find(|r| r["id"] == ghes_app).expect("ghes app in list");
+    assert_eq!(ghes_row["repo_url"], "https://ghe.example.com/acme/api", "{ghes_row}");
+
+    // A compose on the same account answers on the same host.
+    let (status, project, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/projects",
+        Some(json!({"name": "P10 Compose Project", "organization_id": ORG})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_owned();
+    let (status, compose, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/compose",
+        Some(json!({"name": "p10-ghes-compose", "project_id": project_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{compose}");
+    let compose_id = compose["id"].as_str().unwrap().to_owned();
+    {
+        use oxploy_infra::db::entities::compose;
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+        let model =
+            compose::Entity::find_by_id(compose_id.clone()).one(&state.db).await.unwrap().unwrap();
+        let mut active: compose::ActiveModel = model.into();
+        active.source_type = Set(SourceTypeCompose::Github);
+        active.owner = Set(Some("acme".to_owned()));
+        active.repository = Set(Some("api".to_owned()));
+        active.github_id = Set(Some("gh-ghes-s17".to_owned()));
+        active.update(&state.db).await.unwrap();
+    }
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://ghe.example.com/acme/api", "{value}");
+}

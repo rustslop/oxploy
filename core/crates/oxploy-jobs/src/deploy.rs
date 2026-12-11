@@ -8054,4 +8054,21 @@ mod tests {
         let err = build_compose_git_url(&compose, None).unwrap_err().to_string();
         assert!(err.contains("git-sourced compose has no custom git URL"), "{err}");
     }
+
+    /// P10.S31 (GIT-047): a git compose whose custom_git_branch is an empty
+    /// string clones from its shared branch; one whose custom branch holds
+    /// something clones from that.
+    #[test]
+    fn compose_clone_branch_of_shared_branch() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Git;
+        compose.custom_git_branch = Some(String::new());
+        compose.branch = Some("main".to_owned());
+        assert_eq!(compose_clone_branch(&compose).as_deref(), Some("main"));
+
+        compose.custom_git_branch = Some("dev".to_owned());
+        assert_eq!(compose_clone_branch(&compose).as_deref(), Some("dev"));
+    }
 }

@@ -103,9 +103,10 @@ pub fn all() -> Vec<Scenario> {
             "A deploy reaches the webhook sink",
             notification_on_deploy::run,
         ),
-        Scenario::runnable(
+        Scenario::waiting(
             "crash_recovery",
             "Killing the server mid-deploy leaves no stuck state and the queue resumes",
+            "P02.S06",
             crash_recovery::run,
         ),
         Scenario::waiting(

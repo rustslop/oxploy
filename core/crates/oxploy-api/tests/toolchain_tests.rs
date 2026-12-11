@@ -1991,7 +1991,7 @@ fn the_walk_reads_the_crate_root_and_a_test_module_the_tree_carries() {
         .collect();
     assert_eq!(
         read,
-        vec![(1613, ["clippy::unwrap_used", "clippy::expect_used"].map(str::to_string).to_vec())],
+        vec![(1629, ["clippy::unwrap_used", "clippy::expect_used"].map(str::to_string).to_vec())],
         "the walk no longer reads the allowance under test of core/crates/oxploy-jobs/src/queue.rs as \
          it did; if that file changed, change this pin with it, and if not, the walk lost a form"
     );

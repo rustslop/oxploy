@@ -3252,3 +3252,392 @@ async fn push_matches_host_columns() {
         "github shared-columns app not deployed: {value}"
     );
 }
+
+async fn make_compose_via_api(state: &AppState, name: &str) -> String {
+    let (status, project, _) = send(
+        state,
+        MAKER_TOKEN,
+        "POST",
+        "/projects",
+        Some(json!({"name": "P10 Compose Project", "organization_id": ORG})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_owned();
+    let (status, compose, _) = send(
+        state,
+        MAKER_TOKEN,
+        "POST",
+        "/compose",
+        Some(json!({"name": name, "project_id": project_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{compose}");
+    compose["id"].as_str().unwrap().to_owned()
+}
+
+async fn update_compose(
+    state: &AppState,
+    compose_id: &str,
+    f: impl Fn(&mut oxploy_infra::db::entities::compose::ActiveModel),
+) {
+    use oxploy_infra::db::entities::compose;
+    let model =
+        compose::Entity::find_by_id(compose_id.to_owned()).one(&state.db).await.unwrap().unwrap();
+    let mut active: compose::ActiveModel = model.into();
+    f(&mut active);
+    active.update(&state.db).await.unwrap();
+}
+
+/// P10.S26 (GIT-042): repo_url of a git application and compose is the URL
+/// its clone goes to (custom_git_url, else the URL its shared repository
+/// holds), never a github.com link built from leftover shared columns.
+#[tokio::test]
+async fn repo_url_of_git_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::{SourceType, SourceTypeCompose};
+
+    let app_id = make_project_env_app(&state, "p10-git-url-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/acme/api.git", "{value}");
+
+    let app2 = make_project_env_app(&state, "p10-git-url2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app2}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/acme/api.git", "{value}");
+
+    let compose_id = make_compose_via_api(&state, "p10-git-url-compose").await;
+    update_compose(&state, &compose_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/acme/api.git", "{value}");
+
+    let compose2 = make_compose_via_api(&state, "p10-git-url2-compose").await;
+    update_compose(&state, &compose2, |a| {
+        a.source_type = Set(SourceTypeCompose::Git);
+        a.repository = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose2}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/acme/api.git", "{value}");
+}
+
+/// P10.S27 (GIT-043): branch of a git application and compose answers the
+/// branch its clone reads (custom_git_branch where it holds something,
+/// else the shared branch), and a push-triggered deploy title names it.
+#[tokio::test]
+async fn branch_of_git_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::{SourceType, SourceTypeCompose};
+
+    let app_id = make_project_env_app(&state, "p10-git-branch-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://github.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s27-secret")));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "main", "{value}");
+
+    let app2 = make_project_env_app(&state, "p10-git-branch2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.branch = Set(Some("dev".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app2}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+
+    let compose_id = make_compose_via_api(&state, "p10-git-branch-compose").await;
+    update_compose(&state, &compose_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "main", "{value}");
+
+    let body = github_push_body();
+    let sig = sign("gh-s27-secret", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(deployments_of(&state, &app_id).await, 1);
+    use oxploy_infra::db::entities::deployment;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let rows = deployment::Entity::find()
+        .filter(deployment::Column::ApplicationId.eq(&app_id))
+        .all(&state.db)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter().any(|r| r.title.contains("main")),
+        "deploy title does not name the custom branch: {:?}",
+        rows.iter().map(|r| &r.title).collect::<Vec<_>>()
+    );
+}
+
+/// P10.S28 (GIT-044): a push deploys no application by columns its clone
+/// does not read: a git application keeping a github source shared
+/// columns on another host, and docker/dockerfile applications keeping
+/// the three, by no push; a git application is deployed by a push to the
+/// repository its custom_git_url names on its custom branch.
+#[tokio::test]
+async fn push_matches_clone_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let git_id = make_project_env_app(&state, "p10-push-git-app").await;
+    update_app(&state, &git_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s28-secret")));
+    })
+    .await;
+
+    let body = github_push_body();
+    let sig = sign("gh-s28-secret", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_ne!(value["status"], "triggered", "{value}");
+    assert_eq!(
+        deployments_of(&state, &git_id).await,
+        0,
+        "github.com push deployed a git.example.com app"
+    );
+    let _ = status;
+
+    let body2 = json!({
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "repository": {"full_name": "acme/api", "html_url": "https://git.example.com/acme/api"},
+        "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+    })
+    .to_string();
+    let sig2 = sign("gh-s28-secret", &body2);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig2)],
+        &body2,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &git_id).await,
+        1,
+        "own-host push did not deploy git app: {value}"
+    );
+
+    for (name, source) in [
+        ("p10-push-docker-app", SourceType::Docker),
+        ("p10-push-dockerfile-app", SourceType::Dockerfile),
+    ] {
+        let id = make_project_env_app(&state, name).await;
+        update_app(&state, &id, |a| {
+            a.source_type = Set(source);
+            a.owner = Set(Some("acme".to_owned()));
+            a.repository = Set(Some("api".to_owned()));
+            a.branch = Set(Some("main".to_owned()));
+            a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s28-secret")));
+            a.docker_image = Set(Some("acme/api:v1".to_owned()));
+        })
+        .await;
+        let sig = sign("gh-s28-secret", &body);
+        let (status, value, _) = send_raw(
+            &state,
+            "POST",
+            "/github/webhook",
+            &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+            &body,
+        )
+        .await;
+        assert_ne!(value["status"], "triggered", "{value}");
+        assert_eq!(deployments_of(&state, &id).await, 0, "{name} deployed by a push");
+        let _ = status;
+    }
+}
+
+/// P10.S30 (GIT-046, API half): POST /compose/{id}/deploy of a git compose
+/// whose repository holds its clone URL queues its deploy job. The worker
+/// clone URL itself is proven in oxploy-jobs compose_git_url_of_repository.
+#[tokio::test]
+async fn compose_git_deploy_queues_from_repository_url() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+    let compose_id = make_compose_via_api(&state, "p10-git-deploy-compose").await;
+    update_compose(&state, &compose_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Git);
+        a.repository = Set(Some("https://git.example.com/group/project.git".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+    })
+    .await;
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/compose/{compose_id}/deploy"),
+        Some(json!({})),
+    )
+    .await;
+    // The deploy reads the compose files by cloning first: with the
+    // repository URL as its only address it gets as far as asking that
+    // host (which does not resolve here), where a compose with neither
+    // address is refused for having no git URL at all.
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{value}");
+    let detail = value["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("git.example.com"), "deploy did not clone from the repository URL: {detail}");
+    assert!(!detail.contains("no git URL") && !detail.contains("no custom git URL"), "{detail}");
+}
+
+/// P10.S32 (GIT-048): PATCH of a git application writes branch to
+/// custom_git_branch where that holds something (shared left as it was,
+/// answer names what was written), else to the shared branch; a request
+/// naming git as the source writes where the clone reads from then on.
+#[tokio::test]
+async fn patch_branch_of_git_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let app_id = make_project_env_app(&state, "p10-git-patch-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.branch = Set(Some("prod".to_owned()));
+    })
+    .await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app_id}"),
+        Some(json!({"branch": "dev"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.custom_git_branch.as_deref(), Some("dev"));
+    assert_eq!(row.branch.as_deref(), Some("prod"), "shared branch was overwritten");
+
+    let app2 = make_project_env_app(&state, "p10-git-patch2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_branch = Set(Some(String::new()));
+        a.branch = Set(Some("prod".to_owned()));
+    })
+    .await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app2}"),
+        Some(json!({"branch": "dev"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app2)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.branch.as_deref(), Some("dev"));
+
+    let app3 = make_project_env_app(&state, "p10-git-patch3-app").await;
+    update_app(&state, &app3, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.branch = Set(Some("prod".to_owned()));
+    })
+    .await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app3}"),
+        Some(json!({"source_type": "git", "branch": "dev"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app3)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.custom_git_branch.as_deref(), Some("dev"));
+    assert_eq!(row.branch.as_deref(), Some("prod"), "shared branch was overwritten");
+}

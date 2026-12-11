@@ -945,3 +945,400 @@ pub fn bitbucket_clone_credentials(
     };
     Ok(Some((username, password)))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use sea_orm::{ActiveModelTrait, Set};
+    use std::sync::{Arc, Mutex as StdMutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn start_fake_token_host(
+        hold: Option<Arc<tokio::sync::Notify>>,
+        access_token: &'static str,
+        refresh_token: &'static str,
+    ) -> (String, Arc<StdMutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let server_seen = Arc::clone(&seen);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { return };
+                let seen = Arc::clone(&server_seen);
+                let hold = hold.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    loop {
+                        let Ok(n) = stream.read(&mut chunk).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let headers = String::from_utf8_lossy(&buf[..header_end]).to_lowercase();
+                        let len = headers
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if buf.len() >= header_end + 4 + len {
+                            break;
+                        }
+                    }
+                    seen.lock().unwrap().push(String::from_utf8_lossy(&buf).into_owned());
+                    if let Some(hold) = hold {
+                        hold.notified().await;
+                    }
+                    let body = format!(
+                        "{{\"access_token\":\"{access_token}\",\"refresh_token\":\"{refresh_token}\",\"expires_in\":7200,\"token_type\":\"Bearer\"}}"
+                    );
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.flush().await;
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), seen)
+    }
+
+    async fn seed_provider(db: &sea_orm::DatabaseConnection, provider_id: &str) {
+        use oxploy_infra::db::entities::{git_provider, organization, user};
+        let now = chrono::Utc::now().naive_utc();
+        user::ActiveModel {
+            id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            first_name: Set("Test".to_owned()),
+            last_name: Set("Tokens".to_owned()),
+            is_registered: Set(true),
+            expiration_date: Set("2099-12-31".to_owned()),
+            created_at_text: Set(now.to_string()),
+            created_at_ts: Set(now),
+            two_factor_enabled: Set(None),
+            email: Set("tokens@jobs.test".to_owned()),
+            email_verified: Set(true),
+            image: Set(None),
+            banned: Set(None),
+            ban_expires: Set(None),
+            ban_reason: Set(None),
+            updated_at: Set(now),
+            role: Set("admin".to_owned()),
+            enable_paid_features: Set(false),
+            allow_impersonation: Set(false),
+            enable_enterprise_features: Set(false),
+            license_key: Set(None),
+            is_valid_enterprise_license: Set(false),
+            stripe_customer_id: Set(None),
+            stripe_subscription_id: Set(None),
+            servers_quantity: Set(0),
+            send_invoice_notifications: Set(false),
+            is_enterprise_cloud: Set(false),
+            bookmarked_templates: Set(None),
+            onboarding_completed_at: Set(None),
+            force_password_reset: Set(false),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        organization::ActiveModel {
+            id: Set("org-tokens".to_owned()),
+            name: Set("Tokens Org".to_owned()),
+            slug: Set(None),
+            logo: Set(None),
+            created_at: Set(now),
+            metadata: Set(None),
+            owner_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            default_role: Set(None),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        git_provider::ActiveModel {
+            git_provider_id: Set(provider_id.to_owned()),
+            name: Set(provider_id.to_owned()),
+            provider_type: Set(oxploy_infra::db::entities::enums::GitProviderType::Gitlab),
+            created_at: Set(now.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            organization_id: Set("org-tokens".to_owned()),
+            user_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            shared_with_organization: Set(false),
+            broken_reason: Set(None),
+            broken_at: Set(None),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+
+    async fn wait_seen(seen: &Arc<StdMutex<Vec<String>>>) {
+        for _ in 0..400 {
+            if !seen.lock().unwrap().is_empty() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("fake token host was never asked");
+    }
+
+    /// P10.S25 (GIT-041): a refresh answered after the account's instance
+    /// changed (and its tokens were taken) writes nothing and hands out no
+    /// token; a PATCH of the secret alone leaves the refreshed tokens
+    /// stored.
+    #[tokio::test]
+    async fn refresh_kept_with_instance() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::gitlab;
+        use sea_orm::EntityTrait;
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_provider(&db, "gp-s25").await;
+        let past: i32 = (chrono::Utc::now().timestamp() - 3600).try_into().unwrap();
+
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let (old_base, old_seen) =
+            start_fake_token_host(Some(Arc::clone(&hold)), "gl-new-access", "gl-new-refresh").await;
+        let (new_base, new_seen) = start_fake_token_host(None, "gl-other", "gl-other-r").await;
+        gitlab::ActiveModel {
+            gitlab_id: Set("gl-s25".to_owned()),
+            gitlab_url: Set(old_base.clone()),
+            gitlab_internal_url: Set(None),
+            application_id: Set(Some("app-s25".to_owned())),
+            redirect_uri: Set(None),
+            secret: Set(Some("app-secret-s25".to_owned())),
+            access_token: Set(Some("gl-old-access".to_owned())),
+            refresh_token: Set(Some("rt-s25-1".to_owned())),
+            group_name: Set(None),
+            expires_at: Set(Some(past)),
+            git_provider_id: Set("gp-s25".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let db_task = db.clone();
+        let refreshing =
+            tokio::spawn(
+                async move { access_token(&db_task, None, TokenHost::Gitlab, "gl-s25").await },
+            );
+        wait_seen(&old_seen).await;
+
+        // The instance changes (and tokens are taken) while the old
+        // instance is being asked.
+        let row = gitlab::Entity::find_by_id("gl-s25").one(&db).await.unwrap().unwrap();
+        let mut active: gitlab::ActiveModel = row.into();
+        active.gitlab_url = Set(new_base.clone());
+        active.access_token = Set(None);
+        active.refresh_token = Set(None);
+        active.update(&db).await.unwrap();
+        hold.notify_one();
+
+        let result = refreshing.await.unwrap();
+        assert!(
+            matches!(result, Err(TokenError::NotConfigured { .. })),
+            "refresh after instance change answered {result:?}"
+        );
+        let row = gitlab::Entity::find_by_id("gl-s25").one(&db).await.unwrap().unwrap();
+        assert_eq!(row.access_token, None, "refreshed token stored on the new instance");
+        assert_eq!(row.refresh_token, None);
+        assert_eq!(row.gitlab_url, new_base);
+        assert!(new_seen.lock().unwrap().is_empty(), "new instance was asked");
+
+        // Secret-only change while a refresh is on its way keeps the tokens.
+        let hold2 = Arc::new(tokio::sync::Notify::new());
+        let (base2, seen2) =
+            start_fake_token_host(Some(Arc::clone(&hold2)), "gl-b-access", "gl-b-refresh").await;
+        gitlab::ActiveModel {
+            gitlab_id: Set("gl-s25b".to_owned()),
+            gitlab_url: Set(base2),
+            gitlab_internal_url: Set(None),
+            application_id: Set(Some("app-s25".to_owned())),
+            redirect_uri: Set(None),
+            secret: Set(Some("app-secret-s25".to_owned())),
+            access_token: Set(Some("gl-b-old".to_owned())),
+            refresh_token: Set(Some("rt-s25-b".to_owned())),
+            group_name: Set(None),
+            expires_at: Set(Some(past)),
+            git_provider_id: Set("gp-s25".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let db_task = db.clone();
+        let refreshing = tokio::spawn(async move {
+            access_token(&db_task, None, TokenHost::Gitlab, "gl-s25b").await
+        });
+        wait_seen(&seen2).await;
+        let row = gitlab::Entity::find_by_id("gl-s25b").one(&db).await.unwrap().unwrap();
+        let mut active: gitlab::ActiveModel = row.into();
+        active.secret = Set(Some("app-secret-rotated".to_owned()));
+        active.update(&db).await.unwrap();
+        hold2.notify_one();
+
+        let token = refreshing.await.unwrap().unwrap();
+        assert_eq!(token, "gl-b-access");
+        let again = access_token(&db, None, TokenHost::Gitlab, "gl-s25b").await.unwrap();
+        assert_eq!(again, "gl-b-access");
+        assert_eq!(seen2.lock().unwrap().len(), 1, "stored token was refreshed again");
+    }
+
+    /// P10.S29 (GIT-045): a code exchanged with an account whose instance
+    /// or OAuth application changed while the code was on its way is not
+    /// stored; a secret-only change keeps the exchanged tokens; a Gitea
+    /// account is kept the same way.
+    #[tokio::test]
+    async fn exchange_kept_with_instance() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::{gitea, gitlab};
+        use sea_orm::EntityTrait;
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_provider(&db, "gp-s29").await;
+
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let (old_base, old_seen) =
+            start_fake_token_host(Some(Arc::clone(&hold)), "gl-ex-access", "gl-ex-refresh").await;
+        let (new_base, new_seen) = start_fake_token_host(None, "gl-other", "gl-other-r").await;
+        gitlab::ActiveModel {
+            gitlab_id: Set("gl-s29".to_owned()),
+            gitlab_url: Set(old_base.clone()),
+            gitlab_internal_url: Set(None),
+            application_id: Set(Some("app-s29".to_owned())),
+            redirect_uri: Set(None),
+            secret: Set(Some("app-secret-s29".to_owned())),
+            access_token: Set(None),
+            refresh_token: Set(None),
+            group_name: Set(None),
+            expires_at: Set(None),
+            git_provider_id: Set("gp-s29".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let db_task = db.clone();
+        let exchanging = tokio::spawn(async move {
+            exchange_code(
+                &db_task,
+                None,
+                TokenHost::Gitlab,
+                "gl-s29",
+                "code-s29",
+                "https://example.com/cb",
+            )
+            .await
+        });
+        wait_seen(&old_seen).await;
+        let row = gitlab::Entity::find_by_id("gl-s29").one(&db).await.unwrap().unwrap();
+        let mut active: gitlab::ActiveModel = row.into();
+        active.gitlab_url = Set(new_base.clone());
+        active.update(&db).await.unwrap();
+        hold.notify_one();
+
+        let result = exchanging.await.unwrap();
+        assert!(
+            matches!(result, Err(ExchangeError::NotStored(TokenError::NotConfigured { .. }))),
+            "exchange after instance change answered {result:?}"
+        );
+        let row = gitlab::Entity::find_by_id("gl-s29").one(&db).await.unwrap().unwrap();
+        assert_eq!(row.access_token, None, "exchanged token stored on the new instance");
+        assert!(new_seen.lock().unwrap().is_empty(), "new instance was asked");
+
+        // Secret-only change while the code is on its way: stored.
+        let hold2 = Arc::new(tokio::sync::Notify::new());
+        let (base2, seen2) =
+            start_fake_token_host(Some(Arc::clone(&hold2)), "gl-ex2-access", "gl-ex2-refresh")
+                .await;
+        gitlab::ActiveModel {
+            gitlab_id: Set("gl-s29b".to_owned()),
+            gitlab_url: Set(base2),
+            gitlab_internal_url: Set(None),
+            application_id: Set(Some("app-s29".to_owned())),
+            redirect_uri: Set(None),
+            secret: Set(Some("app-secret-s29".to_owned())),
+            access_token: Set(None),
+            refresh_token: Set(None),
+            group_name: Set(None),
+            expires_at: Set(None),
+            git_provider_id: Set("gp-s29".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let db_task = db.clone();
+        let exchanging = tokio::spawn(async move {
+            exchange_code(
+                &db_task,
+                None,
+                TokenHost::Gitlab,
+                "gl-s29b",
+                "code-s29b",
+                "https://example.com/cb",
+            )
+            .await
+        });
+        wait_seen(&seen2).await;
+        let row = gitlab::Entity::find_by_id("gl-s29b").one(&db).await.unwrap().unwrap();
+        let mut active: gitlab::ActiveModel = row.into();
+        active.secret = Set(Some("app-secret-rotated".to_owned()));
+        active.update(&db).await.unwrap();
+        hold2.notify_one();
+        exchanging.await.unwrap().unwrap();
+        let token = access_token(&db, None, TokenHost::Gitlab, "gl-s29b").await.unwrap();
+        assert_eq!(token, "gl-ex2-access");
+
+        // Gitea kept the same way.
+        let hold3 = Arc::new(tokio::sync::Notify::new());
+        let (gt_old, gt_seen) =
+            start_fake_token_host(Some(Arc::clone(&hold3)), "gt-ex-access", "gt-ex-refresh").await;
+        gitea::ActiveModel {
+            gitea_id: Set("gt-s29".to_owned()),
+            gitea_url: Set(gt_old),
+            gitea_internal_url: Set(None),
+            redirect_uri: Set(None),
+            client_id: Set(Some("cid-s29".to_owned())),
+            client_secret: Set(Some("gt-secret-s29".to_owned())),
+            git_provider_id: Set("gp-s29".to_owned()),
+            access_token: Set(None),
+            refresh_token: Set(None),
+            expires_at: Set(None),
+            scopes: Set(None),
+            last_authenticated_at: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let db_task = db.clone();
+        let exchanging = tokio::spawn(async move {
+            exchange_code(
+                &db_task,
+                None,
+                TokenHost::Gitea,
+                "gt-s29",
+                "code-gt29",
+                "https://example.com/cb",
+            )
+            .await
+        });
+        wait_seen(&gt_seen).await;
+        let row = gitea::Entity::find_by_id("gt-s29").one(&db).await.unwrap().unwrap();
+        let mut active: gitea::ActiveModel = row.into();
+        active.gitea_url = Set(new_base.clone());
+        active.update(&db).await.unwrap();
+        hold3.notify_one();
+        let result = exchanging.await.unwrap();
+        assert!(
+            matches!(result, Err(ExchangeError::NotStored(TokenError::NotConfigured { .. }))),
+            "gitea exchange after instance change answered {result:?}"
+        );
+    }
+}

@@ -525,13 +525,20 @@ const LIBSQL_ADMIN_PORT: u16 = 5000;
 
 /// The health check of an engine's container, as Docker takes it. It speaks TLS where the server
 /// does (P07.S21).
+/// One second in the nanoseconds the Docker API takes its durations in.
+const NANOS_PER_SECOND: i64 = 1_000_000_000;
+
 fn health_check(engine: Engine, tls: bool) -> HealthConfig {
+    // Bollard's durations are nanoseconds, as the Docker API takes them: a
+    // value below one millisecond is refused with "Interval in Healthcheck
+    // cannot be less than 1ms". The five seconds and five minutes here are
+    // therefore written in nanoseconds.
     HealthConfig {
         test: Some(engine.health_check(tls).test),
-        interval: Some(5_000),
-        timeout: Some(5_000),
+        interval: Some(5 * NANOS_PER_SECOND),
+        timeout: Some(5 * NANOS_PER_SECOND),
         retries: Some(3),
-        start_period: Some(300_000),
+        start_period: Some(5 * 60 * NANOS_PER_SECOND),
         start_interval: None,
     }
 }
@@ -1058,6 +1065,40 @@ async fn start_container(
 #[allow(clippy::print_stderr, clippy::unwrap_used)]
 mod extra_env_tests {
     use super::*;
+
+    #[test]
+    fn the_database_health_check_uses_the_nanoseconds_the_docker_api_takes() {
+        // Docker refuses an interval below one millisecond, and Bollard
+        // passes these numbers through as nanoseconds: a value in
+        // microseconds fails every database deploy with "Interval in
+        // Healthcheck cannot be less than 1ms".
+        let engines = [
+            Engine::Postgres,
+            Engine::Mysql,
+            Engine::Mariadb,
+            Engine::Mongo,
+            Engine::Redis,
+            Engine::Libsql,
+            Engine::Keydb,
+            Engine::Dragonfly,
+            Engine::Clickhouse,
+            Engine::Sqlite,
+            Engine::Valkey,
+            Engine::Postgis,
+            Engine::Timescaledb,
+            Engine::Rustfs,
+        ];
+        for engine in engines {
+            let check = health_check(engine, false);
+            let interval = check.interval.expect("an interval");
+            assert_eq!(interval, 5 * NANOS_PER_SECOND, "{engine:?}");
+            assert_eq!(check.timeout, Some(5 * NANOS_PER_SECOND), "{engine:?}");
+            assert_eq!(check.start_period, Some(300 * NANOS_PER_SECOND), "{engine:?}");
+            assert_eq!(check.retries, Some(3), "{engine:?}");
+            assert!(interval >= 1_000_000, "{engine:?} is below Docker's 1 ms floor");
+            assert!(check.test.is_some(), "{engine:?} has no probe");
+        }
+    }
 
     #[test]
     fn append_extra_env_opens_sealed_and_passes_legacy_plain() {

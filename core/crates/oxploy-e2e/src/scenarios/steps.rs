@@ -172,10 +172,12 @@ pub async fn deploy(env: &Env, api: &ApiClient, app: &App) -> Result<String, Fai
     env.wait_deploy(DeploymentKind::Application, &app.id, 200).await
 }
 
-/// Deploy `app` and wait much longer for it: a builder that pulls its
-/// toolchain on the software-emulated test bed (Nixpacks' nix-env,
-/// Railpack's frontend, pack's builder image) is still running at ten
-/// minutes. 600 rounds of about three seconds is half an hour.
+/// Deploy `app` and wait much longer for it.
+///
+/// A builder that pulls its toolchain on the software-emulated test bed
+/// (Nixpacks' nix-env, Railpack's frontend, pack's builder image) is
+/// still running at ten minutes. 600 rounds of about three seconds is
+/// half an hour.
 pub async fn deploy_long(env: &Env, api: &ApiClient, app: &App) -> Result<String, Failure> {
     let response = api.application(&app.id, ApplicationAction::Deploy).await?;
     accepted("deploy", &response)?;

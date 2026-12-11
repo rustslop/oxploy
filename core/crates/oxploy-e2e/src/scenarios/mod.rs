@@ -13,6 +13,7 @@ pub mod app_image_deploy;
 pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
 pub mod app_stop_start_delete;
+pub mod app_zip_upload;
 pub mod backup_restore_postgres;
 pub mod compose_raw_with_domain;
 pub mod crash_recovery;
@@ -119,6 +120,11 @@ pub fn all() -> Vec<Scenario> {
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
         ),
+        Scenario::runnable(
+            "app_zip_upload",
+            "A zip upload deploys and serves its page; an escaping entry is refused",
+            app_zip_upload::run,
+        ),
     ]
 }
 
@@ -192,6 +198,7 @@ mod tests {
         expected.push("two_node_smoke");
         expected.push("app_git_railpack");
         expected.push("db_lifecycle");
+        expected.push("app_zip_upload");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -239,7 +246,15 @@ mod tests {
         let core: Vec<Scenario> = all()
             .into_iter()
             .filter(|scenario| {
-                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle" | "app_git_railpack")
+                !matches!(
+                    scenario.name,
+                    "doctor"
+                        | "smoke"
+                        | "two_node_smoke"
+                        | "db_lifecycle"
+                        | "app_git_railpack"
+                        | "app_zip_upload"
+                )
             })
             .collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");

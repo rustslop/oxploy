@@ -4809,6 +4809,7 @@ dependencies = [
  "tokio",
  "ulid",
  "url",
+ "zip",
 ]
 
 [[package]]

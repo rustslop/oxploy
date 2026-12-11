@@ -811,6 +811,99 @@ mod tests {
         );
     }
 
+    // -----------------------------------------------------------------------
+    // whole archives: `upload_` (P05.S04 acceptance)
+    // -----------------------------------------------------------------------
+
+    /// Build an archive the way a client would, entry by entry.
+    fn archive_with(entries: &[(&str, &[u8], Option<u32>)]) -> Vec<u8> {
+        use std::io::Write as _;
+        use zip::write::SimpleFileOptions;
+
+        let mut writer = zip::ZipWriter::new_stream(std::io::Cursor::new(Vec::new()));
+        for (name, body, mode) in entries {
+            let mut options = SimpleFileOptions::default();
+            if let Some(mode) = mode {
+                options = options.external_attributes(mode << 16);
+            }
+            writer.start_file(name, options).expect("entry starts");
+            writer.write_all(body).expect("entry body");
+        }
+        writer.finish().expect("archive finishes").into_inner().into_inner()
+    }
+
+    #[test]
+    fn upload_rejects_traversal_entry_names() {
+        for name in ["../evil.txt", "a/../../evil.txt", "/etc/evil.txt"] {
+            let archive = archive_with(&[(name, b"x", None)]);
+            let error = validate_archive(std::io::Cursor::new(archive)).err().expect("rejected");
+            assert!(
+                error.to_string().contains("traversal")
+                    || error.to_string().contains("escapes")
+                    || error.to_string().contains("outside"),
+                "{name}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn upload_rejects_symlink_that_escapes() {
+        // A symlink entry (unix mode 0o120777) pointing outside the tree.
+        let archive = archive_with(&[("link", b"/etc", Some(0o120777))]);
+        let error = validate_archive(std::io::Cursor::new(archive)).err().expect("rejected");
+        assert!(error.to_string().contains("symlink"), "{error}");
+    }
+
+    #[test]
+    fn upload_rejects_special_and_null_byte_entries() {
+        let archive = archive_with(&[("device", b"", Some(0o020644))]);
+        assert!(
+            validate_archive(std::io::Cursor::new(archive)).is_err(),
+            "a special file entry is refused"
+        );
+        let archive = archive_with(&[("bad\0name", b"x", None)]);
+        let error = validate_archive(std::io::Cursor::new(archive)).err().expect("rejected");
+        assert!(error.to_string().contains("null"), "{error}");
+    }
+
+    /// A unique empty directory under the temp dir, removed first: this
+    /// crate has no tempfile in dev-dependencies.
+    fn temp_output_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("oxploy-upload-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp output dir");
+        dir
+    }
+
+    #[test]
+    fn upload_accepts_and_extracts_a_plain_archive() {
+        let archive = archive_with(&[
+            ("index.html", b"<h1>hi</h1>\n", None),
+            ("src/app.txt", b"body", Some(0o100755)),
+        ]);
+        let summary = validate_archive(std::io::Cursor::new(archive.clone())).expect("valid");
+        assert_eq!(summary.files, 2);
+        let dir = temp_output_dir("plain");
+        let extracted = extract_archive(std::io::Cursor::new(archive), &dir).expect("extracted");
+        assert_eq!(extracted.files, 2);
+        assert_eq!(std::fs::read_to_string(dir.join("index.html")).unwrap(), "<h1>hi</h1>\n");
+        assert_eq!(std::fs::read_to_string(dir.join("src/app.txt")).unwrap(), "body");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_extract_refuses_traversal_without_writing_outside() {
+        let base = temp_output_dir("escape");
+        let dir = base.join("out");
+        std::fs::create_dir_all(&dir).expect("output dir");
+        let archive = archive_with(&[("good.txt", b"x", None), ("../evil.txt", b"y", None)]);
+        let error = extract_archive(std::io::Cursor::new(archive), &dir).err().expect("rejected");
+        assert!(error.to_string().contains("traversal"), "{error}");
+        assert!(!base.join("evil.txt").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn validate_allows_path_within_sandbox() {
         // A legitimate path that stays within the app's code dir

@@ -640,6 +640,48 @@ impl ApiClient {
         self.send(Method::POST, path, Some(body.to_string()), DEFAULT_TIMEOUT).await
     }
 
+    /// `POST path` with one file field, the way the zip upload route takes
+    /// it: the body is assembled here, byte for byte, so no multipart
+    /// feature has to be enabled for one route.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn post_multipart_file(
+        &self,
+        path: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<Response, E2eError> {
+        let boundary = format!("----oxploy-e2e-{}", ulid::Ulid::new());
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/zip\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let url =
+            self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
+        let mut request = self
+            .http
+            .request(Method::POST, url)
+            .timeout(DEFAULT_TIMEOUT)
+            .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+            .body(body);
+        if let Some(cookie) = &self.cookie {
+            request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        let set_cookie = response
+            .headers()
+            .get(SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = response.text().await?;
+        Ok(Response { status, body, set_cookie })
+    }
+
     async fn change(
         &self,
         method: Method,

@@ -37,6 +37,7 @@ struct Route {
     prefix: String,
     status: u16,
     body: String,
+    hold: Option<Arc<tokio::sync::Notify>>,
 }
 
 struct FakeHttp {
@@ -78,6 +79,7 @@ impl FakeHttp {
             prefix: prefix.to_owned(),
             status,
             body: body.to_owned(),
+            hold: None,
         });
     }
 
@@ -130,6 +132,9 @@ async fn serve(
             .max_by_key(|r| r.prefix.len())
             .cloned()
     };
+    if let Some(hold) = matched.as_ref().and_then(|r| r.hold.clone()) {
+        hold.notified().await;
+    }
     let (status, resp_body) = matched
         .map_or_else(|| (404, "{\"message\":\"no route\"}".to_owned()), |r| (r.status, r.body));
     let response = format!(
@@ -143,7 +148,29 @@ async fn serve(
 }
 
 fn route(method: &str, prefix: &str, status: u16, body: &str) -> Route {
-    Route { method: method.to_owned(), prefix: prefix.to_owned(), status, body: body.to_owned() }
+    Route {
+        method: method.to_owned(),
+        prefix: prefix.to_owned(),
+        status,
+        body: body.to_owned(),
+        hold: None,
+    }
+}
+
+fn route_held(
+    method: &str,
+    prefix: &str,
+    status: u16,
+    body: &str,
+    hold: Arc<tokio::sync::Notify>,
+) -> Route {
+    Route {
+        method: method.to_owned(),
+        prefix: prefix.to_owned(),
+        status,
+        body: body.to_owned(),
+        hold: Some(hold),
+    }
 }
 
 async fn insert_user(db: &sea_orm::DatabaseConnection, id: &str, email: &str, role: &str) {
@@ -2119,4 +2146,83 @@ async fn git_provider_delete_takes_accounts_with_it() {
     let (status, value, _) =
         send(&state, MAKER_TOKEN, "DELETE", "/git-providers/gp-delete-s12", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+}
+
+/// P10.S15 (GIT-031): PATCH /git-providers/{id} naming another kind while
+/// the provider holds an account answers 409 naming the delete route and
+/// writes nothing; once the account is taken away the same request
+/// changes kind and name; naming the kind it has changes the name.
+#[tokio::test]
+async fn git_provider_retype_refused_under_account() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    insert_provider(&state.db, "gp-retype-s15", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-retype-s15".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(2222)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("42".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-retype-s15".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let (status, value, raw) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/git-providers/gp-retype-s15",
+        Some(json!({"provider_type": "gitlab", "name": "Renamed S15"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert!(raw.contains("DELETE /github/gp-retype-s15/account?confirm=true"), "{raw}");
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", "/git-providers/gp-retype-s15", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["provider_type"], "github", "{value}");
+    assert_eq!(value["name"], "gp-retype-s15", "{value}");
+
+    // Naming the kind it has changes the name as before.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/git-providers/gp-retype-s15",
+        Some(json!({"provider_type": "github", "name": "Renamed S15"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["name"], "Renamed S15", "{value}");
+    assert_eq!(value["provider_type"], "github", "{value}");
+
+    // Taken away, the same retype now goes through.
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "DELETE", "/github/gp-retype-s15/account?confirm=true", None)
+            .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/git-providers/gp-retype-s15",
+        Some(json!({"provider_type": "gitlab", "name": "Now GitLab S15"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["provider_type"], "gitlab", "{value}");
+    assert_eq!(value["name"], "Now GitLab S15", "{value}");
 }

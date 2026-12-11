@@ -25,6 +25,7 @@ pub mod notification_on_deploy;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
+pub mod network_isolation;
 pub mod two_node_smoke;
 
 use crate::runner::Scenario;
@@ -127,6 +128,11 @@ pub fn all() -> Vec<Scenario> {
             app_crash_reports_error::run,
         ),
         Scenario::runnable(
+            "network_isolation",
+            "Apps on separate networks cannot reach each other by name and both answer through the proxy",
+            network_isolation::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -204,7 +210,8 @@ mod tests {
         expected.push("two_node_smoke");
         expected.push("app_custom_command" | "app_bad_healthcheck_keeps_old");
         expected.push("app_bad_healthcheck_keeps_old");
-        expected.push("app_crash_reports_error");
+        expected.push("app_crash_reports_error" | "network_isolation");
+        expected.push("network_isolation");
         expected.push("db_lifecycle");
         assert_eq!(names, expected);
         for scenario in &all {

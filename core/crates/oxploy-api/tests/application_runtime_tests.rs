@@ -228,3 +228,74 @@ async fn patch_validates_the_structured_health_check() {
     }
 }
 
+/// P04.S06: privileged run options need the admin setting, and options
+/// the local (Swarm) runtime cannot carry are 422 with a Swarm reason.
+/// Labels save and come back.
+#[tokio::test]
+async fn patch_gates_privileged_and_swarm_incompatible_container_options() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state_core().await;
+    let project = new_project(&state).await;
+    let app = new_app(&state, &project).await;
+
+    let (status, body) = call(
+        &state,
+        "PATCH",
+        &format!("/applications/{app}"),
+        Some(json!({ "custom_docker_run_options": "--privileged" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "privileged gated: {body}");
+
+    let (status, body) = call(
+        &state,
+        "PATCH",
+        "/settings",
+        Some(json!({ "allow_privileged_container_options": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "turn the setting on: {body}");
+
+    // Still 422 on the Swarm runtime, now saying Swarm cannot carry it.
+    let (status, body) = call(
+        &state,
+        "PATCH",
+        &format!("/applications/{app}"),
+        Some(json!({ "custom_docker_run_options": "--privileged" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "privileged on swarm: {body}");
+    assert!(body.to_string().contains("Swarm"), "the reason names Swarm: {body}");
+
+    for bad in [
+        json!({ "limits_cpuset": "0-1" }),
+        json!({ "limits_memory_swap": "512m" }),
+        json!({ "limits_memory_swappiness": 60 }),
+        json!({ "limits_cpu_shares": 512 }),
+        json!({ "container_runtime": "sysbox-runc" }),
+        json!({ "is_consistent_container_name_enabled": true }),
+        json!({ "custom_container_name": "my-container" }),
+        json!({ "custom_docker_run_options": "--publish 80:80" }),
+        json!({ "custom_labels": { "com.oxploy.managed": "false" } }),
+    ] {
+        let (status, body) =
+            call(&state, "PATCH", &format!("/applications/{app}"), Some(bad.clone())).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "PATCH {bad}: {body}");
+    }
+
+    let (status, body) = call(
+        &state,
+        "PATCH",
+        &format!("/applications/{app}"),
+        Some(json!({
+            "custom_labels": { "team": "platform" },
+            "custom_network_aliases": ["alias-one"],
+            "custom_docker_run_options": "--read-only --pids-limit 128"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "portable options: {body}");
+    assert_eq!(body["custom_labels"]["team"], "platform");
+}

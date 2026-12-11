@@ -1631,3 +1631,152 @@ pub fn validate_container_options_for_runtime(
         custom_container_name,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::types::RuntimeTarget;
+
+    fn base() -> AppContainerOptions<'static> {
+        AppContainerOptions {
+            limits_memory_swap: None,
+            limits_memory_swappiness: None,
+            limits_cpuset: None,
+            limits_cpu_shares: None,
+            custom_docker_run_options: None,
+            custom_labels: None,
+            custom_network_aliases: None,
+            gpu_enabled: false,
+            gpu_driver: None,
+            gpu_count: None,
+            gpu_device_ids: None,
+            gpu_options: None,
+            container_runtime: None,
+            is_consistent_container_name_enabled: false,
+            custom_container_name: None,
+        }
+    }
+
+    #[test]
+    fn allow_listed_flags_parse_to_structured_options() {
+        let parsed = parse_custom_docker_run_options(
+            "--read-only --user 1000:1000 -w /app -h myhost --label team=platform --tmpfs /tmp:size=64m --pids-limit 128 --ulimit nofile=1024:2048",
+            false,
+        )
+        .unwrap();
+        assert_eq!(parsed.read_only, Some(true));
+        assert_eq!(parsed.user.as_deref(), Some("1000:1000"));
+        assert_eq!(parsed.workdir.as_deref(), Some("/app"));
+        assert_eq!(parsed.hostname.as_deref(), Some("myhost"));
+        assert_eq!(parsed.labels.get("team").map(String::as_str), Some("platform"));
+        assert_eq!(parsed.tmpfs.len(), 1);
+        assert_eq!(parsed.pids_limit, Some(128));
+        assert_eq!(parsed.ulimits.len(), 1);
+    }
+
+    #[test]
+    fn unknown_flags_and_positional_args_are_rejected() {
+        for bad in ["--publish 80:80", "--rm", "sleep 1", "--unknown-flag", "-p 80:80"] {
+            assert!(parse_custom_docker_run_options(bad, true).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn privileged_flag_needs_the_admin_setting() {
+        assert!(parse_custom_docker_run_options("--privileged", false).is_err());
+        let allowed = parse_custom_docker_run_options("--privileged", true).unwrap();
+        assert_eq!(allowed.privileged, Some(true));
+        assert!(parse_custom_docker_run_options("--cap-add SYS_ADMIN", false).is_err());
+        assert!(parse_custom_docker_run_options("--cap-add SYS_ADMIN", true).is_ok());
+    }
+
+    #[test]
+    fn swarm_rejects_standalone_only_options_with_a_reason() {
+        let mut opts = base();
+        opts.limits_cpuset = Some("0-1");
+        let errors =
+            validate_container_options_for_runtime(RuntimeTarget::Swarm, &opts, false).unwrap_err();
+        assert!(errors.iter().any(|e| e.field == "limits_cpuset"), "{errors:?}");
+        assert!(
+            validate_container_options_for_runtime(RuntimeTarget::Standalone, &opts, false).is_ok()
+        );
+
+        let mut opts = base();
+        opts.custom_docker_run_options = Some("--privileged");
+        let errors =
+            validate_container_options_for_runtime(RuntimeTarget::Swarm, &opts, true).unwrap_err();
+        assert!(errors.iter().any(|e| e.field == "custom_docker_run_options"), "{errors:?}");
+        assert!(
+            validate_container_options_for_runtime(RuntimeTarget::Standalone, &opts, true).is_ok()
+        );
+
+        let mut opts = base();
+        opts.container_runtime = Some("sysbox-runc");
+        assert!(
+            validate_container_options_for_runtime(RuntimeTarget::Swarm, &opts, false).is_err()
+        );
+        let standalone =
+            validate_container_options_for_runtime(RuntimeTarget::Standalone, &opts, false)
+                .unwrap();
+        assert_eq!(standalone.container_runtime.as_deref(), Some("sysbox-runc"));
+    }
+
+    #[test]
+    fn labels_aliases_and_sizing_options_validate() {
+        let labels = parse_custom_labels(&serde_json::json!({"team": "platform"})).unwrap();
+        assert_eq!(labels.get("team").map(String::as_str), Some("platform"));
+        assert!(parse_custom_labels(&serde_json::json!({"com.oxploy.managed": "false"})).is_err());
+        let newline = parse_custom_labels(&serde_json::json!("a=1\nb=2")).unwrap();
+        assert_eq!(newline.len(), 2);
+        let aliases = parse_network_aliases(&serde_json::json!(["alias-one"])).unwrap();
+        assert_eq!(aliases, vec!["alias-one".to_owned()]);
+        assert!(parse_network_aliases(&serde_json::json!(["not a host!"])).is_err());
+        assert!(validate_memory_swappiness(101).is_err());
+        assert_eq!(validate_memory_swappiness(60).unwrap(), 60);
+        assert!(validate_cpu_shares(1).is_err());
+        assert_eq!(validate_cpuset("0-3").unwrap().as_deref(), Some("0-3"));
+        assert!(validate_cpuset("banana").is_err());
+    }
+
+    #[test]
+    fn gpu_validation_and_swarm_rules() {
+        let mut opts = base();
+        opts.gpu_enabled = true;
+        opts.gpu_driver = Some("nvidia");
+        opts.gpu_count = Some("1");
+        let validated =
+            validate_container_options_for_runtime(RuntimeTarget::Standalone, &opts, false)
+                .unwrap();
+        let gpu = validated.gpu.as_ref().unwrap();
+        assert_eq!(gpu.driver, "nvidia");
+        assert_eq!(gpu.count, Some(GpuCount::Exact(1)));
+        assert!(validate_container_options_for_runtime(RuntimeTarget::Swarm, &opts, false).is_ok());
+
+        opts.gpu_options = Some("capabilities=graphics");
+        let errors =
+            validate_container_options_for_runtime(RuntimeTarget::Swarm, &opts, false).unwrap_err();
+        assert!(errors.iter().any(|e| e.field == "gpu_options"), "{errors:?}");
+        assert!(
+            validate_container_options_for_runtime(RuntimeTarget::Standalone, &opts, false).is_ok()
+        );
+
+        opts.gpu_options = None;
+        opts.gpu_count = Some("all");
+        assert!(
+            validate_container_options_for_runtime(RuntimeTarget::Swarm, &opts, false).is_err()
+        );
+        opts.gpu_count = Some("banana");
+        assert!(
+            validate_container_options_for_runtime(RuntimeTarget::Standalone, &opts, false)
+                .is_err()
+        );
+        opts.gpu_count = Some("1");
+        opts.gpu_device_ids = Some(serde_json::json!(["GPU-1"]));
+        assert!(
+            validate_container_options_for_runtime(RuntimeTarget::Standalone, &opts, false)
+                .is_err()
+        );
+    }
+}

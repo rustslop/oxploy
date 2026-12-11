@@ -7959,4 +7959,28 @@ mod tests {
             (None, None, None)
         );
     }
+
+    #[test]
+    fn gpu_requests_reach_swarm_and_standalone_specs() {
+        // P04.S06: no GPU on the testbed, so the spec each runtime builds
+        // is the evidence (RUN-029).
+        let gpu = oxploy_domain::container_options::ValidatedGpuConfig {
+            driver: "nvidia".to_owned(),
+            count: Some(oxploy_domain::container_options::GpuCount::Exact(1)),
+            device_ids: Vec::new(),
+            options: std::collections::BTreeMap::new(),
+        };
+        let swarm = build_swarm_generic_resources(Some(&gpu)).unwrap();
+        assert_eq!(swarm.len(), 1);
+        let discrete = swarm[0].discrete_resource_spec.as_ref().unwrap();
+        assert_eq!(discrete.kind.as_deref(), Some("NVIDIA-GPU"));
+        assert_eq!(discrete.value, Some(1));
+        let standalone = build_standalone_device_requests(Some(&gpu)).unwrap();
+        assert_eq!(standalone.len(), 1);
+        assert_eq!(standalone[0].driver.as_deref(), Some("nvidia"));
+        assert_eq!(standalone[0].count, Some(1));
+        assert_eq!(standalone[0].capabilities, Some(vec![vec!["gpu".to_owned()]]));
+        assert!(build_swarm_generic_resources(None).is_none());
+        assert!(build_standalone_device_requests(None).is_none());
+    }
 }

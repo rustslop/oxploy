@@ -9,6 +9,7 @@
 pub mod app_custom_command;
 pub mod app_bad_healthcheck_keeps_old;
 pub mod app_crash_reports_error;
+pub mod app_container_options;
 pub mod app_git_dockerfile;
 pub mod app_git_nixpacks;
 pub mod app_image_deploy;
@@ -133,6 +134,11 @@ pub fn all() -> Vec<Scenario> {
             network_isolation::run,
         ),
         Scenario::runnable(
+            "app_container_options",
+            "Container options reach the running container, privileged ones need the admin setting, Sysbox answers over the server context",
+            app_container_options::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -210,8 +216,9 @@ mod tests {
         expected.push("two_node_smoke");
         expected.push("app_custom_command" | "app_bad_healthcheck_keeps_old");
         expected.push("app_bad_healthcheck_keeps_old");
-        expected.push("app_crash_reports_error" | "network_isolation");
+        expected.push("app_crash_reports_error" | "network_isolation" | "app_container_options");
         expected.push("network_isolation");
+        expected.push("app_container_options");
         expected.push("db_lifecycle");
         assert_eq!(names, expected);
         for scenario in &all {

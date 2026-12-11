@@ -10,7 +10,7 @@
 # The 2026-11-23 run reports seventeen: astral-tokio-tar, atomic-polyfill,
 # pin-utils, unsafe-libyaml, git2 twice — all mirrored in core/deny.toml —
 # plus chrono and chrono-tz (RUSTSEC-2026-0543/-0555, unmaintained, no fixed
-# release; P18.S09 decides between replacing them and ignoring them with
+# release; P18.S09 decided in D-23 to keep both and ignore them below with
 # reasons) and heapless 0.7.17 nine times (unsound warnings
 # RUSTSEC-2026-0574 to -0582; postcard's dependency under phonenumber's build
 # script; the advisories list no fixed version). The lru pair the
@@ -28,40 +28,48 @@
 
 [advisories]
 ignore = [
-    # h2 0.3.27 (RUSTSEC-2026-0258, unbounded empty DATA frames DoS), rustls
-    # 0.21.12 (RUSTSEC-2026-0346 Debug impls expose secrets, RUSTSEC-2026-0349
-    # downgrade to classical key exchange) and rustls-webpki 0.101.7
-    # (RUSTSEC-2026-0382/-0098/-0099/-0104, certificate-verification flaws) are
-    # pinned by aws-smithy-http-client 1.5.0 behind aws-config 1.12.0, a direct
-    # dependency of oxploy-infra. The SDK is held at its 2026-10-01 release
-    # train, retested at the 1.100.0 toolchain bump (P00.S08, 2026-11-23): the
-    # set `cargo update` picks freely does not compile, because aws-config
-    # 1.12.0 and aws-types 1.7.0 disagree on aws-smithy-schema (^0.2.0 against
-    # ^1.0.0, E0308 in aws-config), and aws-config 1.13.x does not resolve,
-    # because its aws-runtime needs aws-sigv4 >= 1.6.5, which conflicts with
-    # russh 0.60.3 (P18.S09 takes russh to >= 0.65.0). The fixed copies of
-    # h2 0.4.20, rustls 0.23.46 and rustls-webpki 0.103.17 we also depend on
-    # are already in the lock.
-    # Retest these IDs at the quarterly toolchain update (docs/README.md) and
-    # when russh or the AWS SDK move.
-    "RUSTSEC-2026-0258",
-    "RUSTSEC-2026-0346",
-    "RUSTSEC-2026-0349",
-    "RUSTSEC-2026-0382",
-    "RUSTSEC-2026-0098",
-    "RUSTSEC-2026-0099",
-    "RUSTSEC-2026-0104",
+    # P18.S09 (2026-12-11): russh 0.65.4 unblocked the AWS SDK update
+    # (aws-config 1.14.0, aws-sdk-s3 1.165.0, aws-sigv4 1.7.0), and with it
+    # h2 0.3.27, rustls 0.21.12, rustls-webpki 0.101.7, pin-utils and the
+    # hyper 0.14 stack left the lock, taking their eight ignores with them
+    # (RUSTSEC-2026-0258, -0346, -0349, -0382, -0098, -0099, -0104, -0441).
+    # Only rustls 0.23.46 and h2 0.4.20 remain.
     # crypto-bigint (RUSTSEC-2026-0387, timing variability in constant-time
-    # ops): 0.5.5 comes from aws-sigv4 1.6.0, and 0.7.0-rc.28 is pinned by
-    # crypto-primes 0.7.0-pre.9 -> rsa 0.10.0-rc.16 inside russh's
-    # internal-russh-forked-ssh-key. No copy has an in-range fixed version
-    # while the AWS SDK set stays pinned (see the h2 block above). The
-    # affected operations run on keys we generate, not on attacker input.
+    # ops; fixed >= 0.7.6): the 0.5.5 copy now comes only from
+    # elliptic-curve 0.13.8 (p256/p384/ecdsa, under webauthn passkey
+    # assertions on credentials the user registered). The aws-sigv4 and
+    # russh-fork copies left with the 2026-12-11 updates. No in-range fix
+    # exists until upstream elliptic-curve moves majors.
     "RUSTSEC-2026-0387",
-    # rsa (RUSTSEC-2023-0071, Marvin timing attack): the advisory itself says
-    # "No fixed upgrade is available", so no cargo update can ever clear it.
-    # Both copies (jsonwebtoken 10.4.0 via octocrab, and russh's forked
-    # ssh-key) only sign with our own keys and never decrypt attacker
-    # controlled RSA ciphertext, which is what the attack requires.
+    # rsa (RUSTSEC-2023-0071, Marvin timing attack; patched >= 0.10.0):
+    # the flagged 0.9.10 copy comes from oxploy-api Domain Connect signing
+    # (workspace rsa 0.9) and jsonwebtoken 10.4.0 via octocrab; the
+    # sqlx-mysql copy is lock-graph only (mysql feature never enabled).
+    # Every compiled use signs with our own keys and never decrypts
+    # attacker-controlled RSA ciphertext, which is what the attack needs.
     "RUSTSEC-2023-0071",
+    # chrono (RUSTSEC-2026-0543) and chrono-tz (RUSTSEC-2026-0555) are
+    # unmaintained with no patched release. D-23 (P18.S09, 2026-12-11)
+    # keeps both: chrono is the workspace date/time type and the time
+    # crate has no time-zone database; chrono-tz compiled-in tzdata is
+    # the stale-data risk. Both advisories are informational, no CVE.
+    # Revisit at the quarterly toolchain update (docs/README.md).
+    "RUSTSEC-2026-0543",
+    "RUSTSEC-2026-0555",
+    # curve25519-dalek (RUSTSEC-2026-0620, AVX-512 scalar-multiplication
+    # bug; fixed >= 5.1.0): the 4.1.3 copy reaches the lock only as
+    # jsonwebtoken 10 optional rust_crypto -> ed25519-dalek 2 copy via
+    # octocrab, which still pins jsonwebtoken ^10 in its latest release,
+    # so the fix is unreachable without dropping octocrab. No workspace
+    # crate enables rust_crypto (we sign RS256 only), and the 4.x AVX-512
+    # backend requires a nightly cfg our stable toolchain never sets. The
+    # compiled 5.0.0-pre.6 copy left with russh 0.65 (P18.S09). Retest
+    # when octocrab takes jsonwebtoken 12.
+    "RUSTSEC-2026-0620",
+    # libsqlite3-sys (RUSTSEC-2026-0459; fixed >= 0.39.0): 0.30.1 is in
+    # the lock via sqlx-sqlite 0.8.6 <- sqlx 0.8 <- sea-orm 1.1, but no
+    # workspace target enables sqlx sqlite feature, so it is never
+    # compiled and no database file is opened through it (P18.S09).
+    # >= 0.39.0 needs sqlx 0.9 / sea-orm 2; retest then.
+    "RUSTSEC-2026-0459",
 ]

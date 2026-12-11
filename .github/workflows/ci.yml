@@ -359,7 +359,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       # Supply-chain gate for the frontend (P18.S02, REL-002). Fails on any
-      # advisory except the three below, each with a written reason, matching
+      # advisory except the five below, each with a written reason, matching
       # the posture of core/deny.toml:
       #   GHSA-gcqx-w48m-w2h4 — deepmerge 4.3.1 is the latest release; the
       #     prototype-poisoning fix has no published version. It only runs at
@@ -368,9 +368,19 @@ jobs:
       #     @sveltejs/kit 3; the shadcn-svelte chain (bits-ui, formsnap,
       #     runed) accepts kit 2.x only. Both are server-side SvelteKit code
       #     paths; the admin is a static SPA that never executes them.
+      #   GHSA-3r8g-jcqq-3p5j, GHSA-6cf5-gc4q-fm3x — the same posture, added
+      #     by P18.S09 (2026-12-11): fixed only in @sveltejs/kit 3.1.1+
+      #     (2.70.4 is the last 2.x). bits-ui 2.x still depends on runed
+      #     ^0.35.1, whose peer range is kit ^2.21.0, and kit 3.5.2 peers
+      #     vite ^8 / typescript ^6-7, which the admin's vite 6 / ts 5 chain
+      #     does not take. Kit is never imported by admin/src (it enters the
+      #     lock only as runed's optional peer, pinned by resolutions), and
+      #     both advisories are server-side paths — parsing form data for
+      #     remote functions, and private query.batch functions — that a
+      #     static SPA build never executes.
       - name: Audit dependencies for advisories
         working-directory: admin
-        run: bun audit --ignore GHSA-gcqx-w48m-w2h4 --ignore GHSA-pfhg-q3qv-9q6r --ignore GHSA-27mw-82g8-phjj
+        run: bun audit --ignore GHSA-gcqx-w48m-w2h4 --ignore GHSA-pfhg-q3qv-9q6r --ignore GHSA-27mw-82g8-phjj --ignore GHSA-3r8g-jcqq-3p5j --ignore GHSA-6cf5-gc4q-fm3x
 
       # P18.S02 acceptance: prove the gate is real by failing it on a
       # known-vulnerable fixture dependency.

@@ -348,7 +348,7 @@ pub async fn supersede<C: ConnectionTrait>(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
 mod tests {
     use oxploy_infra::db::entities::enums::{CancelSuperseded, JobKind, JobStatus};
     use oxploy_test_support::db::create_test_db;

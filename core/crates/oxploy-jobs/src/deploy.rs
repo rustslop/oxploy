@@ -6976,7 +6976,7 @@ async fn sync_dir_to_remote(
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::elidable_lifetime_names, clippy::items_after_statements)]
 mod tests {
     use super::*;
     use crate::job::HostColumns;

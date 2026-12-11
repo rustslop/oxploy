@@ -311,8 +311,8 @@ impl SshClient {
                 }
                 // EOF says no more data is coming; the exit status is a
                 // separate message and can still be on its way, so reading
-                // goes on until the channel closes (a `None` above).
-                ChannelMsg::Eof | ChannelMsg::Close => {}
+                // goes on until the channel closes (a `None` above). Other
+                // messages carry nothing this call needs.
                 _ => {}
             }
         }

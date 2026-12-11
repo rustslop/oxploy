@@ -7,6 +7,7 @@
 	import { Card } from "$lib/components/ui/card";
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
+	import TypedConfirm from "$lib/components/shared/TypedConfirm.svelte";
 	import { BRANDING_SLOTS, DEFAULT_BRAND_COLORS, branding, type BrandingSlot } from "$lib/stores/branding.svelte";
 
 	// What the panel is called and how its mark looks (IAM-028): the name, three colors, and a logo
@@ -49,10 +50,19 @@
 	function saved(stored: Whitelabel) {
 		values = read(stored);
 		void branding.load();
+		void settings.refetch();
 	}
 
 	const save = useMutation((typed: BrandValues) => whitelabelApi.update(typed), { onSuccess: saved });
 	const reset = useMutation(() => whitelabelApi.update(DEFAULT_BRAND_COLORS), { onSuccess: saved });
+	const remove = useMutation((slot: BrandingSlot) => whitelabelApi.remove(slot), { onSuccess: saved });
+	let confirmReset = $state(false);
+	const fullReset = useMutation(() => whitelabelApi.reset(), {
+		onSuccess: (stored) => {
+			confirmReset = false;
+			saved(stored);
+		},
+	});
 
 	let files = $state<Record<BrandingSlot, File | null>>({ logo: null, favicon: null });
 	const upload = useMutation((slot: BrandingSlot) => {
@@ -103,6 +113,9 @@
 						<Button variant="outline" size="sm" disabled={reset.isPending} onclick={() => reset.mutate()}>
 							Reset the colors
 						</Button>
+						<Button variant="outline" size="sm" onclick={() => (confirmReset = true)}>
+							Reset all branding
+						</Button>
 						<Button variant="outline" size="sm" disabled={save.isPending} onclick={() => settings.data && (values = read(settings.data))}>
 							Discard the changes
 						</Button>
@@ -139,6 +152,11 @@
 									>
 										{upload.isPending ? "Uploading…" : `Upload ${slot.label.toLowerCase()}`}
 									</Button>
+									{#if slot.url}
+										<Button variant="outline" size="sm" disabled={remove.isPending} onclick={() => remove.mutate(slot.slot)}>
+											Remove {slot.label.toLowerCase()}
+										</Button>
+									{/if}
 								</div>
 								<p class="text-xs text-muted-foreground">
 									A PNG, SVG or ICO of at most {slot.limit}, read from its content and not from its name. {slot.help}
@@ -148,7 +166,22 @@
 						{#if upload.error}
 							<p role="alert" class="text-sm text-destructive">{upload.error}</p>
 						{/if}
+						{#if remove.error}
+							<p role="alert" class="text-sm text-destructive">{remove.error}</p>
+						{/if}
 					</div>
+
+					<TypedConfirm
+						open={confirmReset}
+						title="Reset all branding"
+						description="The name, the colors and both images go back to the panel's own look."
+						expected="reset"
+						confirmLabel="Reset branding"
+						pending={fullReset.isPending}
+						error={fullReset.error}
+						onconfirm={() => fullReset.mutate()}
+						onopenchange={(open) => (confirmReset = open)}
+					/>
 				</div>
 			{:else}
 				<p role="status" class="text-sm text-muted-foreground">Loading…</p>

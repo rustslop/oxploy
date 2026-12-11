@@ -70,7 +70,7 @@ pub const SSH_USER: &str = "root";
 pub const NODE_B_COMMAND: &str = "set -eu
 ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 mkdir -p /root/.ssh && chmod 700 /root/.ssh
-/usr/sbin/sshd -E /var/log/sshd.log -o PermitRootLogin=prohibit-password -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
+/usr/sbin/sshd -E /var/log/sshd.log -o PermitRootLogin=prohibit-password -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowStreamLocalForwarding=yes -o AllowTcpForwarding=yes
 exec /usr/local/bin/dockerd-entrypoint.sh --tls=false";
 
 /// Where node B writes what its `sshd` says.
@@ -330,6 +330,10 @@ mod tests {
         assert!(sshd.contains("-o PermitRootLogin=prohibit-password "), "{sshd}");
         assert!(sshd.contains("-o PasswordAuthentication=no "), "{sshd}");
         assert!(sshd.contains("-o KbdInteractiveAuthentication=no"), "{sshd}");
+        // The product tunnels node B's Docker socket over SSH
+        // (`direct-streamlocal`): a provisioned server permits it.
+        assert!(sshd.contains("-o AllowStreamLocalForwarding=yes"), "{sshd}");
+        assert!(sshd.contains("-o AllowTcpForwarding=yes"), "{sshd}");
         assert!(!sshd.contains(" -D"), "it goes to the background: {sshd}");
         assert_eq!(
             steps[4], "exec /usr/local/bin/dockerd-entrypoint.sh --tls=false",

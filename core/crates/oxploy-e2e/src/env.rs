@@ -806,6 +806,27 @@ impl Env {
         Ok(crate::docker::exec(self.dd()?, container, env, cmd).await?)
     }
 
+    /// `docker exec` in a container on the host daemon: node B's own container,
+    /// which lives there and not in the inner daemon [`Env::exec`] asks.
+    ///
+    /// # Errors
+    ///
+    /// When no host daemon was reached, or the command could not be run.
+    pub async fn host_exec(
+        &self,
+        container: &str,
+        env: &[String],
+        cmd: &[&str],
+    ) -> Result<ExecResult, Failure> {
+        Ok(crate::docker::exec(self.host()?, container, env, cmd).await?)
+    }
+
+    /// Node B's container name (`oxploy-e2e-<run id>-remote`), `None` on one node.
+    #[must_use]
+    pub fn remote_container(&self) -> Option<String> {
+        self.remote.as_ref().map(|remote| remote.node.name.clone())
+    }
+
     /// `docker run --rm --network NETWORK IMAGE CMD...`: what the container wrote.
     ///
     /// # Errors
@@ -1148,8 +1169,7 @@ impl Env {
     /// does: the server generates a key pair, the public half goes onto node
     /// B, and the server's row for node B carries the key's id. It ends by
     /// asking the server to reach node B over SSH, which is what a
-    /// registration is for. That it cannot today is reported as a known bug
-    /// of P03.S01.
+    /// registration is for (P03.S01).
     ///
     /// # Errors
     ///
@@ -1233,19 +1253,20 @@ impl Env {
             self.checks.need("remote server id", (!server.id.is_empty()).then_some(server.id))?;
         self.node_b_mut()?.server_id = Some(server.clone());
 
-        // What the registration is for: the server logs in to node B with the key, and runs a command there. It cannot today, so a refusal is a known bug and not a failure: the rest of a two-node scenario does not depend on it. The answer is read raw, so that the line carries the server's own words.
+        // What the registration is for: the server logs in to node B with the key it
+        // generated and runs its prerequisites there over SSH (P03.S01). The answer
+        // is read raw, so that a refusal carries the server's own words, and a
+        // refusal fails every two-node scenario at registration, as it should: no
+        // remote deploy can work without it.
         let version =
             crate::docker::daemon_version(&self.node_b()?.docker).await.unwrap_or_default();
         let answer = api.get(&format!("servers/{server}/prerequisites")).await?;
         let accepted = (200..300).contains(&answer.code());
         let why = if accepted { String::new() } else { format!("; {}", self.why_no_login().await) };
         let said = answer.problem();
-        self.checks.known_bug(
-            || format!("the server cannot log in to node B with the key it generated: {said}{why}"),
-            "P03.S01",
-            if accepted { Bug::Gone } else { Bug::Present },
-            "the server's key",
-        );
+        self.checks.is("the server logs in to node B with the key it generated", accepted, || {
+            format!("{said}{why}")
+        });
         if accepted {
             let report: Prerequisites = answer.decode()?;
             self.checks.is(

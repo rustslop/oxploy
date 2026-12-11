@@ -23,6 +23,7 @@ pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
 pub mod two_node_smoke;
+pub mod two_node_validate;
 
 use crate::runner::Scenario;
 
@@ -114,6 +115,11 @@ pub fn all() -> Vec<Scenario> {
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
         ),
+        Scenario::two_nodes(
+            "two_node_validate",
+            "Server validate and prerequisites check the actual remote server over SSH: a healthy node passes, a stopped one fails, a missing server id is an error, and a key stored with its private half logs in",
+            two_node_validate::run,
+        ),
     ]
 }
 
@@ -187,6 +193,7 @@ mod tests {
         expected.extend(CORE);
         expected.push("two_node_smoke");
         expected.push("db_lifecycle");
+        expected.push("two_node_validate");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -234,7 +241,10 @@ mod tests {
         let core: Vec<Scenario> = all()
             .into_iter()
             .filter(|scenario| {
-                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle")
+                !matches!(
+                    scenario.name,
+                    "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle" | "two_node_validate"
+                )
             })
             .collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");

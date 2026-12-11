@@ -1135,7 +1135,7 @@ pub async fn heartbeat(
 /// there is nothing left to keep alive.
 #[derive(Debug)]
 pub struct Heartbeat {
-    task: tokio::task::JoinHandle<()>,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Heartbeat {
@@ -1174,7 +1174,21 @@ impl Heartbeat {
                 }
             }
         });
-        Self { task }
+        Self { task: Some(task) }
+    }
+}
+
+impl Heartbeat {
+    /// Abort the task and wait until it has stopped.
+    ///
+    /// Dropping aborts it too, but a write already in flight can land after
+    /// the drop returns; a caller that reads the row next (a test that proves
+    /// the refreshes stop) must wait for that write.
+    pub async fn stop(mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
     }
 }
 
@@ -1183,7 +1197,9 @@ impl Drop for Heartbeat {
         // Cancelling between ticks or in the middle of a write is safe. The
         // write only touches `heartbeat_at`, and its own condition makes it
         // change nothing once the job is no longer held by this worker.
-        self.task.abort();
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
     }
 }
 
@@ -2516,7 +2532,7 @@ mod tests {
             stamps.insert(stored(&db, &job.id).await.heartbeat_at);
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        drop(beat);
+        beat.stop().await;
         assert_eq!(
             stamps.len(),
             3,

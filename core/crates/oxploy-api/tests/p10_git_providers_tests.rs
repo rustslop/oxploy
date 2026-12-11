@@ -1865,3 +1865,118 @@ async fn webhook_manual_pull_request_previews() {
         "closed PR took another app preview down"
     );
 }
+
+/// P10.S11 (GIT-027): the branches routes of GitLab, Gitea and Bitbucket
+/// answer 400 for a repo that is not a plain owner/repository path, with
+/// no request to the host; a plain GitLab group/sub/project and Gitea
+/// owner/repo still list branches; the file routes answer the same 400.
+#[tokio::test]
+async fn branch_repo_plain_names_only() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+
+    let gl_fake = FakeHttp::start(vec![route(
+        "GET",
+        "/api/v4/projects/group%2Fsub%2Fproject/repository/branches",
+        200,
+        r#"[{"name":"main","commit":{"id":"glsha1"}},{"name":"dev","commit":{"id":"glsha2"}}]"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-branches-s11", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-branches-s11".to_owned()),
+        gitlab_url: Set(gl_fake.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(None),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-branch-token".to_owned())),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(Some(future_ts())),
+        git_provider_id: Set("gp-branches-s11".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let gt_fake = FakeHttp::start(vec![route(
+        "GET",
+        "/api/v1/repos/acme/api/branches",
+        200,
+        r#"[{"name":"main","commit":{"id":"gtsha1"}}]"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-gitea-branches-s11", GitProviderType::Gitea, MAKER, false).await;
+    oxploy_infra::db::entities::gitea::ActiveModel {
+        gitea_id: Set("gt-branches-s11".to_owned()),
+        gitea_url: Set(gt_fake.base_url()),
+        gitea_internal_url: Set(None),
+        redirect_uri: Set(None),
+        client_id: Set(None),
+        client_secret: Set(None),
+        git_provider_id: Set("gp-gitea-branches-s11".to_owned()),
+        access_token: Set(Some("gt-branch-token".to_owned())),
+        refresh_token: Set(None),
+        expires_at: Set(Some(future_ts())),
+        scopes: Set(None),
+        last_authenticated_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    insert_provider(&state.db, "gp-bb-branches-s11", GitProviderType::Bitbucket, MAKER, false)
+        .await;
+
+    // Bad repos: 400 with nothing asked of either fake host.
+    let gl_before = gl_fake.count().await;
+    let gt_before = gt_fake.count().await;
+    for repo in [
+        "group%2Fproject%3Fx",
+        "group%2Fproject%23y",
+        "group%20name/project",
+        "group//project",
+        "onlyone",
+        "group/project!",
+    ] {
+        let uri = format!("/gitlab/gp-branches-s11/branches?repo={repo}");
+        let (status, value, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "gitlab repo {repo}: {value}");
+    }
+    for repo in ["acme", "acme/api/extra", "acme%2Fapi%3Fx", "acme//api"] {
+        let uri = format!("/gitea/gp-gitea-branches-s11/branches?repo={repo}");
+        let (status, value, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "gitea repo {repo}: {value}");
+    }
+    for repo in ["acme", "acme/api/extra", "acme%2Fapi%23x"] {
+        let uri = format!("/bitbucket/gp-bb-branches-s11/branches?repo={repo}");
+        let (status, value, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "bitbucket repo {repo}: {value}");
+    }
+    assert_eq!(gl_fake.count().await, gl_before, "a bad GitLab repo asked the host");
+    assert_eq!(gt_fake.count().await, gt_before, "a bad Gitea repo asked the host");
+
+    // Plain names still list branches.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "GET",
+        "/gitlab/gp-branches-s11/branches?repo=group/sub/project",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["total"], 2, "{value}");
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "GET",
+        "/gitea/gp-gitea-branches-s11/branches?repo=acme/api",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["total"], 1, "{value}");
+}

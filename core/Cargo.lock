@@ -4664,6 +4664,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rsa 0.9.10",
+ "rustls 0.23.46",
  "sea-orm",
  "serde",
  "serde_json",

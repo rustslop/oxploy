@@ -1,0 +1,593 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::items_after_statements,
+    clippy::similar_names
+)]
+//! P10 verification tests: git providers and webhooks (fake HTTP hosts, real Postgres).
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use oxploy_api::routers;
+use oxploy_api::state::AppState;
+use oxploy_infra::db::entities::enums::GitProviderType;
+use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+
+const MAKER: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const OTHER: &str = "01ARZ3NDEKTSV4RRFFQ69G5FBW";
+const MAKER_TOKEN: &str = "p10-maker-session-token";
+const OTHER_TOKEN: &str = "p10-other-session-token";
+const ORG: &str = "org-p10-verify";
+
+const TEST_RSA_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDK2VWWCHxcDWQv\nJSwpfOvHburILOWs5wWnQ0GziZ1P3nWU1IKZnTEmByI0mILn3sYLk4dk9t0vu9HS\njwMm+98Aj/FSQh2bTpxm5EsZ2NuRBIkOSgvWysJC1AjchKQWgbyDclq76I2DsXuM\n6ZKYx3Vcn12DEwVLSLZCO+hEy5p3PV2lOHnDolA9usbfTj6BbKdupauQwAZGqAoT\njeVj3573b0G15Zw+3CwSLxsNQG28j1/P1hcH0jClz+E0583wwG0TgXgwYLTK8Ikj\nFwNy5ngtDozOtrtWGnC8lHsjgjq25j09q1AeflXDAAQSjxyMkQ1R1qarzL6k1b+e\n3yuz5M0lAgMBAAECggEAL9AVh9U9NtdjN2ecJrVOwAXpakCG7H/RydClEmQMA/Ds\nJyYGGJ5AIPYKfno6VNwiM0VVYxt7HE65kNdrx0sUD8Zd++UgpGRdojUKbK+8ZUy7\n33Xdn4XQTz86TXwoTzPKUvNn5qXUgWeatyaxCrjs9WWM/aHEnC+p4ifLwjd5k8Qj\nu3JQQd0AFCoUF2Aw0eHReO4EHMY772Iity85BRhT9IOnM0fyEjLL2bbcTzhhbirp\nGrcZI/qXq2RNNoXEMrYUBgkKuw7dcjbTHZIZgWpailiHKn4J0bkj4F/IOrZffidW\nz801cMxY9rcevqTXyvvvyigYQZHi9He0Ru7udPaN0QKBgQD64dWCsxORWqSw1MQf\n0FqRnFn/4Gm7V0M03WoESgWsHk0dkJB27ERLfwJvYs3781FyTikl4PeBCJp9rs9A\n/gm0zdKg13hsoj3tVNO+OPIaSaJLdLV1u7bukRs+CkZwo30HzHOkYAd1cjXq14UJ\nQHZTypuS5YybHyVLZWKDokEFqQKBgQDO/KjY0T9OtwjbcUINWxuoe1uSMAVGl1xh\nHhQIZ7XaeRZHukG9++GQo2/Jr2QGLF8b9N2xEufZpl+c91fA5wrUFB0/3exK02dw\njcjqiNDlAcpYFqCGsdBz7xtDkfPWZZh5MhOp40ZdaQZlu2o4bAkLvd8WCKc54XBf\nkKDzm2WBHQKBgE+6UxrtA+vubWYQx58AnLeng2Zwj8lMavwy3Q0t5O2U15bsqSxR\n20ZOv5xcPu+xnJGBy0vRWXZ1IHuOgSi7UqRVwHkC4K9NQ/bXPU83U6ENA3mNRll6\n5SCdlpW5uDb1jbdbvuhe6B/nwsC16v5MsQ3h1lzxfCST2ktClfMVLiq5AoGBAK4V\nY7DO8+6xFDrzm3j+KlnePhrKVnWTcbegg3q6NwFjG7EB3q75fDGYs7kt0PM8OFWb\n8SQvYV31hq7OfDiaWMobjKodbNFV0cahCNzwarhgdBz4EtSWElqfPA/tXeXwlnc/\n/bfBlXmUjjPbly+S9VyxuUGfz31ntIo7apLYHFulAoGARpirTs79eNaTFst7ElXe\naiXYd7zjhgxtC4I83fZDWELndAuntoDsLJs8HDrsKpgRpHpJbOgGMOfr4ZWCfjwc\n4u3tCM1dB4Axr5WcKs4tlpEKyP9a8RPhDi/kJ0i4xW4CYwnrUAoa9KyjCxAraGPD\nCJirYEeD3ugcDFER5i+iU5k=\n-----END PRIVATE KEY-----\n";
+
+#[derive(Clone)]
+struct Route {
+    method: String,
+    prefix: String,
+    status: u16,
+    body: String,
+}
+
+struct FakeHttp {
+    port: u16,
+    routes: Arc<Mutex<Vec<Route>>>,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeHttp {
+    async fn start(routes: Vec<Route>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let routes = Arc::new(Mutex::new(routes));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let server_routes = Arc::clone(&routes);
+        let server_requests = Arc::clone(&requests);
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { return };
+                let routes = Arc::clone(&server_routes);
+                let requests = Arc::clone(&server_requests);
+                tokio::spawn(async move {
+                    let _ = serve(stream, routes, requests).await;
+                });
+            }
+        });
+        Self { port, routes, requests }
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    async fn set_route(&self, method: &str, prefix: &str, status: u16, body: &str) {
+        let mut routes = self.routes.lock().await;
+        routes.retain(|r| !(r.method == method && r.prefix == prefix));
+        routes.push(Route {
+            method: method.to_owned(),
+            prefix: prefix.to_owned(),
+            status,
+            body: body.to_owned(),
+        });
+    }
+
+    async fn seen(&self) -> String {
+        self.requests.lock().await.iter().cloned().collect::<Vec<_>>().join("\n---\n")
+    }
+
+    async fn count(&self) -> usize {
+        self.requests.lock().await.len()
+    }
+}
+
+async fn serve(
+    mut stream: TcpStream,
+    routes: Arc<Mutex<Vec<Route>>>,
+    requests: Arc<Mutex<Vec<String>>>,
+) -> std::io::Result<()> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+        let headers = String::from_utf8_lossy(&buf[..header_end]).to_lowercase();
+        let len = headers
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if buf.len() >= header_end + 4 + len {
+            break;
+        }
+    }
+    let header_end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let body = String::from_utf8_lossy(&buf[header_end + 4..]).into_owned();
+    requests.lock().await.push(format!("{head}\n{body}"));
+    let request_line = head.lines().next().unwrap_or_default().to_owned();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_owned();
+    let path = parts.next().unwrap_or_default().to_owned();
+    let matched = {
+        let routes = routes.lock().await;
+        routes
+            .iter()
+            .filter(|r| r.method == method && path.starts_with(&r.prefix))
+            .max_by_key(|r| r.prefix.len())
+            .cloned()
+    };
+    let (status, resp_body) = matched
+        .map_or_else(|| (404, "{\"message\":\"no route\"}".to_owned()), |r| (r.status, r.body));
+    let response = format!(
+        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        resp_body.len(),
+        resp_body
+    );
+    stream.write_all(response.as_bytes()).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+fn route(method: &str, prefix: &str, status: u16, body: &str) -> Route {
+    Route { method: method.to_owned(), prefix: prefix.to_owned(), status, body: body.to_owned() }
+}
+
+async fn insert_user(db: &sea_orm::DatabaseConnection, id: &str, email: &str, role: &str) {
+    let now = chrono::Utc::now().naive_utc();
+    oxploy_infra::db::entities::user::ActiveModel {
+        id: Set(id.to_string()),
+        first_name: Set("Test".to_string()),
+        last_name: Set(role.to_string()),
+        is_registered: Set(true),
+        expiration_date: Set("2099-12-31".to_string()),
+        created_at_text: Set(now.to_string()),
+        created_at_ts: Set(now),
+        two_factor_enabled: Set(None),
+        email: Set(email.to_string()),
+        email_verified: Set(true),
+        image: Set(None),
+        banned: Set(None),
+        ban_expires: Set(None),
+        ban_reason: Set(None),
+        updated_at: Set(now),
+        role: Set(role.to_string()),
+        enable_paid_features: Set(false),
+        allow_impersonation: Set(false),
+        enable_enterprise_features: Set(false),
+        license_key: Set(None),
+        is_valid_enterprise_license: Set(false),
+        stripe_customer_id: Set(None),
+        stripe_subscription_id: Set(None),
+        servers_quantity: Set(0),
+        send_invoice_notifications: Set(false),
+        is_enterprise_cloud: Set(false),
+        bookmarked_templates: Set(None),
+        onboarding_completed_at: Set(None),
+        force_password_reset: Set(false),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+async fn insert_session(
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    user_id: &str,
+    token: &str,
+    org: Option<&str>,
+) {
+    let now = chrono::Utc::now().naive_utc();
+    oxploy_infra::db::entities::session::ActiveModel {
+        id: Set(id.to_string()),
+        user_id: Set(user_id.to_string()),
+        token: Set(oxploy_auth::hash_session_token(token)),
+        expires_at: Set(now + chrono::TimeDelta::try_days(1).unwrap()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ip_address: Set(None),
+        user_agent: Set(None),
+        impersonated_by: Set(None),
+        active_organization_id: Set(org.map(str::to_owned)),
+        is_revoked: Set(false),
+        last_active_at: Set(Some(now)),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+async fn insert_member(
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    user_id: &str,
+    role: &str,
+    git_access: bool,
+) {
+    let now = chrono::Utc::now().naive_utc();
+    oxploy_infra::db::entities::member::ActiveModel {
+        id: Set(id.to_string()),
+        organization_id: Set(ORG.to_string()),
+        user_id: Set(user_id.to_string()),
+        role: Set(role.to_string()),
+        created_at: Set(now),
+        team_id: Set(None),
+        is_default: Set(true),
+        can_create_projects: Set(false),
+        can_access_to_ssh_keys: Set(false),
+        can_create_services: Set(false),
+        can_delete_projects: Set(false),
+        can_delete_services: Set(false),
+        can_access_to_docker: Set(false),
+        can_access_to_api: Set(false),
+        can_access_to_git_providers: Set(git_access),
+        can_access_to_traefik_files: Set(false),
+        can_delete_environments: Set(false),
+        can_create_environments: Set(false),
+        accessed_projects: Set(None),
+        accessed_environments: Set(None),
+        accessed_services: Set(None),
+        accessed_git_providers: Set(None),
+        accessed_servers: Set(None),
+        environment_access_tiers: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+async fn make_state() -> AppState {
+    static CRYPTO: std::sync::Once = std::sync::Once::new();
+    CRYPTO.call_once(|| {
+        let _ = rustls::crypto::CryptoProvider::install_default(
+            rustls::crypto::ring::default_provider(),
+        );
+    });
+    let db = create_test_db_core().await;
+    let now = chrono::Utc::now().naive_utc();
+    insert_user(&db, MAKER, "maker@p10.test", "admin").await;
+    insert_user(&db, OTHER, "other@p10.test", "user").await;
+    oxploy_infra::db::entities::organization::ActiveModel {
+        id: Set(ORG.to_string()),
+        name: Set("P10 Org".to_string()),
+        slug: Set(None),
+        logo: Set(None),
+        created_at: Set(now),
+        metadata: Set(None),
+        owner_id: Set(MAKER.to_string()),
+        default_role: Set(None),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    insert_member(&db, "member-maker", MAKER, "owner", true).await;
+    insert_member(&db, "member-other", OTHER, "member", true).await;
+    oxploy_infra::db::entities::user_group::ActiveModel {
+        id: Set("grp-everyone-p10".to_string()),
+        organization_id: Set(ORG.to_string()),
+        name: Set("Everyone".to_string()),
+        description: Set(None),
+        is_everyone: Set(true),
+        permissions: Set(json!([
+            "git_provider:read",
+            "git_provider:update",
+            "git_provider:execute",
+            "git_provider:create",
+            "git_provider:delete"
+        ])),
+        capabilities: Set(json!([])),
+        created_at: Set(now),
+        updated_at: Set(now),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    insert_session(&db, "sess-maker", MAKER, MAKER_TOKEN, Some(ORG)).await;
+    insert_session(&db, "sess-other", OTHER, OTHER_TOKEN, Some(ORG)).await;
+    AppState::new_test(db)
+}
+
+async fn send(
+    state: &AppState,
+    token: &str,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value, String) {
+    let app = routers::build_api_v1_no_rate_limit(state).with_state(state.clone());
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("cookie", format!("__Host-oxploy_session={token}"));
+    if body.is_some() {
+        builder = builder.header("content-type", "application/json");
+    }
+    let req = builder.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 10_000_000).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "_raw": text.clone() }));
+    (status, value, text)
+}
+
+async fn insert_provider(
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    provider_type: GitProviderType,
+    user_id: &str,
+    shared: bool,
+) {
+    oxploy_infra::db::entities::git_provider::ActiveModel {
+        git_provider_id: Set(id.to_owned()),
+        name: Set(id.to_owned()),
+        provider_type: Set(provider_type),
+        created_at: Set(chrono::Utc::now().to_rfc3339()),
+        organization_id: Set(ORG.to_owned()),
+        user_id: Set(user_id.to_owned()),
+        shared_with_organization: Set(shared),
+        broken_reason: Set(None),
+        broken_at: Set(None),
+    }
+    .insert(db)
+    .await
+    .unwrap();
+}
+
+fn future_ts() -> i32 {
+    (chrono::Utc::now().timestamp() + 3600).try_into().unwrap()
+}
+
+/// P10.S01: POST /git-providers/{id}/test against fake GitLab and Gitea
+/// answers expired_token on a 401 and missing_scope with the scope on a
+/// 403, ok on a list; a member who did not make the provider gets 403 from
+/// toggle-share and from test while it is not shared, and no answer
+/// carries the stored token.
+#[tokio::test]
+async fn git_provider_test_connection_refusals_and_share_403() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+
+    let gl_fake = FakeHttp::start(vec![route(
+        "GET",
+        "/api/v4/projects",
+        401,
+        r#"{"message":"401 Unauthorized"}"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-gitlab-p10s01", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-acct-s01".to_owned()),
+        gitlab_url: Set(gl_fake.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(None),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-secret-token-s01".to_owned())),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(Some(future_ts())),
+        git_provider_id: Set("gp-gitlab-p10s01".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let (status, body, _) =
+        send(&state, OTHER_TOKEN, "POST", "/git-providers/gp-gitlab-p10s01/test", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "other member test: {body}");
+    let (status, body, _) = send(
+        &state,
+        OTHER_TOKEN,
+        "POST",
+        "/git-providers/gp-gitlab-p10s01/toggle-share",
+        Some(json!({"shared_with_organization": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "other member toggle-share: {body}");
+    assert!(
+        body.to_string().contains("only the member who made"),
+        "toggle-share refusal should name the maker rule: {body}"
+    );
+
+    let (status, body, raw) =
+        send(&state, MAKER_TOKEN, "POST", "/git-providers/gp-gitlab-p10s01/test", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "expired_token", "{body}");
+    assert_eq!(body["ok"], false, "{body}");
+    assert!(!raw.contains("gl-secret-token-s01"), "answer leaked the token: {raw}");
+    assert!(
+        gl_fake.seen().await.contains("gl-secret-token-s01"),
+        "fake GitLab did not see the token"
+    );
+
+    gl_fake
+        .set_route(
+            "GET",
+            "/api/v4/projects",
+            403,
+            r#"{"message":"insufficient scope","scope":"read_api"}"#,
+        )
+        .await;
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "POST", "/git-providers/gp-gitlab-p10s01/test", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "missing_scope", "{body}");
+    assert_eq!(body["missing_scope"], "read_api", "{body}");
+
+    gl_fake.set_route("GET", "/api/v4/projects", 200, r#"[{"id":1},{"id":2}]"#).await;
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "POST", "/git-providers/gp-gitlab-p10s01/test", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok", "{body}");
+    assert_eq!(body["repositories_count"], 2, "{body}");
+
+    let (status, body, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/git-providers/gp-gitlab-p10s01/toggle-share",
+        Some(json!({"shared_with_organization": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["shared_with_organization"], true, "{body}");
+    let (status, body, raw) =
+        send(&state, OTHER_TOKEN, "GET", "/git-providers/gp-gitlab-p10s01", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!raw.contains("gl-secret-token-s01"), "provider answer leaked the token: {raw}");
+    let (status, body, _) =
+        send(&state, OTHER_TOKEN, "POST", "/git-providers/gp-gitlab-p10s01/test", None).await;
+    assert_eq!(status, StatusCode::OK, "shared test: {body}");
+    assert_eq!(body["status"], "ok", "{body}");
+    let (status, body, _) = send(
+        &state,
+        OTHER_TOKEN,
+        "POST",
+        "/git-providers/gp-gitlab-p10s01/toggle-share",
+        Some(json!({"shared_with_organization": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "other member unshare: {body}");
+
+    let gt_fake = FakeHttp::start(vec![route(
+        "GET",
+        "/api/v1/user/repos",
+        401,
+        r#"{"message":"Unauthorized"}"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-gitea-p10s01", GitProviderType::Gitea, MAKER, false).await;
+    oxploy_infra::db::entities::gitea::ActiveModel {
+        gitea_id: Set("gt-acct-s01".to_owned()),
+        gitea_url: Set(gt_fake.base_url()),
+        gitea_internal_url: Set(None),
+        redirect_uri: Set(None),
+        client_id: Set(None),
+        client_secret: Set(None),
+        git_provider_id: Set("gp-gitea-p10s01".to_owned()),
+        access_token: Set(Some("gt-secret-token-s01".to_owned())),
+        refresh_token: Set(None),
+        expires_at: Set(Some(future_ts())),
+        scopes: Set(None),
+        last_authenticated_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let (status, body, raw) =
+        send(&state, MAKER_TOKEN, "POST", "/git-providers/gp-gitea-p10s01/test", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "expired_token", "{body}");
+    assert!(!raw.contains("gt-secret-token-s01"), "answer leaked the token: {raw}");
+
+    gt_fake
+        .set_route(
+            "GET",
+            "/api/v1/user/repos",
+            403,
+            r#"{"message":"token requires scope [read:repository]"}"#,
+        )
+        .await;
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "POST", "/git-providers/gp-gitea-p10s01/test", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "missing_scope", "{body}");
+    assert_eq!(body["missing_scope"], "read:repository", "{body}");
+
+    gt_fake.set_route("GET", "/api/v1/user/repos", 200, r#"[{"name":"one"}]"#).await;
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "POST", "/git-providers/gp-gitea-p10s01/test", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok", "{body}");
+    assert_eq!(body["repositories_count"], 1, "{body}");
+}
+
+/// P10.S01 (GIT-004): GET /github/{id}/branches lists branches through the
+/// provider's GitHub App installation against a fake GitHub API, answers 400
+/// for a repo that is not owner/repo, and 403 for a member who may not use
+/// the unshared provider.
+#[tokio::test]
+async fn git_provider_github_branches_via_fake() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let fake = FakeHttp::start(vec![
+        route("POST", "/app/installations/99/access_tokens", 201, r#"{"token":"ghs_fake_token_s01"}"#),
+        route(
+            "GET",
+            "/repos/acme/api/branches",
+            200,
+            r#"[{"name":"main","commit":{"sha":"abc123"}},{"name":"dev","commit":{"sha":"def456"}}]"#,
+        ),
+    ])
+    .await;
+    insert_provider(&state.db, "gp-github-p10s01", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-acct-s01".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(12345)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("99".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(Some("whsec-s01".to_owned())),
+        git_provider_id: Set("gp-github-p10s01".to_owned()),
+        github_url: Set(fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let before = fake.count().await;
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "GET", "/github/gp-github-p10s01/branches?repo=noslash", None)
+            .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(fake.count().await, before, "bad repo asked the fake host");
+
+    let (status, body, _) =
+        send(&state, OTHER_TOKEN, "GET", "/github/gp-github-p10s01/branches?repo=acme/api", None)
+            .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "GET", "/github/gp-github-p10s01/branches?repo=acme/api", None)
+            .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 2, "{body}");
+    assert_eq!(body["provider_id"], "gp-github-p10s01", "{body}");
+    assert_eq!(body["repo"], "acme/api", "{body}");
+    assert_eq!(body["branches"][0]["name"], "main", "{body}");
+    assert_eq!(body["branches"][0]["commit_sha"], "abc123", "{body}");
+    assert_eq!(body["branches"][1]["name"], "dev", "{body}");
+    let seen = fake.seen().await;
+    assert!(seen.contains("/app/installations/99/access_tokens"), "no token mint: {seen}");
+    assert!(
+        seen.contains("bearer ghs_fake_token_s01") || seen.contains("Bearer ghs_fake_token_s01"),
+        "branches not asked with the minted token: {seen}"
+    );
+}

@@ -19,12 +19,17 @@ and the traps that cost this pass time.
   **22 passed, 0 failed, 1 known bug** and then aborts at the managed-Postgres
   step.
 
-## 1. The first thing: managed Postgres on the E2E stack
+## 1. Managed Postgres on the E2E stack — fixed 2026-12-11
 
-`just e2e smoke` and `just e2e db_postgres_persistence` both stop at
-`no container named pg1 is running`. The database deploy is accepted (202) but
-no container appears within two minutes, and the server log shows no job error.
-The likely places to look, in order:
+`just e2e smoke` and `just e2e db_postgres_persistence` both stopped at
+`no container named pg1 is running`. The job row, not the server log, held the
+reason: `Docker responded with status code 400: Interval in Healthcheck cannot
+be less than 1ms`. Bollard passes `HealthConfig` durations to the Docker API in
+nanoseconds, and `db_deploy.rs` wrote five seconds as `5_000` (five
+microseconds), so Docker refused every database container. Fixed in
+`aca66df6`: the interval, timeout and start period are now written in
+nanoseconds, with a unit test that pins the floor. The old notes below are kept
+for the next failure of this kind:
 
 1. Whether the `database_deploy` job is claimed and what it reports: query the
    `job` table in the E2E Postgres, or read the full server log from the kept

@@ -2724,3 +2724,122 @@ async fn git_provider_account_patch_race() {
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["has_access_token"], false, "{value}");
 }
+
+/// P10.S21 (GIT-037): a PATCH changing application_id (GitLab) or
+/// client_id (Gitea) alone takes the tokens of the old OAuth application
+/// away; a GitHub PATCH sending the App id the account holds keeps its
+/// permission reading (synced_at).
+#[tokio::test]
+async fn git_provider_account_patch_held() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+
+    insert_provider(&state.db, "gp-held-s21", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-held-s21".to_owned()),
+        gitlab_url: Set("https://gitlab.example.com".to_owned()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-old".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-held-access".to_owned())),
+        refresh_token: Set(Some("gl-held-refresh".to_owned())),
+        group_name: Set(None),
+        expires_at: Set(Some(future_ts())),
+        git_provider_id: Set("gp-held-s21".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/gitlab/gp-held-s21/account",
+        Some(json!({"application_id": "app-new"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["has_access_token"], false, "{value}");
+    assert_eq!(value["has_refresh_token"], false, "{value}");
+    let row = oxploy_infra::db::entities::gitlab::Entity::find_by_id("gl-held-s21")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.access_token, None);
+    assert_eq!(row.refresh_token, None);
+
+    insert_provider(&state.db, "gp-gtheld-s21", GitProviderType::Gitea, MAKER, false).await;
+    oxploy_infra::db::entities::gitea::ActiveModel {
+        gitea_id: Set("gt-held-s21".to_owned()),
+        gitea_url: Set("https://gitea.example.com".to_owned()),
+        gitea_internal_url: Set(None),
+        redirect_uri: Set(None),
+        client_id: Set(Some("cid-old".to_owned())),
+        client_secret: Set(None),
+        git_provider_id: Set("gp-gtheld-s21".to_owned()),
+        access_token: Set(Some("gt-held-access".to_owned())),
+        refresh_token: Set(Some("gt-held-refresh".to_owned())),
+        expires_at: Set(Some(future_ts())),
+        scopes: Set(None),
+        last_authenticated_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/gitea/gp-gtheld-s21/account",
+        Some(json!({"client_id": "cid-new"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["has_access_token"], false, "{value}");
+
+    // GitHub: sending back the held App id keeps the reading.
+    insert_provider(&state.db, "gp-ghheld-s21", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-held-s21".to_owned()),
+        github_app_name: Set(Some("oxploy-held".to_owned())),
+        github_app_id: Set(Some(4242)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("77".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-ghheld-s21".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(Some(r#"{"contents":"read"}"#.to_owned())),
+        github_app_events: Set(Some(r#"["push"]"#.to_owned())),
+        github_missing_permissions: Set(Some("[]".to_owned())),
+        github_permissions_synced_at: Set(Some("2026-01-01T00:00:00Z".to_owned())),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/github/gp-ghheld-s21/account",
+        Some(json!({"github_app_id": 4242})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let row = oxploy_infra::db::entities::github::Entity::find_by_id("gh-held-s21")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.github_permissions_synced_at.as_deref(),
+        Some("2026-01-01T00:00:00Z"),
+        "PATCH sending the held App id dropped the permission reading"
+    );
+}

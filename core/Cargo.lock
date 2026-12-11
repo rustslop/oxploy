@@ -4939,6 +4939,7 @@ dependencies = [
  "jsonwebtoken 10.4.0",
  "octocrab",
  "reqwest",
+ "rustls 0.23.46",
  "serde",
  "serde_json",
  "sha1 0.10.7",

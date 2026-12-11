@@ -254,9 +254,9 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
-        expected.push("app_custom_command" | "app_bad_healthcheck_keeps_old");
+        expected.push("app_custom_command");
         expected.push("app_bad_healthcheck_keeps_old");
-        expected.push("app_crash_reports_error" | "network_isolation" | "app_container_options");
+        expected.push("app_crash_reports_error");
         expected.push("network_isolation");
         expected.push("app_container_options");
         expected.push("db_lifecycle");

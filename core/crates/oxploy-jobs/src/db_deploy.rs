@@ -528,6 +528,17 @@ const LIBSQL_ADMIN_PORT: u16 = 5000;
 /// One second in the nanoseconds the Docker API takes its durations in.
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 
+/// The engine's own configuration arguments, passed only when its config file
+/// is mounted.
+fn config_args(engine: Engine, mounted: bool) -> Vec<String> {
+    if !mounted {
+        return Vec::new();
+    }
+    engine.config().map_or_else(Vec::new, |config| {
+        config.args.iter().map(|part| part.replace("$config", config.path)).collect()
+    })
+}
+
 fn health_check(engine: Engine, tls: bool) -> HealthConfig {
     // Bollard's durations are nanoseconds, as the Docker API takes them: a
     // value below one millisecond is refused with "Interval in Healthcheck
@@ -1002,9 +1013,11 @@ async fn start_container(
             Ok(parsed) => parsed,
             Err(e) => return Err(e),
         };
-    let mut after: Vec<String> = engine.config().map_or_else(Vec::new, |config| {
-        config.args.iter().map(|part| part.replace("$config", config.path)).collect::<Vec<_>>()
-    });
+    // Only a row that holds a config file gets it mounted. Without one the
+    // image must read its own configuration: an argument naming a file that is
+    // not there stops the first start (Postgres says "could not access the
+    // server configuration file").
+    let mut after = config_args(engine, config_bind.is_some());
     if let Some(tls) = &tls {
         after.extend(tls.args.iter().cloned());
     }
@@ -1065,6 +1078,24 @@ async fn start_container(
 #[allow(clippy::print_stderr, clippy::unwrap_used)]
 mod extra_env_tests {
     use super::*;
+
+    #[test]
+    fn config_arguments_are_passed_only_when_the_file_is_mounted() {
+        // A database with no stored config must start on the image's own
+        // configuration; passing `-c config_file=...` without the mount
+        // stops Postgres before its first health check.
+        assert!(config_args(Engine::Postgres, false).is_empty());
+        assert_eq!(
+            config_args(Engine::Postgres, true),
+            ["-c".to_owned(), "config_file=/etc/postgresql/postgresql.conf".to_owned()]
+        );
+        // MySQL and MariaDB read a drop-in directory, so their config file
+        // needs no argument even when it is mounted.
+        assert!(config_args(Engine::Mysql, true).is_empty());
+        assert!(config_args(Engine::Mariadb, true).is_empty());
+        // An engine with no config file never gets one.
+        assert!(config_args(Engine::Redis, true).is_empty());
+    }
 
     #[test]
     fn the_database_health_check_uses_the_nanoseconds_the_docker_api_takes() {

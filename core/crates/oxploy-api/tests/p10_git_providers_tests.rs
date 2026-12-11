@@ -2452,3 +2452,143 @@ async fn repo_url_host_ghes_and_github_com() {
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["repo_url"], "https://ghe.example.com/acme/api", "{value}");
 }
+
+/// P10.S19 (GIT-035): PATCH /applications/{id} writes branch, owner and
+/// repository to the columns of the host where they hold something, so
+/// the next deploy clones what was written; shared columns keep them
+/// where the host columns are empty or the source has none.
+#[tokio::test]
+async fn update_application_host_branch() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let app_id = make_project_env_app(&state, "p10-hostbranch-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.branch = Set(Some("prod".to_owned()));
+        a.gitlab_branch = Set(Some("main".to_owned()));
+        a.owner = Set(Some("shared-owner".to_owned()));
+        a.repository = Set(Some("shared-repo".to_owned()));
+        a.gitlab_path_namespace = Set(Some("group".to_owned()));
+        a.gitlab_repository = Set(Some("api".to_owned()));
+        a.build_type = Set(oxploy_infra::db::entities::enums::BuildType::Dockerfile);
+        a.dockerfile = Set(Some("Dockerfile".to_owned()));
+    })
+    .await;
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app_id}"),
+        Some(json!({"branch": "dev", "owner": "newgroup", "repository": "newapi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.gitlab_branch.as_deref(), Some("dev"), "gitlab_branch not written");
+    assert_eq!(row.branch.as_deref(), Some("prod"), "shared branch was overwritten");
+    assert_eq!(row.gitlab_path_namespace.as_deref(), Some("newgroup"));
+    assert_eq!(row.gitlab_repository.as_deref(), Some("newapi"));
+    assert_eq!(row.owner.as_deref(), Some("shared-owner"), "shared owner was overwritten");
+    assert_eq!(row.repository.as_deref(), Some("shared-repo"));
+
+    // Its next deploy carries the branch of the host.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/applications/{app_id}/deploy"),
+        Some(json!({})),
+    )
+    .await;
+    assert!(matches!(status, StatusCode::OK | StatusCode::ACCEPTED), "{status} {value}");
+    use oxploy_infra::db::entities::job;
+    use sea_orm::EntityTrait;
+    let queued: Vec<_> = job::Entity::find()
+        .all(&state.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| {
+            r.payload.get("application_id").and_then(|v| v.as_str()) == Some(app_id.as_str())
+        })
+        .collect();
+    assert!(!queued.is_empty(), "deploy queued no job");
+    let payload = &queued[0].payload;
+    assert_eq!(
+        payload.pointer("/host_columns/branch").and_then(|v| v.as_str()),
+        Some("dev"),
+        "deploy job does not clone the branch written: {payload}"
+    );
+
+    // Gitea and Bitbucket take a branch the same way.
+    for (name, source, set_branch) in [
+        ("p10-gitea-branch-app", SourceType::Gitea, "gitea"),
+        ("p10-bb-branch-app", SourceType::Bitbucket, "bitbucket"),
+    ] {
+        let id = make_project_env_app(&state, name).await;
+        update_app(&state, &id, |a| {
+            a.source_type = Set(source);
+            a.branch = Set(Some("shared".to_owned()));
+            match source {
+                SourceType::Gitea => a.gitea_branch = Set(Some("main".to_owned())),
+                _ => a.bitbucket_branch = Set(Some("main".to_owned())),
+            }
+        })
+        .await;
+        let (status, value, _) = send(
+            &state,
+            MAKER_TOKEN,
+            "PATCH",
+            &format!("/applications/{id}"),
+            Some(json!({"branch": "dev"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let row = oxploy_infra::db::entities::application::Entity::find_by_id(id)
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let written = if set_branch == "gitea" {
+            row.gitea_branch.as_deref()
+        } else {
+            row.bitbucket_branch.as_deref()
+        };
+        assert_eq!(written, Some("dev"), "{set_branch}_branch not written");
+        assert_eq!(row.branch.as_deref(), Some("shared"));
+    }
+
+    // A github application keeps writing the shared columns.
+    let gh_id = make_project_env_app(&state, "p10-gh-branch-app").await;
+    update_app(&state, &gh_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.branch = Set(Some("main".to_owned()));
+    })
+    .await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{gh_id}"),
+        Some(json!({"branch": "dev"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(gh_id)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.branch.as_deref(), Some("dev"), "github shared branch not written");
+}

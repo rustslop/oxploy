@@ -656,7 +656,8 @@ fn lockfile_curve25519_dalek_copies_are_the_pinned_ones() {
     // RUSTSEC-2026-0620 (AVX-512 scalar-multiplication bug, fixed >= 5.1.0).
     // The russh 0.60 stack's 5.0.0-pre.6 copy left with the russh upgrade.
     // The 4.1.3 copy is pinned by octocrab -> jsonwebtoken 10 -> ed25519-dalek
-    // 2, whose `rust_crypto` feature no workspace crate enables and whose
+    // 2, whose `rust_crypto` feature octocrab's default `jwt-rust-crypto`
+    // enables (verified by `cargo tree -e features`) and whose
     // AVX-512 backend needs a nightly cfg our stable toolchain never sets;
     // it is ignored with that reason in deny.toml/audit.toml (D-23-era
     // entries, P18.S09). Any other copy here is a silent change: pin it or

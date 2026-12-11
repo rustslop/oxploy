@@ -525,13 +525,20 @@ const LIBSQL_ADMIN_PORT: u16 = 5000;
 
 /// The health check of an engine's container, as Docker takes it. It speaks TLS where the server
 /// does (P07.S21).
+/// One second in the nanoseconds the Docker API takes its durations in.
+const NANOS_PER_SECOND: i64 = 1_000_000_000;
+
 fn health_check(engine: Engine, tls: bool) -> HealthConfig {
+    // Bollard's durations are nanoseconds, as the Docker API takes them: a
+    // value below one millisecond is refused with "Interval in Healthcheck
+    // cannot be less than 1ms". The five seconds and five minutes here are
+    // therefore written in nanoseconds.
     HealthConfig {
         test: Some(engine.health_check(tls).test),
-        interval: Some(5_000),
-        timeout: Some(5_000),
+        interval: Some(5 * NANOS_PER_SECOND),
+        timeout: Some(5 * NANOS_PER_SECOND),
         retries: Some(3),
-        start_period: Some(300_000),
+        start_period: Some(5 * 60 * NANOS_PER_SECOND),
         start_interval: None,
     }
 }

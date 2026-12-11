@@ -7859,4 +7859,28 @@ mod tests {
             Some(("x-bitbucket-api-token-auth".to_owned(), "bb-api-token-s09".to_owned()))
         );
     }
+
+    /// P10.S13 (GIT-029): a github job carrying github_host builds its clone
+    /// URL on that host and github.com for one carrying none; the
+    /// installation token is good only on the pages of its own GitHub.
+    #[test]
+    fn github_clone_host_and_token_scope() {
+        let mut job = make_deploy_job();
+        job.github_host = Some("https://ghe.example.com".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://ghe.example.com/myorg/myrepo.git");
+        job.github_host = None;
+        assert_eq!(build_git_url(&job).unwrap(), "https://github.com/myorg/myrepo.git");
+
+        assert!(github_token_good_on(
+            "https://ghe.example.com/acme/api.git",
+            "https://ghe.example.com/api/v3"
+        ));
+        assert!(!github_token_good_on(
+            "https://github.com/acme/api.git",
+            "https://ghe.example.com/api/v3"
+        ));
+        assert!(github_token_good_on("https://github.com/acme/api.git", ""));
+        assert!(!github_token_good_on("https://ghe.example.com/acme/api.git", ""));
+        assert!(github_token_good_on("https://github.com/acme/api.git", "https://github.com"));
+    }
 }

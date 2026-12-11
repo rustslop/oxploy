@@ -36,6 +36,13 @@ pub mod steps;
 pub mod task_history;
 pub mod two_node_smoke;
 pub mod two_node_validate;
+pub mod adopt_container;
+pub mod app_deploy_hooks;
+pub mod app_rollback;
+pub mod app_zip_upload;
+pub mod git_options;
+pub mod patch_workflow;
+pub mod service_dependencies;
 
 use crate::runner::Scenario;
 
@@ -190,6 +197,35 @@ pub fn all() -> Vec<Scenario> {
             "MySQL, MariaDB and MongoDB dump and restore by hand and by schedule with quoted passwords, and no password on a host command line",
             backup_engines::run,
         ),
+        Scenario::runnable(
+            "adopt_container",
+            "A container found on the server becomes a managed app keeping its settings",
+            adopt_container::run,
+        ),        Scenario::runnable(
+            "app_deploy_hooks",
+            "Each hook output is in the log; a failing pre-deploy leaves the old version serving",
+            app_deploy_hooks::run,
+        ),        Scenario::runnable(
+            "app_rollback",
+            "Deploy v1, then v2, then roll back: v1 serves with no build, and cleanup keeps its image",
+            app_rollback::run,
+        ),        Scenario::runnable(
+            "app_zip_upload",
+            "A zip upload deploys and serves its page; an escaping entry is refused",
+            app_zip_upload::run,
+        ),        Scenario::runnable(
+            "git_options",
+            "A pinned commit deploys that commit; unpinning deploys the tip",
+            git_options::run,
+        ),        Scenario::runnable(
+            "patch_workflow",
+            "Edit a file through the API and the next deploy includes the change; traversal answers 400",
+            patch_workflow::run,
+        ),        Scenario::runnable(
+            "service_dependencies",
+            "A cycle answers 422; redeploying a service redeploys its dependent, a failed deploy does not",
+            service_dependencies::run,
+        ),
     ]
 }
 
@@ -264,6 +300,13 @@ mod tests {
         expected.push("network_isolation");
         expected.push("app_container_options");
         expected.push("app_git_railpack");
+        expected.push("adopt_container");
+        expected.push("app_deploy_hooks");
+        expected.push("app_rollback");
+        expected.push("app_zip_upload");
+        expected.push("git_options");
+        expected.push("patch_workflow");
+        expected.push("service_dependencies");
         expected.push("db_lifecycle");
         expected.push("two_node_validate");
         expected.push("queue_concurrency");
@@ -338,6 +381,13 @@ mod tests {
                         | "network_isolation"
                         | "app_container_options"
                         | "app_git_railpack"
+                        | "adopt_container"
+                        | "app_deploy_hooks"
+                        | "app_rollback"
+                        | "app_zip_upload"
+                        | "git_options"
+                        | "patch_workflow"
+                        | "service_dependencies"
                 )
             })
             .collect();

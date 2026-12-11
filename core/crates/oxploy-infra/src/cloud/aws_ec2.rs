@@ -427,3 +427,41 @@ impl CloudProvider for AwsEc2 {
         Box::pin(self.terminate_instance(lease))
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// What EC2 answers a TerminateInstances call with, its instance
+    /// state in `currentState` (not `instanceState`, as a describe uses).
+    const TERMINATE_REPLY: &str = "<TerminateInstancesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><requestId>r-1</requestId><instancesSet><item><instanceId>i-0123456789abcdef0</instanceId><currentState><code>32</code><name>shutting-down</name></currentState><previousState><code>16</code><name>running</name></previousState></item></instancesSet></TerminateInstancesResponse>";
+
+    #[test]
+    fn cloud_builder_terminate_reply_reads_current_state() {
+        let parsed = crate::cloud::xml::parse(TERMINATE_REPLY).expect("parsed");
+        let document = parsed.child("TerminateInstancesResponse").expect("the document");
+        let seen: Vec<Seen> = instances(document).filter_map(Seen::of).collect();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].id, "i-0123456789abcdef0");
+        assert_eq!(seen[0].state, "shutting-down");
+        assert!(seen[0].ending());
+    }
+
+    #[test]
+    fn cloud_builder_describe_reply_reads_instance_state() {
+        let reply = "<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-1</instanceId><instanceState><name>terminated</name></instanceState><ipAddress>203.0.113.7</ipAddress></item></instancesSet></item></reservationSet></DescribeInstancesResponse>";
+        let parsed = crate::cloud::xml::parse(reply).expect("parsed");
+        let document = parsed.child("DescribeInstancesResponse").expect("the document");
+        let items: Vec<&Node> = document
+            .child("reservationSet")
+            .expect("reservations")
+            .children_named("item")
+            .flat_map(|r| instances(r))
+            .collect();
+        assert_eq!(items.len(), 1);
+        let seen = Seen::of(items[0]).expect("seen");
+        assert_eq!(seen.state, "terminated");
+        assert_eq!(seen.address(true), Some("203.0.113.7"));
+    }
+}

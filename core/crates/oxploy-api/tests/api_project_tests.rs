@@ -1749,3 +1749,53 @@ async fn patch_application_rejects_bad_limits_and_malformed_swarm_json_with_422(
     assert_eq!(fetched["cpu_limit"], "0.5");
     assert_eq!(fetched["memory_limit"], "256");
 }
+
+/// P05.S22 (SRC-014): the GitHub source keeps the trigger type it is
+/// given, and a value that names no trigger answers 400 naming the
+/// field and changes nothing.
+#[tokio::test]
+async fn application_trigger_type_is_kept_and_validated() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let project_id = create_project_via_api(state.clone(), "Trigger Project").await;
+    let (_, body) = post(
+        state.clone(),
+        "/applications",
+        &format!(r#"{{"name":"trigger-app","project_id":"{project_id}"}}"#),
+    )
+    .await;
+    let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{app_id}/save-github-provider"),
+        r#"{"repository":"api","owner":"acme","branch":"main","trigger_type":"tag"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "tag trigger: {body}");
+    let row = oxploy_infra::db::services::core::find_application_by_id(&state.db, &app_id)
+        .await
+        .unwrap()
+        .expect("application row");
+    assert_eq!(row.trigger_type, Some(oxploy_infra::db::entities::enums::TriggerType::Tag));
+
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{app_id}/save-github-provider"),
+        r#"{"repository":"other","owner":"acme","branch":"main","trigger_type":"pus"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "pus trigger: {body}");
+    assert!(body.contains("trigger_type"), "the 400 names the field: {body}");
+    let row = oxploy_infra::db::services::core::find_application_by_id(&state.db, &app_id)
+        .await
+        .unwrap()
+        .expect("application row");
+    assert_eq!(row.trigger_type, Some(oxploy_infra::db::entities::enums::TriggerType::Tag));
+    assert_eq!(row.repository.as_deref(), Some("api"), "the refused request changed nothing");
+}

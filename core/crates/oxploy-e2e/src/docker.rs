@@ -21,8 +21,9 @@ use bollard::models::{
 use bollard::query_parameters::{
     AttachContainerOptionsBuilder, BuildImageOptionsBuilder, CreateContainerOptionsBuilder,
     CreateImageOptionsBuilder, InspectContainerOptions, ListContainersOptionsBuilder,
-    ListNetworksOptionsBuilder, ListServicesOptionsBuilder, ListTasksOptionsBuilder,
-    ListVolumesOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+    ListImagesOptionsBuilder, ListNetworksOptionsBuilder, ListServicesOptionsBuilder,
+    ListTasksOptionsBuilder, ListVolumesOptionsBuilder, LogsOptionsBuilder,
+    RemoveContainerOptionsBuilder,
 };
 use futures_util::StreamExt;
 
@@ -672,6 +673,17 @@ pub async fn inventory(docker: &Docker) -> Result<Inventory, E2eError> {
             .collect(),
         networks: networks.into_iter().filter_map(|network| network.name).collect(),
     })
+}
+
+/// Every tag on the daemon's images.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn image_tags(docker: &Docker) -> Result<Vec<String>, E2eError> {
+    let images =
+        docker.list_images(Some(ListImagesOptionsBuilder::default().all(true).build())).await?;
+    Ok(images.into_iter().flat_map(|image| image.repo_tags).collect())
 }
 
 async fn tasks(docker: &Docker, service: &str) -> Result<Vec<bollard::models::Task>, E2eError> {

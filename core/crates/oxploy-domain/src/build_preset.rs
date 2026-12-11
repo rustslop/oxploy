@@ -281,7 +281,8 @@ pub fn detect_build_preset(view: &dyn RepoView, dir: &str) -> Result<BuildPreset
 
     let in_root = member.is_empty();
     let root_preset = if in_root { found.clone() } else { detect_directory(view, &root_dir) };
-    let mut preset = preset_of(found, app_dir, Some(WorkspaceLayout { kind, root, packages }));
+    let mut preset =
+        preset_of(found, app_dir.clone(), Some(WorkspaceLayout { kind, root, packages }));
     preset.build_path.clone_from(&root_dir);
     preset.package_manager = package_manager;
     // Dependencies are installed once, at the root, from the root's lockfile.
@@ -290,6 +291,17 @@ pub fn detect_build_preset(view: &dyn RepoView, dir: &str) -> Result<BuildPreset
         .or(root_preset.install_command);
     // A member's commands run from the root, so they enter the member first.
     if !in_root {
+        // The member's own directory names no package manager (its
+        // lockfile is at the root), so its scripts are run through the
+        // root's: a pnpm workspace member builds with pnpm, not npm.
+        if let Some(pm) = package_manager {
+            if let Some(command) = script_command(view, &app_dir, pm, "build") {
+                preset.build_command = Some(command);
+            }
+            if let Some(command) = script_command(view, &app_dir, pm, "start") {
+                preset.start_command = Some(command);
+            }
+        }
         preset.dockerfile = preset.dockerfile.take().map(|file| under(&member, &file));
         preset.build_command =
             preset.build_command.as_deref().map(|command| cd_into(&member, command));
@@ -628,6 +640,18 @@ fn expand_pattern(
 
 /// A workspace package that is an application: its framework, and the
 /// commands that build and run it from the root.
+/// The command that runs `script` of the package in `dir` through `pm`,
+/// when the package names such a script.
+fn script_command(
+    view: &dyn RepoView,
+    dir: &str,
+    pm: PackageManager,
+    script: &str,
+) -> Option<String> {
+    let package = read_json(view, &under(dir, "package.json"))?;
+    package.get("scripts")?.as_object()?.contains_key(script).then(|| pm.run(script))
+}
+
 fn workspace_package(view: &dyn RepoView, root: &str, path: &str) -> Option<WorkspacePackage> {
     let found = detect_directory(view, &under(root, path));
     if found.framework == Framework::Unknown {
@@ -635,12 +659,24 @@ fn workspace_package(view: &dyn RepoView, root: &str, path: &str) -> Option<Work
     }
     let name = read_json(view, &under(root, &under(path, "package.json")))
         .and_then(|package| package.get("name").and_then(Json::as_str).map(str::to_owned));
+    // As for the detected member: its scripts run through the root's
+    // package manager, which its own directory does not name.
+    let root_pm = detect_package_manager(view, root);
+    let scripted = |script: &str, fallback: &Option<String>| {
+        root_pm
+            .and_then(|pm| script_command(view, &under(root, path), pm, script))
+            .or_else(|| fallback.clone())
+    };
     Some(WorkspacePackage {
         path: path.to_owned(),
         name,
         framework: found.framework,
-        build_command: found.build_command.as_deref().map(|command| cd_into(path, command)),
-        start_command: found.start_command.as_deref().map(|command| cd_into(path, command)),
+        build_command: scripted("build", &found.build_command)
+            .as_deref()
+            .map(|command| cd_into(path, command)),
+        start_command: scripted("start", &found.start_command)
+            .as_deref()
+            .map(|command| cd_into(path, command)),
         publish_directory: found.publish_directory.map(|dir| under(path, &dir)),
     })
 }

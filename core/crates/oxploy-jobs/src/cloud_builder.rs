@@ -955,10 +955,16 @@ mod tests {
         let live_run =
             CloudRun { job_id: &live_job.id, attempt: 1, builder: &builder_row, log: None };
         let live_row = record_start(&db, &live_run, "us-east-2").await.expect("recorded");
-        let mut held: job::ActiveModel = live_job.clone().into();
-        held.status = Set(JobStatus::Running);
-        held.attempt = Set(1);
-        held.update(&db).await.expect("held");
+        crate::queue::transition(
+            &db,
+            &live_job.id,
+            JobStatus::Queued,
+            JobStatus::Running,
+            crate::queue::Holder::Worker("worker-live"),
+            None,
+        )
+        .await
+        .expect("held");
 
         let finishing = FakeProvider::new(false, &[true]);
         let finishing_for_sweep = finishing.clone();

@@ -2991,7 +2991,10 @@ async fn repo_url_of_source() {
         Some(json!({"branch": "feat-x", "commit_sha": sha, "pull_request_number": 7})),
     )
     .await;
-    assert!(matches!(status, StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED), "{status} {value}");
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED),
+        "{status} {value}"
+    );
     let preview_id = value["preview_id"].as_str().unwrap().to_owned();
     let row = oxploy_infra::db::entities::preview_deployment::Entity::find_by_id(preview_id)
         .one(&state.db)
@@ -3093,7 +3096,11 @@ async fn application_branch_of_source() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(row.gitlab_repository.as_deref(), Some("https://gitlab.com/acme/other.git"), "{row:?}");
+    assert_eq!(
+        row.gitlab_repository.as_deref(),
+        Some("https://gitlab.com/acme/other.git"),
+        "{row:?}"
+    );
 }
 
 /// P10.S24 (GIT-040): a push matches an application by the columns its

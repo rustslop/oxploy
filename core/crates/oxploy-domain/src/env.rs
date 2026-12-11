@@ -1459,6 +1459,69 @@ mod tests {
         assert_eq!(pair.value, "postgres://localhost");
     }
 
+    // -- Team and server scopes (P15.S01) --
+
+    #[test]
+    fn env_team_and_server_scoped_references() {
+        let scopes = EnvScopes::from_maps(
+            HashMap::from([("X".into(), "project".into())]),
+            HashMap::new(),
+            HashMap::new(),
+        )
+        .with_shared(
+            HashMap::from([("X".into(), "server".into()), ("SRV_ONLY".into(), "s".into())]),
+            HashMap::from([("X".into(), "team".into()), ("TEAM_ONLY".into(), "t".into())]),
+        );
+        let resolver = EnvResolver::with_scopes(scopes);
+        assert_eq!(resolver.resolve("${{team.X}}").unwrap(), "team");
+        assert_eq!(resolver.resolve("${{server.X}}").unwrap(), "server");
+        assert_eq!(resolver.resolve("${{project.X}}").unwrap(), "project");
+        assert_eq!(resolver.resolve("${{server.SRV_ONLY}}").unwrap(), "s");
+        assert_eq!(resolver.resolve("${{team.TEAM_ONLY}}").unwrap(), "t");
+        assert!(resolver.resolve("${{team.MISSING}}").is_err());
+        assert!(resolver.resolve("${{server.MISSING}}").is_err());
+    }
+
+    #[test]
+    fn env_bare_name_precedence_service_environment_project_server_team() {
+        // One key in every scope: a bare name takes the first of service,
+        // environment, project, server, team (P15.S01).
+        let layer = |value: &str| HashMap::from([("KEY".into(), value.to_owned())]);
+        let mut scopes =
+            EnvScopes::from_maps(layer("project"), layer("environment"), layer("service"))
+                .with_shared(layer("server"), layer("team"));
+        // Each row: the layer a bare name takes once the layers above it
+        // are gone, and the layer to drop next.
+        let cases: [(&str, fn(&mut EnvScopes)); 5] = [
+            ("service", |s| s.service.clear()),
+            ("environment", |s| s.environment.clear()),
+            ("project", |s| s.project.clear()),
+            ("server", |s| s.server.clear()),
+            ("team", |s| s.team.clear()),
+        ];
+        for (expected, drop_layer) in cases {
+            let resolver = EnvResolver::with_scopes(scopes.clone());
+            assert_eq!(resolver.resolve("${{KEY}}").unwrap(), expected, "bare KEY");
+            drop_layer(&mut scopes);
+        }
+        scopes.team.clear();
+        let resolver = EnvResolver::with_scopes(scopes);
+        assert!(resolver.resolve("${{KEY}}").is_err(), "no scope has the key left");
+    }
+
+    #[test]
+    fn env_cycle_across_team_and_server_scopes() {
+        let scopes = EnvScopes::new().with_shared(
+            HashMap::from([("B".into(), "${{team.A}}".into())]),
+            HashMap::from([("A".into(), "${{server.B}}".into())]),
+        );
+        let resolver = EnvResolver::with_scopes(scopes);
+        assert!(matches!(
+            resolver.resolve("${{team.A}}"),
+            Err(DomainError::CircularEnvReference { .. })
+        ));
+    }
+
     #[test]
     fn test_env_scopes_merged() {
         let scopes = EnvScopes::from_maps(

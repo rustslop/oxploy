@@ -25,12 +25,12 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 599 | 179 | 333 | 87 | 30% |
+| **All reference features** | 599 | 180 | 332 | 87 | 30% |
 | Dokploy | 307 | 173 | 131 | 3 | 56% |
 | Coolify | 339 | 125 | 206 | 8 | 37% |
-| Komodo | 45 | 0 | 32 | 13 | 0% |
+| Komodo | 45 | 1 | 31 | 13 | 2% |
 | Pier | 40 | 0 | 21 | 19 | 0% |
-| Temps | 81 | 0 | 23 | 58 | 0% |
+| Temps | 81 | 1 | 22 | 58 | 1% |
 | Ployer | 8 | 0 | 8 | 0 | 0% |
 | Oxploy engineering (O) | 308 | 76 | 202 | 30 | 25% |
 
@@ -45,7 +45,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 4 | 29 | 0 | 12% | 36 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 18 | 0 | 10% | 35 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 39 | 8 | 31 | 0 | 21% | 51 | P00, P01, P02, P03 |
-| P05 | [Applications and builds](plans/05-applications.md) | 32 | 91 | 39 | 52 | 0 | 43% | 74 | P00, P01, P02, P03, P04, P10 |
+| P05 | [Applications and builds](plans/05-applications.md) | 33 | 91 | 40 | 51 | 0 | 44% | 74 | P00, P01, P02, P03, P04, P10 |
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 16 | 40 | 0 | 29% | 43 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 22 | 49 | 12 | 35 | 2 | 24% | 69 | P00, P01, P02, P03, P04, P09 |
 | P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 8 | 20 | 2 | 27% | 33 | P00, P01, P02, P03, P07, P13 |

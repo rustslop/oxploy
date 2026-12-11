@@ -6,6 +6,7 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod adopt_container;
 pub mod app_deploy_hooks;
 pub mod app_git_dockerfile;
 pub mod app_git_nixpacks;
@@ -149,6 +150,11 @@ pub fn all() -> Vec<Scenario> {
             "A pinned commit deploys that commit; unpinning deploys the tip",
             git_options::run,
         ),
+        Scenario::runnable(
+            "adopt_container",
+            "A container found on the server becomes a managed app keeping its settings",
+            adopt_container::run,
+        ),
     ]
 }
 
@@ -227,6 +233,7 @@ mod tests {
         expected.push("app_deploy_hooks");
         expected.push("patch_workflow");
         expected.push("git_options");
+        expected.push("adopt_container");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -286,6 +293,7 @@ mod tests {
                         | "app_deploy_hooks"
                         | "patch_workflow"
                         | "git_options"
+                        | "adopt_container"
                 )
             })
             .collect();

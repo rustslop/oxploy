@@ -18,7 +18,6 @@ oxploy-traefik = { path = "../oxploy-traefik" }
 oxploy-templates = { path = "../oxploy-templates" }
 oxploy-providers = { path = "../oxploy-providers" }
 oxploy-proxy = { path = "../oxploy-proxy" }
-ring = { workspace = true }
 rsa = { workspace = true }
 bollard = { workspace = true }
 reqwest = { workspace = true }
@@ -57,6 +56,10 @@ utoipa = { version = "6", features = ["preserve_order"] }
 utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }
 
 [dev-dependencies]
+# `secrets_at_rest_tests` makes a TOTP code with ring's HMAC-SHA1, the way the
+# product's `totp-rs` verifier checks it; no non-test target of this crate uses
+# ring (P00.S16, REP-027).
+ring = { workspace = true }
 oxploy-test-support = { path = "../oxploy-test-support" }
 # The scenarios of the E2E suite: the test that holds every Stable feature of the maturity
 # registry to one of them asks the suite for its table (PLT-026).

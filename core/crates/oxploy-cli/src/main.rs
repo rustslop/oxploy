@@ -238,9 +238,25 @@ enum Commands {
     },
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+// The worker stack is 16 MiB: a deploy carries large async state
+// machines (the Swarm service spec, the proxy routes, the environment), and
+// the 2 MiB default overflows in the middle of one (a server that aborted
+// during its first deploy on the E2E stack). Virtual memory only, not RSS.
+const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+fn main() -> anyhow::Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(WORKER_STACK_BYTES)
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> anyhow::Result<()> {
+    // Logs go to stderr: a command's stdout is its answer (the setup token,
+    // a version, a document), and a consumer reads it as such.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "oxploy=debug,tower_http=debug".into()),

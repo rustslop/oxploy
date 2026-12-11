@@ -25,6 +25,42 @@ const DEFAULT_ORG_ID: &str = "default";
 /// deliberately NO fail-open override (unlike the git-webhook stopgap).
 const THRESHOLD_RECEIVER_TOKEN_ENV: &str = "OXPLOY_THRESHOLD_RECEIVER_TOKEN";
 
+/// Seal a channel credential with the data key of the state before it is
+/// stored (P15.S03): `enc:` and the ciphertext, or the value as it is where
+/// the panel has no key configured, and as it is where it is empty. The
+/// fan-out opens it with the process key (`oxploy_notifications::secrets`).
+fn seal_credential(state: &AppState, value: &str) -> Result<String, ApiError> {
+    if value.is_empty() {
+        return Ok(value.to_owned());
+    }
+    crate::crypto::encrypt_value(state.encryption_key.as_deref(), value)
+        .map_err(|e| ApiError::Internal(format!("credential encryption failed: {e}")))
+}
+
+/// [`seal_credential`] for a credential a channel may not have.
+fn seal_credential_option(
+    state: &AppState,
+    value: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    value.map(|value| seal_credential(state, &value)).transpose()
+}
+
+/// Open a stored channel credential with the data key of the state, where
+/// a test send of this API uses it (P15.S03). A credential stored before
+/// the sealing, in the clear, reads back as it is.
+fn open_credential(state: &AppState, value: &str) -> Result<String, ApiError> {
+    crate::crypto::decrypt_value(state.encryption_key.as_deref(), value)
+        .map_err(|e| ApiError::Internal(format!("credential decryption failed: {e}")))
+}
+
+/// [`open_credential`] for a credential a channel may not have.
+fn open_credential_option(
+    state: &AppState,
+    value: &Option<String>,
+) -> Result<Option<String>, ApiError> {
+    value.as_deref().map(|value| open_credential(state, value)).transpose()
+}
+
 /// Response for notification resources.
 #[derive(Debug, Serialize)]
 pub struct NotificationResponse {
@@ -1613,7 +1649,7 @@ pub async fn create_telegram(
     .await?;
     let telegram = oxploy_infra::db::services::infra::create_telegram(
         &state.db,
-        bot_token,
+        seal_credential(&state, &bot_token)?,
         chat_id,
         message_thread_id,
         event_thread_ids,
@@ -1711,7 +1747,7 @@ pub async fn create_email(
         body.smtp_server,
         body.smtp_port,
         body.username,
-        body.password,
+        seal_credential(&state, &body.password)?,
         body.from_address,
         to_json,
     )
@@ -1762,7 +1798,7 @@ pub async fn create_resend(
     .await?;
     let resend = oxploy_infra::db::services::infra::create_resend(
         &state.db,
-        body.api_key,
+        seal_credential(&state, &body.api_key)?,
         body.from_address,
         to_json,
     )
@@ -1811,7 +1847,7 @@ pub async fn create_gotify(
     let gotify = oxploy_infra::db::services::infra::create_gotify(
         &state.db,
         body.server_url,
-        body.app_token,
+        seal_credential(&state, &body.app_token)?,
         body.priority.unwrap_or(5),
         body.decoration,
     )
@@ -1861,7 +1897,7 @@ pub async fn create_ntfy(
         &state.db,
         body.server_url,
         body.topic,
-        body.access_token,
+        seal_credential_option(&state, body.access_token)?,
         body.priority.unwrap_or(3),
     )
     .await?;
@@ -2088,8 +2124,8 @@ pub async fn create_pushover(
     .await?;
     let pushover = oxploy_infra::db::services::infra::create_pushover(
         &state.db,
-        body.user_key,
-        body.api_token,
+        seal_credential(&state, &body.user_key)?,
+        seal_credential(&state, &body.api_token)?,
         body.priority.unwrap_or(0),
         body.retry,
         body.expire,
@@ -2228,7 +2264,7 @@ pub async fn update_telegram(
     oxploy_infra::db::services::infra::update_telegram(
         &state.db,
         fk,
-        bot_token,
+        seal_credential(&state, &bot_token)?,
         chat_id,
         message_thread_id,
         event_thread_ids,
@@ -2275,7 +2311,7 @@ pub async fn update_email(
         body.smtp_server,
         body.smtp_port,
         body.username,
-        body.password,
+        seal_credential(&state, &body.password)?,
         body.from_address,
         to_json,
     )
@@ -2318,7 +2354,7 @@ pub async fn update_resend(
     oxploy_infra::db::services::infra::update_resend(
         &state.db,
         fk,
-        body.api_key,
+        seal_credential(&state, &body.api_key)?,
         body.from_address,
         to_json,
     )
@@ -2359,7 +2395,7 @@ pub async fn update_gotify(
         &state.db,
         fk,
         body.server_url,
-        body.app_token,
+        seal_credential(&state, &body.app_token)?,
         body.priority.unwrap_or(5),
         body.decoration,
     )
@@ -2401,7 +2437,7 @@ pub async fn update_ntfy(
         fk,
         body.server_url,
         body.topic,
-        body.access_token,
+        seal_credential_option(&state, body.access_token)?,
         body.priority.unwrap_or(3),
     )
     .await?;
@@ -2585,8 +2621,8 @@ pub async fn update_pushover(
     oxploy_infra::db::services::infra::update_pushover(
         &state.db,
         fk,
-        body.user_key,
-        body.api_token,
+        seal_credential(&state, &body.user_key)?,
+        seal_credential(&state, &body.api_token)?,
         body.priority.unwrap_or(0),
         body.retry,
         body.expire,
@@ -2734,7 +2770,7 @@ pub async fn test_telegram(
     dispatcher
         .register_telegram_with_event_threads(
             &notification.name,
-            &telegram.bot_token,
+            &open_credential(&state, &telegram.bot_token)?,
             &telegram.chat_id,
             telegram.message_thread_id.as_deref(),
             event_threads,
@@ -2789,7 +2825,7 @@ pub async fn test_email(
         smtp_server: email.smtp_server,
         smtp_port: super::valid_port(email.smtp_port)?,
         username: email.username,
-        password: email.password,
+        password: open_credential(&state, &email.password)?,
         from_address: email.from_address,
         to_addresses: if let serde_json::Value::Array(arr) = &email.to_addresses {
             arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()
@@ -2850,7 +2886,12 @@ pub async fn test_resend(
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
     dispatcher
-        .register_resend(&notification.name, &resend.api_key, &resend.from_address, to_addresses)
+        .register_resend(
+            &notification.name,
+            &open_credential(&state, &resend.api_key)?,
+            &resend.from_address,
+            to_addresses,
+        )
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
         title: "Test Notification".into(),
@@ -2898,7 +2939,12 @@ pub async fn test_gotify(
     use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
     let mut dispatcher = NotificationDispatcher::new();
     dispatcher
-        .register_gotify(&notification.name, &gotify.server_url, &gotify.app_token, gotify.priority)
+        .register_gotify(
+            &notification.name,
+            &gotify.server_url,
+            open_credential(&state, &gotify.app_token)?,
+            gotify.priority,
+        )
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let message = NotificationMessage {
         title: "Test Notification".into(),
@@ -2950,7 +2996,7 @@ pub async fn test_ntfy(
             &notification.name,
             &ntfy_model.server_url,
             &ntfy_model.topic,
-            ntfy_model.access_token.as_deref(),
+            open_credential_option(&state, &ntfy_model.access_token)?.as_deref(),
             ntfy_model.priority,
         )
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -3207,8 +3253,8 @@ pub async fn test_pushover(
     dispatcher
         .register_pushover(
             &notification.name,
-            &pushover.user_key,
-            &pushover.api_token,
+            &open_credential(&state, &pushover.user_key)?,
+            &open_credential(&state, &pushover.api_token)?,
             pushover.priority,
             pushover.retry,
             pushover.expire,

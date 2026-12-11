@@ -19,6 +19,7 @@ use oxploy_infra::db::entities::{account, user};
 use oxploy_infra::db::services::auth as auth_service;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
+use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
@@ -528,7 +529,13 @@ pub async fn enroll_2fa(
     // re-enrollment. The unique(user_id) index (m20250912_000001) makes a
     // missed delete fail loudly instead of silently keeping both.
     auth_service::delete_two_factor_by_user(&state.db, &user_model.id).await?;
-    auth_service::create_two_factor(&state.db, user_model.id, secret.clone(), backup_codes_json)
+    // Seal the TOTP seed at rest (P15.S03); with no data key it is stored as
+    // it is, as every other sealed column behaves. The enrollment response
+    // above/below still returns the plaintext seed the user copies into
+    // their authenticator app. Recovery codes are already hashed.
+    let sealed_secret = crypto::encrypt_value(state.encryption_key.as_deref(), &secret)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    auth_service::create_two_factor(&state.db, user_model.id, sealed_secret, backup_codes_json)
         .await?;
 
     Ok(Json(Enroll2faResponse { secret, qr_svg_b64, recovery_codes }))
@@ -565,8 +572,11 @@ pub async fn verify_2fa(
         .await?
         .ok_or(ApiError::Unauthorized)?;
 
+    // Open the sealed seed first (legacy plaintext rows pass through).
+    let secret = crypto::decrypt_value(state.encryption_key.as_deref(), &tf.secret)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let valid =
-        verify_totp(&tf.secret, &body.code).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        verify_totp(&secret, &body.code).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     if !valid {
         return Err(ApiError::Unauthorized);
     }
@@ -621,8 +631,12 @@ pub async fn challenge_2fa(
         _ => return Err(challenge_miss(&body.code)),
     };
 
-    // Try TOTP code
-    if verify_totp(&tf.secret, &body.code).unwrap_or(false) {
+    // Try TOTP code. A seed that cannot be opened (wrong data key) counts
+    // as a miss here, not a refusal: the recovery codes below must still
+    // be redeemable. Legacy plaintext seeds pass through unchanged.
+    let totp_secret =
+        crypto::decrypt_value(state.encryption_key.as_deref(), &tf.secret).unwrap_or_default();
+    if verify_totp(&totp_secret, &body.code).unwrap_or(false) {
         // Ban status only after the code proves credential possession.
         ensure_not_banned(&user_model)?;
         return create_session_and_cookie(
@@ -1593,7 +1607,12 @@ async fn send_password_reset_email(
             smtp_port: u16::try_from(config.smtp_port)
                 .map_err(|_| "smtp port out of range 0-65535".to_string())?,
             username: config.username,
-            password: config.password,
+            // Sealed at rest (P15.S03); a row stored before reads as it is.
+            password: crate::crypto::decrypt_value(
+                state.encryption_key.as_deref(),
+                &config.password,
+            )
+            .map_err(|e| format!("email password: {e}"))?,
             from_address: config.from_address,
             to_addresses: vec![to.to_owned()],
         },
@@ -1642,7 +1661,12 @@ async fn send_verification_email_helper(
             smtp_port: u16::try_from(config.smtp_port)
                 .map_err(|_| "smtp port out of range 0-65535".to_string())?,
             username: config.username,
-            password: config.password,
+            // Sealed at rest (P15.S03); a row stored before reads as it is.
+            password: crate::crypto::decrypt_value(
+                state.encryption_key.as_deref(),
+                &config.password,
+            )
+            .map_err(|e| format!("email password: {e}"))?,
             from_address: config.from_address,
             to_addresses: vec![to.to_owned()],
         },

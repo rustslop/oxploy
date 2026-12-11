@@ -62,7 +62,9 @@ pub async fn step_up(
         let factor = auth_service::find_two_factor_by_user(&state.db, &user_id)
             .await?
             .ok_or(ApiError::Unauthorized)?;
-        oxploy_auth::verify_totp(&factor.secret, code).unwrap_or(false)
+        // Open the sealed TOTP seed first (legacy plaintext passes through).
+        crate::crypto::decrypt_value(state.encryption_key.as_deref(), &factor.secret)
+            .is_ok_and(|secret| oxploy_auth::verify_totp(&secret, code).unwrap_or(false))
     } else {
         return Err(ApiError::Forbidden(
             "send a password or a 2FA code to confirm with".to_owned(),

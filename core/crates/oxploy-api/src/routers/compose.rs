@@ -1580,7 +1580,7 @@ pub(crate) async fn deployable_compose(
 /// `- SERVICE_URL_APP_3000`, `${SERVICE_USER_POSTGRES}` inside a value. The
 /// first deploy that starts gives each name its value, and no later one does:
 /// a value that `env` already holds is reused, so a redeploy never rotates a
-/// password. A new credential goes into `env` as a `KEY=enc:...` line, plain
+/// password. A new value goes into `env` as a `KEY=enc:...` line, plain
 /// text when no data key is configured, as every encrypted column is. Each
 /// host or URL name gets a domain row on the service that declares it.
 ///
@@ -1653,14 +1653,13 @@ pub(crate) async fn materialize_magic_variables(
     let mut env_text = current.env.clone().unwrap_or_default();
     let mut env_changed = false;
     for row in resolution.env.iter().filter(|row| row.generated) {
-        let value = if row.secret {
-            crate::crypto::encrypt_value(
-                state.encryption_key.as_deref(),
-                &oxploy_domain::env::sealable_env_value(&row.value),
-            )?
-        } else {
-            row.value.clone()
-        };
+        // Every generated value is sealed (P15.S03), a credential or not: the
+        // reads of the blob all open `enc:` lines, and a value with no data
+        // key configured is stored as it is.
+        let value = crate::crypto::encrypt_value(
+            state.encryption_key.as_deref(),
+            &oxploy_domain::env::sealable_env_value(&row.value),
+        )?;
         if !env_text.is_empty() && !env_text.ends_with('\n') {
             env_text.push('\n');
         }
@@ -1743,11 +1742,9 @@ pub(crate) fn reveal_env(state: &AppState, env: Option<&str>) -> Result<Option<S
             continue;
         };
         let plain = plain_env_value(state, value)?;
-        if plain.contains(['\n', '\r']) {
-            revealed.push(oxploy_domain::env::format_env_line(key, &plain, false));
-        } else {
-            revealed.push(format!("{key}={plain}"));
-        }
+        // Written as `.env` text writes a value, so a value a parser would
+        // read differently — quoted, spaced, or over lines — comes back whole.
+        revealed.push(oxploy_domain::env::format_env_line(key, &plain, false));
     }
     Ok(Some(revealed.join("\n")))
 }
@@ -1766,41 +1763,22 @@ pub(crate) fn plain_env_value(state: &AppState, sealed: &str) -> Result<String, 
     })
 }
 
-/// The `env` blob of a compose from its variables, for a save that keeps
-/// sealed what the stored blob held sealed (P15.S08).
+/// The `env` blob of a compose from its variables (P15.S08, P15.S03): every
+/// value sealed, as the blob of an application now is.
 ///
-/// A variable whose line the stored blob held sealed is sealed again, and what
-/// is sealed is the value itself, not the line that encodes it: `reveal_env`
-/// and the `.env` file of a deploy then read it back as it was written, where
-/// the quoted line gave them a value with its quotes. Every other variable is
-/// written as `.env` text, as the blob of an application holds it.
+/// The records hold values in the clear — one read from a sealed stored blob
+/// was revealed by `env_var::variables` before it reached here — so sealing
+/// them encrypts each value once, never a ciphertext again. What is sealed is
+/// the value itself, not the line that encodes it: `reveal_env` and the `.env`
+/// file of a deploy then read it back as it was written. With no data key the
+/// blob is the `.env` text of the variables, as it was before.
 pub(crate) fn sealed_env_text(
     state: &AppState,
-    stored: Option<&str>,
+    _stored: Option<&str>,
     records: &[oxploy_infra::db::services::env_var::EnvVarRecord],
 ) -> Result<String, ApiError> {
-    let sealed: std::collections::HashSet<&str> = stored
-        .into_iter()
-        .flat_map(str::lines)
-        .filter_map(|line| line.split_once('='))
-        .filter(|(_, value)| value.starts_with("enc:"))
-        .map(|(key, _)| key.trim())
-        .collect();
-    let mut lines = Vec::with_capacity(records.len());
-    for record in records {
-        let line = if sealed.contains(record.key.as_str()) {
-            let value = oxploy_domain::env::sealable_env_value(&record.value);
-            format!(
-                "{}={}",
-                record.key,
-                crate::crypto::encrypt_value(state.encryption_key.as_deref(), &value)?
-            )
-        } else {
-            oxploy_infra::db::services::env_var::export_text(std::slice::from_ref(record))
-        };
-        lines.push(line);
-    }
-    Ok(lines.join("\n"))
+    let key = state.encryption_key.as_deref().map(Vec::as_slice);
+    Ok(oxploy_infra::db::services::env_var::sealed_export_text(key, records)?)
 }
 
 /// Start a compose deployment the way the manual deploy route does (JOB-018).
@@ -4183,8 +4161,12 @@ enum RemoteStatus {
 /// the earlier one wins.
 ///
 /// A failed fetch is not an error here: the bundled list is still served,
-/// and the [`RemoteSource`] says what became of the rest.
-async fn catalog_listing(state: &AppState, force: bool) -> (Vec<CatalogEntry>, RemoteSource) {
+/// and the [`RemoteSource`] says what became of the rest. Whether the
+/// listing decides that a failed fetch is an upstream error instead (it
+/// is, when there is no local catalog to fall back to — TPL-012) is the
+/// caller's call, which is why the third element reports whether a local
+/// catalog was present.
+async fn catalog_listing(state: &AppState, force: bool) -> (Vec<CatalogEntry>, RemoteSource, bool) {
     let url = state.config.templates_registry_url.clone();
     let cache_dir = std::path::PathBuf::from(&state.config.data_dir).join("templates");
     let remote = oxploy_templates::registry::remote_templates_list(&cache_dir, &url, force).await;
@@ -4205,6 +4187,7 @@ async fn catalog_listing(state: &AppState, force: bool) -> (Vec<CatalogEntry>, R
         }
     };
 
+    let has_local = !local.is_empty();
     let entries = remote_entries
         .iter()
         .map(oxploy_templates::catalog::blueprint_entry)
@@ -4212,7 +4195,7 @@ async fn catalog_listing(state: &AppState, force: bool) -> (Vec<CatalogEntry>, R
         .chain(oxploy_templates::catalog::bundled().iter().map(|t| t.entry.clone()))
         .collect();
     let source = RemoteSource { url, status, fetched_at: fetched_at.map(|at| rfc3339(at)), error };
-    (oxploy_templates::catalog::dedupe(entries), source)
+    (oxploy_templates::catalog::dedupe(entries), source, has_local)
 }
 
 /// A time in seconds since the Unix epoch as RFC 3339, or nothing before the
@@ -4240,9 +4223,11 @@ fn registry_unreachable(remote: &RemoteSource) -> ApiError {
 /// The catalog is the remote blueprint registry (fresh, else cached on
 /// disk), then the local `{data_dir}/templates/*.json` catalog, then the
 /// templates bundled with the binary. `search`, `category`, `tag` and
-/// `format` narrow the list. A registry that cannot be reached is not an
-/// error: the bundled list is still served, and `remote` in the answer says
-/// what became of the rest.
+/// `format` narrow the list. A registry that cannot be reached is an
+/// upstream error when there is no local catalog to fall back to — an
+/// empty success would pretend the marketplace is merely empty while
+/// every fetch fails (TPL-012); with a local catalog present, the local
+/// list is served and `remote` says what became of the rest.
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -4265,7 +4250,10 @@ pub async fn templates(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
-    let (entries, remote) = catalog_listing(&state, false).await;
+    let (entries, remote, has_local) = catalog_listing(&state, false).await;
+    if remote.status == RemoteStatus::Unavailable && !has_local {
+        return Err(registry_unreachable(&remote));
+    }
     let templates = oxploy_templates::catalog::filter(&entries, &query);
 
     Ok(Json(serde_json::json!({ "templates": templates, "remote": remote })))
@@ -4292,7 +4280,7 @@ pub async fn refresh_templates(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
 
-    let (entries, remote) = catalog_listing(&state, true).await;
+    let (entries, remote, _has_local) = catalog_listing(&state, true).await;
     if remote.status == RemoteStatus::Unavailable {
         return Err(registry_unreachable(&remote));
     }
@@ -4369,7 +4357,7 @@ pub async fn get_tags(
         return Ok(Json(serde_json::json!({ "tags": [], "templateId": null })));
     };
 
-    let (entries, remote) = catalog_listing(&state, false).await;
+    let (entries, remote, _has_local) = catalog_listing(&state, false).await;
     let tags = match oxploy_templates::catalog::pick(&entries, template_id, params.format) {
         Some(entry) => serde_json::json!(entry.tags),
         None if remote.status == RemoteStatus::Unavailable => {
@@ -4712,11 +4700,12 @@ pub async fn deploy_template(
         let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.clone().into();
         if let Some(ref processed) = processed {
             if !processed.envs.is_empty() {
-                // Template variables are already `KEY=VALUE` strings.
-                active.env = Set(Some(processed.envs.join(
-                    "
-",
-                )));
+                // Template variables are already `KEY=VALUE` strings; every
+                // value is sealed before it is stored (P15.S03).
+                let text = processed.envs.join("\n");
+                let key = state.encryption_key.as_deref().map(Vec::as_slice);
+                active.env =
+                    Set(Some(oxploy_infra::db::services::env_var::seal_env_text(key, &text)?));
             }
             // Template `isolated` opt-out (defaults to isolated upstream).
             if let Some(isolated) = body.isolated {
@@ -4967,8 +4956,8 @@ pub async fn import_compose(
 /// bundled template with no network. Each suggestion carries its `format`,
 /// which `/compose/ai/deploy` takes back, so the template that was suggested
 /// is the one deployed. A registry that cannot be reached is not an error
-/// here, as it is not in the listing: the bundled templates are still
-/// matched, and `remote` says what became of the rest. (Upstream routes this
+/// here: the bundled templates are still matched, and `remote` says what
+/// became of the rest. (Upstream routes this
 /// through a configured AI provider; the catalog matcher is the deterministic
 /// fallback when no provider is configured — declared deviation.)
 #[derive(Debug, Deserialize)]
@@ -4998,7 +4987,7 @@ pub async fn ai_suggest(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
-    let (entries, remote) = catalog_listing(&state, false).await;
+    let (entries, remote, _has_local) = catalog_listing(&state, false).await;
     let suggestions =
         oxploy_templates::catalog::suggest(&entries, &body.prompt, AI_SUGGESTION_LIMIT);
     let suggestions = suggestions

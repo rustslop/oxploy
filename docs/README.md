@@ -14,6 +14,8 @@ This page is the index. It shows where things stand and what to do next. Details
 
 The full story, including what was and was not tested, is in [evidence](status/evidence.md).
 
+The next batch — the managed-Postgres E2E blocker, the advisory backlog and the verification order — is in [next batch](status/next-batch.md).
+
 ## Scoreboard
 
 <!-- scoreboard:begin -->
@@ -23,14 +25,14 @@ The full story, including what was and was not tested, is in [evidence](status/e
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 603 | 170 | 343 | 90 | 28% |
-| Dokploy | 308 | 168 | 136 | 4 | 55% |
+| **All reference features** | 603 | 170 | 344 | 89 | 28% |
+| Dokploy | 308 | 168 | 137 | 3 | 55% |
 | Coolify | 342 | 118 | 216 | 8 | 35% |
 | Komodo | 79 | 27 | 39 | 13 | 34% |
 | Pier | 108 | 56 | 33 | 19 | 52% |
 | Temps | 129 | 34 | 35 | 60 | 26% |
 | Ployer | 38 | 20 | 18 | 0 | 53% |
-| Oxploy engineering (O) | 305 | 71 | 201 | 33 | 23% |
+| Oxploy engineering (O) | 308 | 76 | 202 | 30 | 25% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -39,10 +41,10 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | Plan | Title | Steps | Features | ✅ | 🟡 | ❌ | Done | Est. days left | Depends on |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 27 | 43 | 40 | 2 | 1 | 93% | 3 | — |
-| P01 | [Test harness](plans/01-test-harness.md) | 20 | 27 | 17 | 6 | 4 | 63% | 17 | P00 |
+| P01 | [Test harness](plans/01-test-harness.md) | 21 | 28 | 18 | 6 | 4 | 64% | 17 | P00 |
 | P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 4 | 29 | 0 | 12% | 36 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 18 | 0 | 10% | 35 | P00, P01, P02 |
-| P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 38 | 7 | 31 | 0 | 18% | 51 | P00, P01, P02, P03 |
+| P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 39 | 8 | 31 | 0 | 21% | 51 | P00, P01, P02, P03 |
 | P05 | [Applications and builds](plans/05-applications.md) | 31 | 91 | 29 | 62 | 0 | 32% | 87 | P00, P01, P02, P03, P04, P10 |
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 16 | 40 | 0 | 29% | 43 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 22 | 49 | 12 | 35 | 2 | 24% | 69 | P00, P01, P02, P03, P04, P09 |
@@ -54,8 +56,8 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P13 | [Notifications](plans/13-notifications.md) | 5 | 32 | 11 | 21 | 0 | 34% | 9 | P00, P01, P02 |
 | P14 | [Identity and access](plans/14-identity-access.md) | 12 | 40 | 18 | 22 | 0 | 45% | 43 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 7 | 17 | 0 | 29% | 31 | P00, P01, P02, P03 |
-| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 34 | 14 | 20 | 0 | 41% | 55 | P00, P01, P02, P03, P08, P14 |
-| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 28 | 46 | 3 | 22 | 21 | 7% | 61 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
+| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 35 | 15 | 20 | 0 | 43% | 55 | P00, P01, P02, P03, P08, P14 |
+| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 28 | 46 | 5 | 24 | 17 | 11% | 59 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
 | P18 | [Release 1.0](plans/18-release.md) | 9 | 10 | 0 | 3 | 7 | 0% | 33 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
 | P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 0 | 0 | 11 | 0% | 45 | P18 |
@@ -68,7 +70,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 873 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 871 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

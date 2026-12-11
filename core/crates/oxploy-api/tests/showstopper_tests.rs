@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 //! Regression tests for the bugs that stopped a clean install (P00.S09).
 //!
 //! `just e2e smoke`, the smoke scenario of the E2E runner, proves these on
@@ -12,6 +12,7 @@ use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
 use oxploy_test_support::db::create_test_db_infra;
 use oxploy_test_support::skip_without_database;
+use sea_orm::EntityTrait;
 use serde_json::{Value, json};
 
 const AUTH_TOKEN: &str = "test-session-token-for-showstopper-tests";
@@ -367,4 +368,162 @@ async fn a_failed_notification_test_returns_a_failure_status() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["sent"], 0, "{body}");
     assert_eq!(body["failed"], 1, "{body}");
+}
+
+/// The application env blob holds every value sealed (P15.S03, P15.S08), and
+/// the environment route reads it back in the clear for a sensitive caller.
+#[tokio::test]
+async fn application_env_blob_is_stored_sealed() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state_core().await;
+    let project = new_project(&state).await;
+    let app = new_app(&state, &project).await;
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        &format!("/applications/{app}/env-vars/import"),
+        Some(json!({"env": "APP_SECRET=app-secret-value\nPLAIN=kept"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let row = oxploy_infra::db::services::core::find_application_by_id(&state.db, &app)
+        .await
+        .unwrap()
+        .unwrap();
+    let blob = row.env.expect("env blob written");
+    assert!(blob.contains("APP_SECRET=enc:"), "{blob}");
+    assert!(blob.contains("PLAIN=enc:"), "{blob}");
+    assert!(!blob.contains("app-secret-value"), "{blob}");
+
+    let (status, body) =
+        call(&state, "GET", &format!("/applications/{app}/environment"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["env"], "APP_SECRET=app-secret-value\nPLAIN=kept");
+}
+
+/// A new compose value is sealed too (P15.S08): sealing no longer keeps only
+/// the lines the stored blob already held sealed.
+#[tokio::test]
+async fn compose_env_blob_seals_new_values() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state_core().await;
+    let project = new_project(&state).await;
+    let envs = oxploy_infra::db::services::core::find_environments_by_project(&state.db, &project)
+        .await
+        .unwrap();
+    let environment_id = envs.first().expect("default environment").environment_id.clone();
+    let compose = oxploy_infra::db::services::core::create_compose(
+        &state.db,
+        "comp".to_owned(),
+        "comp".to_owned(),
+        environment_id,
+        "services:\n  app:\n    image: busybox\n".to_owned(),
+        oxploy_infra::db::entities::enums::SourceTypeCompose::Raw,
+    )
+    .await
+    .unwrap();
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        &format!("/compose/{}/env-vars/import", compose.compose_id),
+        Some(json!({"env": "NEW_SECRET=compose-secret-value"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let row = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &compose.compose_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let blob = row.env.expect("env blob written");
+    assert!(blob.contains("NEW_SECRET=enc:"), "{blob}");
+    assert!(!blob.contains("compose-secret-value"), "{blob}");
+}
+
+/// A database's extra environment is stored sealed (P15.S03).
+#[tokio::test]
+async fn database_extra_env_is_stored_sealed() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state_core().await;
+    let project = new_project(&state).await;
+    let envs = oxploy_infra::db::services::core::find_environments_by_project(&state.db, &project)
+        .await
+        .unwrap();
+    let environment_id = envs.first().expect("default environment").environment_id.clone();
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/postgres",
+        Some(json!({
+            "name": "pg",
+            "app_name": "pg",
+            "database_password": "pw",
+            "environment_id": environment_id,
+            "database_name": "appdb",
+            "database_user": "appuser",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["id"].as_str().unwrap().to_owned();
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        &format!("/postgres/{id}/save-environment"),
+        Some(json!({"env": "EXTRA_SECRET=db-secret-value"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let row = oxploy_infra::db::entities::postgres::Entity::find_by_id(id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let blob = row.env.expect("extra env written");
+    assert!(blob.contains("EXTRA_SECRET=enc:"), "{blob}");
+    assert!(!blob.contains("db-secret-value"), "{blob}");
+}
+
+/// `build_secrets` is stored sealed as one value (P15.S08); the worker opens
+/// it before parsing, which its own round-trip test proves.
+#[tokio::test]
+async fn build_secrets_are_stored_sealed() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state_core().await;
+    let project = new_project(&state).await;
+    let app = new_app(&state, &project).await;
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        &format!("/applications/{app}/save-environment"),
+        Some(json!({
+            "env_vars": {"A": "1"},
+            "build_secrets": "[[\"TOKEN\",\"build-secret-value\"]]",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let row = oxploy_infra::db::services::core::find_application_by_id(&state.db, &app)
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = row.build_secrets.expect("build secrets written");
+    assert!(stored.starts_with("enc:"), "{stored}");
+    assert!(!stored.contains("build-secret-value"), "{stored}");
 }

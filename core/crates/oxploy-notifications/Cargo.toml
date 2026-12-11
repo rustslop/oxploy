@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+oxploy-auth = { path = "../oxploy-auth" }
 oxploy-infra = { path = "../oxploy-infra" }
 reqwest = { workspace = true }
 serde = { workspace = true }

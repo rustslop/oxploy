@@ -116,7 +116,7 @@ async fn detect_in(
 pub struct PrefillEnvVariable {
     /// Variable name.
     pub key: String,
-    /// The value the file holds: a placeholder or a default, often empty.
+    /// The value the file holds: a stand-in or a default, often empty.
     pub value: String,
     /// The comment lines written right above the variable in the file.
     pub description: Option<String>,

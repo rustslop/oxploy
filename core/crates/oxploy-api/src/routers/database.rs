@@ -999,7 +999,16 @@ pub async fn save_environment<S: EngineStore>(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
     checked_extra_env(S::ENGINE, body.env.as_deref())?;
-    S::edit(&state.db, &id, |row| row.set_env(body.env)).await?.ok_or_else(|| missing::<S>(&id))?;
+    // Every extra value is sealed before the store writes it (P15.S03); the
+    // deploy opens them again (`oxploy_jobs::db_deploy`). With no data key
+    // configured the text is stored as it is.
+    let env_key = state.encryption_key.as_deref().map(Vec::as_slice);
+    let env = body
+        .env
+        .as_deref()
+        .map(|env| oxploy_infra::db::services::env_var::seal_extra_env_text(env_key, env))
+        .transpose()?;
+    S::edit(&state.db, &id, |row| row.set_env(env)).await?.ok_or_else(|| missing::<S>(&id))?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Environment variables saved"})))
 }
 

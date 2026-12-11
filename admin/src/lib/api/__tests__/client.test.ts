@@ -9,6 +9,7 @@ vi.stubGlobal("fetch", mockFetch);
 
 // Import after the global stub is in place
 const {
+	ApiError,
 	apiFetch,
 	apiFetchRaw,
 	authApi,
@@ -41,6 +42,7 @@ const {
 	postgresApi,
 	mysqlApi,
 } = await import("../client");
+const { useMutation } = await import("../use-mutation.svelte");
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -161,11 +163,42 @@ describe("apiFetchRaw", () => {
 		expect(init.method).toBe("DELETE");
 	});
 
-	it("does not throw on non-2xx responses", async () => {
-		mockFetch.mockReturnValue(rawResponse(404));
+	it("throws an ApiError with the problem's detail and fields on a refused answer", async () => {
+		mockFetch.mockReturnValue(
+			Promise.resolve(
+				new Response(
+					JSON.stringify({ detail: "Name already taken", errors: { name: ["taken"] } }),
+					{ status: 409, headers: { "Content-Type": "application/json" } },
+				),
+			),
+		);
 
-		const res = await apiFetchRaw("/missing");
-		expect(res.status).toBe(404);
+		const refused = await apiFetchRaw("/apps/1", { method: "DELETE" }).catch((e: unknown) => e);
+		expect(refused).toBeInstanceOf(ApiError);
+		expect(refused).toMatchObject({
+			message: "Name already taken",
+			status: 409,
+			fields: { name: ["taken"] },
+		});
+	});
+
+	it("a refused delete rejects and leaves error and fields set on useMutation", async () => {
+		mockFetch.mockReturnValue(
+			Promise.resolve(
+				new Response(
+					JSON.stringify({ detail: "user is in use", errors: { id: ["in use"] } }),
+					{ status: 409, headers: { "Content-Type": "application/json" } },
+				),
+			),
+		);
+
+		const mutation = useMutation(() => usersApi.delete("u1"));
+		await mutation.mutate();
+
+		expect(mutation.isError).toBe(true);
+		expect(mutation.isSuccess).toBe(false);
+		expect(mutation.error).toBe("user is in use");
+		expect(mutation.fields).toEqual({ id: ["in use"] });
 	});
 });
 
@@ -271,7 +304,7 @@ describe("usersApi", () => {
 		expect(users).toHaveLength(1);
 	});
 
-	it("delete uses apiFetchRaw (does not parse body)", async () => {
+	it("delete returns the raw Response on success, unread", async () => {
 		mockFetch.mockReturnValue(rawResponse(204));
 		const res = await usersApi.delete("u1");
 		expect(res.status).toBe(204);

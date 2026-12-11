@@ -706,10 +706,13 @@ async fn test_application_deploy() {
         .to_string();
 
     let (status, body) = post(state.clone(), &format!("/applications/{app_id}/deploy"), "{}").await;
-    assert_eq!(status, StatusCode::OK, "deploy body: {body}");
+    // A deploy is long work: the API answers 202 with the deployment and its
+    // job (P02), not 200 with a service already running.
+    assert_eq!(status, StatusCode::ACCEPTED, "deploy body: {body}");
     let result: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(result["status"], "running");
+    assert_eq!(result["status"], "queued");
     assert!(result["deploymentId"].is_string());
+    assert!(result["job_id"].is_string());
 }
 
 /// Whether the Docker daemon behind this client actually answers.

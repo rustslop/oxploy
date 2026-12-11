@@ -1792,7 +1792,7 @@ impl Env {
             .fold(0_usize, |acc, byte| acc.wrapping_mul(31).wrapping_add(usize::from(byte)));
         for offset in 0..16_usize {
             let port = 20_000_u16 + u16::try_from((seed + offset) % 128).unwrap_or(0);
-            match crate::docker::start_fixed_port(
+            if crate::docker::start_fixed_port(
                 &host,
                 &self.run_id,
                 "registry",
@@ -1801,9 +1801,9 @@ impl Env {
                 5000,
             )
             .await
+            .is_ok()
             {
-                Ok(_) => return Ok(port),
-                Err(_) => continue,
+                return Ok(port);
             }
         }
         Err(Failure::new("no port in the forwarded block could be bound for a registry"))

@@ -62,10 +62,9 @@ pub fn all() -> Vec<Scenario> {
             "A request loop sees no failures during a redeploy",
             app_redeploy_zero_downtime::run,
         ),
-        Scenario::waiting(
+        Scenario::runnable(
             "app_limits_applied",
             "CPU and memory limits appear on the running task",
-            "P04.S01",
             app_limits_applied::run,
         ),
         Scenario::runnable(
@@ -146,8 +145,7 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 4] = [
-        ("app_limits_applied", "P04.S01"),
+    const WAITS_FOR: [(&str, &str); 3] = [
         ("app_git_nixpacks", "P05.S01"),
         ("crash_recovery", "P02.S06"),
         ("rbac_denied", "P14.S01"),

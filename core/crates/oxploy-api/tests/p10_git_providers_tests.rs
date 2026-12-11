@@ -591,3 +591,170 @@ async fn git_provider_github_branches_via_fake() {
         "branches not asked with the minted token: {seen}"
     );
 }
+
+/// P10.S02 (GIT-010, GIT-016): the GitHub App manifest flow against a fake
+/// GitHub whose API is the account's github_url. State signed for another
+/// provider, another member or the install step is refused with 400 and
+/// writes nothing; the callback stores App id, private key and webhook
+/// secret encrypted; the installed callback writes the installation only
+/// when the fake says it is of this App, and records the permission reading
+/// the permissions route then answers.
+#[tokio::test]
+async fn github_manifest_flow_stores_app_and_installation() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let manifest_app = json!({
+        "id": 4242,
+        "slug": "oxploy-test",
+        "name": "Oxploy Test",
+        "client_id": "cid-flow",
+        "client_secret": "csecret-flow",
+        "pem": TEST_RSA_PEM,
+        "webhook_secret": "whsec-flow",
+    })
+    .to_string();
+    let fake = FakeHttp::start(vec![
+        route("POST", "/app-manifests/", 201, &manifest_app),
+        route("GET", "/app/installations/77", 200, r#"{"app_id":4242,"account_login":"acme"}"#),
+        route(
+            "GET",
+            "/app",
+            200,
+            r#"{"permissions":{"contents":"read","metadata":"read","pull_requests":"read"},"events":["push","pull_request"]}"#,
+        ),
+        route("POST", "/app/installations/77/access_tokens", 201, r#"{"token":"ghs_flow_token"}"#),
+        route(
+            "GET",
+            "/user/repos",
+            200,
+            r#"[{"full_name":"acme/api","private":true,"default_branch":"main","description":null,"clone_url":"https://fake/acme/api.git","ssh_url":"git@fake:acme/api.git"}]"#,
+        ),
+    ])
+    .await;
+    insert_provider(&state.db, "gp-github-p10s02", GitProviderType::Github, MAKER, false).await;
+
+    // Start the flow: the answer names the fake's page and a signed state.
+    let (status, body, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/github/gp-github-p10s02/manifest",
+        Some(json!({"github_url": fake.base_url()})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let good_state = body["state"].as_str().unwrap().to_owned();
+    assert!(
+        body["url"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{}/settings/apps/new?state=", fake.base_url())),
+        "start url: {body}"
+    );
+
+    let sign = |provider: &str, user: &str| {
+        oxploy_auth::sign_state(&oxploy_auth::SsoStatePayload::new(provider, Some(user.to_owned())))
+    };
+    let account_row = |db: &sea_orm::DatabaseConnection| {
+        let db = db.clone();
+        async move {
+            oxploy_infra::db::entities::github::Entity::find()
+                .filter(
+                    oxploy_infra::db::entities::github::Column::GitProviderId
+                        .eq("gp-github-p10s02"),
+                )
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+
+    // Mismatched states: another provider, another member, the install step.
+    for (label, state_token) in [
+        ("other provider", sign("github_manifest:gp-other", MAKER)),
+        ("other member", sign("github_manifest:gp-github-p10s02", OTHER)),
+        ("install step", sign("github_install:gp-github-p10s02", MAKER)),
+    ] {
+        let before = fake.count().await;
+        let uri =
+            format!("/github/manifest/gp-github-p10s02/callback?code=code123&state={state_token}");
+        let (status, body, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {body}");
+        assert_eq!(fake.count().await, before, "{label}: fake GitHub was asked");
+        let row = account_row(&state.db).await;
+        assert_eq!(row.github_app_id, None, "{label}: an App was stored");
+    }
+
+    // The real callback stores the App encrypted.
+    let uri = format!("/github/manifest/gp-github-p10s02/callback?code=code123&state={good_state}");
+    let (status, body, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["app_id"], 4242, "{body}");
+    assert_eq!(body["app_slug"], "oxploy-test", "{body}");
+    let install_url = body["install_url"].as_str().unwrap().to_owned();
+    assert!(
+        install_url.starts_with(&format!(
+            "{}/github-apps/oxploy-test/installations/new?state=",
+            fake.base_url()
+        )),
+        "install url: {install_url}"
+    );
+    let row = account_row(&state.db).await;
+    assert_eq!(row.github_app_id, Some(4242));
+    let key = state.encryption_key.clone().unwrap();
+    let opened_key =
+        oxploy_jobs::secrets::decrypt_stored_with(&key, row.github_private_key.as_deref().unwrap())
+            .unwrap();
+    assert_eq!(opened_key, TEST_RSA_PEM, "private key does not open back");
+    assert!(
+        row.github_private_key.as_deref().unwrap().starts_with("enc:"),
+        "private key stored unsealed"
+    );
+    assert!(
+        row.github_webhook_secret.as_deref().unwrap().starts_with("enc:"),
+        "webhook secret stored unsealed"
+    );
+    let opened_secret = oxploy_jobs::secrets::decrypt_stored_with(
+        &key,
+        row.github_webhook_secret.as_deref().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(opened_secret, "whsec-flow");
+    assert!(
+        fake.seen().await.contains("/app-manifests/code123/conversions"),
+        "code was not exchanged at the fake"
+    );
+
+    // The installed callback: state from the install url, installation 77
+    // of this App according to the fake, permissions read and stored.
+    let install_state = install_url.split("state=").nth(1).unwrap().to_owned();
+    let uri = format!(
+        "/github/manifest/gp-github-p10s02/installed?installation_id=77&setup_action=install&state={install_state}"
+    );
+    let (status, body, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["account_login"], "acme", "{body}");
+    assert_eq!(body["missing_permissions"], json!([]), "{body}");
+    let row = account_row(&state.db).await;
+    assert_eq!(row.github_installation_id.as_deref(), Some("77"));
+    assert!(row.github_permissions_synced_at.is_some(), "no permission reading was stored");
+    assert_eq!(row.github_missing_permissions.as_deref(), Some("[]"));
+
+    // GET /github/{id}/permissions answers the reading (GIT-016).
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "GET", "/github/gp-github-p10s02/permissions", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["app_id"], 4242, "{body}");
+    assert_eq!(body["missing_permissions"], json!([]), "{body}");
+
+    // And the stored credentials read repositories on the connection test.
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "POST", "/git-providers/gp-github-p10s02/test", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok", "{body}");
+    assert_eq!(body["repositories_count"], 1, "{body}");
+}

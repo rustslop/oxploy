@@ -1333,6 +1333,30 @@ mod tests {
     }
 
     #[test]
+    fn parse_ssh_on_server_without_target() {
+        let cli = Cli::try_parse_from(["oxploy", "ssh", "--on-server", "srv-1"]);
+        assert!(cli.is_ok(), "ssh --on-server needs no TARGET: {:?}", cli.err());
+    }
+
+    #[test]
+    fn parse_ssh_server_is_the_panel_and_on_server_is_the_server() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "ssh",
+            "--server",
+            "https://panel.example",
+            "--on-server",
+            "srv-1",
+        ]);
+        assert!(cli.is_ok(), "--server (panel) and --on-server (server) coexist: {:?}", cli.err());
+    }
+
+    #[test]
+    fn parse_ssh_without_target_or_on_server_fails() {
+        assert!(Cli::try_parse_from(["oxploy", "ssh"]).is_err());
+    }
+
+    #[test]
     fn parse_doctor_with_defaults() {
         let cli = Cli::try_parse_from(["oxploy", "doctor"]);
         match cli.expect("should parse") {

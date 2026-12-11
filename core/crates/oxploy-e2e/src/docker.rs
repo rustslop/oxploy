@@ -940,7 +940,7 @@ async fn inspect_application_container(
     Ok(Some(ContainerDetails {
         id,
         name: details.name.unwrap_or_default().trim_start_matches('/').to_owned(),
-        status: state.status.map(|s| format!("{s:?}").to_lowercase()).unwrap_or_default(),
+        status: state.status.map_or_else(String::new, |s| format!("{s:?}").to_lowercase()),
         running: state.running.unwrap_or(false),
         paused: state.paused.unwrap_or(false),
         exit_code: state.exit_code.unwrap_or_default(),

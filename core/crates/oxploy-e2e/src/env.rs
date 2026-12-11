@@ -1967,10 +1967,10 @@ mod tests {
 
     #[test]
     fn runtime_selection_defaults_to_swarm_and_rejects_unknown_runtimes() {
-        assert_eq!(standalone_runtime(None).unwrap(), false);
-        assert_eq!(standalone_runtime(Some("")).unwrap(), false);
-        assert_eq!(standalone_runtime(Some("swarm")).unwrap(), false);
-        assert_eq!(standalone_runtime(Some("standalone")).unwrap(), true);
+        assert!(!standalone_runtime(None).unwrap());
+        assert!(!standalone_runtime(Some("")).unwrap());
+        assert!(!standalone_runtime(Some("swarm")).unwrap());
+        assert!(standalone_runtime(Some("standalone")).unwrap());
         assert!(standalone_runtime(Some("kubernetes")).is_err());
     }
 

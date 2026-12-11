@@ -190,3 +190,41 @@ async fn patch_rejects_unbalanced_command_and_args_on_app_and_database() {
     assert_eq!(status, StatusCode::OK, "good db command: {body}");
 }
 
+/// P04.S03: a structured health check is validated at save time (422 on a
+/// bad method, path, code, or a cmd check with no command) and saved.
+#[tokio::test]
+async fn patch_validates_the_structured_health_check() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state_core().await;
+    let project = new_project(&state).await;
+    let app = new_app(&state, &project).await;
+    let good = json!({
+        "health_check_enabled": true, "health_check_type": "http",
+        "health_check_method": "GET", "health_check_scheme": "http",
+        "health_check_host": "localhost", "health_check_port": 8080,
+        "health_check_path": "/healthz", "health_check_return_code": 200,
+        "health_check_interval": 7, "health_check_timeout": 3,
+        "health_check_retries": 4, "health_check_start_period": 9
+    });
+    let (status, body) = call(&state, "PATCH", &format!("/applications/{app}"), Some(good)).await;
+    assert_eq!(status, StatusCode::OK, "good health check: {body}");
+    assert_eq!(body["health_check_enabled"], true);
+    assert_eq!(body["health_check_path"], "/healthz");
+    assert_eq!(body["health_check_port"], 8080);
+
+    for bad in [
+        json!({ "health_check_enabled": true, "health_check_type": "cmd" }),
+        json!({ "health_check_enabled": true, "health_check_method": "FETCH" }),
+        json!({ "health_check_enabled": true, "health_check_path": "healthz" }),
+        json!({ "health_check_enabled": true, "health_check_return_code": 99 }),
+        json!({ "health_check_enabled": true, "health_check_port": 70000 }),
+        json!({ "health_check_enabled": true, "health_check_interval": 0 }),
+    ] {
+        let (status, body) =
+            call(&state, "PATCH", &format!("/applications/{app}"), Some(bad.clone())).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "PATCH {bad}: {body}");
+    }
+}
+

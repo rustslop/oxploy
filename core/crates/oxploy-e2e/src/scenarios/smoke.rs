@@ -252,12 +252,14 @@ async fn failing_containers(env: &mut Env, api: &ApiClient, state: &State) -> Re
     let deploy = deploy_watched(env, api, &crashes, 20).await?;
     tokio::time::sleep(Duration::from_secs(10)).await;
     let replicas = env.service_replicas("oxploy-crashes").await?;
-    env.known_bug(
-        || crash_loop_bug(&replicas),
-        "P04.S03",
-        crash_loop_verdict(&deploy),
-        "failed deploy detection",
-    );
+    // P04.S03: this was the smoke's BUG line for a crash-looping
+    // container reporting done; it is a real check now.
+    match crash_loop_verdict(&deploy) {
+        Bug::Gone => env.pass("a crash-looping container reports error, never done"),
+        Bug::Present => env
+            .fail("a crash-looping container reports error, never done", crash_loop_bug(&replicas)),
+        Bug::Inconclusive(why) => env.fail("failed deploy detection", why),
+    }
     let _ = api.delete_application(&crashes).await;
     Ok(())
 }

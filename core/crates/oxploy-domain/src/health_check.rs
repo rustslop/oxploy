@@ -598,3 +598,110 @@ pub fn deploy_readiness_timeout_secs(
         .saturating_add(MIN_DEPLOY_READINESS_TIMEOUT_SECS)
         .clamp(MIN_DEPLOY_READINESS_TIMEOUT_SECS, MAX_DEPLOY_READINESS_TIMEOUT_SECS)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn enabled_http() -> AppHealthCheckConfig {
+        AppHealthCheckConfig { enabled: true, ..AppHealthCheckConfig::default() }
+    }
+
+    #[test]
+    fn disabled_health_check_generates_nothing() {
+        let cfg = AppHealthCheckConfig::default();
+        assert!(generate_health_check(&cfg, Some(80)).is_none());
+    }
+
+    #[test]
+    fn http_probe_checks_url_code_and_response_text() {
+        let mut cfg = enabled_http();
+        cfg.path = "/healthz".to_owned();
+        cfg.port = Some(8080);
+        cfg.return_code = 200;
+        cfg.response_text = Some("ok".to_owned());
+        cfg.interval = 7;
+        cfg.timeout = 3;
+        cfg.retries = 4;
+        cfg.start_period = 9;
+        let generated = generate_health_check(&cfg, Some(80)).unwrap();
+        assert_eq!(generated.test[0], "CMD-SHELL");
+        let script = &generated.test[1];
+        assert!(script.contains("http://localhost:8080/healthz"), "{script}");
+        assert!(script.contains("'200'"), "{script}");
+        assert!(script.contains("grep -F -q -e 'ok'"), "{script}");
+        assert_eq!(generated.interval_ns, 7_000_000_000);
+        assert_eq!(generated.timeout_ns, 3_000_000_000);
+        assert_eq!(generated.retries, 4);
+        assert_eq!(generated.start_period_ns, 9_000_000_000);
+    }
+
+    #[test]
+    fn http_probe_falls_back_to_the_internal_port_then_80() {
+        let cfg = enabled_http();
+        let with_fallback = generate_health_check(&cfg, Some(3000)).unwrap();
+        assert!(
+            with_fallback.test[1].contains("http://localhost:3000/"),
+            "{}",
+            with_fallback.test[1]
+        );
+        let bare = generate_health_check(&cfg, None).unwrap();
+        assert!(bare.test[1].contains("http://localhost:80/"), "{}", bare.test[1]);
+    }
+
+    #[test]
+    fn cmd_probe_uses_the_saved_command_verbatim() {
+        let mut cfg = enabled_http();
+        cfg.check_type = HealthCheckType::Cmd;
+        cfg.command = Some("test -f /tmp/ready".to_owned());
+        let generated = generate_health_check(&cfg, Some(80)).unwrap();
+        assert_eq!(generated.test, vec!["CMD-SHELL".to_owned(), "test -f /tmp/ready".to_owned()]);
+        cfg.command = None;
+        assert!(generate_health_check(&cfg, Some(80)).is_none());
+    }
+
+    #[test]
+    fn validation_rejects_bad_method_scheme_port_path_and_cmd_without_command() {
+        let mut cfg = enabled_http();
+        cfg.method = "FETCH".to_owned();
+        assert_eq!(validate_health_check_config(&cfg).unwrap_err().field, "health_check_method");
+        cfg = enabled_http();
+        cfg.scheme = "ftp".to_owned();
+        assert_eq!(validate_health_check_config(&cfg).unwrap_err().field, "health_check_scheme");
+        cfg = enabled_http();
+        cfg.port = Some(70_000);
+        assert_eq!(validate_health_check_config(&cfg).unwrap_err().field, "health_check_port");
+        cfg = enabled_http();
+        cfg.path = "healthz".to_owned();
+        assert_eq!(validate_health_check_config(&cfg).unwrap_err().field, "health_check_path");
+        cfg = enabled_http();
+        cfg.return_code = 99;
+        assert_eq!(
+            validate_health_check_config(&cfg).unwrap_err().field,
+            "health_check_return_code"
+        );
+        cfg = enabled_http();
+        cfg.check_type = HealthCheckType::Cmd;
+        assert_eq!(validate_health_check_config(&cfg).unwrap_err().field, "health_check_command");
+        cfg.command = Some("true".to_owned());
+        assert!(validate_health_check_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn swarm_monitor_and_readiness_timeout_cover_a_probe_round() {
+        let mut cfg = enabled_http();
+        cfg.interval = 30;
+        assert_eq!(swarm_update_monitor_ns(&cfg), 30_000_000_000);
+        cfg.interval = 1;
+        assert_eq!(swarm_update_monitor_ns(&cfg), DEFAULT_SWARM_MONITOR_NS);
+        let timeout = deploy_readiness_timeout_secs(
+            Some(5_000_000_000),
+            Some(5_000_000_000),
+            Some(3),
+            Some(5_000_000_000),
+        );
+        assert!(timeout >= MIN_DEPLOY_READINESS_TIMEOUT_SECS, "{timeout}");
+    }
+}

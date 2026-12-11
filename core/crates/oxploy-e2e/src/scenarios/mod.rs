@@ -6,6 +6,10 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod app_custom_command;
+pub mod app_bad_healthcheck_keeps_old;
+pub mod app_crash_reports_error;
+pub mod app_container_options;
 pub mod app_git_dockerfile;
 pub mod app_git_nixpacks;
 pub mod app_image_deploy;
@@ -27,6 +31,7 @@ pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
+pub mod network_isolation;
 pub mod task_history;
 pub mod two_node_smoke;
 pub mod two_node_validate;
@@ -113,6 +118,31 @@ pub fn all() -> Vec<Scenario> {
             "two_node_smoke",
             "The two-node topology: a remote node on the test network, registered over the API, and which node holds a service",
             two_node_smoke::run,
+        ),
+        Scenario::runnable(
+            "app_custom_command",
+            "A custom command and args run as written, and unbalanced quotes are rejected",
+            app_custom_command::run,
+        ),
+        Scenario::runnable(
+            "app_bad_healthcheck_keeps_old",
+            "A new version that fails its health check leaves the old version serving",
+            app_bad_healthcheck_keeps_old::run,
+        ),
+        Scenario::runnable(
+            "app_crash_reports_error",
+            "A container that exits at once reports error with its exit code and log tail",
+            app_crash_reports_error::run,
+        ),
+        Scenario::runnable(
+            "network_isolation",
+            "Apps on separate networks cannot reach each other by name and both answer through the proxy",
+            network_isolation::run,
+        ),
+        Scenario::runnable(
+            "app_container_options",
+            "Container options reach the running container, privileged ones need the admin setting, Sysbox answers over the server context",
+            app_container_options::run,
         ),
         Scenario::runnable(
             "db_lifecycle",
@@ -224,6 +254,11 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
+        expected.push("app_custom_command" | "app_bad_healthcheck_keeps_old");
+        expected.push("app_bad_healthcheck_keeps_old");
+        expected.push("app_crash_reports_error" | "network_isolation" | "app_container_options");
+        expected.push("network_isolation");
+        expected.push("app_container_options");
         expected.push("db_lifecycle");
         expected.push("two_node_validate");
         expected.push("queue_concurrency");
@@ -292,6 +327,11 @@ mod tests {
                         | "cron_catchup"
                         | "task_history"
                         | "backup_engines"
+                        | "app_custom_command"
+                        | "app_bad_healthcheck_keeps_old"
+                        | "app_crash_reports_error"
+                        | "network_isolation"
+                        | "app_container_options"
                 )
             })
             .collect();

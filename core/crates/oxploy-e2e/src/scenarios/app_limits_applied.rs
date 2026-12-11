@@ -168,12 +168,16 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             })
             .await;
         let db_seen = env.container_details("pglimits").await.ok().flatten();
-        env.is("database limits appear on its container", db_applied, || match &db_seen {
-            Some(c) => format!(
-                "container {} has {} NanoCPUs and {} bytes (want {want_cpus} and {want_memory})",
-                c.name, c.nano_cpus, c.memory
-            ),
-            None => String::from("no pglimits container appeared"),
+        env.is("database limits appear on its container", db_applied, || {
+            db_seen.as_ref().map_or_else(
+                || String::from("no pglimits container appeared"),
+                |c| {
+                    format!(
+                        "container {} has {} NanoCPUs and {} bytes (want {want_cpus} and {want_memory})",
+                        c.name, c.nano_cpus, c.memory
+                    )
+                },
+            )
         });
         Ok(())
     })

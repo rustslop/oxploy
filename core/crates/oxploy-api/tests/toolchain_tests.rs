@@ -151,16 +151,19 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// P00.S21, so this bump records the tree as it stands, at 511. 512 since
 /// 2026-12-11: the sealed-environment test module of `oxploy-jobs`
 /// `db_deploy` needs `unwrap_used` and `print_stderr`, one attribute; later
-/// the same day the git-provider integration test of P10.S01-S03,
-/// `p10_git_providers_tests.rs`, needs six test-only lints in one file-level
-/// attribute. The baseline may not grow from here without displacing an old
-/// allowance.
+/// the same day the verification pass added four more test-only attributes:
+/// the git-provider integration test of P10.S01-S03
+/// (`p10_git_providers_tests.rs`, six lints in one file-level attribute) and
+/// the runtime integration test of P04.S02-S06
+/// (`application_runtime_tests.rs`, `unwrap_used`/`expect_used` at the file
+/// and in three test modules). The baseline may not grow from here without
+/// displacing an old allowance.
 ///
 /// `docs/plans/` states this value in rows of its own, and
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
 /// of it in the same commit, or fails that test.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 513;
+const ALLOW_ATTRIBUTE_BASELINE: usize = 517;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:

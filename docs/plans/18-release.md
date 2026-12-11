@@ -32,7 +32,8 @@
 - **Size:** L
 
 ### P18.S02 — Supply chain and release pipeline
-- **Features:** REL-002, REL-003
+- **Features:** REL-003
+- **Note:** the dependency gates this step added are REL-002, verified and closed by P18.S09 on 2026-12-11; what remains here is the signed release pipeline, REL-003.
 - **Depends on:** P00.S01
 - **Do:** Run `cargo deny` and `cargo audit` in CI, and add a `bun audit` equivalent. Build signed `amd64` and `arm64` images on tag, with an SBOM. Pin third-party tools in the image by checksum.
 - **Acceptance:** A tag publishes signed images for both architectures. A known-vulnerable dependency fails CI.

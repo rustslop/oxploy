@@ -2991,7 +2991,10 @@ async fn repo_url_of_source() {
         Some(json!({"branch": "feat-x", "commit_sha": sha, "pull_request_number": 7})),
     )
     .await;
-    assert!(matches!(status, StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED), "{status} {value}");
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED),
+        "{status} {value}"
+    );
     let preview_id = value["preview_id"].as_str().unwrap().to_owned();
     let row = oxploy_infra::db::entities::preview_deployment::Entity::find_by_id(preview_id)
         .one(&state.db)
@@ -3093,7 +3096,11 @@ async fn application_branch_of_source() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(row.gitlab_repository.as_deref(), Some("https://gitlab.com/acme/other.git"), "{row:?}");
+    assert_eq!(
+        row.gitlab_repository.as_deref(),
+        Some("https://gitlab.com/acme/other.git"),
+        "{row:?}"
+    );
 }
 
 /// P10.S24 (GIT-040): a push matches an application by the columns its
@@ -3244,4 +3251,97 @@ async fn push_matches_host_columns() {
         1,
         "github shared-columns app not deployed: {value}"
     );
+}
+
+async fn make_compose_via_api(state: &AppState, name: &str) -> String {
+    let (status, project, _) = send(
+        state,
+        MAKER_TOKEN,
+        "POST",
+        "/projects",
+        Some(json!({"name": "P10 Compose Project", "organization_id": ORG})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_owned();
+    let (status, compose, _) = send(
+        state,
+        MAKER_TOKEN,
+        "POST",
+        "/compose",
+        Some(json!({"name": name, "project_id": project_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{compose}");
+    compose["id"].as_str().unwrap().to_owned()
+}
+
+async fn update_compose(
+    state: &AppState,
+    compose_id: &str,
+    f: impl Fn(&mut oxploy_infra::db::entities::compose::ActiveModel),
+) {
+    use oxploy_infra::db::entities::compose;
+    let model =
+        compose::Entity::find_by_id(compose_id.to_owned()).one(&state.db).await.unwrap().unwrap();
+    let mut active: compose::ActiveModel = model.into();
+    f(&mut active);
+    active.update(&state.db).await.unwrap();
+}
+
+/// P10.S26 (GIT-042): repo_url of a git application and compose is the URL
+/// its clone goes to (custom_git_url, else the URL its shared repository
+/// holds), never a github.com link built from leftover shared columns.
+#[tokio::test]
+async fn repo_url_of_git_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::{SourceType, SourceTypeCompose};
+
+    let app_id = make_project_env_app(&state, "p10-git-url-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/acme/api.git", "{value}");
+
+    let app2 = make_project_env_app(&state, "p10-git-url2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app2}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/acme/api.git", "{value}");
+
+    let compose_id = make_compose_via_api(&state, "p10-git-url-compose").await;
+    update_compose(&state, &compose_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/acme/api.git", "{value}");
+
+    let compose2 = make_compose_via_api(&state, "p10-git-url2-compose").await;
+    update_compose(&state, &compose2, |a| {
+        a.source_type = Set(SourceTypeCompose::Git);
+        a.repository = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose2}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/acme/api.git", "{value}");
 }

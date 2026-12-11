@@ -4915,6 +4915,7 @@ dependencies = [
  "minijinja",
  "oxploy-auth",
  "oxploy-infra",
+ "oxploy-test-support",
  "reqwest",
  "sea-orm",
  "serde",

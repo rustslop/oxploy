@@ -1980,3 +1980,143 @@ async fn branch_repo_plain_names_only() {
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["total"], 1, "{value}");
 }
+
+/// P10.S12 (GIT-028): DELETE /git-providers/{id} takes every account naming
+/// it in one transaction; a push signed with its stored webhook secret is
+/// then refused (no deploy); an application naming the account keeps
+/// naming it; a second delete and another organization's provider 404.
+#[tokio::test]
+async fn git_provider_delete_takes_accounts_with_it() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    insert_provider(&state.db, "gp-delete-s12", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-delete-s12".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(3131)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("55".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(Some("del-whsec-s12".to_owned())),
+        git_provider_id: Set("gp-delete-s12".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-delete-s12".to_owned()),
+        gitlab_url: Set("https://gitlab.example.com".to_owned()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(None),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-del-token".to_owned())),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(None),
+        git_provider_id: Set("gp-delete-s12".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let app_id = make_project_env_app(&state, "p10-delete-app").await;
+    update_app(&state, &app_id, |a| {
+        use oxploy_infra::db::entities::enums::SourceType;
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.github_id = Set(Some("gh-delete-s12".to_owned()));
+    })
+    .await;
+
+    // The stored webhook secret deploys before the delete.
+    let body = github_push_body();
+    let sig = sign("del-whsec-s12", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(deployments_of(&state, &app_id).await, 1);
+
+    // Another organization's provider answers 404 (seeded directly).
+    oxploy_infra::db::entities::git_provider::ActiveModel {
+        git_provider_id: Set("gp-other-org-s12".to_owned()),
+        name: Set("gp-other-org-s12".to_owned()),
+        provider_type: Set(GitProviderType::Github),
+        created_at: Set(chrono::Utc::now().to_rfc3339()),
+        organization_id: Set("org-other-s12".to_owned()),
+        user_id: Set(MAKER.to_owned()),
+        shared_with_organization: Set(false),
+        broken_reason: Set(None),
+        broken_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "DELETE", "/git-providers/gp-other-org-s12", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+
+    // Delete: provider and both accounts go; the application keeps naming it.
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "DELETE", "/git-providers/gp-delete-s12", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["ok"], true, "{value}");
+    use oxploy_infra::db::entities::{github, gitlab};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let gh_left = github::Entity::find()
+        .filter(github::Column::GitProviderId.eq("gp-delete-s12"))
+        .all(&state.db)
+        .await
+        .unwrap();
+    assert!(gh_left.is_empty(), "github account survived provider delete");
+    let gl_left = gitlab::Entity::find()
+        .filter(gitlab::Column::GitProviderId.eq("gp-delete-s12"))
+        .all(&state.db)
+        .await
+        .unwrap();
+    assert!(gl_left.is_empty(), "gitlab account survived provider delete");
+    let app_row = oxploy_infra::db::entities::application::Entity::find_by_id(app_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        app_row.github_id.as_deref(),
+        Some("gh-delete-s12"),
+        "application stopped naming the account"
+    );
+
+    // The same signed push now deploys nothing.
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "deleted provider secret still accepted: {value}");
+    assert_eq!(deployments_of(&state, &app_id).await, 1, "push after delete deployed");
+
+    // A second delete answers 404.
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "DELETE", "/git-providers/gp-delete-s12", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+}

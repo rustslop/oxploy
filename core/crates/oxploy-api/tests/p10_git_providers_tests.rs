@@ -3420,3 +3420,99 @@ async fn branch_of_git_source() {
         rows.iter().map(|r| &r.title).collect::<Vec<_>>()
     );
 }
+
+/// P10.S28 (GIT-044): a push deploys no application by columns its clone
+/// does not read: a git application keeping a github source shared
+/// columns on another host, and docker/dockerfile applications keeping
+/// the three, by no push; a git application is deployed by a push to the
+/// repository its custom_git_url names on its custom branch.
+#[tokio::test]
+async fn push_matches_clone_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let git_id = make_project_env_app(&state, "p10-push-git-app").await;
+    update_app(&state, &git_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s28-secret")));
+    })
+    .await;
+
+    let body = github_push_body();
+    let sig = sign("gh-s28-secret", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_ne!(value["status"], "triggered", "{value}");
+    assert_eq!(
+        deployments_of(&state, &git_id).await,
+        0,
+        "github.com push deployed a git.example.com app"
+    );
+    let _ = status;
+
+    let body2 = json!({
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "repository": {"full_name": "acme/api", "html_url": "https://git.example.com/acme/api"},
+        "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+    })
+    .to_string();
+    let sig2 = sign("gh-s28-secret", &body2);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig2)],
+        &body2,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &git_id).await,
+        1,
+        "own-host push did not deploy git app: {value}"
+    );
+
+    for (name, source) in [
+        ("p10-push-docker-app", SourceType::Docker),
+        ("p10-push-dockerfile-app", SourceType::Dockerfile),
+    ] {
+        let id = make_project_env_app(&state, name).await;
+        update_app(&state, &id, |a| {
+            a.source_type = Set(source);
+            a.owner = Set(Some("acme".to_owned()));
+            a.repository = Set(Some("api".to_owned()));
+            a.branch = Set(Some("main".to_owned()));
+            a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s28-secret")));
+            a.docker_image = Set(Some("acme/api:v1".to_owned()));
+        })
+        .await;
+        let sig = sign("gh-s28-secret", &body);
+        let (status, value, _) = send_raw(
+            &state,
+            "POST",
+            "/github/webhook",
+            &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+            &body,
+        )
+        .await;
+        assert_ne!(value["status"], "triggered", "{value}");
+        assert_eq!(deployments_of(&state, &id).await, 0, "{name} deployed by a push");
+        let _ = status;
+    }
+}

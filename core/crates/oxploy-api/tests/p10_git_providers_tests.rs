@@ -1738,3 +1738,385 @@ async fn deploy_clone_token_payload_holds_no_token() {
         assert!(!payload.contains("gl-s09-refresh"), "job payload holds the refresh token");
     }
 }
+
+async fn make_preview_app(state: &AppState, name: &str, secret: &str, key: &[u8]) -> String {
+    let app_id = make_project_env_app(state, name).await;
+    update_app(state, &app_id, |a| {
+        use oxploy_infra::db::entities::enums::SourceType;
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(key, secret)));
+    })
+    .await;
+    app_id
+}
+
+async fn previews_of(
+    state: &AppState,
+    app_id: &str,
+) -> Vec<oxploy_infra::db::entities::preview_deployment::Model> {
+    use oxploy_infra::db::entities::preview_deployment;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    preview_deployment::Entity::find()
+        .filter(preview_deployment::Column::ApplicationId.eq(app_id))
+        .all(&state.db)
+        .await
+        .unwrap()
+}
+
+/// P10.S10 (GIT-026): a pull_request webhook signed with the manual GitHub
+/// secret of an application with no GitHub account queues its preview; a
+/// bad signature gets 401 with none; a closed one takes that application's
+/// preview down and no other application's.
+#[tokio::test]
+async fn webhook_manual_pull_request_previews() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+
+    let app_one = make_preview_app(&state, "alphaone-app", "manual-one-secret", &key_vec).await;
+    let app_two = make_preview_app(&state, "omegaone-app", "manual-two-secret", &key_vec).await;
+
+    let pr_payload = |action: &str| {
+        json!({
+            "action": action,
+            "number": 7,
+            "pull_request": {
+                "number": 7,
+                "title": "Feat thing",
+                "html_url": "https://github.com/acme/api/pull/7",
+                "base": {"ref": "main", "repo": {"full_name": "acme/api"}},
+                "head": {"ref": "feat-x", "sha": "abc123", "repo": {"full_name": "acme/api", "fork": false}},
+                "user": {"login": "dev"}
+            },
+            "repository": {"full_name": "acme/api", "html_url": "https://github.com/acme/api"}
+        })
+        .to_string()
+    };
+    // Bad signature first: 401, no preview.
+    let opened = pr_payload("opened");
+    let bad = sign("wrong-secret", &opened);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &bad)],
+        &opened,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{value}");
+    assert!(previews_of(&state, &app_one).await.is_empty(), "bad signature queued a preview");
+
+    // Opened, signed by app one's secret: only its preview.
+    let sig_one = sign("manual-one-secret", &opened);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_one)],
+        &opened,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        previews_of(&state, &app_one).await.len(),
+        1,
+        "signed PR queued no preview for app one: {value}"
+    );
+    assert!(
+        previews_of(&state, &app_two).await.is_empty(),
+        "app two preview queued by app one secret"
+    );
+
+    // Opened again signed by app two's secret.
+    let sig_two = sign("manual-two-secret", &opened);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_two)],
+        &opened,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(previews_of(&state, &app_two).await.len(), 1, "{value}");
+
+    // Closed signed by app one's secret: only app one's preview goes.
+    let closed = pr_payload("closed");
+    let sig_closed = sign("manual-one-secret", &closed);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_closed)],
+        &closed,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(previews_of(&state, &app_one).await.is_empty(), "closed PR took no preview down");
+    assert_eq!(
+        previews_of(&state, &app_two).await.len(),
+        1,
+        "closed PR took another app preview down"
+    );
+}
+
+/// P10.S11 (GIT-027): the branches routes of GitLab, Gitea and Bitbucket
+/// answer 400 for a repo that is not a plain owner/repository path, with
+/// no request to the host; a plain GitLab group/sub/project and Gitea
+/// owner/repo still list branches; the file routes answer the same 400.
+#[tokio::test]
+async fn branch_repo_plain_names_only() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+
+    let gl_fake = FakeHttp::start(vec![route(
+        "GET",
+        "/api/v4/projects/group%2Fsub%2Fproject/repository/branches",
+        200,
+        r#"[{"name":"main","commit":{"id":"glsha1"}},{"name":"dev","commit":{"id":"glsha2"}}]"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-branches-s11", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-branches-s11".to_owned()),
+        gitlab_url: Set(gl_fake.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(None),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-branch-token".to_owned())),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(Some(future_ts())),
+        git_provider_id: Set("gp-branches-s11".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let gt_fake = FakeHttp::start(vec![route(
+        "GET",
+        "/api/v1/repos/acme/api/branches",
+        200,
+        r#"[{"name":"main","commit":{"id":"gtsha1"}}]"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-gitea-branches-s11", GitProviderType::Gitea, MAKER, false).await;
+    oxploy_infra::db::entities::gitea::ActiveModel {
+        gitea_id: Set("gt-branches-s11".to_owned()),
+        gitea_url: Set(gt_fake.base_url()),
+        gitea_internal_url: Set(None),
+        redirect_uri: Set(None),
+        client_id: Set(None),
+        client_secret: Set(None),
+        git_provider_id: Set("gp-gitea-branches-s11".to_owned()),
+        access_token: Set(Some("gt-branch-token".to_owned())),
+        refresh_token: Set(None),
+        expires_at: Set(Some(future_ts())),
+        scopes: Set(None),
+        last_authenticated_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    insert_provider(&state.db, "gp-bb-branches-s11", GitProviderType::Bitbucket, MAKER, false)
+        .await;
+
+    // Bad repos: 400 with nothing asked of either fake host.
+    let gl_before = gl_fake.count().await;
+    let gt_before = gt_fake.count().await;
+    for repo in [
+        "group%2Fproject%3Fx",
+        "group%2Fproject%23y",
+        "group%20name/project",
+        "group//project",
+        "onlyone",
+        "group/project!",
+    ] {
+        let uri = format!("/gitlab/gp-branches-s11/branches?repo={repo}");
+        let (status, value, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "gitlab repo {repo}: {value}");
+    }
+    for repo in ["acme", "acme/api/extra", "acme%2Fapi%3Fx", "acme//api"] {
+        let uri = format!("/gitea/gp-gitea-branches-s11/branches?repo={repo}");
+        let (status, value, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "gitea repo {repo}: {value}");
+    }
+    for repo in ["acme", "acme/api/extra", "acme%2Fapi%23x"] {
+        let uri = format!("/bitbucket/gp-bb-branches-s11/branches?repo={repo}");
+        let (status, value, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "bitbucket repo {repo}: {value}");
+    }
+    assert_eq!(gl_fake.count().await, gl_before, "a bad GitLab repo asked the host");
+    assert_eq!(gt_fake.count().await, gt_before, "a bad Gitea repo asked the host");
+
+    // Plain names still list branches.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "GET",
+        "/gitlab/gp-branches-s11/branches?repo=group/sub/project",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["total"], 2, "{value}");
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "GET",
+        "/gitea/gp-gitea-branches-s11/branches?repo=acme/api",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["total"], 1, "{value}");
+}
+
+/// P10.S12 (GIT-028): DELETE /git-providers/{id} takes every account naming
+/// it in one transaction; a push signed with its stored webhook secret is
+/// then refused (no deploy); an application naming the account keeps
+/// naming it; a second delete and another organization's provider 404.
+#[tokio::test]
+async fn git_provider_delete_takes_accounts_with_it() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    insert_provider(&state.db, "gp-delete-s12", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-delete-s12".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(3131)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("55".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(Some("del-whsec-s12".to_owned())),
+        git_provider_id: Set("gp-delete-s12".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-delete-s12".to_owned()),
+        gitlab_url: Set("https://gitlab.example.com".to_owned()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(None),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-del-token".to_owned())),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(None),
+        git_provider_id: Set("gp-delete-s12".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let app_id = make_project_env_app(&state, "p10-delete-app").await;
+    update_app(&state, &app_id, |a| {
+        use oxploy_infra::db::entities::enums::SourceType;
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.github_id = Set(Some("gh-delete-s12".to_owned()));
+    })
+    .await;
+
+    // The stored webhook secret deploys before the delete.
+    let body = github_push_body();
+    let sig = sign("del-whsec-s12", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(deployments_of(&state, &app_id).await, 1);
+
+    // Another organization's provider answers 404 (seeded directly).
+    oxploy_infra::db::entities::git_provider::ActiveModel {
+        git_provider_id: Set("gp-other-org-s12".to_owned()),
+        name: Set("gp-other-org-s12".to_owned()),
+        provider_type: Set(GitProviderType::Github),
+        created_at: Set(chrono::Utc::now().to_rfc3339()),
+        organization_id: Set("org-other-s12".to_owned()),
+        user_id: Set(MAKER.to_owned()),
+        shared_with_organization: Set(false),
+        broken_reason: Set(None),
+        broken_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "DELETE", "/git-providers/gp-other-org-s12", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+
+    // Delete: provider and both accounts go; the application keeps naming it.
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "DELETE", "/git-providers/gp-delete-s12", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["ok"], true, "{value}");
+    use oxploy_infra::db::entities::{github, gitlab};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let gh_left = github::Entity::find()
+        .filter(github::Column::GitProviderId.eq("gp-delete-s12"))
+        .all(&state.db)
+        .await
+        .unwrap();
+    assert!(gh_left.is_empty(), "github account survived provider delete");
+    let gl_left = gitlab::Entity::find()
+        .filter(gitlab::Column::GitProviderId.eq("gp-delete-s12"))
+        .all(&state.db)
+        .await
+        .unwrap();
+    assert!(gl_left.is_empty(), "gitlab account survived provider delete");
+    let app_row = oxploy_infra::db::entities::application::Entity::find_by_id(app_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        app_row.github_id.as_deref(),
+        Some("gh-delete-s12"),
+        "application stopped naming the account"
+    );
+
+    // The same signed push now deploys nothing.
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "deleted provider secret still accepted: {value}");
+    assert_eq!(deployments_of(&state, &app_id).await, 1, "push after delete deployed");
+
+    // A second delete answers 404.
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "DELETE", "/git-providers/gp-delete-s12", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+}

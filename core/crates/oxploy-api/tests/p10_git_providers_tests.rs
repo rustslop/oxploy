@@ -2452,3 +2452,796 @@ async fn repo_url_host_ghes_and_github_com() {
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["repo_url"], "https://ghe.example.com/acme/api", "{value}");
 }
+
+/// P10.S19 (GIT-035): PATCH /applications/{id} writes branch, owner and
+/// repository to the columns of the host where they hold something, so
+/// the next deploy clones what was written; shared columns keep them
+/// where the host columns are empty or the source has none.
+#[tokio::test]
+async fn update_application_host_branch() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let app_id = make_project_env_app(&state, "p10-hostbranch-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.branch = Set(Some("prod".to_owned()));
+        a.gitlab_branch = Set(Some("main".to_owned()));
+        a.owner = Set(Some("shared-owner".to_owned()));
+        a.repository = Set(Some("shared-repo".to_owned()));
+        a.gitlab_path_namespace = Set(Some("group".to_owned()));
+        a.gitlab_repository = Set(Some("api".to_owned()));
+        a.build_type = Set(oxploy_infra::db::entities::enums::BuildType::Dockerfile);
+        a.dockerfile = Set(Some("Dockerfile".to_owned()));
+    })
+    .await;
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app_id}"),
+        Some(json!({"branch": "dev", "owner": "newgroup", "repository": "newapi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.gitlab_branch.as_deref(), Some("dev"), "gitlab_branch not written");
+    assert_eq!(row.branch.as_deref(), Some("prod"), "shared branch was overwritten");
+    assert_eq!(row.gitlab_path_namespace.as_deref(), Some("newgroup"));
+    assert_eq!(row.gitlab_repository.as_deref(), Some("newapi"));
+    assert_eq!(row.owner.as_deref(), Some("shared-owner"), "shared owner was overwritten");
+    assert_eq!(row.repository.as_deref(), Some("shared-repo"));
+
+    // Its next deploy carries the branch of the host.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/applications/{app_id}/deploy"),
+        Some(json!({})),
+    )
+    .await;
+    assert!(matches!(status, StatusCode::OK | StatusCode::ACCEPTED), "{status} {value}");
+    use oxploy_infra::db::entities::job;
+    use sea_orm::EntityTrait;
+    let queued: Vec<_> = job::Entity::find()
+        .all(&state.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| {
+            r.payload.get("application_id").and_then(|v| v.as_str()) == Some(app_id.as_str())
+        })
+        .collect();
+    assert!(!queued.is_empty(), "deploy queued no job");
+    let payload = &queued[0].payload;
+    assert_eq!(
+        payload.pointer("/host_columns/branch").and_then(|v| v.as_str()),
+        Some("dev"),
+        "deploy job does not clone the branch written: {payload}"
+    );
+
+    // Gitea and Bitbucket take a branch the same way.
+    for (name, source, set_branch) in [
+        ("p10-gitea-branch-app", SourceType::Gitea, "gitea"),
+        ("p10-bb-branch-app", SourceType::Bitbucket, "bitbucket"),
+    ] {
+        let id = make_project_env_app(&state, name).await;
+        update_app(&state, &id, |a| {
+            a.source_type = Set(source);
+            a.branch = Set(Some("shared".to_owned()));
+            match source {
+                SourceType::Gitea => a.gitea_branch = Set(Some("main".to_owned())),
+                _ => a.bitbucket_branch = Set(Some("main".to_owned())),
+            }
+        })
+        .await;
+        let (status, value, _) = send(
+            &state,
+            MAKER_TOKEN,
+            "PATCH",
+            &format!("/applications/{id}"),
+            Some(json!({"branch": "dev"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let row = oxploy_infra::db::entities::application::Entity::find_by_id(id)
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let written = if set_branch == "gitea" {
+            row.gitea_branch.as_deref()
+        } else {
+            row.bitbucket_branch.as_deref()
+        };
+        assert_eq!(written, Some("dev"), "{set_branch}_branch not written");
+        assert_eq!(row.branch.as_deref(), Some("shared"));
+    }
+
+    // A github application keeps writing the shared columns.
+    let gh_id = make_project_env_app(&state, "p10-gh-branch-app").await;
+    update_app(&state, &gh_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.branch = Set(Some("main".to_owned()));
+    })
+    .await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{gh_id}"),
+        Some(json!({"branch": "dev"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(gh_id)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.branch.as_deref(), Some("dev"), "github shared branch not written");
+}
+
+/// P10.S20 (GIT-036): the installed callback and account PATCH write under
+/// the provider lock. An installation arriving for an App replaced by a
+/// PATCH meanwhile answers 409 and writes nothing; one whose provider was
+/// deleted meanwhile answers 404; a GitLab PATCH is judged on the account
+/// read under the lock (changing the instance takes the tokens, and
+/// sending the old instance back does not resurrect them).
+#[tokio::test]
+async fn git_provider_account_patch_race() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let fake = FakeHttp::start(vec![
+        route_held(
+            "GET",
+            "/app/installations/77",
+            200,
+            r#"{"app_id":4242,"account_login":"acme"}"#,
+            Arc::clone(&hold),
+        ),
+        route(
+            "GET",
+            "/app",
+            200,
+            r#"{"permissions":{"contents":"read","metadata":"read","pull_requests":"read"},"events":["push"]}"#,
+        ),
+    ])
+    .await;
+    insert_provider(&state.db, "gp-race-s20", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-race-s20".to_owned()),
+        github_app_name: Set(Some("oxploy-race".to_owned())),
+        github_app_id: Set(Some(4242)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(None),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-race-s20".to_owned()),
+        github_url: Set(fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let install_state = oxploy_auth::sign_state(&oxploy_auth::SsoStatePayload::new(
+        "github_install:gp-race-s20",
+        Some(MAKER.to_owned()),
+    ));
+    let uri = format!(
+        "/github/manifest/gp-race-s20/installed?installation_id=77&setup_action=install&state={install_state}"
+    );
+    let state_cb = state.clone();
+    let installed =
+        tokio::spawn(async move { send(&state_cb, MAKER_TOKEN, "GET", &uri, None).await });
+    for _ in 0..400 {
+        if fake.count().await > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(fake.count().await > 0, "installed callback never asked the fake");
+
+    // Replace the App while GitHub is being asked.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/github/gp-race-s20/account",
+        Some(json!({"github_app_id": 9999, "github_private_key": TEST_RSA_PEM})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    hold.notify_one();
+
+    let (status, value, _) = installed.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    let row = oxploy_infra::db::entities::github::Entity::find_by_id("gh-race-s20")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.github_app_id, Some(9999));
+    assert_eq!(row.github_installation_id, None, "installation written for the replaced App");
+
+    // A GitLab PATCH changing the instance takes the tokens away.
+    insert_provider(&state.db, "gp-glrace-s20", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-race-s20".to_owned()),
+        gitlab_url: Set("https://gitlab.example.com".to_owned()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-s20".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-s20-access".to_owned())),
+        refresh_token: Set(Some("gl-s20-refresh".to_owned())),
+        group_name: Set(None),
+        expires_at: Set(Some(future_ts())),
+        git_provider_id: Set("gp-glrace-s20".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/gitlab/gp-glrace-s20/account",
+        Some(json!({"gitlab_url": "https://gitlab.other.example.com"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["has_access_token"], false, "{value}");
+    // Sending the old instance back does not resurrect the tokens.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/gitlab/gp-glrace-s20/account",
+        Some(json!({"gitlab_url": "https://gitlab.example.com"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["has_access_token"], false, "{value}");
+}
+
+/// P10.S21 (GIT-037): a PATCH changing application_id (GitLab) or
+/// client_id (Gitea) alone takes the tokens of the old OAuth application
+/// away; a GitHub PATCH sending the App id the account holds keeps its
+/// permission reading (synced_at).
+#[tokio::test]
+async fn git_provider_account_patch_held() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+
+    insert_provider(&state.db, "gp-held-s21", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-held-s21".to_owned()),
+        gitlab_url: Set("https://gitlab.example.com".to_owned()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-old".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-held-access".to_owned())),
+        refresh_token: Set(Some("gl-held-refresh".to_owned())),
+        group_name: Set(None),
+        expires_at: Set(Some(future_ts())),
+        git_provider_id: Set("gp-held-s21".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/gitlab/gp-held-s21/account",
+        Some(json!({"application_id": "app-new"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["has_access_token"], false, "{value}");
+    assert_eq!(value["has_refresh_token"], false, "{value}");
+    let row = oxploy_infra::db::entities::gitlab::Entity::find_by_id("gl-held-s21")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.access_token, None);
+    assert_eq!(row.refresh_token, None);
+
+    insert_provider(&state.db, "gp-gtheld-s21", GitProviderType::Gitea, MAKER, false).await;
+    oxploy_infra::db::entities::gitea::ActiveModel {
+        gitea_id: Set("gt-held-s21".to_owned()),
+        gitea_url: Set("https://gitea.example.com".to_owned()),
+        gitea_internal_url: Set(None),
+        redirect_uri: Set(None),
+        client_id: Set(Some("cid-old".to_owned())),
+        client_secret: Set(None),
+        git_provider_id: Set("gp-gtheld-s21".to_owned()),
+        access_token: Set(Some("gt-held-access".to_owned())),
+        refresh_token: Set(Some("gt-held-refresh".to_owned())),
+        expires_at: Set(Some(future_ts())),
+        scopes: Set(None),
+        last_authenticated_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/gitea/gp-gtheld-s21/account",
+        Some(json!({"client_id": "cid-new"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["has_access_token"], false, "{value}");
+
+    // GitHub: sending back the held App id keeps the reading.
+    insert_provider(&state.db, "gp-ghheld-s21", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-held-s21".to_owned()),
+        github_app_name: Set(Some("oxploy-held".to_owned())),
+        github_app_id: Set(Some(4242)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("77".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-ghheld-s21".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(Some(r#"{"contents":"read"}"#.to_owned())),
+        github_app_events: Set(Some(r#"["push"]"#.to_owned())),
+        github_missing_permissions: Set(Some("[]".to_owned())),
+        github_permissions_synced_at: Set(Some("2026-01-01T00:00:00Z".to_owned())),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/github/gp-ghheld-s21/account",
+        Some(json!({"github_app_id": 4242})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let row = oxploy_infra::db::entities::github::Entity::find_by_id("gh-held-s21")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.github_permissions_synced_at.as_deref(),
+        Some("2026-01-01T00:00:00Z"),
+        "PATCH sending the held App id dropped the permission reading"
+    );
+}
+
+/// P10.S22 (GIT-038): repo_url of a GitLab, Gitea or Bitbucket application
+/// names the owner and repository its clone reads, on the host its clone
+/// goes to; a docker application answers none whatever an earlier source
+/// left behind; a hand-made preview address stands on that host.
+#[tokio::test]
+async fn repo_url_of_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    // Accounts on other instances.
+    insert_provider(&state.db, "gp-gl-s22", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-s22".to_owned()),
+        gitlab_url: Set("https://gitlab.example.com".to_owned()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(None),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(None),
+        git_provider_id: Set("gp-gl-s22".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    insert_provider(&state.db, "gp-gt-s22", GitProviderType::Gitea, MAKER, false).await;
+    oxploy_infra::db::entities::gitea::ActiveModel {
+        gitea_id: Set("gt-s22".to_owned()),
+        gitea_url: Set("https://gitea.example.com".to_owned()),
+        gitea_internal_url: Set(None),
+        redirect_uri: Set(None),
+        client_id: Set(None),
+        client_secret: Set(None),
+        git_provider_id: Set("gp-gt-s22".to_owned()),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        expires_at: Set(None),
+        scopes: Set(None),
+        last_authenticated_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let repo_url_of = |state: &AppState, app_id: String| {
+        let state = state.clone();
+        async move {
+            let (status, value, _) =
+                send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            value.get("repo_url").and_then(|v| v.as_str()).map(str::to_owned)
+        }
+    };
+
+    // GitLab, host columns alone, no account: gitlab.com.
+    let gl_id = make_project_env_app(&state, "p10-glrepo-app").await;
+    update_app(&state, &gl_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_path_namespace = Set(Some("ns".to_owned()));
+        a.gitlab_repository = Set(Some("repo".to_owned()));
+    })
+    .await;
+    assert_eq!(
+        repo_url_of(&state, gl_id.clone()).await.as_deref(),
+        Some("https://gitlab.com/ns/repo")
+    );
+
+    // GitLab with an account on another instance: that instance.
+    let gl2_id = make_project_env_app(&state, "p10-glrepo2-app").await;
+    update_app(&state, &gl2_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_path_namespace = Set(Some("ns".to_owned()));
+        a.gitlab_repository = Set(Some("repo".to_owned()));
+        a.gitlab_id = Set(Some("gl-s22".to_owned()));
+    })
+    .await;
+    assert_eq!(
+        repo_url_of(&state, gl2_id.clone()).await.as_deref(),
+        Some("https://gitlab.example.com/ns/repo")
+    );
+
+    // Gitea with its account: the gitea_url of the account. Without: none.
+    let gt_id = make_project_env_app(&state, "p10-gtrepo-app").await;
+    update_app(&state, &gt_id, |a| {
+        a.source_type = Set(SourceType::Gitea);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.gitea_id = Set(Some("gt-s22".to_owned()));
+    })
+    .await;
+    assert_eq!(
+        repo_url_of(&state, gt_id.clone()).await.as_deref(),
+        Some("https://gitea.example.com/acme/api")
+    );
+    let gt2_id = make_project_env_app(&state, "p10-gtrepo2-app").await;
+    update_app(&state, &gt2_id, |a| {
+        a.source_type = Set(SourceType::Gitea);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+    })
+    .await;
+    assert_eq!(repo_url_of(&state, gt2_id.clone()).await, None);
+
+    // Bitbucket: bitbucket.org from the columns of its host.
+    let bb_id = make_project_env_app(&state, "p10-bbrepo-app").await;
+    update_app(&state, &bb_id, |a| {
+        a.source_type = Set(SourceType::Bitbucket);
+        a.bitbucket_owner = Set(Some("acme".to_owned()));
+        a.bitbucket_repository_slug = Set(Some("api".to_owned()));
+    })
+    .await;
+    assert_eq!(
+        repo_url_of(&state, bb_id.clone()).await.as_deref(),
+        Some("https://bitbucket.org/acme/api")
+    );
+
+    // Docker keeping owner and repository from an earlier source: none.
+    let docker_id = make_project_env_app(&state, "p10-dockerrepo-app").await;
+    update_app(&state, &docker_id, |a| {
+        a.source_type = Set(SourceType::Docker);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.docker_image = Set(Some("acme/api:v1".to_owned()));
+    })
+    .await;
+    assert_eq!(repo_url_of(&state, docker_id.clone()).await, None);
+
+    // A hand-made preview of the GitLab application carries the merge
+    // request address on its instance.
+    update_app(&state, &gl2_id, |a| {
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+    let sha = "a".repeat(40);
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/applications/{gl2_id}/preview-deploy"),
+        Some(json!({"branch": "feat-x", "commit_sha": sha, "pull_request_number": 7})),
+    )
+    .await;
+    assert!(matches!(status, StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED), "{status} {value}");
+    let preview_id = value["preview_id"].as_str().unwrap().to_owned();
+    let row = oxploy_infra::db::entities::preview_deployment::Entity::find_by_id(preview_id)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.pull_request_url, "https://gitlab.example.com/ns/repo/-/merge_requests/7");
+}
+
+/// P10.S23 (GIT-039): branch of an application answer names the branch its
+/// clone reads: the column of its host where it holds something, else the
+/// shared branch; a PATCH answers the branch it wrote, and its repo_url
+/// lands in the column repository lands in.
+#[tokio::test]
+async fn application_branch_of_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let app_id = make_project_env_app(&state, "p10-branch-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_branch = Set(Some("dev".to_owned()));
+        a.gitlab_path_namespace = Set(Some("acme".to_owned()));
+        a.gitlab_repository = Set(Some("api".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+    assert_eq!(value["repo_url"], "https://gitlab.com/acme/api", "{value}");
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app_id}"),
+        Some(json!({"branch": "release"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "release", "{value}");
+
+    // The list answers the same branch.
+    let (status, value, _) = send(&state, MAKER_TOKEN, "GET", "/applications", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let rows = value["data"].as_array().expect("applications data");
+    let row = rows.iter().find(|r| r["id"] == app_id).expect("app in list");
+    assert_eq!(row["branch"], "release", "{row}");
+
+    // Gitea and Bitbucket answer their host branch the same way.
+    for (name, source) in
+        [("p10-gt-branch-app", SourceType::Gitea), ("p10-bb-branch-app", SourceType::Bitbucket)]
+    {
+        let id = make_project_env_app(&state, name).await;
+        update_app(&state, &id, |a| {
+            a.source_type = Set(source);
+            match source {
+                SourceType::Gitea => a.gitea_branch = Set(Some("dev".to_owned())),
+                _ => a.bitbucket_branch = Set(Some("dev".to_owned())),
+            }
+        })
+        .await;
+        let (status, value, _) =
+            send(&state, MAKER_TOKEN, "GET", &format!("/applications/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["branch"], "dev", "{value}");
+    }
+
+    // A host column of blanks alone falls back to the shared branch.
+    let blank_id = make_project_env_app(&state, "p10-blank-branch-app").await;
+    update_app(&state, &blank_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_branch = Set(Some("  ".to_owned()));
+        a.branch = Set(Some("shared".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{blank_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "shared", "{value}");
+
+    // repo_url of a PATCH lands where repository lands.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app_id}"),
+        Some(json!({"repo_url": "https://gitlab.com/acme/other.git"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://gitlab.com/acme/other.git", "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.gitlab_repository.as_deref(), Some("https://gitlab.com/acme/other.git"), "{row:?}");
+}
+
+/// P10.S24 (GIT-040): a push matches an application by the columns its
+/// clone reads: a GitLab push to dev deploys the gitlab application that
+/// names owner, repository and branch in its host columns alone, and one
+/// whose shared branch is dev but gitlab_branch is main is deployed by a
+/// push to main alone; a Bitbucket application matches the same way
+/// through its manual secret, and a github application by the shared three.
+#[tokio::test]
+async fn push_matches_host_columns() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let host_only_id = make_project_env_app(&state, "p10-push-hostonly").await;
+    update_app(&state, &host_only_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_path_namespace = Set(Some("acme".to_owned()));
+        a.gitlab_repository = Set(Some("api".to_owned()));
+        a.gitlab_branch = Set(Some("dev".to_owned()));
+        a.manual_webhook_secret_gitlab = Set(Some(sealed_with(&key_vec, "gl-s24-secret")));
+    })
+    .await;
+
+    let gl_push = |branch: &str| {
+        json!({
+            "object_kind": "push",
+            "ref": format!("refs/heads/{branch}"),
+            "after": "sha24",
+            "project": {"path_with_namespace": "acme/api", "web_url": "https://gitlab.com/acme/api"},
+            "commits": [{"id": "sha24", "message": "feat s24", "added": ["f.txt"], "modified": [], "removed": []}]
+        })
+        .to_string()
+    };
+
+    let body = gl_push("dev");
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-s24-secret")],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &host_only_id).await,
+        1,
+        "host-columns app not deployed: {value}"
+    );
+
+    // Shared branch dev, host branch main: dev deploys nothing, main does.
+    let main_id = make_project_env_app(&state, "p10-push-mainonly").await;
+    update_app(&state, &main_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.branch = Set(Some("dev".to_owned()));
+        a.gitlab_branch = Set(Some("main".to_owned()));
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.manual_webhook_secret_gitlab = Set(Some(sealed_with(&key_vec, "gl-s24b-secret")));
+    })
+    .await;
+    let body_dev = gl_push("dev");
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-s24b-secret")],
+        &body_dev,
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "push to shared branch deployed host-branch app: {value}");
+    assert_eq!(deployments_of(&state, &main_id).await, 0);
+
+    let body_main = gl_push("main");
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-s24b-secret")],
+        &body_main,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &main_id).await,
+        1,
+        "push to host branch did not deploy: {value}"
+    );
+
+    // Bitbucket through its manual secret, host columns alone.
+    let bb_id = make_project_env_app(&state, "p10-push-bb").await;
+    update_app(&state, &bb_id, |a| {
+        a.source_type = Set(SourceType::Bitbucket);
+        a.bitbucket_owner = Set(Some("acme".to_owned()));
+        a.bitbucket_repository_slug = Set(Some("api".to_owned()));
+        a.bitbucket_branch = Set(Some("dev".to_owned()));
+        a.manual_webhook_secret_bitbucket = Set(Some(sealed_with(&key_vec, "bb-s24-secret")));
+    })
+    .await;
+    let bb_body = json!({
+        "push": {"changes": [{"new": {"name": "dev", "target": {"hash": "bbsha24", "message": "feat bb"}}}]},
+        "repository": {"full_name": "acme/api"}
+    })
+    .to_string();
+    let bb_sig = sign("bb-s24-secret", &bb_body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/bitbucket/webhook",
+        &[("x-event-key", "repo:push"), ("x-hub-signature", &bb_sig)],
+        &bb_body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &bb_id).await,
+        1,
+        "bitbucket host-columns app not deployed: {value}"
+    );
+
+    // A github application is still matched by the shared three.
+    let gh_id = make_project_env_app(&state, "p10-push-gh").await;
+    update_app(&state, &gh_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s24-secret")));
+    })
+    .await;
+    let gh_body = github_push_body();
+    let gh_sig = sign("gh-s24-secret", &gh_body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &gh_sig)],
+        &gh_body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &gh_id).await,
+        1,
+        "github shared-columns app not deployed: {value}"
+    );
+}

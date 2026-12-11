@@ -7914,4 +7914,116 @@ mod tests {
         job.repository = Some("myrepo".to_owned());
         assert_eq!(build_git_url(&job).unwrap(), "https://github.com/myorg/myrepo.git");
     }
+
+    fn make_compose_model() -> oxploy_infra::db::entities::compose::Model {
+        use oxploy_infra::db::entities::enums::{
+            ApplicationStatus, ComposeType, SourceTypeCompose,
+        };
+        oxploy_infra::db::entities::compose::Model {
+            compose_id: "c_s18".to_string(),
+            name: "S18 Compose".to_string(),
+            app_name: "s18-compose".to_string(),
+            description: None,
+            env: None,
+            compose_file: "services:\\n  web:\\n    image: nginx".to_string(),
+            refresh_token: None,
+            source_type: SourceTypeCompose::Gitlab,
+            compose_type: ComposeType::DockerCompose,
+            repository: Some("api".to_string()),
+            owner: Some("acme".to_string()),
+            branch: Some("main".to_string()),
+            auto_deploy: None,
+            gitlab_project_id: None,
+            gitlab_repository: None,
+            gitlab_owner: None,
+            gitlab_branch: None,
+            gitlab_path_namespace: None,
+            bitbucket_repository: None,
+            bitbucket_repository_slug: None,
+            bitbucket_owner: None,
+            bitbucket_branch: None,
+            gitea_repository: None,
+            gitea_owner: None,
+            gitea_branch: None,
+            custom_git_url: None,
+            custom_git_branch: None,
+            custom_git_ssh_key_id: None,
+            command: String::new(),
+            enable_submodules: false,
+            compose_path: String::new(),
+            suffix: String::new(),
+            randomize: false,
+            isolated_deployment: false,
+            isolated_deployments_volume: false,
+            trigger_type: None,
+            compose_status: ApplicationStatus::Idle,
+            environment_id: "env_s18".to_string(),
+            created_at: "2025-01-01".to_string(),
+            updated_at: "2025-01-01".to_string(),
+            watch_paths: None,
+            github_id: None,
+            gitlab_id: None,
+            bitbucket_id: None,
+            gitea_id: None,
+            server_id: None,
+            network_id: None,
+            service_networks: None,
+            icon: None,
+            create_env_file: true,
+            build_command: String::new(),
+            raw_mode: false,
+            compose_files: None,
+            only_if_changed: false,
+            service_hashes: None,
+        }
+    }
+
+    /// P10.S18 (GIT-034): a gitlab compose naming owner, repository and
+    /// branch alone in the shared columns clones from them; a column of
+    /// its host holding something wins, a blank one does not, and the
+    /// branch read the same way is the clone branch.
+    #[test]
+    fn build_compose_git_url_shared_columns() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitlab.com/acme/api.git"
+        );
+        assert_eq!(compose_clone_branch(&compose).as_deref(), Some("main"));
+
+        compose.gitlab_path_namespace = Some("group/sub".to_owned());
+        compose.gitlab_repository = Some("proj".to_owned());
+        compose.gitlab_branch = Some("dev".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitlab.com/group/sub/proj.git"
+        );
+        assert_eq!(compose_clone_branch(&compose).as_deref(), Some("dev"));
+
+        compose.gitlab_path_namespace = Some("  ".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitlab.com/acme/proj.git"
+        );
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Bitbucket;
+        compose.bitbucket_owner = Some("acme".to_owned());
+        compose.bitbucket_repository_slug = Some("api".to_owned());
+        compose.bitbucket_repository = Some("other".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://bitbucket.org/acme/api.git"
+        );
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Gitea;
+        compose.custom_git_url = Some("https://gitea.example.com".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitea.example.com/acme/api.git"
+        );
+    }
 }

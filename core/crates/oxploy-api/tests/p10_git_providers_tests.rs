@@ -2592,3 +2592,135 @@ async fn update_application_host_branch() {
         .unwrap();
     assert_eq!(row.branch.as_deref(), Some("dev"), "github shared branch not written");
 }
+
+/// P10.S20 (GIT-036): the installed callback and account PATCH write under
+/// the provider lock. An installation arriving for an App replaced by a
+/// PATCH meanwhile answers 409 and writes nothing; one whose provider was
+/// deleted meanwhile answers 404; a GitLab PATCH is judged on the account
+/// read under the lock (changing the instance takes the tokens, and
+/// sending the old instance back does not resurrect them).
+#[tokio::test]
+async fn git_provider_account_patch_race() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let fake = FakeHttp::start(vec![
+        route_held(
+            "GET",
+            "/app/installations/77",
+            200,
+            r#"{"app_id":4242,"account_login":"acme"}"#,
+            Arc::clone(&hold),
+        ),
+        route(
+            "GET",
+            "/app",
+            200,
+            r#"{"permissions":{"contents":"read","metadata":"read","pull_requests":"read"},"events":["push"]}"#,
+        ),
+    ])
+    .await;
+    insert_provider(&state.db, "gp-race-s20", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-race-s20".to_owned()),
+        github_app_name: Set(Some("oxploy-race".to_owned())),
+        github_app_id: Set(Some(4242)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(None),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-race-s20".to_owned()),
+        github_url: Set(fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let install_state = oxploy_auth::sign_state(&oxploy_auth::SsoStatePayload::new(
+        "github_install:gp-race-s20",
+        Some(MAKER.to_owned()),
+    ));
+    let uri = format!(
+        "/github/manifest/gp-race-s20/installed?installation_id=77&setup_action=install&state={install_state}"
+    );
+    let state_cb = state.clone();
+    let installed =
+        tokio::spawn(async move { send(&state_cb, MAKER_TOKEN, "GET", &uri, None).await });
+    for _ in 0..400 {
+        if fake.count().await > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(fake.count().await > 0, "installed callback never asked the fake");
+
+    // Replace the App while GitHub is being asked.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/github/gp-race-s20/account",
+        Some(json!({"github_app_id": 9999, "github_private_key": TEST_RSA_PEM})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    hold.notify_one();
+
+    let (status, value, _) = installed.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    let row = oxploy_infra::db::entities::github::Entity::find_by_id("gh-race-s20")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.github_app_id, Some(9999));
+    assert_eq!(row.github_installation_id, None, "installation written for the replaced App");
+
+    // A GitLab PATCH changing the instance takes the tokens away.
+    insert_provider(&state.db, "gp-glrace-s20", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-race-s20".to_owned()),
+        gitlab_url: Set("https://gitlab.example.com".to_owned()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-s20".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-s20-access".to_owned())),
+        refresh_token: Set(Some("gl-s20-refresh".to_owned())),
+        group_name: Set(None),
+        expires_at: Set(Some(future_ts())),
+        git_provider_id: Set("gp-glrace-s20".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/gitlab/gp-glrace-s20/account",
+        Some(json!({"gitlab_url": "https://gitlab.other.example.com"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["has_access_token"], false, "{value}");
+    // Sending the old instance back does not resurrect the tokens.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/gitlab/gp-glrace-s20/account",
+        Some(json!({"gitlab_url": "https://gitlab.example.com"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["has_access_token"], false, "{value}");
+}

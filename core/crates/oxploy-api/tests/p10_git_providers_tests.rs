@@ -1258,3 +1258,148 @@ async fn webhook_manual_registry_softserve_and_detect() {
     assert!(value.get("default_branch").is_none(), "{value}");
     assert!(value["reason"].is_string(), "{value}");
 }
+
+/// P10.S05 (GIT-019): a signed push and the same push unsigned both leave a
+/// row in GET /webhook-deliveries, success/triggered and rejected with the
+/// status code answered.
+#[tokio::test]
+async fn webhook_deliveries_record_signed_and_unsigned_pushes() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    let app_id = make_project_env_app(&state, "p10-delivery-app").await;
+    update_app(&state, &app_id, |a| {
+        use oxploy_infra::db::entities::enums::SourceType;
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "manual-gh-secret")));
+    })
+    .await;
+
+    let body = github_push_body();
+    let good = sign("manual-gh-secret", &body);
+    let (status, _, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &good)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let bad = sign("wrong-secret", &body);
+    let (status, _, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &bad)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", "/webhook-deliveries?provider=github", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let rows = value["data"].as_array().expect("deliveries data").clone();
+    assert!(rows.len() >= 2, "expected both deliveries recorded: {value}");
+    let row = |outcome: &str| rows.iter().find(|r| r["outcome"] == outcome).cloned();
+    let triggered = row("triggered").expect("a triggered row");
+    assert_eq!(triggered["status"], "success", "{triggered}");
+    assert_eq!(triggered["status_code"], 200, "{triggered}");
+    assert_eq!(triggered["repository"], "acme/api", "{triggered}");
+    assert_eq!(triggered["branch"], "main", "{triggered}");
+    assert_eq!(triggered["commit_sha"], "abc123", "{triggered}");
+    let rejected =
+        rows.iter().find(|r| r["status"] == "rejected").cloned().expect("a rejected row");
+    assert_eq!(rejected["status_code"], 401, "{rejected}");
+    assert_eq!(rejected["deployed"], 0, "{rejected}");
+}
+
+/// P10.S05 (GIT-020): GET /gitlab/{id}/file against a fake GitLab answers
+/// the file at the default branch, and 404 for one that is not there; a
+/// repo that is not a plain path answers 400 (P10.S11 file routes).
+#[tokio::test]
+async fn webhook_deliveries_repository_file_via_fake_gitlab() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let fake = FakeHttp::start(vec![
+        route(
+            "GET",
+            "/api/v4/projects/group%2Fproject/repository/files/missing.txt",
+            404,
+            r#"{"message":"404 File Not Found"}"#,
+        ),
+        route(
+            "GET",
+            "/api/v4/projects/group%2Fproject/repository/files/",
+            200,
+            "{\"content\":\"services:\\n  app:\\n    build: .\\n\"}",
+        ),
+        route(
+            "GET",
+            "/api/v4/projects/group%2Fproject",
+            200,
+            r#"{"id":1,"path_with_namespace":"group/project","visibility":"private","default_branch":"main","description":"d","http_url_to_repo":"https://example.com/group/project.git","ssh_url_to_repo":"git@example.com:group/project.git"}"#,
+        ),
+    ])
+    .await;
+    insert_provider(&state.db, "gp-file-s05", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-file-s05".to_owned()),
+        gitlab_url: Set(fake.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(None),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-file-token".to_owned())),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(Some(future_ts())),
+        git_provider_id: Set("gp-file-s05".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "GET",
+        "/gitlab/gp-file-s05/file?repo=group/project&path=docker-compose.yml",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["provider_id"], "gp-file-s05", "{value}");
+    assert_eq!(value["repo"], "group/project", "{value}");
+    assert_eq!(value["branch"], "main", "{value}");
+    assert_eq!(value["path"], "docker-compose.yml", "{value}");
+    assert!(value["content"].as_str().unwrap().contains("services:"), "{value}");
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "GET",
+        "/gitlab/gp-file-s05/file?repo=group/project&path=missing.txt",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "GET",
+        "/gitlab/gp-file-s05/file?repo=group%2Fproject%3Fx&path=docker-compose.yml",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+}

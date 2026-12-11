@@ -3550,9 +3550,94 @@ async fn compose_git_deploy_queues_from_repository_url() {
     // address is refused for having no git URL at all.
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{value}");
     let detail = value["detail"].as_str().unwrap_or_default();
-    assert!(
-        detail.contains("git.example.com"),
-        "deploy did not clone from the repository URL: {detail}"
-    );
+    assert!(detail.contains("git.example.com"), "deploy did not clone from the repository URL: {detail}");
     assert!(!detail.contains("no git URL") && !detail.contains("no custom git URL"), "{detail}");
+}
+
+/// P10.S32 (GIT-048): PATCH of a git application writes branch to
+/// custom_git_branch where that holds something (shared left as it was,
+/// answer names what was written), else to the shared branch; a request
+/// naming git as the source writes where the clone reads from then on.
+#[tokio::test]
+async fn patch_branch_of_git_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let app_id = make_project_env_app(&state, "p10-git-patch-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.branch = Set(Some("prod".to_owned()));
+    })
+    .await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app_id}"),
+        Some(json!({"branch": "dev"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.custom_git_branch.as_deref(), Some("dev"));
+    assert_eq!(row.branch.as_deref(), Some("prod"), "shared branch was overwritten");
+
+    let app2 = make_project_env_app(&state, "p10-git-patch2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_branch = Set(Some(String::new()));
+        a.branch = Set(Some("prod".to_owned()));
+    })
+    .await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app2}"),
+        Some(json!({"branch": "dev"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app2)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.branch.as_deref(), Some("dev"));
+
+    let app3 = make_project_env_app(&state, "p10-git-patch3-app").await;
+    update_app(&state, &app3, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.branch = Set(Some("prod".to_owned()));
+    })
+    .await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app3}"),
+        Some(json!({"source_type": "git", "branch": "dev"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app3)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.custom_git_branch.as_deref(), Some("dev"));
+    assert_eq!(row.branch.as_deref(), Some("prod"), "shared branch was overwritten");
 }

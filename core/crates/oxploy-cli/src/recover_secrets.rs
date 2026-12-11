@@ -64,7 +64,13 @@ pub fn seats(text: &str) -> Vec<Seat> {
     while let Some(at) = text[from..].find(ENC_PREFIX) {
         let start = from + at + ENC_PREFIX.len();
         from = start;
-        if start == ENC_PREFIX.len() || !is_base64(bytes[start - ENC_PREFIX.len() - 1]) {
+        // The character before `enc:` must not be one of the alphabet: a
+        // run that is itself base64 is not a seal. `=` is padding inside a
+        // run, but here it is the assignment of a `KEY=enc:` line.
+        let preceded_by_alphabet = start > ENC_PREFIX.len()
+            && is_base64(bytes[start - ENC_PREFIX.len() - 1])
+            && bytes[start - ENC_PREFIX.len() - 1] != b'=';
+        if start == ENC_PREFIX.len() || !preceded_by_alphabet {
             let mut end = start;
             while end < bytes.len() && is_base64(bytes[end]) {
                 end += 1;
@@ -569,4 +575,174 @@ pub async fn run(
         println!("  {table} {row} {column} {place}");
     }
     bail!("{} value(s) are still sealed with a key that was not given", report.unopened.len())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use oxploy_test_support::db::create_test_db_core;
+    use oxploy_test_support::skip_without_database;
+    use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
+
+    fn seal(key: &[u8], plaintext: &str) -> String {
+        format!("{ENC_PREFIX}{}", oxploy_auth::encrypt(key, plaintext).unwrap())
+    }
+
+    fn open(key: &[u8], sealed: &str) -> Option<String> {
+        let ciphertext = sealed.strip_prefix(ENC_PREFIX)?;
+        oxploy_auth::decrypt(key, ciphertext).ok()
+    }
+
+    #[test]
+    fn key_recovery_seats_find_whole_embedded_and_skip_plain_enc_words() {
+        let key = vec![3u8; 32];
+        let sealed = seal(&key, "a secret value");
+        let whole = seats(&sealed);
+        assert_eq!(whole.len(), 1);
+        assert_eq!(&sealed[whole[0].start..whole[0].end], sealed.strip_prefix(ENC_PREFIX).unwrap());
+        let blob = format!("A=1\nB={sealed}\nC=enc:short");
+        let found = seats(&blob);
+        assert_eq!(found.len(), 1, "a short enc: run is words, not a seal: {found:?}");
+        assert_eq!(place_of(&blob, found[0]), "(B)");
+        assert_eq!(place_of(&sealed, whole[0]), "-");
+        let json = format!("{{\"nested\":{{\"token\":\"{sealed}\"}}}}");
+        assert_eq!(place_of(&json, seats(&json)[0]), "/nested/token");
+    }
+
+    async fn insert_env_var(
+        db: &sea_orm::DatabaseConnection,
+        id: &str,
+        key_name: &str,
+        value: String,
+    ) -> String {
+        use oxploy_infra::db::entities::env_var;
+        let now = chrono::Utc::now().naive_utc();
+        env_var::ActiveModel {
+            id: Set(id.to_owned()),
+            resource_type: Set("application".to_owned()),
+            resource_id: Set("app-recovery".to_owned()),
+            key: Set(key_name.to_owned()),
+            value: Set(value),
+            is_build_time: Set(true),
+            is_runtime: Set(true),
+            is_multiline: Set(false),
+            is_literal: Set(false),
+            is_preview: Set(false),
+            sort_order: Set(0),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        id.to_owned()
+    }
+
+    async fn stored_env_var(db: &sea_orm::DatabaseConnection, id: &str) -> String {
+        oxploy_infra::db::entities::env_var::Entity::find_by_id(id.to_owned())
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap()
+            .value
+    }
+
+    #[tokio::test]
+    async fn key_recovery_reseals_old_key_rows_and_lists_unopened() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_core().await;
+        let current = vec![7u8; 32];
+        let older = vec![3u8; 32];
+        let stranger = vec![9u8; 32];
+
+        let old_row =
+            insert_env_var(&db, "env-old-key", "OLD_SECRET", seal(&older, "old-secret")).await;
+        let current_row = insert_env_var(
+            &db,
+            "env-current-key",
+            "CURRENT_SECRET",
+            seal(&current, "current-secret"),
+        )
+        .await;
+        let stranger_plain = seal(&stranger, "stranger-secret");
+        let stranger_row =
+            insert_env_var(&db, "env-stranger-key", "STRANGER_SECRET", stranger_plain.clone())
+                .await;
+
+        // A .env blob line sealed with the older key, on an application row.
+        let user =
+            oxploy_infra::db::services::auth::create_user(&db, "recovery@example.com".into(), true)
+                .await
+                .unwrap();
+        let org = oxploy_infra::db::services::core::create_organization(
+            &db,
+            "Recovery Org".into(),
+            user.id,
+        )
+        .await
+        .unwrap();
+        let project = oxploy_infra::db::services::core::create_project(
+            &db,
+            "Recovery Project".into(),
+            org.id,
+        )
+        .await
+        .unwrap();
+        let environment = oxploy_infra::db::services::core::create_environment(
+            &db,
+            "production".into(),
+            project.project_id,
+        )
+        .await
+        .unwrap();
+        let app = oxploy_infra::db::services::core::create_application(
+            &db,
+            "recovery-app".into(),
+            "recovery-app".into(),
+            environment.environment_id,
+        )
+        .await
+        .unwrap();
+        let blob_sealed = seal(&older, "blob-secret");
+        let mut active = app.clone().into_active_model();
+        active.env = Set(Some(format!("PLAIN=here\nBLOB_SECRET={blob_sealed}")));
+        active.update(&db).await.unwrap();
+
+        let report = recover_db(&db, &current, &[older.clone()]).await.unwrap();
+
+        // The older-key row opens under the current key now, and no longer
+        // under the older one.
+        let resealed = stored_env_var(&db, &old_row).await;
+        assert_eq!(open(&current, &resealed).as_deref(), Some("old-secret"));
+        assert_eq!(open(&older, &resealed), None);
+        // The current-key row is untouched.
+        assert_eq!(
+            open(&current, &stored_env_var(&db, &current_row).await).as_deref(),
+            Some("current-secret")
+        );
+        // The stranger row is byte for byte as it was, and listed.
+        assert_eq!(stored_env_var(&db, &stranger_row).await, stranger_plain);
+        assert_eq!(report.unopened.len(), 1, "{:?}", report.unopened);
+        assert_eq!(report.unopened[0].table, "env_var");
+        assert_eq!(report.unopened[0].row, format!("id={stranger_row}"));
+        assert_eq!(report.unopened[0].column, "value");
+        assert_eq!(report.unopened[0].place, "-");
+        // The blob line was resealed in place, its neighbour untouched.
+        let app_after =
+            oxploy_infra::db::entities::application::Entity::find_by_id(app.application_id.clone())
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+        let blob = app_after.env.unwrap();
+        let line = blob.lines().find(|l| l.starts_with("BLOB_SECRET=")).unwrap();
+        let value = line.split_once('=').unwrap().1;
+        assert_eq!(open(&current, value).as_deref(), Some("blob-secret"), "{blob}");
+        assert!(blob.contains("PLAIN=here"), "{blob}");
+        assert_eq!(report.tables["env_var"].recovered, 1);
+        assert_eq!(report.tables["env_var"].current, 1);
+    }
 }

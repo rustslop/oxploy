@@ -723,4 +723,188 @@ mod tests {
     fn parse_data_key_rejects_non_hex() {
         assert!(parse_data_key("zz").is_err());
     }
+
+    fn open_with(key: &[u8], sealed: &str) -> Option<String> {
+        sealed.strip_prefix(ENC_PREFIX).and_then(|c| oxploy_auth::decrypt(key, c).ok())
+    }
+
+    async fn insert_sealed_env_var(db: &sea_orm::DatabaseConnection, id: &str, value: String) {
+        use oxploy_infra::db::entities::env_var;
+        use sea_orm::{ActiveModelTrait, Set};
+        let now = chrono::Utc::now().naive_utc();
+        env_var::ActiveModel {
+            id: Set(id.to_owned()),
+            resource_type: Set("application".to_owned()),
+            resource_id: Set(format!("app-rotation-{id}")),
+            key: Set("ROTATED".to_owned()),
+            value: Set(value),
+            is_build_time: Set(true),
+            is_runtime: Set(true),
+            is_multiline: Set(false),
+            is_literal: Set(false),
+            is_preview: Set(false),
+            sort_order: Set(0),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+
+    /// P15.S09: the walk re-seals the columns the 14 named tables do not
+    /// cover (env_var, instance_variable, registry) in the same single
+    /// transaction, and a value the old key cannot open stops the whole
+    /// rotation leaving every row as it was.
+    #[tokio::test]
+    async fn migrate_secret_walk_rotates_uncovered_tables_and_rolls_back() {
+        use oxploy_infra::db::entities::{env_var, instance_variable, registry};
+        use oxploy_test_support::db::create_test_db_core;
+        use oxploy_test_support::skip_without_database;
+        use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
+
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_core().await;
+        let (old, new) = keys();
+        let stranger = vec![9u8; 32];
+        let now = chrono::Utc::now().naive_utc();
+
+        insert_sealed_env_var(&db, "env-rotate", enc(&old, "env-secret")).await;
+        instance_variable::ActiveModel {
+            id: Set("inst-rotate".to_owned()),
+            name: Set("ROTATED_INSTANCE".to_owned()),
+            value: Set(enc(&old, "instance-secret")),
+            is_secret: Set(true),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        registry::ActiveModel {
+            registry_id: Set("registry-rotate".to_owned()),
+            registry_name: Set("rotate-reg".to_owned()),
+            image_prefix: Set(None),
+            username: Set("robot".to_owned()),
+            password: Set(enc(&old, "registry-pw")),
+            registry_url: Set("https://registry.example.invalid".to_owned()),
+            created_at: Set(String::new()),
+            registry_type: Set(oxploy_infra::db::entities::enums::RegistryType::Cloud),
+            organization_id: Set("org-rotation".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // A .env blob line sealed with the old key, on an application row:
+        // the walk re-seals it in place, its neighbour untouched.
+        let user =
+            oxploy_infra::db::services::auth::create_user(&db, "rotation@example.com".into(), true)
+                .await
+                .unwrap();
+        let org = oxploy_infra::db::services::core::create_organization(
+            &db,
+            "Rotation Org".into(),
+            user.id,
+        )
+        .await
+        .unwrap();
+        let project = oxploy_infra::db::services::core::create_project(
+            &db,
+            "Rotation Project".into(),
+            org.id,
+        )
+        .await
+        .unwrap();
+        let environment = oxploy_infra::db::services::core::create_environment(
+            &db,
+            "production".into(),
+            project.project_id,
+        )
+        .await
+        .unwrap();
+        let app = oxploy_infra::db::services::core::create_application(
+            &db,
+            "rotation-app".into(),
+            "rotation-app".into(),
+            environment.environment_id,
+        )
+        .await
+        .unwrap();
+        let blob_sealed = enc(&old, "blob-secret");
+        let mut app_active = app.clone().into_active_model();
+        app_active.env = Set(Some(format!("PLAIN=here\nBLOB_SECRET={blob_sealed}")));
+        app_active.update(&db).await.unwrap();
+        let summary =
+            rotate_all(&db, &old, &new).await.expect("the walk rotates every sealed value");
+        assert!(summary.contains_key("env_var"), "{summary:?}");
+        assert!(summary.contains_key("instance_variable"), "{summary:?}");
+        assert!(summary.contains_key("registry"), "{summary:?}");
+
+        let env_now = env_var::Entity::find_by_id("env-rotate".to_owned())
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .value;
+        assert_eq!(open_with(&new, &env_now).as_deref(), Some("env-secret"));
+        assert_eq!(open_with(&old, &env_now), None, "no sealed value opens under the old key");
+        let inst_now = instance_variable::Entity::find_by_id("inst-rotate".to_owned())
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .value;
+        assert_eq!(open_with(&new, &inst_now).as_deref(), Some("instance-secret"));
+        assert_eq!(open_with(&old, &inst_now), None);
+        let reg_now = registry::Entity::find_by_id("registry-rotate".to_owned())
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .password;
+        assert_eq!(open_with(&new, &reg_now).as_deref(), Some("registry-pw"));
+        assert_eq!(open_with(&old, &reg_now), None);
+        let blob_now =
+            oxploy_infra::db::entities::application::Entity::find_by_id(app.application_id.clone())
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .env
+                .unwrap();
+        let blob_line = blob_now
+            .lines()
+            .find(|line| line.starts_with("BLOB_SECRET="))
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .1;
+        assert_eq!(open_with(&new, blob_line).as_deref(), Some("blob-secret"), "{blob_now}");
+        assert_eq!(open_with(&old, blob_line), None);
+        assert!(blob_now.contains("PLAIN=here"), "{blob_now}");
+
+        // A value the (new) old key cannot open fails the whole next
+        // rotation and leaves every row as it was.
+        let stranger_sealed = enc(&stranger, "stranger-secret");
+        insert_sealed_env_var(&db, "env-stranger", stranger_sealed.clone()).await;
+        let failed = rotate_all(&db, &new, &old).await;
+        assert!(failed.is_err(), "a value the old key cannot open must stop the rotation");
+        let env_after = env_var::Entity::find_by_id("env-rotate".to_owned())
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .value;
+        assert_eq!(env_after, env_now, "the rolled-back rotation changed nothing");
+        let stranger_after = env_var::Entity::find_by_id("env-stranger".to_owned())
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .value;
+        assert_eq!(stranger_after, stranger_sealed);
+    }
 }

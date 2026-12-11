@@ -27,6 +27,7 @@ pub mod git_options;
 pub mod notification_on_deploy;
 pub mod patch_workflow;
 pub mod rbac_denied;
+pub mod service_dependencies;
 pub mod smoke;
 pub mod steps;
 pub mod two_node_smoke;
@@ -146,6 +147,11 @@ pub fn all() -> Vec<Scenario> {
             patch_workflow::run,
         ),
         Scenario::runnable(
+            "service_dependencies",
+            "A cycle answers 422; redeploying a service redeploys its dependent, a failed deploy does not",
+            service_dependencies::run,
+        ),
+        Scenario::runnable(
             "git_options",
             "A pinned commit deploys that commit; unpinning deploys the tip",
             git_options::run,
@@ -232,6 +238,7 @@ mod tests {
         expected.push("app_rollback");
         expected.push("app_deploy_hooks");
         expected.push("patch_workflow");
+        expected.push("service_dependencies");
         expected.push("git_options");
         expected.push("adopt_container");
         assert_eq!(names, expected);
@@ -292,6 +299,7 @@ mod tests {
                         | "app_rollback"
                         | "app_deploy_hooks"
                         | "patch_workflow"
+                        | "service_dependencies"
                         | "git_options"
                         | "adopt_container"
                 )

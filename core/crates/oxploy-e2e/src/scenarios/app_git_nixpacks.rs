@@ -1,12 +1,13 @@
 //! The same page with no Dockerfile, so Nixpacks has to write the build:
 //! it builds, and the image that was built serves the page through the proxy.
 //!
-//! It waits for P05.S01: the builder needs the `nixpacks` binary on the host
-//! the server runs on, and only the published image carries it.
+//! The builder needs the `nixpacks` binary on the host the server runs
+//! on; the published image carries it pinned (core/Dockerfile), and the
+//! test bed installs the same pin on its VM.
 
 use futures_util::future::BoxFuture;
 
-use super::steps::{add_domain, deploy, git_app, project};
+use super::steps::{add_domain, deploy_long, git_app, project};
 use crate::Failure;
 use crate::env::Env;
 use crate::git::{FIRST_PAGE, NIXPACKS_REPO};
@@ -21,7 +22,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         add_domain(&api, &app, &app.host()).await?;
 
         env.section("Build from a Git repository with Nixpacks");
-        let status = deploy(env, &api, &app).await?;
+        let status = deploy_long(env, &api, &app).await?;
         env.eq(
             "a repository without a Dockerfile builds with Nixpacks and deploys",
             status.as_str(),

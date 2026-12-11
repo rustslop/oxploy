@@ -8,6 +8,7 @@
 
 pub mod app_git_dockerfile;
 pub mod app_git_nixpacks;
+pub mod app_git_railpack;
 pub mod app_image_deploy;
 pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
@@ -50,10 +51,9 @@ pub fn all() -> Vec<Scenario> {
             "Public Git repo with a Dockerfile builds and serves",
             app_git_dockerfile::run,
         ),
-        Scenario::waiting(
+        Scenario::runnable(
             "app_git_nixpacks",
             "Same repo without a Dockerfile, using Nixpacks",
-            "P05.S01",
             app_git_nixpacks::run,
         ),
         Scenario::runnable(
@@ -110,6 +110,11 @@ pub fn all() -> Vec<Scenario> {
             two_node_smoke::run,
         ),
         Scenario::runnable(
+            "app_git_railpack",
+            "Same repo without a Dockerfile, using Railpack",
+            app_git_railpack::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -140,9 +145,8 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 4] = [
+    const WAITS_FOR: [(&str, &str); 3] = [
         ("app_limits_applied", "P04.S01"),
-        ("app_git_nixpacks", "P05.S01"),
         ("crash_recovery", "P02.S06"),
         ("rbac_denied", "P14.S01"),
     ];
@@ -186,6 +190,7 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
+        expected.push("app_git_railpack");
         expected.push("db_lifecycle");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -234,7 +239,7 @@ mod tests {
         let core: Vec<Scenario> = all()
             .into_iter()
             .filter(|scenario| {
-                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle")
+                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle" | "app_git_railpack")
             })
             .collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");

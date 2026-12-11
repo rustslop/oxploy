@@ -14,6 +14,8 @@ This page is the index. It shows where things stand and what to do next. Details
 
 The full story, including what was and was not tested, is in [evidence](status/evidence.md).
 
+The next batch — the managed-Postgres E2E blocker, the advisory backlog and the verification order — is in [next batch](status/next-batch.md).
+
 ## Scoreboard
 
 <!-- scoreboard:begin -->

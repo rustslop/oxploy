@@ -67,3 +67,45 @@ fn openapi_no_path_parameter_its_path_does_not_name() {
         problems.join("\n")
     );
 }
+
+#[test]
+fn openapi_every_placeholder_has_one_path_parameter() {
+    let mut problems = Vec::new();
+    for (path, method, operation, shared) in operations() {
+        let declared_params = declared(&operation, &shared);
+        let path_params: Vec<&str> = declared_params
+            .iter()
+            .filter(|(_, loc)| loc == "path")
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for name in &path_params {
+            *counts.entry(name).or_default() += 1;
+        }
+        for (name, count) in &counts {
+            if *count > 1 {
+                problems
+                    .push(format!("{method} {path}: path parameter {name} declared {count} times"));
+            }
+        }
+        // No (name, in) pair declared twice at all.
+        let mut seen: BTreeSet<&(String, String)> = BTreeSet::new();
+        for pair in &declared_params {
+            if !seen.insert(pair) {
+                problems.push(format!("{method} {path}: parameter {} declared twice", pair.0));
+            }
+        }
+        let declared_set: BTreeSet<&str> = path_params.iter().copied().collect();
+        for name in placeholders(&path) {
+            if !declared_set.contains(name) {
+                problems
+                    .push(format!("{method} {path}: placeholder {{{name}}} has no path parameter"));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "path placeholders without exactly one parameter:\n{}",
+        problems.join("\n")
+    );
+}

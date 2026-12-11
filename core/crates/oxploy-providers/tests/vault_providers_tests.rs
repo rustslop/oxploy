@@ -22,8 +22,8 @@ fn is_auth(error: &VaultError) -> bool {
     matches!(error, VaultError::Auth { .. })
 }
 
-fn client(manager: SecretManager, config: Value) -> SecretManagerClient {
-    SecretManagerClient::new(manager, &config).expect("a client for the fake server")
+fn client(manager: SecretManager, config: &Value) -> SecretManagerClient {
+    SecretManagerClient::new(manager, config).expect("a client for the fake server")
 }
 
 async fn hashicorp_server() -> MockServer {
@@ -67,7 +67,7 @@ async fn vault_hashicorp_success_lists_and_fetches() {
     let server = hashicorp_server().await;
     let client = client(
         SecretManager::Hashicorp,
-        json!({"url": server.uri(), "token": "good-token", "mount": "secret"}),
+        &json!({"url": server.uri(), "token": "good-token", "mount": "secret"}),
     );
     client.test_connection().await.expect("the good token is accepted");
     let names = client.list_secret_names().await.expect("the listing answers");
@@ -91,7 +91,7 @@ async fn vault_hashicorp_auth_failure_is_an_auth_error() {
     .await;
     let client = client(
         SecretManager::Hashicorp,
-        json!({"url": server.uri(), "token": "bad-token", "mount": "secret"}),
+        &json!({"url": server.uri(), "token": "bad-token", "mount": "secret"}),
     );
     let error = client.test_connection().await.expect_err("a bad token is refused");
     assert!(is_auth(&error), "{error:?}");
@@ -126,7 +126,7 @@ async fn infisical_server() -> MockServer {
 fn infisical_client(server: &MockServer) -> SecretManagerClient {
     client(
         SecretManager::Infisical,
-        json!({
+        &json!({
             "site_url": server.uri(), "client_id": "id-1", "client_secret": "good-secret",
             "project_id": "proj-1", "environment_slug": "prod"
         }),
@@ -173,7 +173,7 @@ async fn vault_doppler_success_lists_and_fetches() {
     .await;
     let client = client(
         SecretManager::Doppler,
-        json!({"api_url": server.uri(), "service_token": "good-token", "project": "p", "config": "prd"}),
+        &json!({"api_url": server.uri(), "service_token": "good-token", "project": "p", "config": "prd"}),
     );
     client.test_connection().await.expect("the token is accepted");
     assert_eq!(client.list_secret_names().await.unwrap(), ["API_KEY", "DB_URL"]);
@@ -193,7 +193,7 @@ async fn vault_doppler_auth_failure_is_an_auth_error() {
     .await;
     let client = client(
         SecretManager::Doppler,
-        json!({"api_url": server.uri(), "service_token": "bad-token"}),
+        &json!({"api_url": server.uri(), "service_token": "bad-token"}),
     );
     let error = client.test_connection().await.expect_err("a bad token is refused");
     assert!(is_auth(&error), "{error:?}");
@@ -202,7 +202,7 @@ async fn vault_doppler_auth_failure_is_an_auth_error() {
 fn aws_client(server: &MockServer) -> SecretManagerClient {
     client(
         SecretManager::Aws,
-        json!({
+        &json!({
             "endpoint": server.uri(), "region": "eu-west-1",
             "access_key_id": "AKIATEST00000001", "secret_access_key": "test-secret-key"
         }),
@@ -338,7 +338,7 @@ async fn azure_server() -> MockServer {
 fn azure_client(server: &MockServer, tenant: &str) -> SecretManagerClient {
     client(
         SecretManager::Azure,
-        json!({
+        &json!({
             "vault_uri": server.uri(), "login_url": server.uri(), "tenant_id": tenant,
             "client_id": "client-1", "client_secret": "good-secret"
         }),
@@ -401,7 +401,7 @@ async fn vault_scaleway_success_lists_and_fetches() {
     .await;
     let client = client(
         SecretManager::Scaleway,
-        json!({"api_url": server.uri(), "secret_key": "good-key", "project_id": "proj-1", "region": "fr-par"}),
+        &json!({"api_url": server.uri(), "secret_key": "good-key", "project_id": "proj-1", "region": "fr-par"}),
     );
     client.test_connection().await.expect("the key is accepted");
     assert_eq!(client.list_secret_names().await.unwrap(), ["api-key", "app/db-password"]);
@@ -421,7 +421,7 @@ async fn vault_scaleway_auth_failure_is_an_auth_error() {
     .await;
     let client = client(
         SecretManager::Scaleway,
-        json!({"api_url": server.uri(), "secret_key": "bad-key", "project_id": "proj-1", "region": "fr-par"}),
+        &json!({"api_url": server.uri(), "secret_key": "bad-key", "project_id": "proj-1", "region": "fr-par"}),
     );
     let error = client.test_connection().await.expect_err("a bad key is refused");
     assert!(is_auth(&error), "{error:?}");
@@ -449,7 +449,7 @@ async fn vault_phase_success_lists_and_fetches() {
     .await;
     let client = client(
         SecretManager::Phase,
-        json!({"api_url": server.uri(), "token": "good-token", "app_id": "app-1", "env": "prod"}),
+        &json!({"api_url": server.uri(), "token": "good-token", "app_id": "app-1", "env": "prod"}),
     );
     client.test_connection().await.expect("the token is accepted");
     assert_eq!(client.list_secret_names().await.unwrap(), ["API_KEY", "DB_URL"]);
@@ -469,7 +469,7 @@ async fn vault_phase_auth_failure_is_an_auth_error() {
     .await;
     let client = client(
         SecretManager::Phase,
-        json!({"api_url": server.uri(), "token": "bad-token", "app_id": "app-1", "env": "prod"}),
+        &json!({"api_url": server.uri(), "token": "bad-token", "app_id": "app-1", "env": "prod"}),
     );
     let error = client.test_connection().await.expect_err("a bad token is refused");
     assert!(is_auth(&error), "{error:?}");

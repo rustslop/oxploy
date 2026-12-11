@@ -27,7 +27,7 @@ use crate::routers::git_provider;
 use crate::state::AppState;
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{OriginalUri, Path, Query, State},
     http::StatusCode,
 };
 use oxploy_domain::id::{BitbucketId, GiteaId, GithubId, GitlabId};
@@ -928,6 +928,22 @@ fn require_writer(auth: &AuthUser, provider: &GitProviderModel) -> Result<(), Ap
     }
 }
 
+/// The host a `/{host}/{id}/account` request came through, read from the
+/// segment before the provider id in the path the caller sent.
+///
+/// The routes are registered per host (`/github/{id}/account` and the
+/// like), so the path holds one capture, the id; the host is the segment
+/// before it however the router is mounted.
+fn host_of(uri: &axum::http::Uri, id: &str) -> String {
+    let segments: Vec<&str> = uri.path().split('/').filter(|segment| !segment.is_empty()).collect();
+    segments
+        .iter()
+        .rposition(|segment| *segment == id)
+        .and_then(|at| at.checked_sub(1))
+        .and_then(|at| segments.get(at))
+        .map_or_else(String::new, |host| (*host).to_owned())
+}
+
 /// The host of the route and the provider it names.
 fn route(host: &str, id: String) -> Result<(Host, String), ApiError> {
     let host = Host::parse(host)
@@ -968,11 +984,12 @@ fn read_body<T: DeserializeOwned>(host: Host, body: serde_json::Value) -> Result
 pub async fn create(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path((host, id)): Path<(String, String)>,
+    OriginalUri(uri): OriginalUri,
+    Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<(StatusCode, Json<AccountResponse>), ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
-    let (host, id) = route(&host, id)?;
+    let (host, id) = route(&host_of(&uri, &id), id)?;
     let provider = provider_of(&state, &auth, host, &id).await?;
     require_writer(&auth, &provider)?;
     // One transaction, and the provider's row is locked first: the tables
@@ -1078,10 +1095,11 @@ pub async fn create(
 pub async fn read(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path((host, id)): Path<(String, String)>,
+    OriginalUri(uri): OriginalUri,
+    Path(id): Path<String>,
 ) -> Result<Json<AccountResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-    let (host, id) = route(&host, id)?;
+    let (host, id) = route(&host_of(&uri, &id), id)?;
     let provider = git_provider::provider_for_use(&state.db, &auth, &id).await?;
     if provider.provider_type != host.provider_type() {
         return Err(host.wrong_kind());
@@ -1126,11 +1144,12 @@ async fn account_written<T>(
 pub async fn update(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path((host, id)): Path<(String, String)>,
+    OriginalUri(uri): OriginalUri,
+    Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<AccountResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::GitProvider)?;
-    let (host, id) = route(&host, id)?;
+    let (host, id) = route(&host_of(&uri, &id), id)?;
     let provider = provider_of(&state, &auth, host, &id).await?;
     require_writer(&auth, &provider)?;
     use sea_orm::{QuerySelect, TransactionTrait};
@@ -1199,11 +1218,12 @@ pub async fn update(
 pub async fn delete(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path((host, id)): Path<(String, String)>,
+    OriginalUri(uri): OriginalUri,
+    Path(id): Path<String>,
     Query(query): Query<DeleteAccountQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::GitProvider)?;
-    let (host, id) = route(&host, id)?;
+    let (host, id) = route(&host_of(&uri, &id), id)?;
     if query.confirm != Some(true) {
         return Err(ApiError::BadRequest(
             "send confirm=true to say you mean it: the applications and composes that name this \

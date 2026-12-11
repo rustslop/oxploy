@@ -1403,3 +1403,137 @@ async fn webhook_deliveries_repository_file_via_fake_gitlab() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 }
+
+/// P10.S06 (GIT-022): POST /gitlab/{id}/account stores the OAuth secret as
+/// enc:, POST /gitlab/access-token then exchanges a code with it against a
+/// fake GitLab and POST /git-providers/{id}/test answers ok; no account
+/// answer holds a secret; a member who is neither maker nor admin gets 403
+/// from POST, PATCH and DELETE.
+#[tokio::test]
+async fn git_provider_account_create_exchange_test_and_forbidden() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let fake = FakeHttp::start(vec![
+        route(
+            "POST",
+            "/oauth/token",
+            200,
+            r#"{"access_token":"gl-s06-access","refresh_token":"gl-s06-refresh","expires_in":7200,"token_type":"Bearer"}"#,
+        ),
+        route("GET", "/api/v4/projects", 200, r#"[{"id":1}]"#),
+    ])
+    .await;
+    insert_provider(&state.db, "gp-acct-s06", GitProviderType::Gitlab, MAKER, false).await;
+
+    // Another member may not write the account.
+    let (status, value, _) = send(
+        &state,
+        OTHER_TOKEN,
+        "POST",
+        "/gitlab/gp-acct-s06/account",
+        Some(json!({"gitlab_url": fake.base_url(), "application_id": "app-s06", "secret": "s06-secret"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+
+    // The maker makes it; the secret is sealed and never answered.
+    let (status, value, raw) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/gitlab/gp-acct-s06/account",
+        Some(json!({"gitlab_url": fake.base_url(), "application_id": "app-s06", "secret": "s06-secret"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    assert_eq!(value["application_id"], "app-s06", "{value}");
+    assert_eq!(value["has_secret"], true, "{value}");
+    assert!(!raw.contains("s06-secret"), "account answer leaked the secret: {raw}");
+    let row = oxploy_infra::db::entities::gitlab::Entity::find()
+        .filter(oxploy_infra::db::entities::gitlab::Column::GitProviderId.eq("gp-acct-s06"))
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let stored_secret = row.secret.clone().unwrap();
+    assert!(stored_secret.starts_with("enc:"), "secret stored unsealed: {stored_secret}");
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    assert_eq!(
+        oxploy_jobs::secrets::decrypt_stored_with(&key_vec, &stored_secret).unwrap(),
+        "s06-secret"
+    );
+
+    // A second create is a conflict.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/gitlab/gp-acct-s06/account",
+        Some(json!({"gitlab_url": fake.base_url(), "application_id": "app-s06", "secret": "s06-secret"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+
+    // Exchange a code with the stored secret, then the connection test.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/gitlab/access-token",
+        Some(json!({"code": "code-s06", "redirect_uri": "https://example.com/cb"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["status"], "ok", "{value}");
+    let seen = fake.seen().await;
+    assert!(
+        seen.contains("client_secret=s06-secret"),
+        "exchange did not open the stored secret: {seen}"
+    );
+    assert!(seen.contains("grant_type=authorization_code"), "exchange grant missing: {seen}");
+
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "POST", "/git-providers/gp-acct-s06/test", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["status"], "ok", "{value}");
+    assert_eq!(value["repositories_count"], 1, "{value}");
+
+    // Masked read, and other-member writes refused.
+    let (status, value, raw) =
+        send(&state, MAKER_TOKEN, "GET", "/gitlab/gp-acct-s06/account", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["has_access_token"], true, "{value}");
+    assert!(
+        !raw.contains("gl-s06-access") && !raw.contains("s06-secret"),
+        "read leaked a secret: {raw}"
+    );
+
+    let (status, value, _) = send(
+        &state,
+        OTHER_TOKEN,
+        "PATCH",
+        "/gitlab/gp-acct-s06/account",
+        Some(json!({"application_id": "other-app"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    let (status, value, _) =
+        send(&state, OTHER_TOKEN, "DELETE", "/gitlab/gp-acct-s06/account?confirm=true", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+
+    // The maker deletes it with confirm; the row is gone.
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "DELETE", "/gitlab/gp-acct-s06/account?confirm=true", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let gone = oxploy_infra::db::entities::gitlab::Entity::find()
+        .filter(oxploy_infra::db::entities::gitlab::Column::GitProviderId.eq("gp-acct-s06"))
+        .one(&state.db)
+        .await
+        .unwrap();
+    assert!(gone.is_none(), "account row survived delete");
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", "/gitlab/gp-acct-s06/account", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+}

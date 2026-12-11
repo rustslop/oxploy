@@ -8026,4 +8026,32 @@ mod tests {
             "https://gitea.example.com/acme/api.git"
         );
     }
+
+    /// P10.S30 (GIT-046): a git compose with no custom_git_url clones from
+    /// the URL its shared repository holds; the custom URL wins where it
+    /// is not empty, and neither is refused with the same error as before.
+    #[test]
+    fn compose_git_url_of_repository() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Git;
+        compose.custom_git_url = None;
+        compose.repository = Some("https://git.example.com/group/project.git".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://git.example.com/group/project.git"
+        );
+
+        compose.custom_git_url = Some("https://git.example.com/custom/repo.git".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://git.example.com/custom/repo.git"
+        );
+
+        compose.custom_git_url = Some(String::new());
+        compose.repository = Some("project".to_owned());
+        let err = build_compose_git_url(&compose, None).unwrap_err().to_string();
+        assert!(err.contains("git-sourced compose has no custom git URL"), "{err}");
+    }
 }

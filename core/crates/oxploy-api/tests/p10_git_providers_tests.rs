@@ -3516,3 +3516,43 @@ async fn push_matches_clone_source() {
         let _ = status;
     }
 }
+
+/// P10.S30 (GIT-046, API half): POST /compose/{id}/deploy of a git compose
+/// whose repository holds its clone URL queues its deploy job. The worker
+/// clone URL itself is proven in oxploy-jobs compose_git_url_of_repository.
+#[tokio::test]
+async fn compose_git_deploy_queues_from_repository_url() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+    let compose_id = make_compose_via_api(&state, "p10-git-deploy-compose").await;
+    update_compose(&state, &compose_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Git);
+        a.repository = Set(Some("https://git.example.com/group/project.git".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+    })
+    .await;
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/compose/{compose_id}/deploy"),
+        Some(json!({})),
+    )
+    .await;
+    // The deploy reads the compose files by cloning first: with the
+    // repository URL as its only address it gets as far as asking that
+    // host (which does not resolve here), where a compose with neither
+    // address is refused for having no git URL at all.
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{value}");
+    let detail = value["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("git.example.com"),
+        "deploy did not clone from the repository URL: {detail}"
+    );
+    assert!(!detail.contains("no git URL") && !detail.contains("no custom git URL"), "{detail}");
+}

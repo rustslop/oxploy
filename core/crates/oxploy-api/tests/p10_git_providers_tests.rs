@@ -3345,3 +3345,78 @@ async fn repo_url_of_git_source() {
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["repo_url"], "https://git.example.com/acme/api.git", "{value}");
 }
+
+/// P10.S27 (GIT-043): branch of a git application and compose answers the
+/// branch its clone reads (custom_git_branch where it holds something,
+/// else the shared branch), and a push-triggered deploy title names it.
+#[tokio::test]
+async fn branch_of_git_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::{SourceType, SourceTypeCompose};
+
+    let app_id = make_project_env_app(&state, "p10-git-branch-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://github.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s27-secret")));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "main", "{value}");
+
+    let app2 = make_project_env_app(&state, "p10-git-branch2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.branch = Set(Some("dev".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app2}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+
+    let compose_id = make_compose_via_api(&state, "p10-git-branch-compose").await;
+    update_compose(&state, &compose_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "main", "{value}");
+
+    let body = github_push_body();
+    let sig = sign("gh-s27-secret", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(deployments_of(&state, &app_id).await, 1);
+    use oxploy_infra::db::entities::deployment;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let rows = deployment::Entity::find()
+        .filter(deployment::Column::ApplicationId.eq(&app_id))
+        .all(&state.db)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter().any(|r| r.title.contains("main")),
+        "deploy title does not name the custom branch: {:?}",
+        rows.iter().map(|r| &r.title).collect::<Vec<_>>()
+    );
+}

@@ -1484,6 +1484,7 @@ mod tests {
 
     #[test]
     fn env_bare_name_precedence_service_environment_project_server_team() {
+        type Case = (&'static str, fn(&mut EnvScopes));
         // One key in every scope: a bare name takes the first of service,
         // environment, project, server, team (P15.S01).
         let layer = |value: &str| HashMap::from([("KEY".into(), value.to_owned())]);
@@ -1492,7 +1493,7 @@ mod tests {
                 .with_shared(layer("server"), layer("team"));
         // Each row: the layer a bare name takes once the layers above it
         // are gone, and the layer to drop next.
-        let cases: [(&str, fn(&mut EnvScopes)); 5] = [
+        let cases: [Case; 5] = [
             ("service", |s| s.service.clear()),
             ("environment", |s| s.environment.clear()),
             ("project", |s| s.project.clear()),

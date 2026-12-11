@@ -7621,4 +7621,342 @@ mod tests {
         // the function silently ignores IO errors.
         append_log(&Some("/nonexistent/deeply/nested/path/log.txt".to_owned()), "oops").await;
     }
+
+    // -----------------------------------------------------------------------
+    // build_service_spec (P04.S01 verification)
+    // -----------------------------------------------------------------------
+
+    fn spec_test_app() -> oxploy_infra::db::entities::application::Model {
+        oxploy_infra::db::entities::application::Model {
+            application_id: "app-1".to_owned(),
+            name: "test-app".to_owned(),
+            app_name: "test-app".to_owned(),
+            description: None,
+            env: None,
+            preview_env: None,
+            watch_paths: None,
+            preview_build_args: None,
+            preview_build_secrets: None,
+            preview_labels: None,
+            preview_wildcard: None,
+            preview_port: None,
+            preview_https: None,
+            preview_path: None,
+            preview_certificate_type: oxploy_infra::db::entities::enums::CertificateType::None,
+            preview_custom_cert_resolver: None,
+            preview_limit: None,
+            is_preview_deployments_active: None,
+            preview_require_collaborator_permissions: None,
+            preview_url_template: None,
+            is_pr_deployments_public_enabled: None,
+            rollback_active: None,
+            build_args: None,
+            build_secrets: None,
+            memory_reservation: None,
+            memory_limit: None,
+            cpu_reservation: None,
+            cpu_limit: None,
+            title: None,
+            enabled: None,
+            subtitle: None,
+            command: None,
+            args: None,
+            icon: None,
+            refresh_token: None,
+            source_type: oxploy_infra::db::entities::enums::SourceType::Docker,
+            clean_cache: None,
+            repository: None,
+            owner: None,
+            branch: None,
+            build_path: None,
+            trigger_type: None,
+            auto_deploy: None,
+            gitlab_project_id: None,
+            gitlab_repository: None,
+            gitlab_owner: None,
+            gitlab_branch: None,
+            gitlab_build_path: None,
+            gitlab_path_namespace: None,
+            gitea_repository: None,
+            gitea_owner: None,
+            gitea_branch: None,
+            gitea_build_path: None,
+            bitbucket_repository: None,
+            bitbucket_repository_slug: None,
+            bitbucket_owner: None,
+            bitbucket_branch: None,
+            bitbucket_build_path: None,
+            username: None,
+            password: None,
+            docker_image: None,
+            registry_url: None,
+            custom_git_url: None,
+            custom_git_branch: None,
+            custom_git_build_path: None,
+            custom_git_ssh_key_id: None,
+            enable_submodules: false,
+            dockerfile: None,
+            docker_context_path: None,
+            docker_build_stage: None,
+            drop_build_path: None,
+            health_check_swarm: None,
+            restart_policy_swarm: None,
+            placement_swarm: None,
+            update_config_swarm: None,
+            rollback_config_swarm: None,
+            mode_swarm: None,
+            labels_swarm: None,
+            network_swarm: None,
+            stop_grace_period_swarm: None,
+            endpoint_spec_swarm: None,
+            ulimits_swarm: None,
+            replicas: 1,
+            application_status: oxploy_infra::db::entities::enums::ApplicationStatus::Idle,
+            needs_redeploy: false,
+            build_type: oxploy_infra::db::entities::enums::BuildType::Nixpacks,
+            railpack_version: None,
+            heroku_version: None,
+            publish_directory: None,
+            is_static_spa: None,
+            create_env_file: false,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            registry_id: None,
+            rollback_registry_id: None,
+            environment_id: "env-1".to_owned(),
+            github_id: None,
+            gitlab_id: None,
+            gitea_id: None,
+            bitbucket_id: None,
+            server_id: None,
+            network_id: None,
+            build_server_id: None,
+            build_registry_id: None,
+            network_ids: None,
+            detach_default_network: false,
+            cancel_superseded: oxploy_infra::db::entities::enums::CancelSuperseded::Never,
+            health_check_enabled: false,
+            health_check_type: oxploy_infra::db::entities::enums::HealthCheckType::Http,
+            health_check_command: None,
+            health_check_method: "GET".to_owned(),
+            health_check_scheme: "http".to_owned(),
+            health_check_host: "localhost".to_owned(),
+            health_check_port: None,
+            health_check_path: "/".to_owned(),
+            health_check_return_code: 200,
+            health_check_response_text: None,
+            health_check_interval: 5,
+            health_check_timeout: 5,
+            health_check_retries: 10,
+            health_check_start_period: 5,
+            limits_memory_swap: None,
+            limits_memory_swappiness: None,
+            limits_cpuset: None,
+            limits_cpu_shares: None,
+            custom_docker_run_options: None,
+            custom_labels: None,
+            custom_network_aliases: None,
+            gpu_enabled: false,
+            gpu_driver: None,
+            gpu_count: None,
+            gpu_device_ids: None,
+            gpu_options: None,
+            container_runtime: None,
+            is_consistent_container_name_enabled: false,
+            custom_container_name: None,
+            dockerfile_content: None,
+            install_command: None,
+            build_command: None,
+            start_command: None,
+            static_image: None,
+            custom_nginx_configuration: None,
+            include_source_commit_in_build: false,
+            inject_build_args_to_dockerfile: false,
+            is_debug_enabled: false,
+            git_lfs_enabled: false,
+            git_shallow_clone_enabled: false,
+            git_commit_sha: None,
+            pre_deploy_command: None,
+            pre_deploy_container: None,
+            post_deploy_command: None,
+            post_deploy_container: None,
+            image_update_mode: "off".to_owned(),
+            image_digest: None,
+            build_id: None,
+            force_https: false,
+            www_redirect: oxploy_infra::db::entities::enums::WwwRedirect::None,
+            gzip: false,
+            add_path_prefix: None,
+            manual_webhook_secret_github: None,
+            manual_webhook_secret_gitlab: None,
+            manual_webhook_secret_gitea: None,
+            manual_webhook_secret_bitbucket: None,
+            manual_webhook_secret_soft_serve: None,
+        }
+    }
+
+    fn spec_test_ctx<'a>(
+        env_vars: &'a std::collections::HashMap<String, String>,
+    ) -> ServiceSpecContext<'a> {
+        ServiceSpecContext {
+            service_name: "oxploy-test-app",
+            app_name: "test-app",
+            image_tag: "traefik/whoami:v1.10",
+            deployment_id: "dep-001",
+            env_vars,
+            replicas: 2,
+            command: None,
+            args: None,
+            internal_port: Some(80),
+        }
+    }
+
+    #[test]
+    fn build_service_spec_empty_app_uses_todays_defaults() {
+        let app = spec_test_app();
+        let env_vars = std::collections::HashMap::new();
+        let spec =
+            build_service_spec(&app, Vec::new(), Vec::new(), Vec::new(), &spec_test_ctx(&env_vars));
+        let task = spec.task_template.as_ref().unwrap();
+        let resources = task.resources.as_ref().unwrap();
+        let limits = resources.limits.as_ref().unwrap();
+        assert_eq!(limits.nano_cpus, None, "no CPU limit saved means no NanoCPUs");
+        assert_eq!(limits.memory_bytes, None, "no memory limit saved means no bytes");
+        assert_eq!(limits.pids, None);
+        let restart = task.restart_policy.as_ref().unwrap();
+        assert_eq!(restart.condition, Some(TaskSpecRestartPolicyConditionEnum::ANY));
+        let update = spec.update_config.as_ref().unwrap();
+        assert_eq!(update.parallelism, Some(1));
+        assert_eq!(update.failure_action, Some(ServiceSpecUpdateConfigFailureActionEnum::PAUSE));
+        assert_eq!(update.order, Some(ServiceSpecUpdateConfigOrderEnum::START_FIRST));
+        assert_eq!(update.monitor, Some(5_000_000_000));
+        assert!(spec.rollback_config.is_none());
+        let mode = spec.mode.as_ref().unwrap();
+        assert_eq!(mode.replicated.as_ref().unwrap().replicas, Some(2));
+        assert!(task.placement.is_none());
+        assert!(spec.endpoint_spec.is_none());
+        let container = task.container_spec.as_ref().unwrap();
+        assert!(container.health_check.is_none());
+        assert_eq!(container.stop_grace_period, None);
+        assert!(spec.labels.is_none(), "no service labels saved");
+    }
+
+    #[test]
+    fn build_service_spec_full_app_applies_every_stored_swarm_setting() {
+        let mut app = spec_test_app();
+        app.cpu_limit = Some("0.5".to_owned());
+        app.memory_limit = Some("256".to_owned());
+        app.cpu_reservation = Some("0.25".to_owned());
+        app.memory_reservation = Some("128".to_owned());
+        app.health_check_swarm = Some(serde_json::json!({
+            "test": ["CMD-SHELL", "curl -f http://localhost/"],
+            "interval": 10_000_000_000i64,
+            "timeout": 3_000_000_000i64,
+            "retries": 3,
+            "start_period": 5_000_000_000i64
+        }));
+        app.restart_policy_swarm = Some(serde_json::json!({
+            "condition": "on-failure", "delay": 2_000_000_000i64, "max_attempts": 4
+        }));
+        app.placement_swarm = Some(serde_json::json!({
+            "constraints": ["node.role == manager"],
+            "max_replicas": 1,
+            "platforms": [{"architecture": "amd64", "os": "linux"}]
+        }));
+        app.update_config_swarm = Some(serde_json::json!({
+            "parallelism": 2, "failure_action": "rollback", "order": "stop-first",
+            "monitor": 7_000_000_000i64, "max_failure_ratio": 0.5
+        }));
+        app.rollback_config_swarm = Some(serde_json::json!({
+            "parallelism": 1, "failure_action": "pause", "order": "start-first"
+        }));
+        app.mode_swarm = Some(serde_json::json!({ "replicated": { "replicas": 3 } }));
+        app.labels_swarm = Some(serde_json::json!({ "team": "platform" }));
+        app.network_swarm = Some(serde_json::json!([
+            { "target": "oxploy-network", "aliases": ["test-app"] }
+        ]));
+        app.stop_grace_period_swarm = Some(12_000_000_000);
+        app.ulimits_swarm = Some(serde_json::json!([
+            { "name": "nofile", "soft": 1024, "hard": 2048 }
+        ]));
+        app.endpoint_spec_swarm = Some(serde_json::json!({
+            "mode": "vip",
+            "ports": [{ "target_port": 80, "published_port": 8080, "protocol": "tcp" }]
+        }));
+        let env_vars = std::collections::HashMap::new();
+        let networks = vec![NetworkAttachmentConfig {
+            target: Some("ignored-when-network-swarm-set".to_owned()),
+            ..Default::default()
+        }];
+        let spec =
+            build_service_spec(&app, Vec::new(), Vec::new(), networks, &spec_test_ctx(&env_vars));
+        let task = spec.task_template.as_ref().unwrap();
+        let resources = task.resources.as_ref().unwrap();
+        let limits = resources.limits.as_ref().unwrap();
+        assert_eq!(limits.nano_cpus, Some(500_000_000), "0.5 cores on the task");
+        assert_eq!(limits.memory_bytes, Some(268_435_456), "256 MiB on the task");
+        let reservations = resources.reservations.as_ref().unwrap();
+        assert_eq!(reservations.nano_cpus, Some(250_000_000));
+        assert_eq!(reservations.memory_bytes, Some(134_217_728));
+        let container = task.container_spec.as_ref().unwrap();
+        let hc = container.health_check.as_ref().unwrap();
+        assert_eq!(
+            hc.test,
+            Some(vec!["CMD-SHELL".to_owned(), "curl -f http://localhost/".to_owned()])
+        );
+        assert_eq!(hc.interval, Some(10_000_000_000));
+        assert_eq!(hc.retries, Some(3));
+        assert_eq!(container.stop_grace_period, Some(12_000_000_000));
+        let ulimits = container.ulimits.as_ref().unwrap();
+        assert_eq!(ulimits.len(), 1);
+        assert_eq!(ulimits[0].name.as_deref(), Some("nofile"));
+        assert_eq!((ulimits[0].soft, ulimits[0].hard), (Some(1024), Some(2048)));
+        assert_eq!(
+            container.labels.as_ref().unwrap().get("com.oxploy.app-name").map(String::as_str),
+            Some("test-app")
+        );
+        assert_eq!(
+            container.labels.as_ref().unwrap().get("team").map(String::as_str),
+            Some("platform")
+        );
+        let restart = task.restart_policy.as_ref().unwrap();
+        assert_eq!(restart.condition, Some(TaskSpecRestartPolicyConditionEnum::ON_FAILURE));
+        assert_eq!(restart.max_attempts, Some(4));
+        let placement = task.placement.as_ref().unwrap();
+        assert_eq!(placement.constraints, Some(vec!["node.role == manager".to_owned()]));
+        assert_eq!(placement.max_replicas, Some(1));
+        let update = spec.update_config.as_ref().unwrap();
+        assert_eq!(update.parallelism, Some(2));
+        assert_eq!(update.failure_action, Some(ServiceSpecUpdateConfigFailureActionEnum::ROLLBACK));
+        assert_eq!(update.order, Some(ServiceSpecUpdateConfigOrderEnum::STOP_FIRST));
+        assert_eq!(update.monitor, Some(7_000_000_000));
+        let rollback = spec.rollback_config.as_ref().unwrap();
+        assert_eq!(
+            rollback.failure_action,
+            Some(ServiceSpecRollbackConfigFailureActionEnum::PAUSE)
+        );
+        assert_eq!(spec.mode.as_ref().unwrap().replicated.as_ref().unwrap().replicas, Some(3));
+        assert_eq!(spec.labels.as_ref().unwrap().get("team").map(String::as_str), Some("platform"));
+        let nets = task.networks.as_ref().unwrap();
+        assert_eq!(nets.len(), 1);
+        assert_eq!(nets[0].target.as_deref(), Some("oxploy-network"));
+        let endpoint = spec.endpoint_spec.as_ref().unwrap();
+        assert_eq!(endpoint.mode, Some(EndpointSpecModeEnum::VIP));
+        let ports = endpoint.ports.as_ref().unwrap();
+        assert_eq!(ports.len(), 1);
+        assert_eq!((ports[0].target_port, ports[0].published_port), (Some(80), Some(8080)));
+    }
+
+    #[test]
+    fn build_db_resources_converts_saved_database_limits() {
+        let resources = crate::db_deploy::build_db_resources(Some("0.5"), Some("256"), Some("128"));
+        assert_eq!(resources.nano_cpus, Some(500_000_000));
+        assert_eq!(resources.memory_bytes, Some(268_435_456));
+        assert_eq!(resources.memory_reservation_bytes, Some(134_217_728));
+        let empty = crate::db_deploy::build_db_resources(None, None, None);
+        assert_eq!(
+            (empty.nano_cpus, empty.memory_bytes, empty.memory_reservation_bytes),
+            (None, None, None)
+        );
+    }
 }

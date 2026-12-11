@@ -6,10 +6,10 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
-pub mod app_custom_command;
 pub mod app_bad_healthcheck_keeps_old;
-pub mod app_crash_reports_error;
 pub mod app_container_options;
+pub mod app_crash_reports_error;
+pub mod app_custom_command;
 pub mod app_git_dockerfile;
 pub mod app_git_nixpacks;
 pub mod app_git_railpack;
@@ -26,13 +26,13 @@ pub mod db_lifecycle;
 pub mod db_postgres_persistence;
 pub mod deploy_cancel;
 pub mod doctor;
+pub mod network_isolation;
 pub mod notification_on_deploy;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
-pub mod network_isolation;
 pub mod task_history;
 pub mod two_node_smoke;
 pub mod two_node_validate;
@@ -216,10 +216,8 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 2] = [
-        ("crash_recovery", "P02.S06"),
-        ("rbac_denied", "P14.S01"),
-    ];
+    const WAITS_FOR: [(&str, &str); 2] =
+        [("crash_recovery", "P02.S06"), ("rbac_denied", "P14.S01")];
 
     fn repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")

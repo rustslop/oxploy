@@ -2843,3 +2843,163 @@ async fn git_provider_account_patch_held() {
         "PATCH sending the held App id dropped the permission reading"
     );
 }
+
+/// P10.S22 (GIT-038): repo_url of a GitLab, Gitea or Bitbucket application
+/// names the owner and repository its clone reads, on the host its clone
+/// goes to; a docker application answers none whatever an earlier source
+/// left behind; a hand-made preview address stands on that host.
+#[tokio::test]
+async fn repo_url_of_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    // Accounts on other instances.
+    insert_provider(&state.db, "gp-gl-s22", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-s22".to_owned()),
+        gitlab_url: Set("https://gitlab.example.com".to_owned()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(None),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(None),
+        git_provider_id: Set("gp-gl-s22".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    insert_provider(&state.db, "gp-gt-s22", GitProviderType::Gitea, MAKER, false).await;
+    oxploy_infra::db::entities::gitea::ActiveModel {
+        gitea_id: Set("gt-s22".to_owned()),
+        gitea_url: Set("https://gitea.example.com".to_owned()),
+        gitea_internal_url: Set(None),
+        redirect_uri: Set(None),
+        client_id: Set(None),
+        client_secret: Set(None),
+        git_provider_id: Set("gp-gt-s22".to_owned()),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        expires_at: Set(None),
+        scopes: Set(None),
+        last_authenticated_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let repo_url_of = |state: &AppState, app_id: String| {
+        let state = state.clone();
+        async move {
+            let (status, value, _) =
+                send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            value.get("repo_url").and_then(|v| v.as_str()).map(str::to_owned)
+        }
+    };
+
+    // GitLab, host columns alone, no account: gitlab.com.
+    let gl_id = make_project_env_app(&state, "p10-glrepo-app").await;
+    update_app(&state, &gl_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_path_namespace = Set(Some("ns".to_owned()));
+        a.gitlab_repository = Set(Some("repo".to_owned()));
+    })
+    .await;
+    assert_eq!(
+        repo_url_of(&state, gl_id.clone()).await.as_deref(),
+        Some("https://gitlab.com/ns/repo")
+    );
+
+    // GitLab with an account on another instance: that instance.
+    let gl2_id = make_project_env_app(&state, "p10-glrepo2-app").await;
+    update_app(&state, &gl2_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_path_namespace = Set(Some("ns".to_owned()));
+        a.gitlab_repository = Set(Some("repo".to_owned()));
+        a.gitlab_id = Set(Some("gl-s22".to_owned()));
+    })
+    .await;
+    assert_eq!(
+        repo_url_of(&state, gl2_id.clone()).await.as_deref(),
+        Some("https://gitlab.example.com/ns/repo")
+    );
+
+    // Gitea with its account: the gitea_url of the account. Without: none.
+    let gt_id = make_project_env_app(&state, "p10-gtrepo-app").await;
+    update_app(&state, &gt_id, |a| {
+        a.source_type = Set(SourceType::Gitea);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.gitea_id = Set(Some("gt-s22".to_owned()));
+    })
+    .await;
+    assert_eq!(
+        repo_url_of(&state, gt_id.clone()).await.as_deref(),
+        Some("https://gitea.example.com/acme/api")
+    );
+    let gt2_id = make_project_env_app(&state, "p10-gtrepo2-app").await;
+    update_app(&state, &gt2_id, |a| {
+        a.source_type = Set(SourceType::Gitea);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+    })
+    .await;
+    assert_eq!(repo_url_of(&state, gt2_id.clone()).await, None);
+
+    // Bitbucket: bitbucket.org from the columns of its host.
+    let bb_id = make_project_env_app(&state, "p10-bbrepo-app").await;
+    update_app(&state, &bb_id, |a| {
+        a.source_type = Set(SourceType::Bitbucket);
+        a.bitbucket_owner = Set(Some("acme".to_owned()));
+        a.bitbucket_repository_slug = Set(Some("api".to_owned()));
+    })
+    .await;
+    assert_eq!(
+        repo_url_of(&state, bb_id.clone()).await.as_deref(),
+        Some("https://bitbucket.org/acme/api")
+    );
+
+    // Docker keeping owner and repository from an earlier source: none.
+    let docker_id = make_project_env_app(&state, "p10-dockerrepo-app").await;
+    update_app(&state, &docker_id, |a| {
+        a.source_type = Set(SourceType::Docker);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.docker_image = Set(Some("acme/api:v1".to_owned()));
+    })
+    .await;
+    assert_eq!(repo_url_of(&state, docker_id.clone()).await, None);
+
+    // A hand-made preview of the GitLab application carries the merge
+    // request address on its instance.
+    update_app(&state, &gl2_id, |a| {
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+    let sha = "a".repeat(40);
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/applications/{gl2_id}/preview-deploy"),
+        Some(json!({"branch": "feat-x", "commit_sha": sha, "pull_request_number": 7})),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED),
+        "{status} {value}"
+    );
+    let preview_id = value["preview_id"].as_str().unwrap().to_owned();
+    let row = oxploy_infra::db::entities::preview_deployment::Entity::find_by_id(preview_id)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.pull_request_url, "https://gitlab.example.com/ns/repo/-/merge_requests/7");
+}

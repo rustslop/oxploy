@@ -1391,6 +1391,17 @@ impl Env {
                     &[(crate::git::PAGE, crate::git::FIRST_PAGE)],
                 )?),
             ),
+            (
+                crate::git::ENVFLAGS_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::ENVFLAGS_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("Dockerfile", crate::git::ENVFLAGS_DOCKERFILE),
+                        (".env.example", "# an example\nPREFILL_ME=from-example\n"),
+                    ],
+                )?),
+            ),
         ])
     }
 

@@ -18,11 +18,14 @@ pub mod crash_recovery;
 pub mod db_lifecycle;
 pub mod db_postgres_persistence;
 pub mod doctor;
+pub mod env_flags;
+pub mod global_variables;
 pub mod notification_on_deploy;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
 pub mod two_node_smoke;
+pub mod vault_secret_deploy;
 
 use crate::runner::Scenario;
 
@@ -110,6 +113,21 @@ pub fn all() -> Vec<Scenario> {
             two_node_smoke::run,
         ),
         Scenario::runnable(
+            "env_flags",
+            "Build-time variables reach the build only, runtime variables the container only (P15.S02)",
+            env_flags::run,
+        ),
+        Scenario::runnable(
+            "global_variables",
+            "Instance variables interpolate into applications and compose stacks; an unknown name fails the deploy (P15.S06)",
+            global_variables::run,
+        ),
+        Scenario::runnable(
+            "vault_secret_deploy",
+            "A secret of a fake Vault reaches an application and a compose; a missing one fails the deploy (P15.S05)",
+            vault_secret_deploy::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -186,6 +204,7 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
+        expected.extend(["env_flags", "global_variables", "vault_secret_deploy"]);
         expected.push("db_lifecycle");
         assert_eq!(names, expected);
         for scenario in &all {

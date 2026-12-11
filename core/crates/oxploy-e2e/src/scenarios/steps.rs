@@ -166,7 +166,20 @@ pub async fn add_domain(api: &ApiClient, app: &App, host: &str) -> Result<(), Fa
 pub async fn deploy(env: &Env, api: &ApiClient, app: &App) -> Result<String, Failure> {
     let response = api.application(&app.id, ApplicationAction::Deploy).await?;
     accepted("deploy", &response)?;
-    env.wait_deploy(DeploymentKind::Application, &app.id, 30).await
+    // 200 rounds of about three seconds: a builder that pulls its toolchain
+    // (Nixpacks, Railpack, pack) on the software-emulated test bed is
+    // minutes, not seconds. Fast deploys return as soon as they end.
+    env.wait_deploy(DeploymentKind::Application, &app.id, 200).await
+}
+
+/// Deploy `app` and wait much longer for it: a builder that pulls its
+/// toolchain on the software-emulated test bed (Nixpacks' nix-env,
+/// Railpack's frontend, pack's builder image) is still running at ten
+/// minutes. 600 rounds of about three seconds is half an hour.
+pub async fn deploy_long(env: &Env, api: &ApiClient, app: &App) -> Result<String, Failure> {
+    let response = api.application(&app.id, ApplicationAction::Deploy).await?;
+    accepted("deploy", &response)?;
+    env.wait_deploy(DeploymentKind::Application, &app.id, 600).await
 }
 
 /// Deploy `app` and wait until its host answers 200 through the proxy. A

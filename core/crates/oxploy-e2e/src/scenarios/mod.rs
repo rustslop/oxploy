@@ -12,6 +12,7 @@ pub mod app_crash_reports_error;
 pub mod app_container_options;
 pub mod app_git_dockerfile;
 pub mod app_git_nixpacks;
+pub mod app_git_railpack;
 pub mod app_image_deploy;
 pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
@@ -62,10 +63,9 @@ pub fn all() -> Vec<Scenario> {
             "Public Git repo with a Dockerfile builds and serves",
             app_git_dockerfile::run,
         ),
-        Scenario::waiting(
+        Scenario::runnable(
             "app_git_nixpacks",
             "Same repo without a Dockerfile, using Nixpacks",
-            "P05.S01",
             app_git_nixpacks::run,
         ),
         Scenario::runnable(
@@ -145,6 +145,11 @@ pub fn all() -> Vec<Scenario> {
             app_container_options::run,
         ),
         Scenario::runnable(
+            "app_git_railpack",
+            "Same repo without a Dockerfile, using Railpack",
+            app_git_railpack::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -211,7 +216,7 @@ mod tests {
 
     /// The step each scenario waits for. Every other one must pass today.
     const WAITS_FOR: [(&str, &str); 2] = [
-        ("app_git_nixpacks", "P05.S01"),
+        ("crash_recovery", "P02.S06"),
         ("rbac_denied", "P14.S01"),
     ];
 
@@ -259,6 +264,7 @@ mod tests {
         expected.push("app_crash_reports_error");
         expected.push("network_isolation");
         expected.push("app_container_options");
+        expected.push("app_git_railpack");
         expected.push("db_lifecycle");
         expected.push("two_node_validate");
         expected.push("queue_concurrency");
@@ -332,6 +338,7 @@ mod tests {
                         | "app_crash_reports_error"
                         | "network_isolation"
                         | "app_container_options"
+                        | "app_git_railpack"
                 )
             })
             .collect();

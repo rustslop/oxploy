@@ -93,9 +93,9 @@
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
 | BLD-001 | Dockerfile | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:73`; live, from a local Git repo | — |
-| BLD-002 | Nixpacks | DC | 🟡 | Implemented in the commit of P05.S01 on 2026-12-03: the builder is as it was (`build_nixpacks`, `core/crates/oxploy-jobs/src/build.rs:434`), the image has carried the pinned `nixpacks` 1.41.0 since P18.S02, and the build-server provisioning now installs it from its pinned release. Not yet verified: that is the final pass (D-21). | P05.S01 |
+| BLD-002 | Nixpacks | DC | ✅ | `just e2e app_git_nixpacks` PASS, 13 passed 0 failed in 1034s on the Docker test bed, 2026-12-11: a repository without a Dockerfile builds with Nixpacks 1.41.0 (the `core/Dockerfile` pin, installed on the test-bed VM at the same pin) and serves its page through the proxy | — |
 | BLD-003 | Static site | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:430` | — |
-| BLD-004 | Railpack | DC | 🟡 | Implemented in the commit of P05.S01 on 2026-12-03: `build_railpack` (`core/crates/oxploy-jobs/src/build.rs:689`) runs `railpack prepare`, then `docker buildx build` of the plan through the Railpack frontend, at the application's `railpack_version` or else at the release of the CLI in the image. The image ships `railpack` 0.45.0 pinned by sha256 per arch, and a Railpack build warns in the deploy log when the build host has under 4 GiB of RAM. Not yet verified: that is the final pass (D-21). | P05.S01 |
+| BLD-004 | Railpack | DC | ✅ | `just e2e app_git_railpack` PASS, 14 passed 0 failed in 760s on the Docker test bed, 2026-12-11: a repository without a Dockerfile builds with Railpack 0.45.0 (`railpack prepare`, then BuildKit) and serves its page through the proxy, and the deploy log carries the under-4-GiB host warning | — |
 | BLD-005 | Heroku buildpacks | D | 🟡 | Implemented in the commit of P05.S02 on 2026-12-03: `build_heroku_buildpacks` (`core/crates/oxploy-jobs/src/build.rs:965`) runs `pack build` with `heroku/builder:<heroku_version>`, or `heroku/builder:24`, with the environment and the build args as build-time variables and `--clear-cache` for a clean build. The image ships `pack` 0.40.11 pinned by sha256 per arch. Not yet verified: that is the final pass (D-21). | P05.S02 |
 | BLD-006 | Paketo buildpacks | D | 🟡 | Implemented in the commit of P05.S02 on 2026-12-03: `build_paketo_buildpacks` (`core/crates/oxploy-jobs/src/build.rs:981`) runs `pack build` with `paketobuildpacks/builder-jammy-full`, through the same command as the Heroku builder (`build_with_pack`). `GET /settings/build-types` lists both and answers an empty `unsupported`. Not yet verified: that is the final pass (D-21). | P05.S02 |
 | BLD-007 | Build args and build secrets | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:102` | — |
@@ -126,11 +126,10 @@
 - **Depends on:** P04.S01
 - **Files:** `core/crates/oxploy-jobs/src/build.rs`, `core/Dockerfile`
 - **Refs:** `ref/dokploy/packages/server/src/utils/builders/railpack.ts`, `ref/dokploy/packages/server/src/utils/builders/nixpacks.ts`
-- **Do:** Add the `railpack` CLI to the image, pinned with a checksum, next to `nixpacks`. On remote servers, install both during provisioning (P11.S02). Implement `build_railpack`: run `railpack prepare`, then build with BuildKit. Honor `railpack_version`. Warn in the deploy log when the host has under 4 GB of RAM, a limit Pier documents.
+- **Do:** Add the `railpack` CLI to the image, pinned with a checksum, next to `nixpacks`. On remote servers, install both during provisioning (P11.S02). Implement `build_railpack`: run `railpack prepare`, then build with BuildKit. Honor `railpack_version`. Warn in the deploy log when the host has under 4 GB of RAM, a limit Pier documents. Done, 2026-12-11: `just e2e app_git_nixpacks` PASS (13 checks, 1034s) and `just e2e app_git_railpack` PASS (14 checks, 760s, including the under-4-GiB warning in the deploy log) on the Docker test bed, each serving the sample page through the proxy.
 - **Acceptance:** One sample app builds and serves through each builder, inside the published image.
 - **Verify:** `just e2e app_git_nixpacks app_git_railpack`
 - **Size:** M
-- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first that the `app_git_railpack` scenario exists: the Verify line names it, it is not written yet, and no image has been built with the railpack pin.
 
 ### P05.S02 — Heroku and Paketo buildpacks
 - **Features:** BLD-005, BLD-006

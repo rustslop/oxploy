@@ -37,6 +37,7 @@ struct Route {
     prefix: String,
     status: u16,
     body: String,
+    hold: Option<Arc<tokio::sync::Notify>>,
 }
 
 struct FakeHttp {
@@ -78,6 +79,7 @@ impl FakeHttp {
             prefix: prefix.to_owned(),
             status,
             body: body.to_owned(),
+            hold: None,
         });
     }
 
@@ -130,6 +132,9 @@ async fn serve(
             .max_by_key(|r| r.prefix.len())
             .cloned()
     };
+    if let Some(hold) = matched.as_ref().and_then(|r| r.hold.clone()) {
+        hold.notified().await;
+    }
     let (status, resp_body) = matched
         .map_or_else(|| (404, "{\"message\":\"no route\"}".to_owned()), |r| (r.status, r.body));
     let response = format!(
@@ -143,7 +148,29 @@ async fn serve(
 }
 
 fn route(method: &str, prefix: &str, status: u16, body: &str) -> Route {
-    Route { method: method.to_owned(), prefix: prefix.to_owned(), status, body: body.to_owned() }
+    Route {
+        method: method.to_owned(),
+        prefix: prefix.to_owned(),
+        status,
+        body: body.to_owned(),
+        hold: None,
+    }
+}
+
+fn route_held(
+    method: &str,
+    prefix: &str,
+    status: u16,
+    body: &str,
+    hold: Arc<tokio::sync::Notify>,
+) -> Route {
+    Route {
+        method: method.to_owned(),
+        prefix: prefix.to_owned(),
+        status,
+        body: body.to_owned(),
+        hold: Some(hold),
+    }
 }
 
 async fn insert_user(db: &sea_orm::DatabaseConnection, id: &str, email: &str, role: &str) {
@@ -2119,4 +2146,309 @@ async fn git_provider_delete_takes_accounts_with_it() {
     let (status, value, _) =
         send(&state, MAKER_TOKEN, "DELETE", "/git-providers/gp-delete-s12", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+}
+
+/// P10.S15 (GIT-031): PATCH /git-providers/{id} naming another kind while
+/// the provider holds an account answers 409 naming the delete route and
+/// writes nothing; once the account is taken away the same request
+/// changes kind and name; naming the kind it has changes the name.
+#[tokio::test]
+async fn git_provider_retype_refused_under_account() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    insert_provider(&state.db, "gp-retype-s15", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-retype-s15".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(2222)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("42".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-retype-s15".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let (status, value, raw) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/git-providers/gp-retype-s15",
+        Some(json!({"provider_type": "gitlab", "name": "Renamed S15"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert!(raw.contains("DELETE /github/gp-retype-s15/account?confirm=true"), "{raw}");
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", "/git-providers/gp-retype-s15", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["provider_type"], "github", "{value}");
+    assert_eq!(value["name"], "gp-retype-s15", "{value}");
+
+    // Naming the kind it has changes the name as before.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/git-providers/gp-retype-s15",
+        Some(json!({"provider_type": "github", "name": "Renamed S15"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["name"], "Renamed S15", "{value}");
+    assert_eq!(value["provider_type"], "github", "{value}");
+
+    // Taken away, the same retype now goes through.
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "DELETE", "/github/gp-retype-s15/account?confirm=true", None)
+            .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/git-providers/gp-retype-s15",
+        Some(json!({"provider_type": "gitlab", "name": "Now GitLab S15"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["provider_type"], "gitlab", "{value}");
+    assert_eq!(value["name"], "Now GitLab S15", "{value}");
+}
+
+/// P10.S16 (GIT-032): a provider deleted while the manifest callback asks
+/// GitHub leaves no account row and the callback answers 404 saying the
+/// App was made on GitHub and stored nowhere; POST manifest for a deleted
+/// provider also answers 404 with nothing written.
+#[tokio::test]
+async fn github_manifest_deleted_provider_stores_nothing() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let manifest_app = json!({
+        "id": 6161,
+        "slug": "oxploy-s16",
+        "name": "Oxploy S16",
+        "client_id": "cid-s16",
+        "client_secret": "csecret-s16",
+        "pem": TEST_RSA_PEM,
+        "webhook_secret": "whsec-s16",
+    })
+    .to_string();
+    let fake = FakeHttp::start(vec![route_held(
+        "POST",
+        "/app-manifests/",
+        201,
+        &manifest_app,
+        Arc::clone(&hold),
+    )])
+    .await;
+    insert_provider(&state.db, "gp-manifest-s16", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-manifest-s16".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(None),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(None),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-manifest-s16".to_owned()),
+        github_url: Set(fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "POST", "/github/gp-manifest-s16/manifest", Some(json!({})))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let good_state = value["state"].as_str().unwrap().to_owned();
+
+    let uri = format!("/github/manifest/gp-manifest-s16/callback?code=code-s16&state={good_state}");
+    let state_cb = state.clone();
+    let callback =
+        tokio::spawn(async move { send(&state_cb, MAKER_TOKEN, "GET", &uri, None).await });
+    // Wait until the fake GitHub is being asked, then delete the provider.
+    for _ in 0..400 {
+        if fake.count().await > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(fake.count().await > 0, "callback never asked the fake GitHub");
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "DELETE", "/git-providers/gp-manifest-s16", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    hold.notify_one();
+
+    let (status, value, raw) = callback.await.unwrap();
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    assert!(raw.contains("stored nowhere"), "{raw}");
+
+    use oxploy_infra::db::entities::github;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let left = github::Entity::find()
+        .filter(github::Column::GitProviderId.eq("gp-manifest-s16"))
+        .all(&state.db)
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "callback stored an account for a deleted provider");
+
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "POST", "/github/gp-manifest-s16/manifest", Some(json!({})))
+            .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+}
+
+/// P10.S17 (GIT-033): repo_url of an application and a compose whose
+/// github account is on GitHub Enterprise Server stands on that host,
+/// on github.com with no account or one on GitHub's own.
+#[tokio::test]
+async fn repo_url_host_ghes_and_github_com() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    insert_provider(&state.db, "gp-ghes-s17", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-ghes-s17".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(1717)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("17".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-ghes-s17".to_owned()),
+        github_url: Set("https://ghe.example.com/api/v3".to_owned()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    insert_provider(&state.db, "gp-own-s17", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-own-s17".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(1718)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("18".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-own-s17".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let configure_github = |state: &AppState, app_id: String, github_id: Option<&'static str>| {
+        let state = state.clone();
+        async move {
+            update_app(&state, &app_id, |a| {
+                use oxploy_infra::db::entities::enums::SourceType;
+                a.source_type = Set(SourceType::Github);
+                a.owner = Set(Some("acme".to_owned()));
+                a.repository = Set(Some("api".to_owned()));
+                a.branch = Set(Some("main".to_owned()));
+                a.github_id = Set(github_id.map(str::to_owned));
+            })
+            .await;
+        }
+    };
+
+    let ghes_app = make_project_env_app(&state, "p10-ghes-app").await;
+    configure_github(&state, ghes_app.clone(), Some("gh-ghes-s17")).await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{ghes_app}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://ghe.example.com/acme/api", "{value}");
+
+    let noacct_app = make_project_env_app(&state, "p10-noacct-app").await;
+    configure_github(&state, noacct_app.clone(), None).await;
+    let own_app = make_project_env_app(&state, "p10-own-app").await;
+    configure_github(&state, own_app.clone(), Some("gh-own-s17")).await;
+    for (app_id, expected) in
+        [(&noacct_app, "https://github.com/acme/api"), (&own_app, "https://github.com/acme/api")]
+    {
+        let (status, value, _) =
+            send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["repo_url"], expected, "{value}");
+    }
+
+    // The list answers the same host.
+    let (status, value, _) = send(&state, MAKER_TOKEN, "GET", "/applications", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let rows = value["data"].as_array().expect("applications data");
+    let ghes_row = rows.iter().find(|r| r["id"] == ghes_app).expect("ghes app in list");
+    assert_eq!(ghes_row["repo_url"], "https://ghe.example.com/acme/api", "{ghes_row}");
+
+    // A compose on the same account answers on the same host.
+    let (status, project, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/projects",
+        Some(json!({"name": "P10 Compose Project", "organization_id": ORG})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_owned();
+    let (status, compose, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/compose",
+        Some(json!({"name": "p10-ghes-compose", "project_id": project_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{compose}");
+    let compose_id = compose["id"].as_str().unwrap().to_owned();
+    {
+        use oxploy_infra::db::entities::compose;
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+        let model =
+            compose::Entity::find_by_id(compose_id.clone()).one(&state.db).await.unwrap().unwrap();
+        let mut active: compose::ActiveModel = model.into();
+        active.source_type = Set(SourceTypeCompose::Github);
+        active.owner = Set(Some("acme".to_owned()));
+        active.repository = Set(Some("api".to_owned()));
+        active.github_id = Set(Some("gh-ghes-s17".to_owned()));
+        active.update(&state.db).await.unwrap();
+    }
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://ghe.example.com/acme/api", "{value}");
 }

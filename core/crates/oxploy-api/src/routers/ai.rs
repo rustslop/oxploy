@@ -383,19 +383,22 @@ pub struct OrganizationQuery {
 /// Ensure the caller may read organization-scoped AI settings.
 ///
 /// Platform admins keep instance-wide access; anyone else must own the
-/// organization (`organization.owner_id` — org creation does not seed a
-/// `member` row for the owner) or hold a membership in it. Upstream
-/// `ai.getCustomProviders` reads `ctx.session.activeOrganizationId` and
-/// never takes the org from client input; this endpoint does take it from
-/// the query, so the scope must be checked here. A caller with no access
-/// gets 403 for existing and unknown org ids alike — existence is not
-/// disclosed.
+/// organization (`organization.owner_id`) or hold a membership in it.
+/// The instance-wide bypass must be the *platform* admin flag, not
+/// `is_admin()`: owning any organization resolves to an admin-level
+/// member role in that organization, so `is_admin()` alone let an
+/// organization owner read every other organization's provider list.
+/// Upstream `ai.getCustomProviders` reads
+/// `ctx.session.activeOrganizationId` and never takes the org from
+/// client input; this endpoint does take it from the query, so the
+/// scope must be checked here. A caller with no access gets 403 for
+/// existing and unknown org ids alike — existence is not disclosed.
 async fn ensure_org_read_access(
     auth: &AuthUser,
     state: &AppState,
     org_id: &str,
 ) -> Result<(), ApiError> {
-    if auth.is_admin() {
+    if auth.is_platform_admin() {
         return Ok(());
     }
     use oxploy_infra::db::entities::{member, organization};

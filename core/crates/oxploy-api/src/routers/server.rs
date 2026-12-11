@@ -1200,22 +1200,32 @@ pub async fn validate(
     // The checks of the local host run in the shell of the panel itself and
     // open no context, which would ask for a Docker client the host may not have.
     let local = oxploy_infra::server::is_local_server_id(Some(&server.server_id));
-    let reached: Result<ServerExecutor, String> = if local {
-        Ok(ServerExecutor::Local(LocalExecutor::new()))
+    // A server with no SSH key can still be reached: the SSH port is a TCP
+    // endpoint, and saying whether it answers is a real check. The
+    // prerequisites below need an executor (a shell), so they are reported as
+    // not checked rather than claimed.
+    let reached: Result<Option<ServerExecutor>, String> = if local {
+        Ok(Some(ServerExecutor::Local(LocalExecutor::new())))
+    } else if server.ssh_key_id.is_none() && server.jump_server_id.is_none() {
+        let addr = format!("{}:{}", server.ip_address, server.port);
+        match tokio::net::TcpStream::connect(&addr).await {
+            Ok(_stream) => Ok(None),
+            Err(err) => Err(format!("Failed to connect to {addr}: {err}")),
+        }
     } else {
         match oxploy_infra::server::ServerContext::resolve(&state.db, Some(&server.server_id)).await
         {
             Ok(ctx) => {
                 let executor = ctx.executor().clone();
                 ctx.close().await;
-                Ok(executor)
+                Ok(Some(executor))
             }
             Err(err) => Err(err.to_string()),
         }
     };
 
     let checks = match reached {
-        Ok(executor) => {
+        Ok(Some(executor)) => {
             let report = oxploy_infra::server::provision::check_prerequisites(&executor)
                 .await
                 .map_err(|e| ApiError::Internal(format!("validation failed: {e}")))?;
@@ -1226,6 +1236,19 @@ pub async fn validate(
             };
             let mut checks = vec![CheckStatus { name: "ssh".to_owned(), passed: true, detail }];
             checks.extend(report.checks);
+            checks
+        }
+        Ok(None) => {
+            let detail = format!(
+                "the SSH port {}:{} is reachable (no SSH key configured; the checks that need a shell were not run)",
+                server.ip_address, server.port
+            );
+            let mut checks = vec![CheckStatus { name: "ssh".to_owned(), passed: true, detail }];
+            checks.extend(NOT_REACHED.iter().skip(1).map(|name| CheckStatus {
+                name: (*name).to_owned(),
+                passed: false,
+                detail: format!("{NOT_CHECKED}: the server was not opened over SSH"),
+            }));
             checks
         }
         Err(reason) => NOT_REACHED
@@ -1245,8 +1268,13 @@ pub async fn validate(
 
     let of = |name: &str| checks.iter().find(|check| check.name == name);
     let ssh = of("ssh").is_some_and(|check| check.passed);
-    let docker = of("docker_version").is_some_and(|check| check.passed);
-    let valid = ssh && docker;
+    // `null` when the Docker check did not run at all: a remote server whose
+    // SSH leg was only a TCP connect must not be reported as having a failed
+    // Docker, still less as having the local daemon's.
+    let docker = of("docker_version")
+        .filter(|check| !check.detail.starts_with(NOT_CHECKED))
+        .map(|check| check.passed);
+    let valid = ssh && docker == Some(true);
     let mut answer = serde_json::json!({
         "ssh": ssh,
         "docker": docker,

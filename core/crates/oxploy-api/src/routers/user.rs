@@ -1056,7 +1056,12 @@ async fn send_account_deletion_code_email(
                 smtp_port: u16::try_from(config.smtp_port)
                     .map_err(|_| "smtp port out of range 0-65535".to_string())?,
                 username: config.username,
-                password: config.password,
+                // Sealed at rest (P15.S03); a row stored before reads as it is.
+                password: crate::crypto::decrypt_value(
+                    state.encryption_key.as_deref(),
+                    &config.password,
+                )
+                .map_err(|e| format!("email password: {e}"))?,
                 from_address: config.from_address,
                 to_addresses: vec![to.to_owned()],
             },
@@ -1071,7 +1076,9 @@ async fn send_account_deletion_code_email(
     {
         let sender = oxploy_notifications::channels::ResendSender::new(
             reqwest::Client::new(),
-            config.api_key,
+            // Sealed at rest (P15.S03); a row stored before reads as it is.
+            crate::crypto::decrypt_value(state.encryption_key.as_deref(), &config.api_key)
+                .map_err(|e| format!("resend api key: {e}"))?,
             config.from_address,
             vec![to.to_owned()],
         );
@@ -1883,10 +1890,12 @@ mod tests {
     }
 
     #[test]
-    fn test_change_password_request_deserialize_extra_fields_ignored() {
+    fn test_change_password_request_deserialize_extra_fields_rejected() {
+        // Since P14.S03 request bodies carry `#[serde(deny_unknown_fields)]`,
+        // so an unknown field (here `confirm_password`) is a deserialization
+        // error, which the handler's `Json` extractor answers 422.
         let raw = r#"{"current_password":"old","new_password":"newlongpass","confirm_password":"newlongpass"}"#;
-        let req: ChangePasswordRequest = serde_json::from_str(raw).expect("deserialize");
-        assert_eq!(req.current_password, "old");
-        assert_eq!(req.new_password, "newlongpass");
+        let result: Result<ChangePasswordRequest, _> = serde_json::from_str(raw);
+        assert!(result.is_err());
     }
 }

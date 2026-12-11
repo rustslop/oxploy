@@ -277,7 +277,7 @@ async fn magic_server_ip(db: &DatabaseConnection, server_id: Option<&str>) -> Jo
 /// `- SERVICE_URL_APP_3000`, `${SERVICE_USER_POSTGRES}` inside a value. The
 /// first deploy that starts gives each name its value, and no later one does:
 /// a value that `env` already holds is reused, so a redeploy never rotates a
-/// password. A new credential goes into `env` as a `KEY=enc:...` line, plain
+/// password. A new value goes into `env` as a `KEY=enc:...` line, plain
 /// text when no data key is configured. Each host or URL name gets a domain
 /// row on the service that declares it.
 ///
@@ -367,16 +367,16 @@ pub(crate) async fn materialize_magic_variables(
     let mut env_text = current.env.clone().unwrap_or_default();
     let mut env_changed = false;
     for row in resolution.env.iter().filter(|row| row.generated) {
-        let value = if row.secret {
+        // Every generated value is sealed (P15.S03), a credential or not: the
+        // reads of the blob all open `enc:` lines, and with no data key
+        // configured `encrypt_stored` stores the value as it is.
+        let value =
             crate::secrets::encrypt_stored(&oxploy_domain::env::sealable_env_value(&row.value))
                 .map_err(|e| {
                     JobError::Other(format!(
                         "a magic variable of the compose cannot be stored: {e}"
                     ))
-                })?
-        } else {
-            row.value.clone()
-        };
+                })?;
         if !env_text.is_empty() && !env_text.ends_with('\n') {
             env_text.push('\n');
         }

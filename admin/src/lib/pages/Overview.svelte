@@ -195,21 +195,19 @@
 						</div>
 					{:else}
 						<div class="rounded-xl border overflow-hidden mt-2">
-							<div class="grid grid-cols-[1fr_1fr_140px_100px_120px] gap-4 px-5 py-3 border-b text-xs text-muted-foreground font-medium uppercase tracking-wider bg-muted/40">
+							<div class="grid grid-cols-[1fr_1fr_140px_100px] gap-4 px-5 py-3 border-b text-xs text-muted-foreground font-medium uppercase tracking-wider bg-muted/40">
 								<span>Service Type</span>
-								<span>Service ID</span>
+								<span>Service</span>
 								<span>Schedule</span>
 								<span>Enabled</span>
-								<span class="text-right">Created</span>
 							</div>
 							<div class="divide-y">
 								{#each backups.data as backup (backup.id)}
-									<div class="grid grid-cols-[1fr_1fr_140px_100px_120px] gap-4 px-5 py-3.5 items-center hover:bg-muted/40 transition-colors">
+									<div class="grid grid-cols-[1fr_1fr_140px_100px] gap-4 px-5 py-3.5 items-center hover:bg-muted/40 transition-colors">
 										<span class="text-sm font-medium">{backup.service_type}</span>
-										<span class="text-xs text-muted-foreground font-mono truncate">{backup.service_id}</span>
+										<span class="text-xs text-muted-foreground font-mono truncate">{backup.app_name}</span>
 										<span class="text-xs text-muted-foreground font-mono">{backup.schedule ?? "—"}</span>
 										<span class="text-xs {backup.enabled ? 'text-emerald-600' : 'text-muted-foreground'}">{backup.enabled ? "Enabled" : "Disabled"}</span>
-										<span class="text-xs text-muted-foreground text-right">{formatDate(backup.created_at)}</span>
 									</div>
 								{/each}
 							</div>

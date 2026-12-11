@@ -15,6 +15,7 @@ pub mod dispatcher;
 pub mod error;
 pub mod fanout;
 pub mod routing;
+pub mod secrets;
 pub mod templates;
 pub mod throttle;
 pub mod types;

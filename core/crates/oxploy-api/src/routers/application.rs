@@ -1757,7 +1757,7 @@ fn parse_www_redirect(raw: &str) -> Result<WwwRedirect, ApiError> {
 
 /// The added path prefix as it is stored (P09.S03): trimmed and without a
 /// trailing slash, `None` for none. It is a path like a domain's, and it
-/// cannot hold a brace, which Caddy would read as a placeholder.
+/// cannot hold a brace, which Caddy would read as template syntax.
 fn validated_add_path_prefix(raw: &str) -> Result<Option<String>, ApiError> {
     let prefix = raw.trim().trim_end_matches('/').to_owned();
     if prefix.is_empty() {
@@ -1857,6 +1857,18 @@ fn apply_routing_options(
     if let NullablePatch::Set(v) = routing.add_path_prefix {
         active.add_path_prefix = Set(v);
     }
+}
+
+/// A `build_secrets` JSON text sealed for its column (P15.S08): the whole
+/// text as one `enc:` value, opened by the worker before it parses it
+/// (`oxploy_jobs::build`). A text already sealed is kept as it is, so a
+/// re-save of a sealed value never seals a ciphertext again; with no data
+/// key configured the text is stored as it is, as every sealed column is.
+fn sealed_build_secrets(state: &AppState, value: String) -> Result<String, ApiError> {
+    if value.starts_with("enc:") {
+        return Ok(value);
+    }
+    Ok(crate::crypto::encrypt_value(state.encryption_key.as_deref(), &value)?)
 }
 
 /// Create a new application.
@@ -2137,7 +2149,7 @@ pub async fn create_application(
         active.build_id = Set(normalized);
     }
     if let Some(build_secrets) = body.build_secrets {
-        active.build_secrets = Set(Some(build_secrets));
+        active.build_secrets = Set(Some(sealed_build_secrets(&state, build_secrets)?));
     }
     if let Some(owner) = body.owner {
         active.owner = Set(Some(owner));
@@ -2990,7 +3002,9 @@ pub async fn update_application(
         active.set(source_columns.repository, Some(repo_url).into());
     }
     if let Some(env_vars) = body.env_vars {
-        active.env = Set(Some(super::normalized_env(&env_vars)?));
+        let text = super::normalized_env(&env_vars)?;
+        let key = state.encryption_key.as_deref().map(Vec::as_slice);
+        active.env = Set(Some(oxploy_infra::db::services::env_var::seal_env_text(key, &text)?));
     }
     if let Some(docker_image) = body.docker_image {
         active.docker_image = Set(Some(docker_image));
@@ -3018,7 +3032,7 @@ pub async fn update_application(
         active.build_id = Set(normalized);
     }
     if let Some(build_secrets) = body.build_secrets {
-        active.build_secrets = Set(Some(build_secrets));
+        active.build_secrets = Set(Some(sealed_build_secrets(&state, build_secrets)?));
     }
     if let Some(owner) = body.owner {
         active.set(source_columns.owner, Some(owner).into());
@@ -4749,7 +4763,10 @@ pub async fn get_environment(
     )
     .await?;
     if unmasked {
-        Ok(Json(serde_json::json!({"env": existing.env.unwrap_or_default()})))
+        // The stored blob holds every value sealed (P15.S03); a caller who
+        // may read sensitive values receives them in the clear.
+        let env = super::compose::reveal_env(&state, existing.env.as_deref())?;
+        Ok(Json(serde_json::json!({"env": env.unwrap_or_default()})))
     } else {
         // Masked variable by variable (P15.S02): a value with line breaks is
         // one variable, where masking the text line by line would show every
@@ -4798,7 +4815,7 @@ pub async fn save_environment(
         active.build_args = Set(Some(v));
     }
     if let Some(v) = body.build_secrets {
-        active.build_secrets = Set(Some(v));
+        active.build_secrets = Set(Some(sealed_build_secrets(&state, v)?));
     }
     if let Some(v) = body.create_env_file {
         active.create_env_file = Set(v);
@@ -5248,7 +5265,18 @@ pub async fn save_docker_provider(
     active.source_type = Set(SourceType::Docker);
     active.docker_image = Set(body.docker_image);
     active.username = Set(body.username);
-    active.password = Set(body.password);
+    // Sealed with the data key before it is stored (P15.S03), as the
+    // `registry` table's password is; the deploy opens it with
+    // `decrypt_stored`. With no key configured it is stored as it is, and
+    // an empty password stays empty. A password stored before this, in the
+    // clear, reads back as it is there.
+    active.password = Set(match &body.password {
+        Some(password) if !password.is_empty() => Some(
+            crate::crypto::encrypt_value(state.encryption_key.as_deref(), password)
+                .map_err(|e| ApiError::Internal(format!("password encryption failed: {e}")))?,
+        ),
+        other => other.clone(),
+    });
     active.registry_url = Set(body.registry_url);
     active.application_status = Set(ApplicationStatus::Idle);
 

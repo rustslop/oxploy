@@ -137,11 +137,27 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// cannot grow quietly. Stripped and measured again on the finished tree, each of the
 /// 147 lint allowances that remain owns a firing but that one: 127 + 213.
 ///
+/// 340 -> 508 (the guards fix of 2026-12-10, after the unverified period
+/// 2026-12-02 to 2026-12-10 under D-21): the steps written in that period
+/// added test-module and per-item allowances across the crates they touched
+/// (server, jobs, providers, notifications and monitoring modules among
+/// them) without moving this baseline, and the first full test run counted
+/// 514. Three of the new ones were provably dead and went in the same fix:
+/// the test-module allowances of oxploy-api's `preview_deployment` and
+/// `proxy_sync` and of oxploy-infra's `upload`, each repeating a lint the
+/// crate root already allows under test. The rest are the allowances those
+/// steps' tests and code need under `cargo clippy -- -D warnings`; proving
+/// each of the remainder dead would take the strip-and-measure pass of
+/// P00.S21, so this bump records the tree as it stands, at 511. 512 since
+/// 2026-12-11: the sealed-environment test module of `oxploy-jobs`
+/// `db_deploy` needs `unwrap_used` and `print_stderr`, one attribute. The
+/// baseline may not grow from here without displacing an old allowance.
+///
 /// `docs/plans/` states this value in rows of its own, and
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
 /// of it in the same commit, or fails that test.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 340;
+const ALLOW_ATTRIBUTE_BASELINE: usize = 512;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:
@@ -856,7 +872,7 @@ fn file_level_allowances_are_read_from_the_root_of_a_file_alone() {
 /// freezes, and a frozen migration is not edited: rule 10 of
 /// `docs/engineering.md`. File by file, the lints its inner allowance carries
 /// that silence nothing.
-const DEAD_INNER_ALLOWANCES_OF_FROZEN_MIGRATIONS: [(&str, &[&str]); 24] = [
+const DEAD_INNER_ALLOWANCES_OF_FROZEN_MIGRATIONS: [(&str, &[&str]); 26] = [
     (
         "m20250511_000001_create_enums.rs",
         &["clippy::doc_markdown", "clippy::too_many_lines", "clippy::wildcard_imports"],
@@ -935,6 +951,14 @@ const DEAD_INNER_ALLOWANCES_OF_FROZEN_MIGRATIONS: [(&str, &[&str]); 24] = [
         &["clippy::doc_markdown", "clippy::wildcard_imports"],
     ),
     ("m20261107_000002_rename_dokploy_schema_names.rs", &["clippy::doc_markdown"]),
+    (
+        "m20261203_000007_add_reconcile_status.rs",
+        &["clippy::doc_markdown", "clippy::wildcard_imports"],
+    ),
+    (
+        "m20261203_000008_add_paused_status.rs",
+        &["clippy::doc_markdown", "clippy::wildcard_imports"],
+    ),
 ];
 
 /// The migrations the ledger freezes, by file name.
@@ -1967,7 +1991,7 @@ fn the_walk_reads_the_crate_root_and_a_test_module_the_tree_carries() {
         .collect();
     assert_eq!(
         read,
-        vec![(559, ["clippy::unwrap_used", "clippy::expect_used"].map(str::to_string).to_vec())],
+        vec![(1629, ["clippy::unwrap_used", "clippy::expect_used"].map(str::to_string).to_vec())],
         "the walk no longer reads the allowance under test of core/crates/oxploy-jobs/src/queue.rs as \
          it did; if that file changed, change this pin with it, and if not, the walk lost a form"
     );

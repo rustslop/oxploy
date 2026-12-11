@@ -43,6 +43,8 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum Application {
     Table,
+    #[sea_orm(iden = "previewUrlTemplate")]
     PreviewUrlTemplate,
+    #[sea_orm(iden = "isPrDeploymentsPublicEnabled")]
     IsPrDeploymentsPublicEnabled,
 }

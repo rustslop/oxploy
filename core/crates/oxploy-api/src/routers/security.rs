@@ -1,6 +1,7 @@
 //! Basic-auth security entry endpoints.
 
 #![allow(missing_docs)]
+use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
@@ -132,10 +133,17 @@ pub async fn create_security(
         &[oxploy_proxy::ProxyFeature::BasicAuth],
     )
     .await?;
+    // Seal the password at rest (P15.S03). It stays reversible — the proxy
+    // config builders hash it per proxy (Traefik SHA-1 htpasswd, Caddy
+    // bcrypt), so a one-way hash here could not serve both — and every
+    // read opens it back with `decrypt_value`. With no data key the value
+    // is stored as it is, as for every sealed column.
+    let sealed_password = crypto::encrypt_value(state.encryption_key.as_deref(), &body.password)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let item = oxploy_infra::db::services::infra::create_security(
         &state.db,
         body.username,
-        body.password,
+        sealed_password,
         body.application_id.clone(),
     )
     .await?;
@@ -193,7 +201,9 @@ pub async fn update_security(
         active.username = Set(username);
     }
     if let Some(password) = body.password {
-        active.password = Set(password);
+        // Seal on update exactly as on create (see `create_security`).
+        active.password = Set(crypto::encrypt_value(state.encryption_key.as_deref(), &password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?);
     }
     let updated = active.update(&state.db).await?;
 
@@ -294,10 +304,14 @@ pub async fn generate_security_config(
     )
     .await?;
 
-    let security_configs: Vec<SecurityConfig> = all_security
-        .into_iter()
-        .map(|s| SecurityConfig { username: s.username, password: s.password })
-        .collect();
+    // Open each sealed password before it goes into the middleware config;
+    // legacy plaintext rows pass through unchanged.
+    let mut security_configs: Vec<SecurityConfig> = Vec::with_capacity(all_security.len());
+    for s in &all_security {
+        let password = crypto::decrypt_value(state.encryption_key.as_deref(), &s.password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        security_configs.push(SecurityConfig { username: s.username.clone(), password });
+    }
 
     let config = generate_app_middlewares(&entry.application_id, &security_configs, &[]);
     let yaml = config_to_yaml(&config)?;

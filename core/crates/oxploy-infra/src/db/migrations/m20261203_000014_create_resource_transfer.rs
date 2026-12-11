@@ -109,25 +109,39 @@ impl MigrationTrait for Migration {
 #[derive(DeriveIden)]
 enum ResourceTransfer {
     Table,
+    #[sea_orm(iden = "transferId")]
     TransferId,
     Operation,
     ResourceType,
+    #[sea_orm(iden = "sourceId")]
     SourceId,
+    #[sea_orm(iden = "sourceAppName")]
     SourceAppName,
+    #[sea_orm(iden = "sourceServerId")]
     SourceServerId,
+    #[sea_orm(iden = "targetServerId")]
     TargetServerId,
+    #[sea_orm(iden = "targetId")]
     TargetId,
+    #[sea_orm(iden = "targetAppName")]
     TargetAppName,
     CopyVolumes,
+    #[sea_orm(iden = "removeSourceData")]
     RemoveSourceData,
     Status,
     Phase,
+    #[sea_orm(iden = "copiedVolumes")]
     CopiedVolumes,
+    #[sea_orm(iden = "logPath")]
     LogPath,
     Error,
+    #[sea_orm(iden = "originalReplicas")]
     OriginalReplicas,
     Suffix,
+    #[sea_orm(iden = "environmentId")]
     EnvironmentId,
+    #[sea_orm(iden = "createdAt")]
     CreatedAt,
+    #[sea_orm(iden = "updatedAt")]
     UpdatedAt,
 }

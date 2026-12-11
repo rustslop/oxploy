@@ -183,7 +183,7 @@
 							<!-- Name -->
 							<div class="flex flex-col min-w-0">
 								<span class="text-sm font-medium truncate">{deployment.title}</span>
-								{#if deployment.is_preview_deployment}
+								{#if deployment.is_preview}
 									<span class="text-[10px] text-muted-foreground uppercase tracking-wider">Preview</span>
 								{/if}
 							</div>

@@ -811,23 +811,43 @@ pub async fn remove_proxy_config(
     app_name: &str,
     data_dir: &str,
 ) -> Result<(), ApiError> {
-    let ctx = ServerContext::resolve(db, server_id).await.map_err(|e| {
-        ApiError::Internal(format!("failed to resolve server for proxy removal: {e}"))
-    })?;
+    // The local host's route files are removed directly: resolving a
+    // ServerContext opens a Docker client, and deleting an application must
+    // still remove its routing when no daemon answers (the file provider of
+    // Traefik watches the directory, so no reload is needed there).
+    let local = oxploy_infra::server::is_local_server_id(server_id);
+    let ctx = if local {
+        None
+    } else {
+        Some(ServerContext::resolve(db, server_id).await.map_err(|e| {
+            ApiError::Internal(format!("failed to resolve server for proxy removal: {e}"))
+        })?)
+    };
     let proxy_type = proxy_type_for_server(db, server_id).await;
     for other in ProxyType::ALL {
         for relative in proxy_of(other).app_route_files(app_name) {
             let path = PathBuf::from(data_dir).join(relative);
-            if let Err(e) = ctx.remove_file_if_exists(&path).await {
+            let removed = if let Some(ctx) = &ctx {
+                ctx.remove_file_if_exists(&path).await
+            } else {
+                match tokio::fs::remove_file(&path).await {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(oxploy_infra::error::InfraError::Io(e)),
+                }
+            };
+            if let Err(e) = removed {
                 warn!(path = %path.display(), error = %e, "failed to remove proxy config");
             }
         }
     }
-    let proxy = proxy_of(proxy_type);
-    if let Some(command) = proxy.reload_command()
-        && let Err(e) = reload_proxy(&ctx, proxy.container_name(), &command).await
-    {
-        warn!(proxy = %proxy_type, error = %e, "proxy not reloaded after a route file was removed");
+    if let Some(ctx) = &ctx {
+        let proxy = proxy_of(proxy_type);
+        if let Some(command) = proxy.reload_command()
+            && let Err(e) = reload_proxy(ctx, proxy.container_name(), &command).await
+        {
+            warn!(proxy = %proxy_type, error = %e, "proxy not reloaded after a route file was removed");
+        }
     }
     Ok(())
 }
@@ -1341,7 +1361,6 @@ pub(crate) fn merged_proxy_env_from(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use oxploy_domain::traefik::{TraefikDynamicConfig, TraefikHttpConfig, TraefikMiddleware};

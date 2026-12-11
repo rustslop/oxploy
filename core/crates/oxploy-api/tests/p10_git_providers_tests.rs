@@ -1664,3 +1664,77 @@ async fn github_manifest_ghes_flow_and_github_com_install_url() {
         "github.com install url: {value}"
     );
 }
+
+/// P10.S09 (GIT-025, payload half): a deploy queued for a private GitLab
+/// application whose gitlab_id names an account stores no token in any
+/// job payload row. The clone itself (token read at run time, refreshed
+/// once) is proven in oxploy-jobs deploy_clone_token_.
+#[tokio::test]
+async fn deploy_clone_token_payload_holds_no_token() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let fake = FakeHttp::start(vec![route("GET", "/api/v4/projects", 200, "[]")]).await;
+    insert_provider(&state.db, "gp-clone-s09", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-clone-s09".to_owned()),
+        gitlab_url: Set(fake.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(None),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-s09-secret-token".to_owned())),
+        refresh_token: Set(Some("gl-s09-refresh".to_owned())),
+        group_name: Set(None),
+        expires_at: Set(Some(future_ts())),
+        git_provider_id: Set("gp-clone-s09".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let app_id = make_project_env_app(&state, "p10-clone-app").await;
+    update_app(&state, &app_id, |a| {
+        use oxploy_infra::db::entities::enums::{BuildType, SourceType};
+        a.source_type = Set(SourceType::Gitlab);
+        a.build_type = Set(BuildType::Dockerfile);
+        a.gitlab_id = Set(Some("gl-clone-s09".to_owned()));
+        a.gitlab_path_namespace = Set(Some("acme".to_owned()));
+        a.gitlab_repository = Set(Some("api".to_owned()));
+        a.gitlab_branch = Set(Some("main".to_owned()));
+        a.dockerfile = Set(Some("Dockerfile".to_owned()));
+    })
+    .await;
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/applications/{app_id}/deploy"),
+        Some(json!({})),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::ACCEPTED),
+        "deploy queue status {status}: {value}"
+    );
+
+    use oxploy_infra::db::entities::job;
+    use sea_orm::EntityTrait;
+    let jobs: Vec<_> = job::Entity::find()
+        .all(&state.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|row| {
+            row.payload.get("application_id").and_then(|v| v.as_str()) == Some(app_id.as_str())
+        })
+        .collect();
+    assert!(!jobs.is_empty(), "deploy queued no job");
+    for job_row in &jobs {
+        let payload = serde_json::to_string(&job_row.payload).unwrap();
+        assert!(!payload.contains("gl-s09-secret-token"), "job payload holds the access token");
+        assert!(!payload.contains("gl-s09-refresh"), "job payload holds the refresh token");
+    }
+}

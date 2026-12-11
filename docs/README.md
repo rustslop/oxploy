@@ -25,14 +25,14 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 603 | 235 | 279 | 89 | 39% |
-| Dokploy | 308 | 212 | 93 | 3 | 69% |
-| Coolify | 342 | 158 | 176 | 8 | 46% |
-| Komodo | 79 | 28 | 38 | 13 | 35% |
-| Pier | 108 | 61 | 28 | 19 | 56% |
-| Temps | 129 | 38 | 31 | 60 | 29% |
-| Ployer | 38 | 23 | 15 | 0 | 61% |
-| Oxploy engineering (O) | 308 | 96 | 182 | 30 | 31% |
+| **All reference features** | 599 | 233 | 279 | 87 | 39% |
+| Dokploy | 307 | 211 | 93 | 3 | 69% |
+| Coolify | 339 | 156 | 175 | 8 | 46% |
+| Komodo | 45 | 0 | 32 | 13 | 0% |
+| Pier | 40 | 2 | 19 | 19 | 5% |
+| Temps | 81 | 2 | 21 | 58 | 2% |
+| Ployer | 8 | 1 | 7 | 0 | 12% |
+| Oxploy engineering (O) | 308 | 97 | 198 | 13 | 31% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -57,7 +57,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P14 | [Identity and access](plans/14-identity-access.md) | 12 | 40 | 18 | 22 | 0 | 45% | 43 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 16 | 8 | 0 | 67% | 14 | P00, P01, P02, P03 |
 | P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 35 | 26 | 9 | 0 | 74% | 19 | P00, P01, P02, P03, P08, P14 |
-| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 28 | 46 | 5 | 24 | 17 | 11% | 59 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
+| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 28 | 46 | 6 | 40 | 0 | 13% | 58 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
 | P18 | [Release 1.0](plans/18-release.md) | 9 | 10 | 1 | 2 | 7 | 10% | 30 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
 | P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 0 | 0 | 11 | 0% | 45 | P18 |
@@ -68,9 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 0 | 0 | 9 | 0% | 27 | P18 |
 | P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 0 | 0 | 9 | 0% | 61 | P18, P23 |
 
-Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
-
-**Rough effort to 1.0: 758 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 757 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

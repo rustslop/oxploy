@@ -1738,3 +1738,130 @@ async fn deploy_clone_token_payload_holds_no_token() {
         assert!(!payload.contains("gl-s09-refresh"), "job payload holds the refresh token");
     }
 }
+
+async fn make_preview_app(state: &AppState, name: &str, secret: &str, key: &[u8]) -> String {
+    let app_id = make_project_env_app(state, name).await;
+    update_app(state, &app_id, |a| {
+        use oxploy_infra::db::entities::enums::SourceType;
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(key, secret)));
+    })
+    .await;
+    app_id
+}
+
+async fn previews_of(
+    state: &AppState,
+    app_id: &str,
+) -> Vec<oxploy_infra::db::entities::preview_deployment::Model> {
+    use oxploy_infra::db::entities::preview_deployment;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    preview_deployment::Entity::find()
+        .filter(preview_deployment::Column::ApplicationId.eq(app_id))
+        .all(&state.db)
+        .await
+        .unwrap()
+}
+
+/// P10.S10 (GIT-026): a pull_request webhook signed with the manual GitHub
+/// secret of an application with no GitHub account queues its preview; a
+/// bad signature gets 401 with none; a closed one takes that application's
+/// preview down and no other application's.
+#[tokio::test]
+async fn webhook_manual_pull_request_previews() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+
+    let app_one = make_preview_app(&state, "alphaone-app", "manual-one-secret", &key_vec).await;
+    let app_two = make_preview_app(&state, "omegaone-app", "manual-two-secret", &key_vec).await;
+
+    let pr_payload = |action: &str| {
+        json!({
+            "action": action,
+            "number": 7,
+            "pull_request": {
+                "number": 7,
+                "title": "Feat thing",
+                "html_url": "https://github.com/acme/api/pull/7",
+                "base": {"ref": "main", "repo": {"full_name": "acme/api"}},
+                "head": {"ref": "feat-x", "sha": "abc123", "repo": {"full_name": "acme/api", "fork": false}},
+                "user": {"login": "dev"}
+            },
+            "repository": {"full_name": "acme/api", "html_url": "https://github.com/acme/api"}
+        })
+        .to_string()
+    };
+    // Bad signature first: 401, no preview.
+    let opened = pr_payload("opened");
+    let bad = sign("wrong-secret", &opened);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &bad)],
+        &opened,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{value}");
+    assert!(previews_of(&state, &app_one).await.is_empty(), "bad signature queued a preview");
+
+    // Opened, signed by app one's secret: only its preview.
+    let sig_one = sign("manual-one-secret", &opened);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_one)],
+        &opened,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        previews_of(&state, &app_one).await.len(),
+        1,
+        "signed PR queued no preview for app one: {value}"
+    );
+    assert!(
+        previews_of(&state, &app_two).await.is_empty(),
+        "app two preview queued by app one secret"
+    );
+
+    // Opened again signed by app two's secret.
+    let sig_two = sign("manual-two-secret", &opened);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_two)],
+        &opened,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(previews_of(&state, &app_two).await.len(), 1, "{value}");
+
+    // Closed signed by app one's secret: only app one's preview goes.
+    let closed = pr_payload("closed");
+    let sig_closed = sign("manual-one-secret", &closed);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_closed)],
+        &closed,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(previews_of(&state, &app_one).await.is_empty(), "closed PR took no preview down");
+    assert_eq!(
+        previews_of(&state, &app_two).await.len(),
+        1,
+        "closed PR took another app preview down"
+    );
+}

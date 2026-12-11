@@ -539,20 +539,6 @@ fn config_args(engine: Engine, mounted: bool) -> Vec<String> {
 
 /// The health check of an engine's container, as Docker takes it. It speaks TLS where the server
 /// does (P07.S21).
-/// One second in the nanoseconds the Docker API takes its durations in.
-const NANOS_PER_SECOND: i64 = 1_000_000_000;
-
-/// The engine's own configuration arguments, passed only when its config file
-/// is mounted.
-fn config_args(engine: Engine, mounted: bool) -> Vec<String> {
-    if !mounted {
-        return Vec::new();
-    }
-    engine.config().map_or_else(Vec::new, |config| {
-        config.args.iter().map(|part| part.replace("$config", config.path)).collect()
-    })
-}
-
 fn health_check(engine: Engine, tls: bool) -> HealthConfig {
     // Bollard's durations are nanoseconds, as the Docker API takes them: a
     // value below one millisecond is refused with "Interval in Healthcheck

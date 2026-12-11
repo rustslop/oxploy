@@ -414,7 +414,7 @@ pub struct Environment {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Deployment {
     /// Identifier.
-    #[serde(alias = "deploymentId")]
+    #[serde(default, alias = "deploymentId", alias = "id")]
     pub deployment_id: Option<String>,
     /// `running`, `done`, `error`, `cancelled`, ...
     pub status: Option<String>,

@@ -12,16 +12,22 @@ pub mod app_image_deploy;
 pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
 pub mod app_stop_start_delete;
+pub mod backup_engines;
 pub mod backup_restore_postgres;
 pub mod compose_raw_with_domain;
 pub mod crash_recovery;
+pub mod cron_catchup;
 pub mod db_lifecycle;
 pub mod db_postgres_persistence;
+pub mod deploy_cancel;
 pub mod doctor;
 pub mod notification_on_deploy;
+pub mod queue_api;
+pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
+pub mod task_history;
 pub mod two_node_smoke;
 pub mod two_node_validate;
 
@@ -92,10 +98,9 @@ pub fn all() -> Vec<Scenario> {
             "A deploy reaches the webhook sink",
             notification_on_deploy::run,
         ),
-        Scenario::waiting(
+        Scenario::runnable(
             "crash_recovery",
             "Killing the server mid-deploy leaves no stuck state and the queue resumes",
-            "P02.S06",
             crash_recovery::run,
         ),
         Scenario::waiting(
@@ -118,6 +123,36 @@ pub fn all() -> Vec<Scenario> {
             "two_node_validate",
             "Server validate and prerequisites check the actual remote server over SSH: a healthy node passes, a stopped one fails, a missing server id is an error, and a key stored with its private half logs in",
             two_node_validate::run,
+        ),
+        Scenario::runnable(
+            "queue_concurrency",
+            "Three deploys on a limit-1 server run in order, and a deploy past the queue limit is refused with 429 and leaves nothing behind",
+            queue_concurrency::run,
+        ),
+        Scenario::runnable(
+            "queue_api",
+            "A queued job is listed and clean-queues removes it while a running job stays; deleting a queued deployment cancels its job, a running one answers 409",
+            queue_api::run,
+        ),
+        Scenario::runnable(
+            "deploy_cancel",
+            "Cancelling mid-build stops it within ten seconds, kills only that build and leaves the previous version serving; a late cancel finishes done",
+            deploy_cancel::run,
+        ),
+        Scenario::runnable(
+            "cron_catchup",
+            "A backup due while the server was off runs once on boot and not again on a restart; a missed command is told of; cleanups run as jobs",
+            cron_catchup::run,
+        ),
+        Scenario::runnable(
+            "task_history",
+            "Every long action is in the history with its actor; a cancelled task ends cancelled; templates run, backup and restore included",
+            task_history::run,
+        ),
+        Scenario::runnable(
+            "backup_engines",
+            "MySQL, MariaDB and MongoDB dump and restore by hand and by schedule with quoted passwords, and no password on a host command line",
+            backup_engines::run,
         ),
     ]
 }
@@ -145,9 +180,8 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 3] = [
+    const WAITS_FOR: [(&str, &str); 2] = [
         ("app_git_nixpacks", "P05.S01"),
-        ("crash_recovery", "P02.S06"),
         ("rbac_denied", "P14.S01"),
     ];
 
@@ -192,6 +226,12 @@ mod tests {
         expected.push("two_node_smoke");
         expected.push("db_lifecycle");
         expected.push("two_node_validate");
+        expected.push("queue_concurrency");
+        expected.push("queue_api");
+        expected.push("deploy_cancel");
+        expected.push("cron_catchup");
+        expected.push("task_history");
+        expected.push("backup_engines");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -241,7 +281,17 @@ mod tests {
             .filter(|scenario| {
                 !matches!(
                     scenario.name,
-                    "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle" | "two_node_validate"
+                    "doctor"
+                        | "smoke"
+                        | "two_node_smoke"
+                        | "db_lifecycle"
+                        | "two_node_validate"
+                        | "queue_concurrency"
+                        | "queue_api"
+                        | "deploy_cancel"
+                        | "cron_catchup"
+                        | "task_history"
+                        | "backup_engines"
                 )
             })
             .collect();

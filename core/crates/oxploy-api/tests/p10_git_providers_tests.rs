@@ -758,3 +758,214 @@ async fn github_manifest_flow_stores_app_and_installation() {
     assert_eq!(body["status"], "ok", "{body}");
     assert_eq!(body["repositories_count"], 1, "{body}");
 }
+
+/// P10.S03 (GIT-011, GIT-012, GIT-013): ten concurrent reads of a GitLab
+/// account whose token expired make one request to the fake host's token
+/// endpoint; a 400 there marks the provider broken and tells the members
+/// once (newly_broken true, then false); a later successful refresh takes
+/// the mark off. Gitea refreshes the same way, and a Bitbucket API token
+/// is preferred over an app password for clones.
+#[tokio::test]
+async fn token_refresh_concurrent_one_refresh_and_broken() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    let key_arc = Arc::new(key_vec.clone());
+    let sealed = |plain: &str| format!("enc:{}", oxploy_auth::encrypt(&key_vec, plain).unwrap());
+    let past: i32 = (chrono::Utc::now().timestamp() - 3600).try_into().unwrap();
+
+    let fake = FakeHttp::start(vec![route(
+        "POST",
+        "/oauth/token",
+        200,
+        r#"{"access_token":"gl-access-new","refresh_token":"gl-refresh-2","expires_in":7200,"token_type":"Bearer"}"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-token-p10s03", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-acct-s03".to_owned()),
+        gitlab_url: Set(fake.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-s03".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(Some(sealed("app-secret-s03"))),
+        access_token: Set(Some("gl-access-old".to_owned())),
+        refresh_token: Set(Some("gl-refresh-1".to_owned())),
+        group_name: Set(None),
+        expires_at: Set(Some(past)),
+        git_provider_id: Set("gp-token-p10s03".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    use oxploy_jobs::git_token::{TokenHost, access_token};
+    use oxploy_providers::TokenError;
+
+    // Ten concurrent uses, one refresh.
+    let mut handles = Vec::new();
+    for _ in 0..10 {
+        let db = state.db.clone();
+        let key = Arc::clone(&key_arc);
+        handles.push(tokio::spawn(async move {
+            access_token(&db, Some(key.as_slice()), TokenHost::Gitlab, "gl-acct-s03").await
+        }));
+    }
+    for handle in handles {
+        let token = handle.await.unwrap().unwrap();
+        assert_eq!(token, "gl-access-new");
+    }
+    let seen = fake.seen().await;
+    assert_eq!(
+        seen.matches("/oauth/token").count(),
+        1,
+        "token endpoint asked more than once: {seen}"
+    );
+    assert!(seen.contains("grant_type=refresh_token"), "refresh grant not used: {seen}");
+    assert!(seen.contains("refresh_token=gl-refresh-1"), "old refresh token not spent: {seen}");
+
+    // Expire the stored token again; the host now refuses the refresh.
+    oxploy_infra::db::entities::gitlab::Entity::update_many()
+        .col_expr(
+            oxploy_infra::db::entities::gitlab::Column::ExpiresAt,
+            sea_orm::sea_query::Expr::value(past),
+        )
+        .filter(oxploy_infra::db::entities::gitlab::Column::GitlabId.eq("gl-acct-s03"))
+        .exec(&state.db)
+        .await
+        .unwrap();
+    fake.set_route(
+        "POST",
+        "/oauth/token",
+        400,
+        r#"{"error":"invalid_grant","error_description":"revoked token"}"#,
+    )
+    .await;
+
+    let first = access_token(&state.db, Some(&key_vec), TokenHost::Gitlab, "gl-acct-s03").await;
+    match first {
+        Err(TokenError::Refresh { newly_broken, source, .. }) => {
+            assert!(newly_broken, "first refusal should mark newly broken: {source}");
+        }
+        other => panic!("expected Refresh error, got {other:?}"),
+    }
+    let provider = oxploy_infra::db::entities::git_provider::Entity::find_by_id("gp-token-p10s03")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(provider.broken_reason.is_some(), "provider not marked broken");
+    assert!(provider.broken_at.is_some(), "provider has no broken_at");
+
+    let second = access_token(&state.db, Some(&key_vec), TokenHost::Gitlab, "gl-acct-s03").await;
+    match second {
+        Err(TokenError::Refresh { newly_broken, .. }) => {
+            assert!(!newly_broken, "second refusal must not tell again");
+        }
+        other => panic!("expected Refresh error, got {other:?}"),
+    }
+
+    // The connection test surfaces the broken mark.
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "POST", "/git-providers/gp-token-p10s03/test", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "broken", "{body}");
+    assert!(body["broken"].is_string(), "test answer should carry the broken reason: {body}");
+
+    // A later successful refresh (a second account of the same provider,
+    // whose refusal is not remembered) stores its token and takes the
+    // mark off the provider.
+    fake.set_route(
+        "POST",
+        "/oauth/token",
+        200,
+        r#"{"access_token":"gl-access-3","refresh_token":"gl-refresh-3","expires_in":7200}"#,
+    )
+    .await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-acct-s03b".to_owned()),
+        gitlab_url: Set(fake.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-s03".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(Some(sealed("app-secret-s03"))),
+        access_token: Set(Some("gl-access-old-b".to_owned())),
+        refresh_token: Set(Some("gl-refresh-b1".to_owned())),
+        group_name: Set(None),
+        expires_at: Set(Some(past)),
+        git_provider_id: Set("gp-token-p10s03".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let token =
+        access_token(&state.db, Some(&key_vec), TokenHost::Gitlab, "gl-acct-s03b").await.unwrap();
+    assert_eq!(token, "gl-access-3");
+    let provider = oxploy_infra::db::entities::git_provider::Entity::find_by_id("gp-token-p10s03")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(provider.broken_reason, None, "successful store did not take the broken mark off");
+
+    // Gitea: one expired-read refresh against its fake token endpoint.
+    let gt_fake = FakeHttp::start(vec![route(
+        "POST",
+        "/login/oauth/access_token",
+        200,
+        r#"{"access_token":"gt-access-new","refresh_token":"gt-refresh-2","expires_in":7200}"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-gitea-p10s03", GitProviderType::Gitea, MAKER, false).await;
+    oxploy_infra::db::entities::gitea::ActiveModel {
+        gitea_id: Set("gt-acct-s03".to_owned()),
+        gitea_url: Set(gt_fake.base_url()),
+        gitea_internal_url: Set(None),
+        redirect_uri: Set(None),
+        client_id: Set(Some("cid-s03".to_owned())),
+        client_secret: Set(Some(sealed("gt-secret-s03"))),
+        git_provider_id: Set("gp-gitea-p10s03".to_owned()),
+        access_token: Set(Some("gt-access-old".to_owned())),
+        refresh_token: Set(Some("gt-refresh-1".to_owned())),
+        expires_at: Set(Some(past)),
+        scopes: Set(None),
+        last_authenticated_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let token =
+        access_token(&state.db, Some(&key_vec), TokenHost::Gitea, "gt-acct-s03").await.unwrap();
+    assert_eq!(token, "gt-access-new");
+    assert_eq!(gt_fake.seen().await.matches("/login/oauth/access_token").count(), 1);
+
+    // Bitbucket: an API token is preferred over the app password for a clone.
+    insert_provider(&state.db, "gp-bb-p10s03", GitProviderType::Bitbucket, MAKER, false).await;
+    let bb = oxploy_infra::db::entities::bitbucket::Model {
+        bitbucket_id: "bb-acct-s03".to_owned(),
+        bitbucket_username: Some("bbuser".to_owned()),
+        bitbucket_email: None,
+        app_password: Some("bb-app-pass".to_owned()),
+        api_token: Some("bb-api-token".to_owned()),
+        bitbucket_workspace_name: None,
+        git_provider_id: "gp-bb-p10s03".to_owned(),
+    };
+    let creds =
+        oxploy_jobs::git_token::bitbucket_clone_credentials(Some(&key_vec), &bb, Some("owner"))
+            .unwrap()
+            .unwrap();
+    assert_eq!(creds.0, "x-bitbucket-api-token-auth");
+    assert_eq!(creds.1, "bb-api-token");
+
+    // Bitbucket-shaped refusals read as expired token / missing scope.
+    let refused =
+        oxploy_providers::connection::refusal(401, r#"{"error":{"message":"401 Unauthorized"}}"#);
+    assert_eq!(refused.kind, oxploy_providers::Refusal::ExpiredToken);
+    let refused = oxploy_providers::connection::refusal(
+        403,
+        r#"{"error":{"message":"Insufficient permissions"}}"#,
+    );
+    assert_eq!(refused.kind, oxploy_providers::Refusal::MissingScope);
+}

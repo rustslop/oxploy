@@ -1,0 +1,287 @@
+#![allow(clippy::unwrap_used, clippy::panic)]
+//! P11 verification tests: servers, validation, delete guard and the
+//! remote-servers-only setting (P11.S01), proven against a real Postgres
+//! through the full API router.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use oxploy_api::routers;
+use oxploy_api::state::AppState;
+use oxploy_test_support::db::create_test_db_core;
+use oxploy_test_support::skip_without_database;
+use sea_orm::{ActiveModelTrait, Set};
+use serde_json::{Value, json};
+
+const AUTH_TOKEN: &str = "test-session-token-for-p11-verify-tests";
+
+async fn setup_auth(db: &sea_orm::DatabaseConnection) {
+    use chrono::Utc;
+    use oxploy_auth::hash_session_token;
+    let now = Utc::now().naive_utc();
+    let user_id = "test-admin-user-id";
+    let user = oxploy_infra::db::entities::user::ActiveModel {
+        id: Set(user_id.to_string()),
+        first_name: Set("Admin".to_string()),
+        last_name: Set("Test".to_string()),
+        is_registered: Set(true),
+        expiration_date: Set("2099-12-31".to_string()),
+        created_at_text: Set(now.to_string()),
+        created_at_ts: Set(now),
+        two_factor_enabled: Set(None),
+        email: Set("admin@test.com".to_string()),
+        email_verified: Set(true),
+        image: Set(None),
+        banned: Set(None),
+        ban_reason: Set(None),
+        ban_expires: Set(None),
+        updated_at: Set(now),
+        role: Set("admin".to_string()),
+        enable_paid_features: Set(false),
+        allow_impersonation: Set(false),
+        enable_enterprise_features: Set(false),
+        license_key: Set(None),
+        is_valid_enterprise_license: Set(false),
+        stripe_customer_id: Set(None),
+        stripe_subscription_id: Set(None),
+        servers_quantity: Set(0),
+        send_invoice_notifications: Set(false),
+        is_enterprise_cloud: Set(false),
+        bookmarked_templates: Set(None),
+        onboarding_completed_at: Set(None),
+        force_password_reset: Set(false),
+    };
+    user.insert(db).await.unwrap();
+    let session = oxploy_infra::db::entities::session::ActiveModel {
+        id: Set("test-session-id".to_string()),
+        user_id: Set(user_id.to_string()),
+        token: Set(hash_session_token(AUTH_TOKEN)),
+        expires_at: Set(now + chrono::TimeDelta::try_days(1).unwrap()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ip_address: Set(None),
+        user_agent: Set(None),
+        impersonated_by: Set(None),
+        active_organization_id: Set(None),
+        is_revoked: Set(false),
+        last_active_at: Set(Some(now)),
+    };
+    session.insert(db).await.unwrap();
+}
+
+async fn state() -> AppState {
+    let db = create_test_db_core().await;
+    setup_auth(&db).await;
+    AppState::new_test(db)
+}
+
+async fn send(
+    state: &AppState,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let app = routers::build_api_v1(state).with_state(state.clone());
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("cookie", format!("__Host-oxploy_session={AUTH_TOKEN}"));
+    if body.is_some() {
+        req = req.header("content-type", "application/json");
+    }
+    let req = req.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1_000_000).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "_raw": text }));
+    (status, value)
+}
+
+async fn call(state: &AppState, method: &str, uri: &str) -> (StatusCode, Value) {
+    send(state, method, uri, None).await
+}
+
+async fn call_json(state: &AppState, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+    send(state, method, uri, Some(body)).await
+}
+
+async fn new_organization(state: &AppState) -> String {
+    let (status, org) = call_json(
+        state,
+        "POST",
+        "/organizations",
+        json!({"name": "org", "owner_id": "test-admin-user-id"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{org}");
+    org["id"].as_str().unwrap().to_owned()
+}
+
+async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &str) {
+    use oxploy_infra::db::entities::{enums, server};
+    let now = chrono::Utc::now().naive_utc().to_string();
+    let srv = server::ActiveModel {
+        server_id: Set(id.to_string()),
+        name: Set(format!("server {id}")),
+        description: Set(None),
+        ip_address: Set(ip.to_string()),
+        port: Set(port),
+        username: Set("root".to_string()),
+        app_name: Set(format!("oxploy-{id}")),
+        enable_docker_cleanup: Set(false),
+        created_at: Set(now.clone()),
+        organization_id: Set(org.to_string()),
+        updated_at: Set(now),
+        server_status: Set(enums::ServerStatus::Active),
+        server_type: Set(enums::ServerTypeEnum::Deploy),
+        command: Set(String::new()),
+        ssh_key_id: Set(None),
+        metrics_config: Set(serde_json::json!({})),
+        builds_concurrency: Set(1),
+        deployment_queue_limit: Set(25),
+        jump_server_id: Set(None),
+        runtime_target: Set("swarm".to_string()),
+        sysbox_installed: Set(false),
+        proxy_type: Set("traefik".to_string()),
+        wildcard_domain: Set(None),
+        cloudflare_tunnel_token: Set(None),
+        cloudflare_tunnel_ssh_hostname: Set(None),
+        cloudflare_tunnel_id: Set(None),
+        cloudflare_tunnel_account_id: Set(None),
+        cloudflare_tunnel_dns_provider_id: Set(None),
+        patch_check_result: Set(None),
+        patch_check_error: Set(None),
+        patch_checked_at: Set(None),
+        terminal_enabled: Set(true),
+        terminal_allowed_ips: Set(None),
+        cloud_provider: Set(None),
+        cloud_provider_token_id: Set(None),
+        cloud_provider_server_id: Set(None),
+        cloud_region: Set(None),
+        cloud_size: Set(None),
+        cloud_image: Set(None),
+        cloud_init_script_id: Set(None),
+        cloud_provision_status: Set(None),
+        cloud_provision_error: Set(None),
+        cloud_status: Set(None),
+        cloud_status_checked_at: Set(None),
+        agent_token_hash: Set(None),
+        agent_token_issued_at: Set(None),
+        agent_panel_url: Set(None),
+        agent_interval_secs: Set(10),
+        agent_last_push_at: Set(None),
+        agent_version: Set(None),
+        log_drain: Set(None),
+        telemetry_provider_ids: Set(None),
+    };
+    srv.insert(&state.db).await.unwrap();
+}
+
+async fn new_application(state: &AppState, org: &str, app_name: &str) -> String {
+    let (status, project) = call_json(
+        state,
+        "POST",
+        "/projects",
+        json!({"name": format!("project for {app_name}"), "organization_id": org}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_owned();
+    let (status, app) = call_json(
+        state,
+        "POST",
+        "/applications",
+        json!({"name": app_name, "project_id": project_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{app}");
+    app["id"].as_str().unwrap().to_owned()
+}
+
+async fn set_application_server(state: &AppState, app_id: &str, server_id: Option<&str>) {
+    use sea_orm::EntityTrait;
+    let model = oxploy_infra::db::entities::application::Entity::find_by_id(app_id.to_owned())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = model.into();
+    active.server_id = Set(server_id.map(str::to_owned));
+    active.update(&state.db).await.unwrap();
+}
+
+#[tokio::test]
+async fn validate_unreachable_server_reports_every_check() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "srv-dead-checks", "127.0.0.1", 1, &org).await;
+    let (status, body) = call(&state, "POST", "/servers/srv-dead-checks/validate").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["valid"], json!(false), "{body}");
+    let checks = body["checks"].as_array().unwrap();
+    let names: Vec<&str> = checks.iter().filter_map(|c| c["name"].as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "ssh",
+            "docker_version",
+            "rclone",
+            "swarm",
+            "builders",
+            "directories",
+            "network",
+            "sudo",
+            "docker_group",
+            "disk",
+            "memory"
+        ],
+        "{body}"
+    );
+    assert_eq!(checks[0]["passed"], json!(false), "{body}");
+    for check in &checks[1..] {
+        assert_eq!(check["passed"], json!(false), "{check}");
+        let detail = check["detail"].as_str().unwrap_or_default();
+        assert!(detail.starts_with("not checked"), "check must say it was not run: {check}");
+    }
+}
+
+#[tokio::test]
+async fn delete_server_with_an_application_is_409_and_names_it() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "srv-guarded", "127.0.0.1", 22, &org).await;
+    let app_id = new_application(&state, &org, "guarded-app").await;
+    set_application_server(&state, &app_id, Some("srv-guarded")).await;
+    let (status, body) = call(&state, "DELETE", "/servers/srv-guarded").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let detail = body["detail"].as_str().unwrap_or_default().to_owned();
+    assert!(detail.contains("guarded-app"), "the 409 must name the application: {detail}");
+    assert!(detail.contains("applications"), "the 409 must list by kind: {detail}");
+    let (status, body) = call(&state, "GET", "/servers/srv-guarded").await;
+    assert_eq!(status, StatusCode::OK, "the guarded server must survive: {body}");
+}
+
+#[tokio::test]
+async fn remote_servers_only_refuses_a_local_deploy() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    let app_id = new_application(&state, &org, "local-app").await;
+    set_application_server(&state, &app_id, None).await;
+    let (status, body) =
+        call_json(&state, "PATCH", "/settings", json!({"remote_servers_only": true})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["remote_servers_only"], json!(true), "{body}");
+    let (status, body) = call(&state, "POST", &format!("/applications/{app_id}/deploy")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let detail = body["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("remote servers only"), "the refusal must say why: {detail}");
+}

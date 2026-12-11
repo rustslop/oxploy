@@ -112,4 +112,3 @@
 - **Acceptance:** After a rotation every sealed value opens under the new key and none under the old.
 - **Verify:** `cargo test -p oxploy-cli migrate_secret_`
 - **Size:** S
-- **Implemented:** 2026-12-09. Verification is deferred to the final pass (D-21). Check first, on a real PostgreSQL with `OXPLOY_DATA_KEY` set: that after `oxploy migrate-secret` a row of `env_var`, one of `instance_variable` and one of `registry` sealed with the old key open under the new one and no longer under the old, that a value the old key cannot open in any of them fails the whole rotation and leaves every row as it was, and that the catalog queries and the `ctid` update of the walk run on this schema, since none of their SQL has run; `migrate_secret_` tests of the walk are still to be written.

@@ -22,6 +22,7 @@ fn is_auth(error: &VaultError) -> bool {
     matches!(error, VaultError::Auth { .. })
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn client(manager: SecretManager, config: Value) -> SecretManagerClient {
     SecretManagerClient::new(manager, &config).expect("a client for the fake server")
 }

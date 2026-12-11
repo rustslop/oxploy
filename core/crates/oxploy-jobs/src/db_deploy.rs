@@ -1094,7 +1094,7 @@ mod extra_env_tests {
         assert!(config_args(Engine::Mysql, true).is_empty());
         assert!(config_args(Engine::Mariadb, true).is_empty());
         // An engine with no config file never gets one.
-        assert!(config_args(Engine::Redis, true).is_empty());
+        assert!(config_args(Engine::Sqlite, true).is_empty());
     }
 
     #[test]

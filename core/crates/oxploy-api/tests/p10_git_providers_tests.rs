@@ -2226,3 +2226,96 @@ async fn git_provider_retype_refused_under_account() {
     assert_eq!(value["provider_type"], "gitlab", "{value}");
     assert_eq!(value["name"], "Now GitLab S15", "{value}");
 }
+
+/// P10.S16 (GIT-032): a provider deleted while the manifest callback asks
+/// GitHub leaves no account row and the callback answers 404 saying the
+/// App was made on GitHub and stored nowhere; POST manifest for a deleted
+/// provider also answers 404 with nothing written.
+#[tokio::test]
+async fn github_manifest_deleted_provider_stores_nothing() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let manifest_app = json!({
+        "id": 6161,
+        "slug": "oxploy-s16",
+        "name": "Oxploy S16",
+        "client_id": "cid-s16",
+        "client_secret": "csecret-s16",
+        "pem": TEST_RSA_PEM,
+        "webhook_secret": "whsec-s16",
+    })
+    .to_string();
+    let fake = FakeHttp::start(vec![route_held(
+        "POST",
+        "/app-manifests/",
+        201,
+        &manifest_app,
+        Arc::clone(&hold),
+    )])
+    .await;
+    insert_provider(&state.db, "gp-manifest-s16", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-manifest-s16".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(None),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(None),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-manifest-s16".to_owned()),
+        github_url: Set(fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "POST", "/github/gp-manifest-s16/manifest", Some(json!({})))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let good_state = value["state"].as_str().unwrap().to_owned();
+
+    let uri = format!("/github/manifest/gp-manifest-s16/callback?code=code-s16&state={good_state}");
+    let state_cb = state.clone();
+    let callback =
+        tokio::spawn(async move { send(&state_cb, MAKER_TOKEN, "GET", &uri, None).await });
+    // Wait until the fake GitHub is being asked, then delete the provider.
+    for _ in 0..400 {
+        if fake.count().await > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(fake.count().await > 0, "callback never asked the fake GitHub");
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "DELETE", "/git-providers/gp-manifest-s16", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    hold.notify_one();
+
+    let (status, value, raw) = callback.await.unwrap();
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    assert!(raw.contains("stored nowhere"), "{raw}");
+
+    use oxploy_infra::db::entities::github;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let left = github::Entity::find()
+        .filter(github::Column::GitProviderId.eq("gp-manifest-s16"))
+        .all(&state.db)
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "callback stored an account for a deleted provider");
+
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "POST", "/github/gp-manifest-s16/manifest", Some(json!({})))
+            .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+}

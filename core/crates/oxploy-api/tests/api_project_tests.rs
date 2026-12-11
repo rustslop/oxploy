@@ -1686,3 +1686,262 @@ async fn test_schedule_cron_validation_rejects_bad_expressions() {
     let (status, _) = delete(state.clone(), &format!("/schedules/{schedule_id}")).await;
     assert_eq!(status, StatusCode::OK, "cleanup delete");
 }
+
+/// P05.S22 (SRC-014): the GitHub source keeps the trigger type it is
+/// given, and a value that names no trigger answers 400 naming the
+/// field and changes nothing.
+#[tokio::test]
+async fn application_trigger_type_is_kept_and_validated() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let project_id = create_project_via_api(state.clone(), "Trigger Project").await;
+    let (_, body) = post(
+        state.clone(),
+        "/applications",
+        &format!(r#"{{"name":"trigger-app","project_id":"{project_id}"}}"#),
+    )
+    .await;
+    let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{app_id}/save-github-provider"),
+        r#"{"repository":"api","owner":"acme","branch":"main","trigger_type":"tag"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "tag trigger: {body}");
+    let row = oxploy_infra::db::services::core::find_application_by_id(&state.db, &app_id)
+        .await
+        .unwrap()
+        .expect("application row");
+    assert_eq!(row.trigger_type, Some(oxploy_infra::db::entities::enums::TriggerType::Tag));
+
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{app_id}/save-github-provider"),
+        r#"{"repository":"other","owner":"acme","branch":"main","trigger_type":"pus"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "pus trigger: {body}");
+    assert!(body.contains("trigger_type"), "the 400 names the field: {body}");
+    let row = oxploy_infra::db::services::core::find_application_by_id(&state.db, &app_id)
+        .await
+        .unwrap()
+        .expect("application row");
+    assert_eq!(row.trigger_type, Some(oxploy_infra::db::entities::enums::TriggerType::Tag));
+    assert_eq!(row.repository.as_deref(), Some("api"), "the refused request changed nothing");
+}
+
+/// P05.S25 (PRV-021): a preview made by hand writes the pull request
+/// address built from the repository the application names, keeps it on
+/// a second deploy of the same preview, and takes `pull_request_url`
+/// from the request where the application names no repository.
+#[tokio::test]
+async fn preview_pull_request_url_is_built_kept_and_validated() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let project_id = create_project_via_api(state.clone(), "Preview Url Project").await;
+
+    let (_, body) = post(
+        state.clone(),
+        "/applications",
+        &format!(r#"{{"name":"preview-url-app","project_id":"{project_id}"}}"#),
+    )
+    .await;
+    let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, body) = patch(
+        state.clone(),
+        &format!("/applications/{app_id}"),
+        r#"{"is_preview_deployments_active":true}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "enable previews: {body}");
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{app_id}/save-git-provider"),
+        r#"{"custom_git_url":"https://git.example.com/acme/api.git","custom_git_branch":"main","custom_git_build_path":"/"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "set git source: {body}");
+
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{app_id}/preview-deploy"),
+        r#"{"branch":"feature","commit_sha":"0123abcd","pull_request_number":7}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "manual preview: {body}");
+    let preview_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["preview_id"]
+        .as_str()
+        .expect("preview_id in the answer")
+        .to_string();
+    let row =
+        oxploy_infra::db::services::infra::find_preview_deployment_by_id(&state.db, &preview_id)
+            .await
+            .unwrap()
+            .expect("preview row");
+    assert_eq!(row.pull_request_url, "https://git.example.com/acme/api/pull/7");
+
+    // The application moves to another repository; the preview it already
+    // keeps for pull request 7 keeps the address its row has.
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{app_id}/save-git-provider"),
+        r#"{"custom_git_url":"https://git.example.com/other/repo.git","custom_git_branch":"main","custom_git_build_path":"/"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "move the git source: {body}");
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{app_id}/preview-deploy"),
+        r#"{"branch":"feature-again","commit_sha":"0123abcd","pull_request_number":7}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "second manual preview: {body}");
+    let row =
+        oxploy_infra::db::services::infra::find_preview_deployment_by_id(&state.db, &preview_id)
+            .await
+            .unwrap()
+            .expect("preview row");
+    assert_eq!(row.pull_request_url, "https://git.example.com/acme/api/pull/7");
+
+    // An application that names no repository takes the address from the
+    // request, over http or https alone.
+    let (_, body) = post(
+        state.clone(),
+        "/applications",
+        &format!(r#"{{"name":"preview-url-other","project_id":"{project_id}","source_type":"docker","docker_image":"busybox:1.37"}}"#),
+    )
+    .await;
+    let other_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, body) = patch(
+        state.clone(),
+        &format!("/applications/{other_id}"),
+        r#"{"is_preview_deployments_active":true}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "enable previews on the other: {body}");
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{other_id}/preview-deploy"),
+        r#"{"branch":"feature","commit_sha":"0123abcd","pull_request_number":9,"pull_request_url":"ftp://example.com/pull/9"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "a non-web address: {body}");
+    assert!(body.contains("pull_request_url"), "the 422 names the field: {body}");
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{other_id}/preview-deploy"),
+        r#"{"branch":"feature","commit_sha":"0123abcd","pull_request_number":9,"pull_request_url":"https://example.com/pull/9"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "manual preview with an address: {body}");
+    let preview_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["preview_id"]
+        .as_str()
+        .expect("preview_id in the answer")
+        .to_string();
+    let row =
+        oxploy_infra::db::services::infra::find_preview_deployment_by_id(&state.db, &preview_id)
+            .await
+            .unwrap()
+            .expect("preview row");
+    assert_eq!(row.pull_request_url, "https://example.com/pull/9");
+}
+
+/// POST /ci/images with a bearer CI token instead of a session.
+async fn post_with_bearer(
+    state: AppState,
+    uri: &str,
+    json: &str,
+    bearer: &str,
+) -> (StatusCode, String) {
+    let app = into_service(state);
+    let req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {bearer}"))
+        .body(Body::from(json.to_string()))
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let body = body_text(resp.into_body()).await;
+    (status, body)
+}
+
+/// P05.S15 (BLD-026): a CI token registers an image against its own
+/// application only (the route takes no application id), and revoking
+/// the token ends it at once.
+#[tokio::test]
+async fn ci_token_registers_an_image_for_its_own_application_only() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let project_id = create_project_via_api(state.clone(), "Ci Token Project").await;
+    let mut app_ids = Vec::new();
+    for name in ["ci-app-a", "ci-app-b"] {
+        let (_, body) = post(
+            state.clone(),
+            "/applications",
+            &format!(r#"{{"name":"{name}","project_id":"{project_id}"}}"#),
+        )
+        .await;
+        app_ids.push(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{}/ci-tokens", app_ids[0]),
+        r#"{"name":"pipeline"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "make token: {body}");
+    let made: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let token = made["token"].as_str().expect("the token, once").to_string();
+    let token_id = made["id"].as_str().expect("token id").to_string();
+
+    let (status, body) =
+        post_with_bearer(state.clone(), "/ci/images", r#"{"image":"busybox:1.37"}"#, &token).await;
+    assert_eq!(status, StatusCode::OK, "register image: {body}");
+    let registered: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(registered["applicationId"], app_ids[0], "the token's own application: {body}");
+    let row_a = oxploy_infra::db::services::core::find_application_by_id(&state.db, &app_ids[0])
+        .await
+        .unwrap()
+        .expect("row a");
+    assert_eq!(row_a.docker_image.as_deref(), Some("busybox:1.37"));
+    let row_b = oxploy_infra::db::services::core::find_application_by_id(&state.db, &app_ids[1])
+        .await
+        .unwrap()
+        .expect("row b");
+    assert_ne!(
+        row_b.docker_image.as_deref(),
+        Some("busybox:1.37"),
+        "the other application is untouched"
+    );
+
+    let (status, body) =
+        delete(state.clone(), &format!("/applications/{}/ci-tokens/{token_id}", app_ids[0])).await;
+    assert_eq!(status, StatusCode::OK, "revoke: {body}");
+    let (status, _) =
+        post_with_bearer(state.clone(), "/ci/images", r#"{"image":"busybox:1.37"}"#, &token).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a revoked token authenticates nothing");
+}

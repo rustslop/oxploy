@@ -940,4 +940,98 @@ mod tests {
         assert!(OXPLOY_DIRS.iter().all(|d| d.starts_with("/etc/oxploy")));
         assert!(OXPLOY_DIRS.contains(&"/etc/oxploy/traefik/dynamic"));
     }
+
+    /// A host with no Docker but every other prerequisite in place
+    /// (P11.S01, SRV-004): the docker check fails on its own, swarm and
+    /// network say they were not checked, and the rest still pass.
+    #[tokio::test]
+    async fn checks_on_a_host_without_docker_fail_only_the_docker_checks() {
+        use crate::process::ProcessOutput;
+        use std::path::Path;
+
+        struct NoDockerHost;
+        impl ProcessExecutor for NoDockerHost {
+            async fn exec(&self, command: &str) -> Result<ProcessOutput, crate::error::InfraError> {
+                let out = |exit_code, stdout: &str, stderr: &str| {
+                    Ok(ProcessOutput {
+                        exit_code,
+                        stdout: stdout.to_owned(),
+                        stderr: stderr.to_owned(),
+                    })
+                };
+                if command.contains("docker --version") {
+                    return out(0, "not installed", "");
+                }
+                if command.contains("docker info") {
+                    return out(1, "", "Cannot connect to the Docker daemon");
+                }
+                if command.contains("rclone version") {
+                    return out(0, "rclone v1.65.0", "");
+                }
+                if command.contains("nixpacks --version") {
+                    return out(0, "nixpacks 1.0.0", "");
+                }
+                if command.contains("bun --version") {
+                    return out(0, "absent", "");
+                }
+                if command.starts_with("test -d ") {
+                    return out(0, "", "");
+                }
+                if command.contains("sudo -n true") {
+                    return out(0, "", "");
+                }
+                if command.contains("id -nG") {
+                    return out(0, "root docker", "");
+                }
+                if command.contains("df -B1") {
+                    return out(0, "8589934592", "");
+                }
+                if command.contains("/proc/meminfo") {
+                    return out(0, "8388608", "");
+                }
+                out(1, "", "unexpected command")
+            }
+
+            async fn exec_in_dir(
+                &self,
+                command: &str,
+                _work_dir: &Path,
+            ) -> Result<ProcessOutput, crate::error::InfraError> {
+                self.exec(command).await
+            }
+        }
+
+        let report = check_prerequisites(&NoDockerHost).await.unwrap();
+        let by_name: std::collections::HashMap<&str, &CheckStatus> =
+            report.checks.iter().map(|check| (check.name.as_str(), check)).collect();
+        assert_eq!(
+            report.checks.iter().map(|check| check.name.as_str()).collect::<Vec<_>>(),
+            [
+                "docker_version",
+                "rclone",
+                "swarm",
+                "builders",
+                "directories",
+                "network",
+                "sudo",
+                "docker_group",
+                "disk",
+                "memory"
+            ]
+        );
+        let docker = by_name["docker_version"];
+        assert!(!docker.passed, "{}", docker.detail);
+        assert!(docker.detail.contains("not installed"), "{}", docker.detail);
+        for name in ["swarm", "network"] {
+            let check = by_name[name];
+            assert!(!check.passed, "{name}: {}", check.detail);
+            assert_eq!(check.detail, NOT_CHECKED_WITHOUT_DOCKER, "{name}");
+        }
+        for name in ["rclone", "builders", "directories", "sudo", "docker_group", "disk", "memory"]
+        {
+            let check = by_name[name];
+            assert!(check.passed, "{name} should pass on this host: {}", check.detail);
+        }
+        assert!(!report.swarm_active);
+    }
 }

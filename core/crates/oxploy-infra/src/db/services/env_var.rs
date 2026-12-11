@@ -921,7 +921,7 @@ mod shared_scope_tests {
         assert!(listed.is_empty(), "the application's own FROM_TEAM hides the team's: {listed:?}");
 
         // The mark a write leaves, and the clear after a deploy succeeds.
-        mark_for_redeploy(&db, &[app.application_id.clone()]).await.unwrap();
+        mark_for_redeploy(&db, std::slice::from_ref(&app.application_id)).await.unwrap();
         let marked = application::Entity::find_by_id(app.application_id.clone())
             .one(&db)
             .await

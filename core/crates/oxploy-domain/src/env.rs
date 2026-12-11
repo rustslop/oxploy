@@ -1524,6 +1524,31 @@ mod tests {
     }
 
     #[test]
+    fn env_multiline_and_literal_values_survive_a_round_trip() {
+        // P15.S02: a double-quoted value over several lines and a
+        // single-quoted literal one, as a pasted .env import carries them.
+        let text = "MULTI=\"line one\nline two\"\nLIT='a\\nb'\nPLAIN=x";
+        let vars = parse_env_text(text).unwrap();
+        assert_eq!(vars.len(), 3, "{vars:?}");
+        assert_eq!(
+            (vars[0].key.as_str(), vars[0].value.as_str(), vars[0].is_literal),
+            ("MULTI", "line one\nline two", false)
+        );
+        assert_eq!(
+            (vars[1].key.as_str(), vars[1].value.as_str(), vars[1].is_literal),
+            ("LIT", "a\\nb", true)
+        );
+        assert_eq!((vars[2].key.as_str(), vars[2].value.as_str()), ("PLAIN", "x"));
+        let again = parse_env_text(&format_env_text(&vars)).unwrap();
+        let shape = |list: &[EnvTextVar]| {
+            list.iter()
+                .map(|var| (var.key.clone(), var.value.clone(), var.is_literal))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&again), shape(&vars));
+    }
+
+    #[test]
     fn test_env_scopes_merged() {
         let scopes = EnvScopes::from_maps(
             HashMap::from([("A".into(), "project".into()), ("B".into(), "project".into())]),

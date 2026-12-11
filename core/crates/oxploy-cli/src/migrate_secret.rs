@@ -837,8 +837,7 @@ mod tests {
         let mut app_active = app.clone().into_active_model();
         app_active.env = Set(Some(format!("PLAIN=here\nBLOB_SECRET={blob_sealed}")));
         app_active.update(&db).await.unwrap();
-        let summary =
-            rotate_all(&db, &old, &new).await.expect("the walk rotates every sealed value");
+        let summary = rotate_all(&db, &old, &new).await.unwrap();
         assert!(summary.contains_key("env_var"), "{summary:?}");
         assert!(summary.contains_key("instance_variable"), "{summary:?}");
         assert!(summary.contains_key("registry"), "{summary:?}");

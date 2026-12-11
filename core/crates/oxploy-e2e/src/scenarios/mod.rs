@@ -30,7 +30,9 @@ pub mod db_lifecycle;
 pub mod db_postgres_persistence;
 pub mod deploy_cancel;
 pub mod doctor;
+pub mod env_flags;
 pub mod git_options;
+pub mod global_variables;
 pub mod network_isolation;
 pub mod notification_on_deploy;
 pub mod patch_workflow;
@@ -43,6 +45,7 @@ pub mod steps;
 pub mod task_history;
 pub mod two_node_smoke;
 pub mod two_node_validate;
+pub mod vault_secret_deploy;
 
 use crate::runner::Scenario;
 
@@ -232,6 +235,21 @@ pub fn all() -> Vec<Scenario> {
             "A cycle answers 422; redeploying a service redeploys its dependent, a failed deploy does not",
             service_dependencies::run,
         ),
+        Scenario::runnable(
+            "env_flags",
+            "Build-time variables reach the build only, runtime variables the container only (P15.S02)",
+            env_flags::run,
+        ),
+        Scenario::runnable(
+            "global_variables",
+            "Instance variables interpolate into applications and compose stacks; an unknown name fails the deploy (P15.S06)",
+            global_variables::run,
+        ),
+        Scenario::runnable(
+            "vault_secret_deploy",
+            "A secret of a fake Vault reaches an application and a compose; a missing one fails the deploy (P15.S05)",
+            vault_secret_deploy::run,
+        ),
     ]
 }
 
@@ -321,6 +339,9 @@ mod tests {
         expected.push("git_options");
         expected.push("patch_workflow");
         expected.push("service_dependencies");
+        expected.push("env_flags");
+        expected.push("global_variables");
+        expected.push("vault_secret_deploy");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -394,6 +415,9 @@ mod tests {
                         | "git_options"
                         | "patch_workflow"
                         | "service_dependencies"
+                        | "env_flags"
+                        | "global_variables"
+                        | "vault_secret_deploy"
                 )
             })
             .collect();

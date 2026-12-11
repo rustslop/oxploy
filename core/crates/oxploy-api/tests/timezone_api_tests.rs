@@ -302,3 +302,74 @@ async fn timezone_patch_reregisters_live_crons_immediately() {
          15-minute watchdog interval later"
     );
 }
+
+/// P02.S17 (JOB-028): saving the Docker-cleanup flag converges the
+/// `cleanup:local` cron in the same request, by both routes that save it.
+/// A cleanup turned off must not fire at its next 23:50, and one turned on
+/// must be registered before the response returns — not at the next sweep.
+#[tokio::test]
+async fn cleanup_flag_converges_its_cron_in_the_same_request() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut state = timezone_state().await;
+    // The settings row, with the cleanup on, as a running panel has it.
+    oxploy_infra::db::entities::web_server_settings::ActiveModel {
+        id: Set("default".to_owned()),
+        enable_docker_cleanup: Set(true),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let scheduler = oxploy_jobs::scheduler::JobScheduler::new(
+        state.db.clone(),
+        oxploy_infra::docker::DockerClient::connect_without_daemon().unwrap(),
+        "/tmp",
+    )
+    .await
+    .unwrap();
+    assert_eq!(scheduler.register_cleanup_crons().await.unwrap(), 1, "one cleanup cron registers");
+    state.scheduler = Some(Arc::new(scheduler));
+    async fn zone_of(state: &AppState) -> Option<chrono_tz::Tz> {
+        state.scheduler.as_ref().unwrap().registered_zone("cleanup:local").await
+    }
+    assert_eq!(zone_of(&state).await, Some(chrono_tz::UTC), "fixture: the cleanup cron is live");
+
+    // POST /settings/update-docker-cleanup with false retires it at once.
+    let (status, body) = send(
+        &state,
+        "POST",
+        "/settings/update-docker-cleanup",
+        Some(json!({ "enabled": false })),
+        Some(ADMIN_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(zone_of(&state).await, None, "turned off: no cleanup cron is tracked");
+
+    // PATCH /settings with true registers it again at once.
+    let (status, body) = send(
+        &state,
+        "PATCH",
+        "/settings",
+        Some(json!({ "enable_docker_cleanup": true })),
+        Some(ADMIN_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(zone_of(&state).await, Some(chrono_tz::UTC), "turned on: the cron is registered");
+
+    // And PATCH /settings with false retires it at once.
+    let (status, body) = send(
+        &state,
+        "PATCH",
+        "/settings",
+        Some(json!({ "enable_docker_cleanup": false })),
+        Some(ADMIN_TOKEN),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(zone_of(&state).await, None, "turned off by PATCH: no cleanup cron is tracked");
+}

@@ -346,3 +346,66 @@ pub async fn supersede<C: ConnectionTrait>(
     );
     Ok(cancelled)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use oxploy_infra::db::entities::enums::{CancelSuperseded, JobKind, JobStatus};
+    use oxploy_test_support::db::create_test_db;
+    use oxploy_test_support::skip_without_database;
+    use serde_json::json;
+
+    use super::supersede;
+    use crate::queue::{Actor, NewJob};
+
+    /// A deploy job of `app_id` naming `deployment_id`.
+    fn deploy_job(app_id: &str, deployment_id: &str) -> NewJob {
+        NewJob::new(
+            JobKind::Deploy,
+            json!({ "application_id": app_id, "deployment_id": deployment_id, "app_name": "app" }),
+            None,
+            Actor::System,
+        )
+        .unwrap()
+    }
+
+    async fn status(db: &sea_orm::DatabaseConnection, id: &str) -> JobStatus {
+        crate::queue::find_job(db, id).await.unwrap().expect("the job").status
+    }
+
+    /// P02.S05 (JOB-008): superseding honours the per-application mode.
+    #[tokio::test]
+    async fn supersede_honours_never_queued_only_and_queued_and_running() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let running = crate::queue::enqueue(&db, deploy_job("app-1", "d-1")).await.unwrap();
+        let queued = crate::queue::enqueue(&db, deploy_job("app-1", "d-2")).await.unwrap();
+        let other_app = crate::queue::enqueue(&db, deploy_job("app-2", "d-3")).await.unwrap();
+        let claimed = crate::queue::claim(&db, "worker-a").await.unwrap().expect("claimed");
+        assert_eq!(claimed.id, running.id);
+
+        // Never: nothing is cancelled.
+        let out = supersede(&db, "app-1", None, CancelSuperseded::Never).await.unwrap();
+        assert!(out.cancelled.is_empty() && out.stopping.is_empty());
+        assert_eq!(status(&db, &queued.id).await, JobStatus::Queued);
+
+        // QueuedOnly: the waiting one ends cancelled, the running one is left.
+        let out = supersede(&db, "app-1", None, CancelSuperseded::QueuedOnly).await.unwrap();
+        assert_eq!(out.cancelled.len(), 1);
+        assert!(out.stopping.is_empty());
+        assert_eq!(status(&db, &queued.id).await, JobStatus::Cancelled);
+        assert_eq!(status(&db, &running.id).await, JobStatus::Running);
+
+        // A fresh queued one, then QueuedAndRunning asks both to stop.
+        let queued2 = crate::queue::enqueue(&db, deploy_job("app-1", "d-4")).await.unwrap();
+        let out = supersede(&db, "app-1", None, CancelSuperseded::QueuedAndRunning).await.unwrap();
+        assert_eq!(status(&db, &queued2.id).await, JobStatus::Cancelled);
+        assert_eq!(status(&db, &running.id).await, JobStatus::CancelRequested);
+        assert_eq!(out.stopping.len(), 1);
+
+        // Another application's job is never touched.
+        assert_eq!(status(&db, &other_app.id).await, JobStatus::Queued);
+    }
+}

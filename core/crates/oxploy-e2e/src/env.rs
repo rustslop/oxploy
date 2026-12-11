@@ -45,8 +45,11 @@ const S3_PORT: u16 = 8333;
 /// How many tries the throwaway containers get to answer, two seconds apart.
 const STARTUP_TRIES: usize = 90;
 
-/// How long the server gets to leave before it is killed.
-const SHUTDOWN: Duration = Duration::from_secs(20);
+/// How long the server gets to leave before it is killed. A server asked to
+/// stop while a job runs lets that job go only when its grace period (30 s)
+/// ends, and the pool then gets ten seconds more (P02.S06), so the wait must
+/// cover both.
+const SHUTDOWN: Duration = Duration::from_secs(60);
 
 /// How many lines of the server log a failed run prints.
 const LOG_LINES: usize = 80;
@@ -1545,6 +1548,84 @@ impl Env {
             return false;
         };
         server.kill().await.is_ok()
+    }
+
+    /// Ask the server under test to stop gracefully, as `SIGTERM` does: it
+    /// stops claiming, lets the jobs it runs finish within its grace
+    /// period, and leaves the rest queued. Waits up to [`SHUTDOWN`] for it
+    /// to leave, then kills what is left. Returns whether it left on its
+    /// own.
+    pub async fn terminate_server(&mut self) -> bool {
+        let Some(mut server) = self.server.take() else {
+            return false;
+        };
+        if let Some(pid) = server.id() {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        if timeout(SHUTDOWN, server.wait()).await.is_ok() {
+            return true;
+        }
+        let _ = server.kill().await;
+        let _ = server.wait().await;
+        false
+    }
+
+    /// Whether a process on this host currently has `needle` in its command
+    /// line (`ps -eo args`). The server under test runs on this host, so a
+    /// secret handed to a host process would show here.
+    #[must_use]
+    pub fn host_ps_contains(&self, needle: &str) -> bool {
+        let Ok(output) = std::process::Command::new("ps").args(["-eo", "args"]).output() else {
+            return false;
+        };
+        String::from_utf8_lossy(&output.stdout).contains(needle)
+    }
+
+    /// A path under the temp directory of this host, where the server under
+    /// test (a child of the runner) leaves what a deploy made.
+    #[must_use]
+    pub fn temp_artifact(&self, prefix: &str, deployment_id: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("{prefix}{deployment_id}"))
+    }
+
+    /// Start a plain Docker registry on the host daemon, publishing a fixed
+    /// loopback port in the forwarded block, and return that port: where
+    /// the host reaches it, and so where the server under test logs into it
+    /// from this host.
+    ///
+    /// # Errors
+    ///
+    /// When no port in the block could be bound, or the daemon cannot be
+    /// asked. The container is labelled with the run, so teardown removes it.
+    pub async fn start_registry(&mut self) -> Result<u16, Failure> {
+        let host = self.host()?.clone();
+        // A port from the run id, so two runs rarely want the same one; a
+        // taken port (a crashed run's registry) is passed over.
+        let seed = self
+            .run_id
+            .bytes()
+            .fold(0_usize, |acc, byte| acc.wrapping_mul(31).wrapping_add(usize::from(byte)));
+        for offset in 0..16_usize {
+            let port = 20_000_u16 + u16::try_from((seed + offset) % 128).unwrap_or(0);
+            match crate::docker::start_fixed_port(
+                &host,
+                &self.run_id,
+                "registry",
+                "registry:2",
+                port,
+                5000,
+            )
+            .await
+            {
+                Ok(_) => return Ok(port),
+                Err(_) => continue,
+            }
+        }
+        Err(Failure::new("no port in the forwarded block could be bound for a registry"))
     }
 
     /// Start the server again after [`Env::kill_server`], on the same port,

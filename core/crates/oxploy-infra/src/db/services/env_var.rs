@@ -821,7 +821,6 @@ mod sealed_blob_tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod shared_scope_tests {
     use super::*;
     use crate::db::services::auth::create_user;

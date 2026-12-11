@@ -303,6 +303,10 @@ async fn timezone_patch_reregisters_live_crons_immediately() {
     );
 }
 
+async fn zone_of(state: &AppState) -> Option<chrono_tz::Tz> {
+    state.scheduler.as_ref().unwrap().registered_zone("cleanup:local").await
+}
+
 /// P02.S17 (JOB-028): saving the Docker-cleanup flag converges the
 /// `cleanup:local` cron in the same request, by both routes that save it.
 /// A cleanup turned off must not fire at its next 23:50, and one turned on
@@ -332,9 +336,6 @@ async fn cleanup_flag_converges_its_cron_in_the_same_request() {
     .unwrap();
     assert_eq!(scheduler.register_cleanup_crons().await.unwrap(), 1, "one cleanup cron registers");
     state.scheduler = Some(Arc::new(scheduler));
-    async fn zone_of(state: &AppState) -> Option<chrono_tz::Tz> {
-        state.scheduler.as_ref().unwrap().registered_zone("cleanup:local").await
-    }
     assert_eq!(zone_of(&state).await, Some(chrono_tz::UTC), "fixture: the cleanup cron is live");
 
     // POST /settings/update-docker-cleanup with false retires it at once.

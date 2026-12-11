@@ -8220,4 +8220,59 @@ mod tests {
             Some(("x-bitbucket-api-token-auth".to_owned(), "bb-api-token-s09".to_owned()))
         );
     }
+
+    /// P10.S13 (GIT-029): a github job carrying github_host builds its clone
+    /// URL on that host and github.com for one carrying none; the
+    /// installation token is good only on the pages of its own GitHub.
+    #[test]
+    fn github_clone_host_and_token_scope() {
+        let mut job = make_deploy_job();
+        job.github_host = Some("https://ghe.example.com".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://ghe.example.com/myorg/myrepo.git");
+        job.github_host = None;
+        assert_eq!(build_git_url(&job).unwrap(), "https://github.com/myorg/myrepo.git");
+
+        assert!(github_token_good_on(
+            "https://ghe.example.com/acme/api.git",
+            "https://ghe.example.com/api/v3"
+        ));
+        assert!(!github_token_good_on(
+            "https://github.com/acme/api.git",
+            "https://ghe.example.com/api/v3"
+        ));
+        assert!(github_token_good_on("https://github.com/acme/api.git", ""));
+        assert!(!github_token_good_on("https://ghe.example.com/acme/api.git", ""));
+        assert!(github_token_good_on("https://github.com/acme/api.git", "https://github.com"));
+    }
+
+    /// P10.S14 (GIT-030): a gitlab job whose shared owner and repository are
+    /// empty clones from the columns of its host, prefers them where the
+    /// shared ones are set too, and a github job still builds from the
+    /// shared ones.
+    #[test]
+    fn build_git_url_host_columns() {
+        let mut job = make_deploy_job();
+        job.source_type = "gitlab".to_owned();
+        job.owner = None;
+        job.repository = None;
+        job.host_columns = HostColumns {
+            owner: Some("acme".to_owned()),
+            repository: Some("api".to_owned()),
+            branch: Some("dev".to_owned()),
+            build_path: Some("app".to_owned()),
+        };
+        assert_eq!(build_git_url(&job).unwrap(), "https://gitlab.com/acme/api.git");
+        let columns = source_columns(&job);
+        assert_eq!(columns.branch, Some("dev"));
+        assert_eq!(columns.build_path, Some("app"));
+
+        job.owner = Some("shared-owner".to_owned());
+        job.repository = Some("shared-repo".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://gitlab.com/acme/api.git");
+
+        job.source_type = "github".to_owned();
+        job.owner = Some("myorg".to_owned());
+        job.repository = Some("myrepo".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://github.com/myorg/myrepo.git");
+    }
 }

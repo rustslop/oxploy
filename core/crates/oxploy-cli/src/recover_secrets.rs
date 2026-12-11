@@ -711,7 +711,7 @@ mod tests {
         active.env = Set(Some(format!("PLAIN=here\nBLOB_SECRET={blob_sealed}")));
         active.update(&db).await.unwrap();
 
-        let report = recover_db(&db, &current, &[older.clone()]).await.unwrap();
+        let report = recover_db(&db, &current, std::slice::from_ref(&older)).await.unwrap();
 
         // The older-key row opens under the current key now, and no longer
         // under the older one.

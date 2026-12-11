@@ -1885,7 +1885,33 @@ async fn webhook_manual_pull_request_previews() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
-    assert!(previews_of(&state, &app_one).await.is_empty(), "closed PR took no preview down");
+    // Tearing a preview down removes its workload on the application's
+    // server before its row goes (`tear_down_preview`): with no Docker
+    // daemon reachable the row stays by design and the answer names the
+    // preview under `failed`, so the teardown can be retried. Assert
+    // whichever world this run is in instead of assuming a daemon.
+    let daemon = match oxploy_infra::docker::DockerClient::connect_defaults() {
+        Ok(client) => matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(3), client.ping()).await,
+            Ok(Ok(_))
+        ),
+        Err(_) => false,
+    };
+    if daemon {
+        assert!(previews_of(&state, &app_one).await.is_empty(), "closed PR took no preview down");
+    } else {
+        assert_eq!(
+            previews_of(&state, &app_one).await.len(),
+            1,
+            "daemon-less teardown deleted the preview row blind"
+        );
+        assert!(
+            value["failed"]
+                .as_array()
+                .is_some_and(|failed| failed.iter().any(|e| e["application"] == "alphaone-app")),
+            "closed answer did not report the kept preview as failed: {value}"
+        );
+    }
     assert_eq!(
         previews_of(&state, &app_two).await.len(),
         1,
@@ -3550,7 +3576,10 @@ async fn compose_git_deploy_queues_from_repository_url() {
     // address is refused for having no git URL at all.
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{value}");
     let detail = value["detail"].as_str().unwrap_or_default();
-    assert!(detail.contains("git.example.com"), "deploy did not clone from the repository URL: {detail}");
+    assert!(
+        detail.contains("git.example.com"),
+        "deploy did not clone from the repository URL: {detail}"
+    );
     assert!(!detail.contains("no git URL") && !detail.contains("no custom git URL"), "{detail}");
 }
 

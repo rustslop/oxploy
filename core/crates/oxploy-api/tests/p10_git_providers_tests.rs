@@ -256,6 +256,12 @@ async fn make_state() -> AppState {
         let _ = rustls::crypto::CryptoProvider::install_default(
             rustls::crypto::ring::default_provider(),
         );
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "warn,oxploy_api=debug,oxploy_jobs=debug".into()),
+            )
+            .try_init();
     });
     let db = create_test_db_core().await;
     let now = chrono::Utc::now().naive_utc();
@@ -1536,4 +1542,125 @@ async fn git_provider_account_create_exchange_test_and_forbidden() {
     let (status, value, _) =
         send(&state, MAKER_TOKEN, "GET", "/gitlab/gp-acct-s06/account", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+}
+
+/// P10.S08 (GIT-024): the manifest flow on a GitHub Enterprise Server fake
+/// whose API is `{fake}/api/v3`: the manifest posts to
+/// `{fake}/settings/apps/new`, the callback asks
+/// `{fake}/api/v3/app-manifests/{code}/conversions` and answers
+/// `{fake}/github-apps/{slug}/installations/new`, the installed callback
+/// writes the installation; an account with an empty github_url still
+/// gets github.com's `/apps/{slug}/installations/new`.
+#[tokio::test]
+async fn github_manifest_ghes_flow_and_github_com_install_url() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let manifest_app = json!({
+        "id": 5151,
+        "slug": "oxploy-ghes",
+        "name": "Oxploy GHES",
+        "client_id": "cid-ghes",
+        "client_secret": "csecret-ghes",
+        "pem": TEST_RSA_PEM,
+        "webhook_secret": "whsec-ghes",
+    })
+    .to_string();
+    let fake = FakeHttp::start(vec![
+        route("POST", "/api/v3/app-manifests/", 201, &manifest_app),
+        route("GET", "/api/v3/app/installations/88", 200, r#"{"app_id":5151,"account_login":"acme"}"#),
+        route(
+            "GET",
+            "/api/v3/app",
+            200,
+            r#"{"permissions":{"contents":"read","metadata":"read","pull_requests":"read"},"events":["push"]}"#,
+        ),
+        route("POST", "/api/v3/app/installations/88/access_tokens", 201, r#"{"token":"ghs_ghes"}"#),
+        route("GET", "/api/v3/user/repos", 200, r#"[{"full_name":"acme/api"}]"#),
+    ])
+    .await;
+    let ghes_api = format!("{}/api/v3", fake.base_url());
+    insert_provider(&state.db, "gp-github-p10s08", GitProviderType::Github, MAKER, false).await;
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/github/gp-github-p10s08/manifest",
+        Some(json!({"github_url": ghes_api})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let good_state = value["state"].as_str().unwrap().to_owned();
+    assert!(
+        value["url"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{}/settings/apps/new?state=", fake.base_url())),
+        "GHES manifest url: {value}"
+    );
+
+    let uri = format!("/github/manifest/gp-github-p10s08/callback?code=code999&state={good_state}");
+    let (status, value, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let install_url = value["install_url"].as_str().unwrap().to_owned();
+    assert!(
+        install_url.starts_with(&format!(
+            "{}/github-apps/oxploy-ghes/installations/new?state=",
+            fake.base_url()
+        )),
+        "GHES install url: {install_url}"
+    );
+    assert!(
+        fake.seen().await.contains("/api/v3/app-manifests/code999/conversions"),
+        "callback did not ask the GHES API: {}",
+        fake.seen().await
+    );
+
+    let install_state = install_url.split("state=").nth(1).unwrap().to_owned();
+    let uri = format!(
+        "/github/manifest/gp-github-p10s08/installed?installation_id=88&setup_action=install&state={install_state}"
+    );
+    let (status, value, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["account_login"], "acme", "{value}");
+
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "POST", "/git-providers/gp-github-p10s08/test", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["status"], "ok", "{value}");
+
+    // An account on GitHub's own still gets the /apps/ page.
+    insert_provider(&state.db, "gp-github-p10s08b", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-acct-s08b".to_owned()),
+        github_app_name: Set(Some("oxploy-plain".to_owned())),
+        github_app_id: Set(Some(777)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(None),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-github-p10s08b".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", "/github/gp-github-p10s08b/manifest/install", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(
+        value["install_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://github.com/apps/oxploy-plain/installations/new?state="),
+        "github.com install url: {value}"
+    );
 }

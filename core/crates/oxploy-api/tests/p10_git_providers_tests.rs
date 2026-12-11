@@ -2991,10 +2991,7 @@ async fn repo_url_of_source() {
         Some(json!({"branch": "feat-x", "commit_sha": sha, "pull_request_number": 7})),
     )
     .await;
-    assert!(
-        matches!(status, StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED),
-        "{status} {value}"
-    );
+    assert!(matches!(status, StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED), "{status} {value}");
     let preview_id = value["preview_id"].as_str().unwrap().to_owned();
     let row = oxploy_infra::db::entities::preview_deployment::Entity::find_by_id(preview_id)
         .one(&state.db)
@@ -3096,9 +3093,155 @@ async fn application_branch_of_source() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(row.gitlab_repository.as_deref(), Some("https://gitlab.com/acme/other.git"), "{row:?}");
+}
+
+/// P10.S24 (GIT-040): a push matches an application by the columns its
+/// clone reads: a GitLab push to dev deploys the gitlab application that
+/// names owner, repository and branch in its host columns alone, and one
+/// whose shared branch is dev but gitlab_branch is main is deployed by a
+/// push to main alone; a Bitbucket application matches the same way
+/// through its manual secret, and a github application by the shared three.
+#[tokio::test]
+async fn push_matches_host_columns() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let host_only_id = make_project_env_app(&state, "p10-push-hostonly").await;
+    update_app(&state, &host_only_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_path_namespace = Set(Some("acme".to_owned()));
+        a.gitlab_repository = Set(Some("api".to_owned()));
+        a.gitlab_branch = Set(Some("dev".to_owned()));
+        a.manual_webhook_secret_gitlab = Set(Some(sealed_with(&key_vec, "gl-s24-secret")));
+    })
+    .await;
+
+    let gl_push = |branch: &str| {
+        json!({
+            "object_kind": "push",
+            "ref": format!("refs/heads/{branch}"),
+            "after": "sha24",
+            "project": {"path_with_namespace": "acme/api", "web_url": "https://gitlab.com/acme/api"},
+            "commits": [{"id": "sha24", "message": "feat s24", "added": ["f.txt"], "modified": [], "removed": []}]
+        })
+        .to_string()
+    };
+
+    let body = gl_push("dev");
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-s24-secret")],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(
-        row.gitlab_repository.as_deref(),
-        Some("https://gitlab.com/acme/other.git"),
-        "{row:?}"
+        deployments_of(&state, &host_only_id).await,
+        1,
+        "host-columns app not deployed: {value}"
+    );
+
+    // Shared branch dev, host branch main: dev deploys nothing, main does.
+    let main_id = make_project_env_app(&state, "p10-push-mainonly").await;
+    update_app(&state, &main_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.branch = Set(Some("dev".to_owned()));
+        a.gitlab_branch = Set(Some("main".to_owned()));
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.manual_webhook_secret_gitlab = Set(Some(sealed_with(&key_vec, "gl-s24b-secret")));
+    })
+    .await;
+    let body_dev = gl_push("dev");
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-s24b-secret")],
+        &body_dev,
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "push to shared branch deployed host-branch app: {value}");
+    assert_eq!(deployments_of(&state, &main_id).await, 0);
+
+    let body_main = gl_push("main");
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-s24b-secret")],
+        &body_main,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &main_id).await,
+        1,
+        "push to host branch did not deploy: {value}"
+    );
+
+    // Bitbucket through its manual secret, host columns alone.
+    let bb_id = make_project_env_app(&state, "p10-push-bb").await;
+    update_app(&state, &bb_id, |a| {
+        a.source_type = Set(SourceType::Bitbucket);
+        a.bitbucket_owner = Set(Some("acme".to_owned()));
+        a.bitbucket_repository_slug = Set(Some("api".to_owned()));
+        a.bitbucket_branch = Set(Some("dev".to_owned()));
+        a.manual_webhook_secret_bitbucket = Set(Some(sealed_with(&key_vec, "bb-s24-secret")));
+    })
+    .await;
+    let bb_body = json!({
+        "push": {"changes": [{"new": {"name": "dev", "target": {"hash": "bbsha24", "message": "feat bb"}}}]},
+        "repository": {"full_name": "acme/api"}
+    })
+    .to_string();
+    let bb_sig = sign("bb-s24-secret", &bb_body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/bitbucket/webhook",
+        &[("x-event-key", "repo:push"), ("x-hub-signature", &bb_sig)],
+        &bb_body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &bb_id).await,
+        1,
+        "bitbucket host-columns app not deployed: {value}"
+    );
+
+    // A github application is still matched by the shared three.
+    let gh_id = make_project_env_app(&state, "p10-push-gh").await;
+    update_app(&state, &gh_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s24-secret")));
+    })
+    .await;
+    let gh_body = github_push_body();
+    let gh_sig = sign("gh-s24-secret", &gh_body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &gh_sig)],
+        &gh_body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &gh_id).await,
+        1,
+        "github shared-columns app not deployed: {value}"
     );
 }

@@ -26,7 +26,7 @@
 | APP-012 | Watch paths | DC | ✅ | `core/crates/oxploy-api/src/routers/git_provider.rs:199` | — |
 | APP-013 | Skip deploy on `[skip ci]` | DC | ✅ | `core/crates/oxploy-api/src/routers/gitlab.rs:461` | — |
 | APP-014 | Git patches on deploy | D | ✅ | Applied at `core/crates/oxploy-jobs/src/deploy.rs:67` | — |
-| APP-015 | Patch editor: browse repo, save a file as a patch | D | 🟡 | Implemented in the commit of P05.S10 on 2026-12-03: added the seven patch-editor operations (ensure-repo, repo-directories, repo-file, save-file, mark-deletion, toggle, clean-repos) plus entity-scoped patch listing under `/applications/{id}/patches/*`, `/compose/{id}/patches/*` and `/patches/*` (`core/crates/oxploy-api/src/routers/patch.rs`), keeping a per-entity Git working copy under `{data_dir}/patch-repos/{kind}/{app_name}/code` with `OxployPath` and symlink-escape containment (`core/crates/oxploy-infra/src/git/patch.rs`). Not yet verified: that is the final pass (D-21). | P05.S10 |
+| APP-015 | Patch editor: browse repo, save a file as a patch | D | ✅ | `just e2e patch_workflow` PASS, 18 passed 0 failed in 182s on the Docker test bed, 2026-12-11: ensure-repo materializes the working copy, directories and files read through the API, a traversal path and an escaping save both answer 400, and a saved patch is included in the next deploy | — |
 | APP-016 | Nginx quickstart | D | ✅ | `POST /applications/nginx-quickstart` | — |
 | APP-017 | Per-app proxy config read and edit | D | ✅ | `core/crates/oxploy-api/src/routers/application.rs:1555` | — |
 | APP-018 | Per-app monitoring | D | ✅ | `GET /applications/{id}/monitoring` | — |
@@ -210,11 +210,10 @@
 - **Features:** APP-015
 - **Depends on:** P05.S05
 - **Refs:** `ref/dokploy/apps/dokploy/server/api/routers/patch.ts`
-- **Do:** Add routes that keep a working copy per app: ensure repo, list directories, read a file, save an edited file as a patch, mark a file for deletion, toggle a patch, clean repos. Contain all paths with `SafePath`. The seven routes exist on `implementation` (P00.S07) with no tests of their own, so write them when taking the code.
+- **Do:** Add routes that keep a working copy per app: ensure repo, list directories, read a file, save an edited file as a patch, mark a file for deletion, toggle a patch, clean repos. Contain all paths with `SafePath`. The seven routes exist on `implementation` (P00.S07) with no tests of their own, so write them when taking the code. Done, 2026-12-11: `just e2e patch_workflow` passes 18/18 in 182s — ensure-repo, browse and read work, traversal and escaping saves answer 400, and the next deploy includes the saved patch.
 - **Acceptance:** Edit a file through the API, and the next deploy includes the change. A traversal path returns 400.
 - **Verify:** `just e2e patch_workflow`
 - **Size:** M
-- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first that unit/API tests for the seven routes and the `patch_workflow` E2E scenario are written, that editing a file via `save-file` is included in the next deploy, and that traversal or symlink-escape paths return 400.
 
 ### P05.S11 — Image updates and adoption
 - **Features:** APP-020, APP-021

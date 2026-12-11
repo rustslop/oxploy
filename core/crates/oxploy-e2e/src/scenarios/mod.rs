@@ -24,6 +24,7 @@ pub mod db_postgres_persistence;
 pub mod doctor;
 pub mod git_options;
 pub mod notification_on_deploy;
+pub mod patch_workflow;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
@@ -139,6 +140,11 @@ pub fn all() -> Vec<Scenario> {
             app_deploy_hooks::run,
         ),
         Scenario::runnable(
+            "patch_workflow",
+            "Edit a file through the API and the next deploy includes the change; traversal answers 400",
+            patch_workflow::run,
+        ),
+        Scenario::runnable(
             "git_options",
             "A pinned commit deploys that commit; unpinning deploys the tip",
             git_options::run,
@@ -219,6 +225,7 @@ mod tests {
         expected.push("app_zip_upload");
         expected.push("app_rollback");
         expected.push("app_deploy_hooks");
+        expected.push("patch_workflow");
         expected.push("git_options");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -277,6 +284,7 @@ mod tests {
                         | "app_zip_upload"
                         | "app_rollback"
                         | "app_deploy_hooks"
+                        | "patch_workflow"
                         | "git_options"
                 )
             })

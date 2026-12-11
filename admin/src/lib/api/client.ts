@@ -617,6 +617,70 @@ export const scimApi = {
 
 export type Invitation = Schema<"InvitationResponse">;
 
+export interface MemberPermissionsBody {
+	can_create_projects?: boolean;
+	can_access_to_ssh_keys?: boolean;
+	can_create_services?: boolean;
+	can_delete_projects?: boolean;
+	can_delete_services?: boolean;
+	can_access_to_docker?: boolean;
+	can_access_to_api?: boolean;
+	can_access_to_git_providers?: boolean;
+	can_access_to_traefik_files?: boolean;
+	can_delete_environments?: boolean;
+	can_create_environments?: boolean;
+	accessed_projects?: string[];
+	accessed_environments?: string[];
+	accessed_services?: string[];
+	accessed_servers?: string[];
+	accessed_git_providers?: string[];
+}
+
+export type CustomRole = Schema<"CustomRoleResponse">;
+
+export const customRolesApi = {
+	list: () => apiFetchList<CustomRole>("/custom-roles"),
+	create: (body: Schema<"CreateRoleRequest">) =>
+		apiFetch<CustomRole>("/custom-roles", { method: "POST", body: JSON.stringify(body) }),
+	update: (id: string, body: { name?: string; description?: string | null; permissions?: string[] | null }) =>
+		apiFetch<CustomRole>(`/custom-roles/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+	delete: (id: string) => apiFetch<{ ok: boolean }>(`/custom-roles/${id}`, { method: "DELETE" }),
+	statements: () =>
+		apiFetch<{ resource_types: string[]; actions: string[] }>("/custom-roles/statements"),
+};
+
+export type ServiceUser = Schema<"ServiceUserResponse">;
+
+export const serviceUsersApi = {
+	list: (orgId: string) => apiFetchList<ServiceUser>(`/organizations/${orgId}/service-users`),
+	create: (orgId: string, body: Schema<"CreateServiceUserRequest">) =>
+		apiFetch<ServiceUser>(`/organizations/${orgId}/service-users`, { method: "POST", body: JSON.stringify(body) }),
+	update: (orgId: string, userId: string, body: Schema<"UpdateServiceUserRequest">) =>
+		apiFetch<ServiceUser>(`/organizations/${orgId}/service-users/${userId}`, { method: "PATCH", body: JSON.stringify(body) }),
+	delete: (orgId: string, userId: string) =>
+		apiFetch<{ ok: boolean }>(`/organizations/${orgId}/service-users/${userId}`, { method: "DELETE" }),
+};
+
+/** The lifecycle controls of an account (IAM-023/027), and stopping an impersonation. */
+export const adminUsersApi = {
+	ban: (id: string, banReason: string) =>
+		apiFetch<{ ok: boolean }>(`/admin/users/${id}/ban`, { method: "POST", body: JSON.stringify({ ban_reason: banReason }) }),
+	unban: (id: string) => apiFetch<{ ok: boolean }>(`/admin/users/${id}/unban`, { method: "POST" }),
+	forcePasswordReset: (id: string) =>
+		apiFetch<{ ok: boolean }>(`/admin/users/${id}/force-password-reset`, { method: "POST" }),
+	impersonate: (id: string) => apiFetch<{ ok: boolean }>(`/admin/users/${id}/impersonate`, { method: "POST" }),
+	stopImpersonation: () => apiFetch<{ ok: boolean }>("/admin/impersonation/stop", { method: "POST" }),
+};
+
+/** Self-service account deletion (IAM-022): the check, the emailed code, and the deletion itself. */
+export const accountDeletionApi = {
+	check: () => apiFetch<{ can_delete: boolean; blockers: Array<{ organization_id: string; organization_name: string; reason: string }> }>("/users/me/delete-account/check"),
+	requestCode: () =>
+		apiFetch<{ ok: boolean; message: string; expires_in_seconds: number }>("/users/me/delete-account/request", { method: "POST" }),
+	deleteAccount: (code: string) =>
+		apiFetch<{ ok: boolean }>("/users/me", { method: "DELETE", body: JSON.stringify({ code }) }),
+};
+
 export const organizationsApi = {
 	list: () => apiFetchList<Organization>("/organizations"),
 
@@ -641,6 +705,13 @@ export const organizationsApi = {
 		apiFetch<{ ok: boolean }>(`/organizations/${orgId}/members/${memberId}/role`, {
 			method: "PATCH",
 			body: JSON.stringify({ role }),
+		}),
+
+	/** Changes what a member may do and reach: the flags and the project, environment, service, server and git-provider ids (IAM-009). */
+	updateMemberPermissions: (orgId: string, memberId: string, body: MemberPermissionsBody) =>
+		apiFetch<{ ok: boolean }>(`/organizations/${orgId}/members/${memberId}/permissions`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
 		}),
 
 	get: (id: string) => apiFetch<Organization>(`/organizations/${id}`),
@@ -829,6 +900,13 @@ export const applicationsApi = {
 			method: "PATCH",
 			body: JSON.stringify(body),
 		}),
+
+	/** Deploys from an uploaded zip archive (SRC-006): the archive is the build context and a deploy is queued. The body names its own content type. */
+	upload: (id: string, file: File) => {
+		const form = new FormData();
+		form.append("file", file);
+		return apiFetch<{ job_id: string; deploymentId: string; status: string; size_bytes: number; files: number; directories: number }>(`/applications/${id}/upload`, { method: "POST", body: form, headers: {} });
+	},
 
 	delete: (id: string) =>
 		apiFetchRaw(`/applications/${id}`, { method: "DELETE" }),
@@ -1081,6 +1159,7 @@ export const buildsApi = {
 export interface Compose {
 	id: string;
 	name: string;
+	app_name: string;
 	description: string | null;
 	compose_status: string;
 	compose_source_type: string;
@@ -1256,8 +1335,9 @@ export const templatesApi = {
 	list: () => apiFetch<CatalogListing>("/compose/templates"),
 
 	/**
-	 * Make a compose from a template of the catalog and queue its deploy. The request names no
-	 * environment and no server: the compose goes to the default environment of the project.
+	 * Make a compose from a template of the catalog and queue its deploy, into the
+	 * environment and on the server the form chose (P17.S17); without them, the
+	 * project's default environment.
 	 */
 	deploy: (body: {
 		name: string;
@@ -1265,11 +1345,26 @@ export const templatesApi = {
 		template_id: string;
 		format: TemplateFormat;
 		variables?: Record<string, string>;
+		environment_id?: string;
+		server_id?: string;
 	}) =>
 		apiFetch<TemplateDeployment>("/compose/templates/deploy", {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
+
+	/** The SERVICE_* values a template deploy would generate (P17.S17), keeping any the form already holds. */
+	generatedValues: (body: {
+		template_id: string;
+		format: TemplateFormat;
+		name?: string;
+		variables?: Record<string, string>;
+		server_id?: string;
+	}) =>
+		apiFetch<{ values: Record<string, string>; generated: string[]; domains: Array<{ host: string; port: number | null; service_name: string }> }>(
+			"/compose/templates/generated-values",
+			{ method: "POST", body: JSON.stringify(body) },
+		),
 };
 
 // ── Deployments ───────────────────────────────────────────────────────
@@ -2459,9 +2554,108 @@ export interface UpdateBackupBody {
 	replica_destination_id?: string;
 }
 
+// ── Health monitor, agent and traffic (P17.S22) ─────────────────────
+
+export type HealthMonitor = Schema<"HealthMonitorResponse">;
+export type HealthResult = Schema<"HealthResultResponse">;
+
+export const healthMonitorApi = {
+	get: (appId: string) => apiFetch<HealthMonitor>(`/applications/${appId}/health-monitor`),
+	update: (appId: string, body: { failure_threshold?: number; max_restarts?: number; interval_secs?: number }) =>
+		apiFetch<HealthMonitor>(`/applications/${appId}/health-monitor`, { method: "PUT", body: JSON.stringify(body) }),
+	remove: (appId: string) =>
+		apiFetch<{ ok: boolean }>(`/applications/${appId}/health-monitor?confirm=true`, { method: "DELETE" }),
+	results: (appId: string, limit = 50) =>
+		apiFetchList<HealthResult>(`/applications/${appId}/health-monitor/results?limit=${limit}`),
+};
+
+/** The metrics agent of a server (`AgentStatus`, which the document types only as an object). */
+export interface AgentStatusView {
+	server_id: string;
+	token_issued: boolean;
+	token_issued_at: number | null;
+	panel_url: string | null;
+	interval_secs: number;
+	last_push_at: number | null;
+	agent_version: string | null;
+	container: { name: string; image: string | null; running: boolean; status: string | null; restart_count: number } | null;
+	warning: string | null;
+	token: string | null;
+	message: string | null;
+}
+
+export const agentApi = {
+	get: (serverId: string) => apiFetch<AgentStatusView>(`/servers/${encodeURIComponent(serverId)}/agent`),
+	install: (serverId: string, body: { panel_url?: string; interval_secs?: number }) =>
+		apiFetch<AgentStatusView>(`/servers/${encodeURIComponent(serverId)}/agent/install`, { method: "POST", body: JSON.stringify(body) }),
+	upgrade: (serverId: string) =>
+		apiFetch<AgentStatusView>(`/servers/${encodeURIComponent(serverId)}/agent/upgrade`, { method: "POST" }),
+	rotateToken: (serverId: string) =>
+		apiFetch<AgentStatusView>(`/servers/${encodeURIComponent(serverId)}/agent/token/rotate`, { method: "POST" }),
+	revokeToken: (serverId: string) =>
+		apiFetch<AgentStatusView>(`/servers/${encodeURIComponent(serverId)}/agent/token/revoke`, { method: "POST", body: JSON.stringify({ confirm: true }) }),
+};
+
+/** The traffic settings of a server (`ServerTrafficResponse`, typed only as an object in the document). */
+export interface ServerTrafficSettings {
+	server_id: string | null;
+	enabled: boolean;
+	ip_mode: string;
+	trusted_proxies: string[];
+	proxy_type: string;
+	access_log: string;
+	log_offset: number;
+	collected_at: string | null;
+	warning: string | null;
+	message: string | null;
+}
+
+/** One counted traffic row list entry of a resource's traffic summary. */
+export interface TrafficEntry { value: string; requests: number; bytes_out: number }
+
+/** What `GET /applications/{id}/traffic` and `GET /compose/{id}/traffic` answer (the summary flattened). */
+export interface ResourceTraffic {
+	resource_type: string;
+	resource_id: string;
+	server_id: string | null;
+	analytics_enabled: boolean;
+	ip_mode: string;
+	grain: string;
+	overview: { requests: number; bytes_in: number; bytes_out: number; s2xx: number; s3xx: number; s4xx: number; s5xx: number };
+	top_hosts: TrafficEntry[];
+	top_paths: TrafficEntry[];
+	top_countries: TrafficEntry[];
+	top_visitors: TrafficEntry[];
+	unique_visitors: number;
+}
+
+export const trafficApi = {
+	server: (serverId: string) => apiFetch<ServerTrafficSettings>(`/servers/${encodeURIComponent(serverId)}/traffic`),
+	updateServer: (serverId: string, body: { enabled?: boolean; ip_mode?: string; trusted_proxies?: string[] }) =>
+		apiFetch<ServerTrafficSettings>(`/servers/${encodeURIComponent(serverId)}/traffic`, { method: "PUT", body: JSON.stringify(body) }),
+	application: (appId: string) => apiFetch<ResourceTraffic>(`/applications/${appId}/traffic`),
+	compose: (composeId: string) => apiFetch<ResourceTraffic>(`/compose/${composeId}/traffic`),
+};
+
+export interface AlertThresholds { cpu_percent?: number | null; memory_percent?: number | null; disk_percent?: number | null }
+
+export const monitoringAdminApi = {
+	thresholds: () => apiFetch<{ thresholds: AlertThresholds }>("/monitoring/alert-thresholds"),
+	updateThresholds: (thresholds: AlertThresholds) =>
+		apiFetch<{ thresholds: AlertThresholds }>("/monitoring/alert-thresholds", { method: "PUT", body: JSON.stringify({ thresholds }) }),
+	testAlert: () =>
+		apiFetch<{ success: boolean; triggered_alerts: unknown[]; message: string }>("/monitoring/test-alert", { method: "POST" }),
+	cleanMonitoring: () => apiFetch<{ status: string; message: string }>("/settings/clean-monitoring", { method: "POST" }),
+};
+
+export type ScheduleExecution = Schema<"ScheduleExecutionResponse">;
+
+export const scheduleExecutionsApi = {
+	list: (scheduleId: string) => apiFetchList<ScheduleExecution>(`/schedules/${scheduleId}/executions`),
+};
+
 export const backupApi = {
 	list: () => apiFetchList<Backup>("/backups"),
-	listByService: (serviceId: string) => apiFetchList<Backup>(`/backups?service_id=${serviceId}`),
 	/** The backups of one service, by its `app_name`: the name the backup row keeps. */
 	listByApp: (appName: string) =>
 		apiFetchList<Schema<"BackupResponse">>(`/backups?app_name=${encodeURIComponent(appName)}`),
@@ -2553,7 +2747,7 @@ export interface Notification extends NotificationEventFlags {
 export type NotificationChannelBody =
 	| { type: "slack"; name: string; webhook_url: string; channel?: string }
 	| { type: "discord"; name: string; webhook_url: string; decoration?: boolean }
-	| { type: "telegram"; name: string; bot_token: string; chat_id: string; message_thread_id?: string }
+	| { type: "telegram"; name: string; bot_token: string; chat_id: string; message_thread_id?: string; event_thread_ids?: Record<string, string> }
 	| { type: "email"; name: string; smtp_server: string; smtp_port: number; username: string; password: string; from_address: string; to_addresses: string[] }
 	| { type: "resend"; name: string; api_key: string; from_address: string; to_addresses: string[] }
 	| { type: "gotify"; name: string; server_url: string; app_token: string; priority?: number }
@@ -2736,6 +2930,63 @@ export const notificationsApi = {
 
 	test: (id: string) =>
 		apiFetch<{ ok: boolean }>(`/notifications/${id}/test`, { method: "POST" }),
+
+	/** Sends a test message to every channel and answers the tally (NTF-004). */
+	testAll: () =>
+		apiFetch<{ total: number; sent: number; failed: number; results: Array<{ sent: boolean; message: string; notification_id: string; notification_type: string }> }>(
+			"/notifications/test-all",
+			{ method: "POST" },
+		),
+
+	/** Changes a Telegram channel, including the thread of each event (NTF-026). The bot token is never read back, so it is asked again here. */
+	updateTelegram: (id: string, body: { name: string; bot_token: string; chat_id: string; message_thread_id?: string; event_thread_ids?: Record<string, string> }) =>
+		apiFetch<Notification>(`/notifications/telegram/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+};
+
+// ── Notification routes, coverage and weekly digest (P17.S23) ───────
+
+export type NotificationRoute = Schema<"NotificationRouteResponse">;
+export type DigestSettings = Schema<"DigestSettingsResponse">;
+
+/** The weekly digest preview (`WeeklyDigestResponse`, typed only as an object in the document). */
+export interface WeeklyDigest {
+	window_start: string;
+	window_end: string;
+	deployments: { total: number; succeeded: number; failed: number; other: number };
+	backups: { total: number; succeeded: number; failed: number; total_bytes: number };
+	alerts: { opened: number; resolved: number; closed: number; currently_open: number };
+	servers: { total: number; reachable: number; unreachable: number; high_disk: number };
+}
+
+/** What `GET /notifications/routing/coverage` answers (NTF-031). */
+export interface RoutingCoverage {
+	total_events: number;
+	routed_count: number;
+	unrouted_count: number;
+	unrouted_events: string[];
+	any_channel_configured: boolean;
+}
+
+export const notificationRoutesApi = {
+	list: () => apiFetchList<NotificationRoute>("/notifications/routes"),
+	create: (body: Schema<"CreateNotificationRouteRequest">) =>
+		apiFetch<NotificationRoute>("/notifications/routes", { method: "POST", body: JSON.stringify(body) }),
+	update: (id: string, body: Schema<"UpdateNotificationRouteRequest">) =>
+		apiFetch<NotificationRoute>(`/notifications/routes/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+	delete: (id: string) => apiFetch<{ ok: boolean }>(`/notifications/routes/${id}`, { method: "DELETE" }),
+	coverage: () => apiFetch<RoutingCoverage>("/notifications/routing/coverage"),
+};
+
+export const digestApi = {
+	settings: () => apiFetch<DigestSettings>("/notifications/digest/settings"),
+	updateSettings: (body: Schema<"UpdateDigestSettingsRequest">) =>
+		apiFetch<DigestSettings>("/notifications/digest/settings", { method: "PATCH", body: JSON.stringify(body) }),
+	preview: () => apiFetch<WeeklyDigest>("/notifications/digest/preview"),
+	sendNow: () =>
+		apiFetch<{ sent: boolean; subscribed: number; delivered: number; digest: WeeklyDigest }>(
+			"/notifications/digest/send",
+			{ method: "POST" },
+		),
 };
 
 // ── Registry ──────────────────────────────────────────────────────────
@@ -3176,6 +3427,31 @@ export interface SsoProvider {
 	created_at: string;
 }
 
+/** One HTTP router of a Traefik, as the discovery lists it (PRX-021). */
+export type DiscoveredRouter = Schema<"DiscoveredRouter">;
+
+/** One backup of `acme.json` (`AcmeSnapshot` of oxploy-traefik). */
+export interface AcmeSnapshot {
+	name: string;
+	created_at: string;
+	size_bytes: number;
+}
+
+/** What `POST /settings/certificates/check-expiry` answers (DOM-012). */
+export interface CertificateExpiryReport {
+	checked: number;
+	expiring: number;
+	alerted: number;
+	skipped_servers: number;
+}
+
+/** What the import of discovered routers answers (PRX-021). */
+export interface ImportRoutersResult {
+	imported: Array<{ router: string; domains: Domain[]; middlewares: string[] }>;
+	skipped: Array<{ router: string; reason: string }>;
+	note: string;
+}
+
 export const serverProxyApi = {
 	/** `local` names the local host. */
 	get: (serverId: string) => apiFetch<ProxyStatus>(`/servers/${encodeURIComponent(serverId)}/proxy`),
@@ -3238,6 +3514,64 @@ export const serverProxyApi = {
 			method: "DELETE",
 			body: JSON.stringify({ confirm: true }),
 		}),
+
+	/** Writes every route of the server again from the database, as a job (PRX-020). */
+	reconcile: (serverId: string) =>
+		apiFetch<{ job_id: string; status: string; server_id: string | null }>(
+			`/servers/${encodeURIComponent(serverId)}/proxy/reconcile`,
+			{ method: "POST" },
+		),
+
+	/** The HTTP routers and services a Traefik on the server holds (PRX-021). */
+	discovery: (serverId: string) =>
+		apiFetch<Schema<"DiscoveryResponse">>(`/servers/${encodeURIComponent(serverId)}/proxy/discovery`),
+
+	/** Makes each chosen discovered router a domain of an application or a compose (PRX-021). */
+	importRouters: (serverId: string, body: Schema<"ImportRoutersRequest">) =>
+		apiFetch<ImportRoutersResult>(`/servers/${encodeURIComponent(serverId)}/proxy/discovery/import`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** The wildcard domain a server generates its default URLs under (DOM-013). */
+	wildcardDomain: (serverId: string) =>
+		apiFetch<Schema<"WildcardDomain">>(`/servers/${encodeURIComponent(serverId)}/wildcard-domain`),
+
+	/** Sets or clears the wildcard domain of a server; empty goes back to the default (DOM-013). */
+	setWildcardDomain: (serverId: string, wildcardDomain: string | null) =>
+		apiFetch<Schema<"WildcardDomain">>(`/servers/${encodeURIComponent(serverId)}/wildcard-domain`, {
+			method: "PUT",
+			body: JSON.stringify({ wildcard_domain: wildcardDomain }),
+		}),
+
+	/** The snapshots of `acme.json`, newest first (DOM-011). */
+	acmeSnapshots: async (serverId: string) =>
+		(await apiFetch<{ snapshots: AcmeSnapshot[] }>(`/servers/${encodeURIComponent(serverId)}/proxy/acme/snapshots`)).snapshots,
+
+	/** Snapshots the current `acme.json` now (DOM-011). */
+	createAcmeSnapshot: (serverId: string) =>
+		apiFetch<{ server_id: string | null; snapshot: AcmeSnapshot }>(
+			`/servers/${encodeURIComponent(serverId)}/proxy/acme/snapshots`,
+			{ method: "POST" },
+		),
+
+	/** Restores a snapshot over `acme.json` and restarts Traefik; the current file is snapshotted first (DOM-011). */
+	restoreAcmeSnapshot: (serverId: string, name: string) =>
+		apiFetch<Record<string, unknown>>(
+			`/servers/${encodeURIComponent(serverId)}/proxy/acme/snapshots/${encodeURIComponent(name)}/restore`,
+			{ method: "POST", body: JSON.stringify({ confirm: true }) },
+		),
+
+	/** Deletes one snapshot (DOM-011). */
+	deleteAcmeSnapshot: (serverId: string, name: string) =>
+		apiFetch<{ ok: boolean; deleted: string }>(
+			`/servers/${encodeURIComponent(serverId)}/proxy/acme/snapshots/${encodeURIComponent(name)}`,
+			{ method: "DELETE", body: JSON.stringify({ confirm: true }) },
+		),
+
+	/** Runs the certificate-expiry check now, across all servers (DOM-012). */
+	checkCertificateExpiry: () =>
+		apiFetch<CertificateExpiryReport>("/settings/certificates/check-expiry", { method: "POST" }),
 };
 
 // ── Networks (servers-monitoring task 12) ──────────────────────────────
@@ -3734,6 +4068,12 @@ export interface Domain {
 	port: number;
 	https: boolean;
 	certificate_type: string | null;
+	/** The uploaded certificate the domain is served with, when its type is custom (PRX-023). */
+	certificate_id?: string | null;
+	/** Whether the domain routes at all; a disabled one answers 404 (DOM-007). */
+	enabled: boolean;
+	/** Whether every other domain of its owner redirects to this one (DOM-018). */
+	is_primary: boolean;
 	application_id: string | null;
 	compose_id: string | null;
 	created_at: string;
@@ -3752,11 +4092,20 @@ export const domainsApi = {
 	listByCompose: (composeId: string) =>
 		apiFetchList<Domain>(`/domains?compose_id=${composeId}`),
 
-	create: (body: { host: string; path?: string; port: number; https?: boolean; certificate_type?: string; application_id?: string; compose_id?: string; forward_auth_enabled?: boolean }) =>
+	create: (body: { host: string; path?: string; port: number; https?: boolean; certificate_type?: string; certificate_id?: string; application_id?: string; compose_id?: string; forward_auth_enabled?: boolean }) =>
 		apiFetch<Domain>("/domains", {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),
+
+	/** Switches a domain on or off and applies it to the live proxy (DOM-007); a disabled domain answers 404. */
+	toggle: (id: string) => apiFetch<Domain>(`/domains/${id}/toggle`, { method: "POST" }),
+
+	/** Makes a domain the primary one of its owner, to which the others redirect (DOM-018). A disabled domain is refused. */
+	setPrimary: (id: string) => apiFetch<Domain>(`/domains/${id}/primary`, { method: "POST" }),
+
+	/** Stops a domain being the primary one (DOM-018). */
+	unsetPrimary: (id: string) => apiFetch<Domain>(`/domains/${id}/primary`, { method: "DELETE" }),
 
 	/** Where the user signs in to the DNS provider and approves the record of a domain's host. */
 	domainConnect: (id: string) => apiFetch<DomainConnect>(`/domains/${id}/domain-connect`),
@@ -3961,6 +4310,19 @@ export interface PanelPort {
 	error: string | null;
 }
 
+/** Where the panel answers (`PanelDomain` of `routers/panel_domain.rs`, P17.S27), which the document types only as an object. */
+export interface PanelDomain {
+	host: string | null;
+	https: boolean;
+	addresses: string[];
+	nip_io: string | null;
+	proxy_type: string;
+	certificate_type: string;
+	certificate_id: string | null;
+	error: string | null;
+	managed_dns: ManagedDns | null;
+}
+
 /** Mirrors the backend SettingsResponse (GET/PATCH /settings). */
 export interface ServerSettings {
 	server_ip: string | null;
@@ -4054,6 +4416,26 @@ export const serverSettingsApi = {
 		}),
 
 	getPanelPort: () => apiFetch<PanelPort>("/settings/panel-port"),
+
+	/** Where the panel answers (P17.S27): its domain, every address it was reached at, its nip.io name and the certificate it is served with. */
+	getPanelDomain: () => apiFetch<PanelDomain>("/settings/panel-domain"),
+
+	/** Moves the panel to a domain, with its certificate type, the uploaded certificate Caddy serves and whether to make the DNS record. */
+	setPanelDomain: (body: {
+		host: string;
+		https?: boolean;
+		certificate_type?: string;
+		certificate_id?: string;
+		create_dns_record?: boolean;
+	}) =>
+		apiFetch<PanelDomain>("/settings/panel-domain", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** Stops answering at one old address of the panel; its own domain cannot be removed, only moved from. */
+	removePanelAddress: (host: string) =>
+		apiFetch<PanelDomain>(`/settings/panel-domain/${encodeURIComponent(host)}`, { method: "DELETE" }),
 
 	// Closing the port is refused unless the request came in through the
 	// panel's domain: the 422 says so, and the switch shows it.
@@ -4279,6 +4661,13 @@ export const whitelabelApi = {
 			method: "PUT",
 			body: JSON.stringify(body),
 		}),
+
+	/** Removes the uploaded logo or favicon: the file and the reference to it (P17.S26). */
+	remove: (slot: "logo" | "favicon") =>
+		apiFetch<Whitelabel>(`/whitelabel/${slot}`, { method: "DELETE" }),
+
+	/** Forgets the name, the colors and both images, back to the panel's own look (P17.S26). */
+	reset: () => apiFetch<Whitelabel>("/whitelabel", { method: "DELETE" }),
 
 	/** Replaces the logo or the favicon with an uploaded PNG, SVG or ICO. The body names its own content type. */
 	upload: (slot: "logo" | "favicon", file: File) => {

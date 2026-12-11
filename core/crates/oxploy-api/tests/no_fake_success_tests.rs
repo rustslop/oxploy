@@ -493,6 +493,22 @@ mod enterprise_endpoints {
         let (status_code, body) = call(&state, "POST", "/whitelabel/logo").await;
         assert_eq!(status_code, StatusCode::BAD_REQUEST, "{body}");
     }
+    /// P17.S28 (UI-046): with no daemon to ask, POST /settings/reload-server
+    /// answers an error, never the ok it used to give whatever happened.
+    #[tokio::test]
+    async fn reload_server_without_daemon_answers_error_not_ok() {
+        if skip_without_database().await {
+            return;
+        }
+        let mut state = state().await;
+        let dead_docker = oxploy_infra::docker::DockerClient::connect_without_daemon()
+            .expect("the discard-port client always constructs");
+        state.set_local_docker(dead_docker);
+        let (status, body) = call(&state, "POST", "/settings/reload-server").await;
+        assert_ne!(status, StatusCode::OK, "reload-server must not answer ok: {body}");
+        assert!(status.is_server_error() || status.is_client_error(), "status {status}: {body}");
+        assert_ne!(body["status"], json!("ok"), "no ok may be claimed: {body}");
+    }
 }
 
 /// Stripe billing endpoints — the one feature still gated (`billing`,

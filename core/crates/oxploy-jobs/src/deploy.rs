@@ -7983,4 +7983,241 @@ mod tests {
         assert!(build_swarm_generic_resources(None).is_none());
         assert!(build_standalone_device_requests(None).is_none());
     }
+    /// P10.S09 (GIT-025): a deploy clone of a private GitLab application
+    /// whose gitlab_id names an account on a fake instance clones
+    /// `{fake}/{owner}/{repo}.git` as `oauth2` with the account token,
+    /// refreshed exactly once however many clones start together; Gitea
+    /// clones as the owner with its token and Bitbucket with its API
+    /// token, and no token ever rides in the clone URL.
+    #[tokio::test]
+    async fn deploy_clone_token_gitlab_refreshes_once_and_clones_on_instance() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use sea_orm::{ActiveModelTrait, Set};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // A recording fake token host: GitLab at /oauth/token, Gitea at
+        // /login/oauth/access_token.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let fake = format!("http://127.0.0.1:{port}");
+        let requests: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server_requests = std::sync::Arc::clone(&requests);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { return };
+                let server_requests = std::sync::Arc::clone(&server_requests);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    loop {
+                        let Ok(n) = stream.read(&mut chunk).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let headers = String::from_utf8_lossy(&buf[..header_end]).to_lowercase();
+                        let len = headers
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if buf.len() >= header_end + 4 + len {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&buf).into_owned();
+                    server_requests.lock().unwrap().push(text.clone());
+                    let body = if text.contains("/login/oauth/access_token") {
+                        r#"{"access_token":"gt-new-token","refresh_token":"gt-refresh-2","expires_in":7200}"#
+                    } else {
+                        r#"{"access_token":"gl-new-token","refresh_token":"gl-refresh-2","expires_in":7200}"#
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.flush().await;
+                });
+            }
+        });
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        let now = chrono::Utc::now().naive_utc();
+        let past: i32 = (chrono::Utc::now().timestamp() - 3600).try_into().unwrap();
+        oxploy_infra::db::entities::user::ActiveModel {
+            id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            first_name: Set("Test".to_owned()),
+            last_name: Set("S09".to_owned()),
+            is_registered: Set(true),
+            expiration_date: Set("2099-12-31".to_owned()),
+            created_at_text: Set(now.to_string()),
+            created_at_ts: Set(now),
+            two_factor_enabled: Set(None),
+            email: Set("s09@jobs.test".to_owned()),
+            email_verified: Set(true),
+            image: Set(None),
+            banned: Set(None),
+            ban_expires: Set(None),
+            ban_reason: Set(None),
+            updated_at: Set(now),
+            role: Set("admin".to_owned()),
+            enable_paid_features: Set(false),
+            allow_impersonation: Set(false),
+            enable_enterprise_features: Set(false),
+            license_key: Set(None),
+            is_valid_enterprise_license: Set(false),
+            stripe_customer_id: Set(None),
+            stripe_subscription_id: Set(None),
+            servers_quantity: Set(0),
+            send_invoice_notifications: Set(false),
+            is_enterprise_cloud: Set(false),
+            bookmarked_templates: Set(None),
+            onboarding_completed_at: Set(None),
+            force_password_reset: Set(false),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::organization::ActiveModel {
+            id: Set("org-s09".to_owned()),
+            name: Set("S09 Org".to_owned()),
+            slug: Set(None),
+            logo: Set(None),
+            created_at: Set(now),
+            metadata: Set(None),
+            owner_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            default_role: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::git_provider::ActiveModel {
+            git_provider_id: Set("gp-s09".to_owned()),
+            name: Set("gp-s09".to_owned()),
+            provider_type: Set(oxploy_infra::db::entities::enums::GitProviderType::Gitlab),
+            created_at: Set(now.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            organization_id: Set("org-s09".to_owned()),
+            user_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            shared_with_organization: Set(false),
+            broken_reason: Set(None),
+            broken_at: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::gitlab::ActiveModel {
+            gitlab_id: Set("gl-s09".to_owned()),
+            gitlab_url: Set(fake.clone()),
+            gitlab_internal_url: Set(None),
+            application_id: Set(Some("app-s09".to_owned())),
+            redirect_uri: Set(None),
+            secret: Set(Some("app-secret-s09".to_owned())),
+            access_token: Set(Some("gl-old-token".to_owned())),
+            refresh_token: Set(Some("gl-refresh-1".to_owned())),
+            group_name: Set(None),
+            expires_at: Set(Some(past)),
+            git_provider_id: Set("gp-s09".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::gitea::ActiveModel {
+            gitea_id: Set("gt-s09".to_owned()),
+            gitea_url: Set(fake.clone()),
+            gitea_internal_url: Set(None),
+            redirect_uri: Set(None),
+            client_id: Set(Some("cid-s09".to_owned())),
+            client_secret: Set(Some("gt-secret-s09".to_owned())),
+            git_provider_id: Set("gp-s09".to_owned()),
+            access_token: Set(Some("gt-old-token".to_owned())),
+            refresh_token: Set(Some("gt-refresh-1".to_owned())),
+            expires_at: Set(Some(past)),
+            scopes: Set(None),
+            last_authenticated_at: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::bitbucket::ActiveModel {
+            bitbucket_id: Set("bb-s09".to_owned()),
+            bitbucket_username: Set(Some("bbuser".to_owned())),
+            bitbucket_email: Set(None),
+            app_password: Set(Some("bb-app-pass".to_owned())),
+            api_token: Set(Some("bb-api-token-s09".to_owned())),
+            bitbucket_workspace_name: Set(None),
+            git_provider_id: Set("gp-s09".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // Five clones starting together spend the one-use refresh once.
+        let mut handles = Vec::new();
+        for _ in 0..5 {
+            let db = db.clone();
+            handles.push(tokio::spawn(async move {
+                clone_through_account(
+                    &db,
+                    "gitlab",
+                    Some("gl-s09"),
+                    "https://gitlab.com/acme/api.git",
+                    Some("acme"),
+                    Some("api"),
+                )
+                .await
+                .unwrap()
+            }));
+        }
+        for handle in handles {
+            let source = handle.await.unwrap();
+            assert_eq!(source.repo_url, format!("{fake}/acme/api.git"));
+            assert_eq!(source.credentials, Some(("oauth2".to_owned(), "gl-new-token".to_owned())));
+            assert!(!source.repo_url.contains("gl-new-token"), "token rode in the clone URL");
+        }
+        let seen = requests.lock().unwrap().clone();
+        assert_eq!(
+            seen.iter().filter(|r| r.contains("/oauth/token")).count(),
+            1,
+            "expired token refreshed more than once: {seen:?}"
+        );
+
+        // Gitea: owner with the refreshed token, on the account instance.
+        let source = clone_through_account(
+            &db,
+            "gitea",
+            Some("gt-s09"),
+            "https://gitea.example.com/acme/api.git",
+            Some("acme"),
+            Some("api"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(source.repo_url, format!("{fake}/acme/api.git"));
+        assert_eq!(source.credentials, Some(("acme".to_owned(), "gt-new-token".to_owned())));
+
+        // Bitbucket: the API token prefers over the app password.
+        let source = clone_through_account(
+            &db,
+            "bitbucket",
+            Some("bb-s09"),
+            "https://bitbucket.org/acme/api.git",
+            Some("acme"),
+            Some("api"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(source.repo_url, "https://bitbucket.org/acme/api.git");
+        assert_eq!(
+            source.credentials,
+            Some(("x-bitbucket-api-token-auth".to_owned(), "bb-api-token-s09".to_owned()))
+        );
+    }
 }

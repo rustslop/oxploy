@@ -21,7 +21,7 @@
 | APP-007 | Runtime logs | DC | ✅ | `GET /applications/{id}/logs`; WS stream | — |
 | APP-008 | Automatic rollback snapshot on every deploy | DC | ✅ | `just e2e app_rollback` PASS, 22 passed 0 failed in 283s on the Docker test bed, 2026-12-11: deploy v1 then v2 records both snapshots (the local `oxploy-rollback/<app>:vN` tags, no registry set), and a cleanup run keeps the v1 snapshot image. The multi-server snapshot gap in the row's earlier text is RUN-025's, not this feature's single-server proof | — |
 | APP-009 | Roll back to a previous version | DC | ✅ | Same run: `POST /rollbacks/{id}/restore` for v1 answers 202, the restore deployment ends done with no build step in its log (`COPY index.html` absent from the restore segment), and v1 serves again through the proxy | — |
-| APP-010 | Pre-deploy and post-deploy commands | C | 🟡 | Implemented in the commit of P05.S08 on 2026-12-03: applications carry `pre_deploy_command`, `pre_deploy_container`, `post_deploy_command` and `post_deploy_container` (forward migration `m20261203_000013`; on create, update and the GET response, with a target container but no command a 422), and the deploy job (`core/crates/oxploy-jobs/src/deploy_hooks.rs`) runs the pre-deploy command through `sh -c` in a running container of the old version before anything is built, where a failure, or a command with no container it can run in, aborts the deploy, and the post-deploy command in a container of the new version once it is ready, where a failure marks the deployment failed and leaves the new version live; what either writes is streamed to the deploy log and each has an hour. With several containers of one kind running, the target names one by its full name or the start of it (`oxploy-app.1` for a Swarm task), and without a matching one the hook fails naming those that run. Not yet verified: that is the final pass (D-21). | P05.S08 |
+| APP-010 | Pre-deploy and post-deploy commands | C | ✅ | `just e2e app_deploy_hooks` PASS, 20 passed 0 failed in 323s on the Docker test bed, 2026-12-11: each hook's output is in the deploy log, and a failing pre-deploy command ends the deploy in error with the old version still serving | — |
 | APP-011 | Deploy by token | DC | ✅ | `POST /deploy/{refresh_token}`, rate limited | — |
 | APP-012 | Watch paths | DC | ✅ | `core/crates/oxploy-api/src/routers/git_provider.rs:199` | — |
 | APP-013 | Skip deploy on `[skip ci]` | DC | ✅ | `core/crates/oxploy-api/src/routers/gitlab.rs:461` | — |
@@ -191,11 +191,10 @@
 ### P05.S08 — Pre and post deploy commands
 - **Features:** APP-010
 - **Depends on:** P04.S03
-- **Do:** Add a command and a target container for each hook. Pre-deploy runs in the old container, if there is one, and post-deploy in the new one. A pre-deploy failure aborts the deploy, and a post-deploy failure marks it failed while leaving the new version live. Stream output to the deploy log.
+- **Do:** Add a command and a target container for each hook. Pre-deploy runs in the old container, if there is one, and post-deploy in the new one. A pre-deploy failure aborts the deploy, and a post-deploy failure marks it failed while leaving the new version live. Stream output to the deploy log. Done, 2026-12-11: `just e2e app_deploy_hooks` passes 20/20 in 323s — both hooks' output reaches the deploy log, and a failing pre-deploy command (targeted at the service's task prefix) stops the deploy with the old version serving.
 - **Acceptance:** Each hook's output appears in the log. A pre-deploy failure leaves the old version untouched.
 - **Verify:** `just e2e app_deploy_hooks`
 - **Size:** S
-- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first that the `app_deploy_hooks` scenario exists (the Verify line names it and it is not written yet), then that each hook's output reaches the log and that a failing pre-deploy command stops the deploy with the old version still serving.
 
 ### P05.S09 — Clone and move between servers
 - **Features:** APP-005, APP-006, DBS-024

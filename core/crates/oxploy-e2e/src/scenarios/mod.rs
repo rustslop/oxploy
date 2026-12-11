@@ -6,6 +6,7 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod app_deploy_hooks;
 pub mod app_git_dockerfile;
 pub mod app_git_nixpacks;
 pub mod app_git_railpack;
@@ -133,6 +134,11 @@ pub fn all() -> Vec<Scenario> {
             app_rollback::run,
         ),
         Scenario::runnable(
+            "app_deploy_hooks",
+            "Each hook output is in the log; a failing pre-deploy leaves the old version serving",
+            app_deploy_hooks::run,
+        ),
+        Scenario::runnable(
             "git_options",
             "A pinned commit deploys that commit; unpinning deploys the tip",
             git_options::run,
@@ -212,6 +218,7 @@ mod tests {
         expected.push("db_lifecycle");
         expected.push("app_zip_upload");
         expected.push("app_rollback");
+        expected.push("app_deploy_hooks");
         expected.push("git_options");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -269,6 +276,7 @@ mod tests {
                         | "app_git_railpack"
                         | "app_zip_upload"
                         | "app_rollback"
+                        | "app_deploy_hooks"
                         | "git_options"
                 )
             })

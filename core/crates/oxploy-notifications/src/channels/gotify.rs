@@ -37,19 +37,10 @@ impl GotifySender {
         }
         Ok(Self { client, server_url, app_token, priority })
     }
-}
 
-#[async_trait::async_trait]
-impl NotificationSender for GotifySender {
-    fn name(&self) -> &str {
-        "gotify"
-    }
-
-    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
-        // Trim trailing slash from server URL
-        let base_url = self.server_url.trim_end_matches('/');
-        let url = format!("{base_url}/message");
-
+    /// Build the Gotify `/message` payload for `message`.
+    #[must_use]
+    pub fn build_payload(&self, message: &NotificationMessage) -> serde_json::Value {
         let mut message_text = message.body.clone();
 
         if !message.fields.is_empty() {
@@ -63,7 +54,7 @@ impl NotificationSender for GotifySender {
             message_text.push_str(&format!("\n\n{url_link}"));
         }
 
-        let payload = serde_json::json!({
+        serde_json::json!({
             "title": format!("{} {}", message.severity.emoji(), message.title),
             "message": message_text,
             "priority": self.priority,
@@ -72,7 +63,21 @@ impl NotificationSender for GotifySender {
                     "contentType": "text/plain",
                 },
             },
-        });
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationSender for GotifySender {
+    fn name(&self) -> &str {
+        "gotify"
+    }
+
+    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+        // Trim trailing slash from server URL
+        let base_url = self.server_url.trim_end_matches('/');
+        let url = format!("{base_url}/message");
+        let payload = self.build_payload(message);
 
         let response = self
             .client

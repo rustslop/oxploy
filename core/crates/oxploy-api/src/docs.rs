@@ -646,6 +646,7 @@ use crate::state::AppState;
         crate::routers::compose::process_template,
         crate::routers::compose::preview_template,
         crate::routers::compose::deploy_template,
+        crate::routers::compose::template_generated_values,
         crate::routers::compose::import_compose,
         crate::routers::compose::ai_suggest,
         crate::routers::compose::ai_deploy,
@@ -1314,6 +1315,9 @@ use crate::state::AppState;
         crate::routers::whitelabel::update_whitelabel,
         crate::routers::whitelabel::upload_logo,
         crate::routers::whitelabel::upload_favicon,
+        crate::routers::whitelabel::delete_logo,
+        crate::routers::whitelabel::delete_favicon,
+        crate::routers::whitelabel::reset_whitelabel,
 
         crate::routers::docker::upload_file_to_container,
 

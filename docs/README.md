@@ -25,12 +25,12 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 599 | 174 | 338 | 87 | 29% |
+| **All reference features** | 599 | 175 | 337 | 87 | 29% |
 | Dokploy | 307 | 170 | 134 | 3 | 55% |
 | Coolify | 339 | 122 | 209 | 8 | 36% |
 | Komodo | 45 | 0 | 32 | 13 | 0% |
 | Pier | 40 | 0 | 21 | 19 | 0% |
-| Temps | 81 | 0 | 23 | 58 | 0% |
+| Temps | 81 | 1 | 22 | 58 | 1% |
 | Ployer | 8 | 0 | 8 | 0 | 0% |
 | Oxploy engineering (O) | 308 | 77 | 201 | 30 | 25% |
 
@@ -56,7 +56,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P13 | [Notifications](plans/13-notifications.md) | 5 | 32 | 11 | 21 | 0 | 34% | 9 | P00, P01, P02 |
 | P14 | [Identity and access](plans/14-identity-access.md) | 12 | 40 | 18 | 22 | 0 | 45% | 43 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 7 | 17 | 0 | 29% | 31 | P00, P01, P02, P03 |
-| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 35 | 20 | 15 | 0 | 57% | 29 | P00, P01, P02, P03, P08, P14 |
+| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 35 | 21 | 14 | 0 | 60% | 28 | P00, P01, P02, P03, P08, P14 |
 | P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 28 | 46 | 5 | 24 | 17 | 11% | 59 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
 | P18 | [Release 1.0](plans/18-release.md) | 9 | 10 | 0 | 3 | 7 | 0% | 33 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 0 | 0 | 9 | 0% | 27 | P18 |
 | P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 0 | 0 | 9 | 0% | 61 | P18, P23 |
 
-**Rough effort to 1.0: 845 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 844 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

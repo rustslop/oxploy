@@ -20,6 +20,7 @@ pub mod crash_recovery;
 pub mod db_lifecycle;
 pub mod db_postgres_persistence;
 pub mod doctor;
+pub mod git_options;
 pub mod notification_on_deploy;
 pub mod rbac_denied;
 pub mod smoke;
@@ -125,6 +126,11 @@ pub fn all() -> Vec<Scenario> {
             "A zip upload deploys and serves its page; an escaping entry is refused",
             app_zip_upload::run,
         ),
+        Scenario::runnable(
+            "git_options",
+            "A pinned commit deploys that commit; unpinning deploys the tip",
+            git_options::run,
+        ),
     ]
 }
 
@@ -199,6 +205,7 @@ mod tests {
         expected.push("app_git_railpack");
         expected.push("db_lifecycle");
         expected.push("app_zip_upload");
+        expected.push("git_options");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -254,6 +261,7 @@ mod tests {
                         | "db_lifecycle"
                         | "app_git_railpack"
                         | "app_zip_upload"
+                        | "git_options"
                 )
             })
             .collect();

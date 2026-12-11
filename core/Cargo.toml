@@ -103,7 +103,7 @@ bollard = { version = "0.20", default-features = false, features = ["ssl", "pipe
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2", "https", "ssh"] }
 
 # SSH client
-russh = "0.60"
+russh = "0.65"
 russh-sftp = "2"
 
 # Auth & crypto

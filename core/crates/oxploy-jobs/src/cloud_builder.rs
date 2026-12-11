@@ -275,7 +275,8 @@ async fn connect(
             None,
             known_hosts.path(),
         );
-        match cancel.until_stopped(async { attempt.await.map_err(JobError::Infra) }).await {
+        match Box::pin(cancel.until_stopped(async { attempt.await.map_err(JobError::Infra) })).await
+        {
             Ok(ssh) => {
                 let server =
                     ServerContext::from_ssh(format!("cloud-{lease_id}"), Arc::new(ssh)).await?;

@@ -18,6 +18,10 @@
 		type HostStats,
 	} from "$lib/api/client";
 	import { useQuery } from "$lib/api/use-query.svelte";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
+	import { monitoringAdminApi, type AlertThresholds } from "$lib/api/client";
+	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
+	import TypedConfirm from "$lib/components/shared/TypedConfirm.svelte";
 
 	// J-36: local Line wrapper — keeps Chart.js option callbacks out of
 	// Svelte 5 reactive-prop snapshotting (see LineChart.svelte header).
@@ -512,11 +516,65 @@
 	function formatPair(used: number | null | undefined, total: number | null | undefined): string {
 		return `${formatBytes(used)} / ${formatBytes(total)}`;
 	}
+
+	// ── Alert thresholds, test alert and history cleanup (P17.S22) ──────
+
+	const thresholdsQuery = useQuery(() => monitoringAdminApi.thresholds());
+	type ThresholdValues = { cpu_percent: number | null; memory_percent: number | null; disk_percent: number | null };
+	const thresholdFields: Field<ThresholdValues>[] = [
+		{ kind: "number", name: "cpu_percent", label: "CPU percent that alerts", min: 0, max: 100, help: "Empty leaves the threshold as it is." },
+		{ kind: "number", name: "memory_percent", label: "Memory percent that alerts", min: 0, max: 100 },
+		{ kind: "number", name: "disk_percent", label: "Disk percent that alerts", min: 0, max: 100 },
+	];
+	let thresholdValues = $state<ThresholdValues | null>(null);
+	let thresholdsPrimed = $state(false);
+	$effect(() => {
+		if (thresholdsQuery.data && !thresholdsPrimed) {
+			thresholdsPrimed = true;
+			const th = thresholdsQuery.data.thresholds;
+			thresholdValues = { cpu_percent: th.cpu_percent ?? null, memory_percent: th.memory_percent ?? null, disk_percent: th.disk_percent ?? null };
+		}
+	});
+	const saveThresholdsMut = useMutation(
+		(v: ThresholdValues) =>
+			monitoringAdminApi.updateThresholds({
+				cpu_percent: v.cpu_percent,
+				memory_percent: v.memory_percent,
+				disk_percent: v.disk_percent,
+			}),
+		{ onSuccess: () => void thresholdsQuery.refetch() },
+	);
+	let testAlertResult = $state<{ message: string; triggered: number } | null>(null);
+	const testAlertMut = useMutation(() => monitoringAdminApi.testAlert(), { onSuccess: (r) => (testAlertResult = { message: r.message, triggered: r.triggered_alerts.length }) });
+	let confirmClean = $state(false);
+	let cleanMessage = $state<string | null>(null);
+	const cleanMut = useMutation(() => monitoringAdminApi.cleanMonitoring(), {
+		onSuccess: (r) => {
+			confirmClean = false;
+			cleanMessage = r.message;
+		},
+	});
 </script>
 
 <div class="w-full">
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
 		<div class="rounded-xl bg-background shadow-md p-6 flex flex-col gap-6 h-full">
+
+<section class="flex flex-col gap-3 rounded-lg border p-4" aria-labelledby="alert-thresholds">
+	<h2 id="alert-thresholds" class="text-sm font-semibold">Alert thresholds</h2>
+	{#if thresholdsQuery.error}<p role="alert" class="text-sm text-destructive">{thresholdsQuery.error}</p>{/if}
+	{#if thresholdValues}<ResourceForm class="max-w-md" fields={thresholdFields} bind:values={thresholdValues} submitLabel="Save thresholds" pending={saveThresholdsMut.isPending} error={saveThresholdsMut.error} fieldErrors={saveThresholdsMut.fields} onsubmit={(v) => saveThresholdsMut.mutate(v)} />{/if}
+	<div class="flex flex-wrap items-center gap-2">
+		<Button variant="outline" size="sm" disabled={testAlertMut.isPending} onclick={() => testAlertMut.mutate()}>{testAlertMut.isPending ? "Sending…" : "Send a test alert"}</Button>
+		<Button variant="outline" size="sm" class="text-destructive hover:text-destructive" onclick={() => (confirmClean = true)}>Clean the monitoring history</Button>
+	</div>
+	{#if testAlertResult}<p role="status" class="text-sm text-muted-foreground">{testAlertResult.message} ({testAlertResult.triggered} triggered)</p>{/if}
+	{#if testAlertMut.error}<p role="alert" class="text-sm text-destructive">{testAlertMut.error}</p>{/if}
+	{#if cleanMessage}<p role="status" class="text-sm text-muted-foreground">{cleanMessage}</p>{/if}
+	{#if cleanMut.error}<p role="alert" class="text-sm text-destructive">{cleanMut.error}</p>{/if}
+</section>
+
+<TypedConfirm open={confirmClean} title="Clean the monitoring history?" description="Every kept monitoring sample and container reading is deleted." expected="clean" confirmLabel="Clean history" pending={cleanMut.isPending} error={cleanMut.error} onconfirm={() => cleanMut.mutate()} onopenchange={(open) => (confirmClean = open)} />
 
 			<!-- Header -->
 			<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">

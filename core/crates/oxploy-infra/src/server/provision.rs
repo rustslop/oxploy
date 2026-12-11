@@ -950,6 +950,7 @@ mod tests {
         use std::path::Path;
 
         struct NoDockerHost;
+        #[allow(clippy::unused_async_trait_impl)]
         impl ProcessExecutor for NoDockerHost {
             async fn exec(&self, command: &str) -> Result<ProcessOutput, crate::error::InfraError> {
                 let out = |exit_code, stdout: &str, stderr: &str| {

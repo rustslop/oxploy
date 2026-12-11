@@ -179,3 +179,65 @@ pub fn parse_args_str(input: &str) -> Result<Vec<String>, CommandParseError> {
     }
     parse_command(input)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn command_parse_splits_plain_and_quoted_words() {
+        assert_eq!(parse_command("echo hi").unwrap(), vec!["echo", "hi"]);
+        assert_eq!(parse_command("echo 'hello world'").unwrap(), vec!["echo", "hello world"]);
+        assert_eq!(parse_command(r#"echo "hello world""#).unwrap(), vec!["echo", "hello world"]);
+        assert_eq!(
+            parse_command("sh -c \"echo hi && sleep 100\"").unwrap(),
+            vec!["sh", "-c", "echo hi && sleep 100"]
+        );
+        assert_eq!(parse_command("").unwrap(), Vec::<String>::new());
+        assert_eq!(parse_command("   ").unwrap(), Vec::<String>::new());
+        assert_eq!(parse_command("echo ''").unwrap(), vec!["echo", ""]);
+    }
+
+    #[test]
+    fn command_parse_handles_escapes_and_concatenation() {
+        assert_eq!(parse_command(r"echo a\ b").unwrap(), vec!["echo", "a b"]);
+        assert_eq!(parse_command(r#"echo "a\"b""#).unwrap(), vec!["echo", "a\"b"]);
+        assert_eq!(parse_command(r"echo 'don'\''t'").unwrap(), vec!["echo", "don't"]);
+        assert_eq!(parse_command("echo a\\\nb").unwrap(), vec!["echo", "ab"]);
+        assert_eq!(parse_command(r"echo $HOME").unwrap(), vec!["echo", "$HOME"]);
+        assert_eq!(parse_command(r#"echo "\$HOME""#).unwrap(), vec!["echo", "$HOME"]);
+        assert_eq!(parse_command(r"echo 'a\nb'").unwrap(), vec!["echo", r"a\nb"]);
+    }
+
+    #[test]
+    fn command_parse_rejects_unbalanced_quotes_and_trailing_escape() {
+        assert_eq!(parse_command("echo 'oops"), Err(CommandParseError::UnclosedSingleQuote));
+        assert_eq!(parse_command("echo \"oops"), Err(CommandParseError::UnclosedDoubleQuote));
+        assert_eq!(parse_command("echo \\"), Err(CommandParseError::TrailingBackslash));
+        assert_eq!(parse_command("echo \"oops\\"), Err(CommandParseError::UnclosedDoubleQuote));
+    }
+
+    #[test]
+    fn parse_args_json_and_str_accept_arrays_and_shell_words() {
+        assert_eq!(parse_args_json(&serde_json::Value::Null).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_args_json(&serde_json::json!(["-c", "echo hi"])).unwrap(),
+            vec!["-c", "echo hi"]
+        );
+        assert_eq!(parse_args_json(&serde_json::json!("sleep 100")).unwrap(), vec!["sleep", "100"]);
+        assert_eq!(
+            parse_args_json(&serde_json::json!([1, 2])),
+            Err(CommandParseError::InvalidArgsType)
+        );
+        assert_eq!(
+            parse_args_json(&serde_json::json!(42)),
+            Err(CommandParseError::InvalidArgsType)
+        );
+        assert_eq!(parse_args_str("[\"-c\", \"echo hi\"]").unwrap(), vec!["-c", "echo hi"]);
+        assert_eq!(parse_args_str("-c \"echo hi\"").unwrap(), vec!["-c", "echo hi"]);
+        assert_eq!(parse_args_str(""), Ok(Vec::<String>::new()));
+        assert!(parse_args_str("-c \"oops").is_err());
+    }
+}

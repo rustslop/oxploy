@@ -6,6 +6,7 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod app_custom_command;
 pub mod app_git_dockerfile;
 pub mod app_git_nixpacks;
 pub mod app_image_deploy;
@@ -109,6 +110,11 @@ pub fn all() -> Vec<Scenario> {
             two_node_smoke::run,
         ),
         Scenario::runnable(
+            "app_custom_command",
+            "A custom command and args run as written, and unbalanced quotes are rejected",
+            app_custom_command::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -184,6 +190,7 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
+        expected.push("app_custom_command");
         expected.push("db_lifecycle");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -232,7 +239,7 @@ mod tests {
         let core: Vec<Scenario> = all()
             .into_iter()
             .filter(|scenario| {
-                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle")
+                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle" | "app_custom_command")
             })
             .collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");
